@@ -44,6 +44,7 @@ class LayerNode;
 class Map;
 class Node;
 struct SelectionChange;
+class TerrainTileIndex;
 } // namespace mdl
 
 namespace render
@@ -76,6 +77,9 @@ private:
   };
 
   std::unordered_map<mdl::Node*, int> m_trackedNodes;
+
+  // Phase 2C: the tiles by tileId, for the terrain preview's neighbours
+  std::unique_ptr<mdl::TerrainTileIndex> m_terrainIndex;
 
   NotifierConnection m_notifierConnection;
 

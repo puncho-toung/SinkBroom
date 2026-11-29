@@ -24,6 +24,7 @@
 #include "mdl/EntityNode.h"
 #include "mdl/Issue.h"
 #include "mdl/IssueQuickFix.h"
+#include "mdl/TerrainNode.h"
 
 #include <string>
 
@@ -45,7 +46,7 @@ void EmptyBrushEntityValidator::doValidate(
 {
   if (const auto* definition = entityNode.entity().definition();
       definition && getType(*definition) == EntityDefinitionType::Brush
-      && !entityNode.hasChildren())
+      && !entityNode.hasChildren() && !asTerrainNode(&entityNode))
   {
     issues.push_back(std::make_unique<Issue>(
       Type,

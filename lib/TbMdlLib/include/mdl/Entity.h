@@ -30,6 +30,7 @@
 #include "vm/mat.h"
 #include "vm/vec.h"
 
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -38,6 +39,7 @@ namespace tb::mdl
 {
 struct DecalSpecification;
 class Entity;
+class Terrain;
 struct EntityDefinition;
 class EntityModel;
 class EntityModelFrame;
@@ -116,6 +118,13 @@ private:
   mutable std::optional<ModelDependentTransformation> m_cachedRotation;
   mutable std::optional<ModelDependentTransformation> m_cachedModelTransformation;
 
+  /**
+   * The decoded rows of a func_terrain tile (Phase 2C), null for every other entity. Not a
+   * property: a TerrainNode's properties hold only the keys the row codec does not own. Like
+   * the definition and the model, it is not part of the reflected equality.
+   */
+  std::shared_ptr<const Terrain> m_terrain;
+
 public:
   Entity();
   explicit Entity(std::vector<EntityProperty> properties);
@@ -161,6 +170,9 @@ public: // property management
   Result<DecalSpecification> decalSpecification() const;
 
   void unsetEntityDefinitionAndModel();
+
+  const std::shared_ptr<const Terrain>& terrain() const;
+  void setTerrain(std::shared_ptr<const Terrain> terrain);
 
   void addOrUpdateProperty(
     std::string key, std::string value, bool defaultToProtected = false);

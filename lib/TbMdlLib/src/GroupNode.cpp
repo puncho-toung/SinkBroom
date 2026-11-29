@@ -27,6 +27,7 @@
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/TagVisitor.h"
+#include "mdl/TerrainNode.h"
 #include "mdl/Validator.h"
 #include "mdl/WorldNode.h"
 
@@ -211,7 +212,8 @@ bool GroupNode::doCanAddChild(const Node& child) const
     [&](const GroupNode& groupNode) {
       return !checkRecursiveLinkedGroups(*this, groupNode);
     },
-    [](const EntityNode&) { return true; },
+    // a terrain tile lives in a layer only (SC3.1): linked-group propagation never meets one
+    [](const EntityNode& entityNode) { return asTerrainNode(&entityNode) == nullptr; },
     [](const BrushNode&) { return true; },
     [](const PatchNode&) { return true; }));
 }

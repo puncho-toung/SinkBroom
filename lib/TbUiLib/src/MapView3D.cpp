@@ -68,6 +68,8 @@
 #include "ui/SetBrushFaceAttributesTool.h"
 #include "ui/ShearToolController.h"
 #include "ui/SweepToolController.h"
+#include "ui/TerrainSculptTool.h"
+#include "ui/TerrainSculptToolController.h"
 #include "ui/VertexTool.h"
 #include "ui/VertexToolController.h"
 
@@ -114,6 +116,9 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   // before the move controller, which takes any drag that starts on a selected node
   addToolController(std::make_unique<LightVolumeToolController3D>(
     toolBox.lightVolumeTool(), toolBox.moveObjectsTool(), m_document));
+  // Phase 2C: a drag on terrain sculpts while the tool is on, ahead of the move controller
+  addToolController(
+    std::make_unique<TerrainSculptToolController>(toolBox.terrainSculptTool()));
   addToolController(
     std::make_unique<MoveObjectsToolController>(toolBox.moveObjectsTool()));
   addToolController(std::make_unique<RotateToolController3D>(toolBox.rotateTool()));

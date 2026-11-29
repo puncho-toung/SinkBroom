@@ -28,6 +28,8 @@
 #include "mdl/Node.h"
 #include "mdl/NodeSerializer.h"
 #include "mdl/PatchNode.h"
+#include "mdl/Terrain.h"
+#include "mdl/TerrainNode.h"
 #include "mdl/WorldNode.h"
 
 #include "kd/contracts.h"
@@ -35,19 +37,98 @@
 #include "kd/ranges/to.h"
 #include "kd/string_format.h"
 #include "kd/string_utils.h"
+#include "kd/task_manager.h"
 #include "kd/vector_utils.h"
 
+#include <functional>
+#include <ranges>
+#include <unordered_map>
 #include <vector>
 
 namespace tb::mdl
 {
+
+/** The properties of the terrain nodes being written, encoded on the task manager (SC3.2). */
+struct TerrainRowCache
+{
+  std::unordered_map<const TerrainNode*, std::vector<EntityProperty>> rows;
+
+  const std::vector<EntityProperty>* find(const TerrainNode* terrainNode) const
+  {
+    const auto it = rows.find(terrainNode);
+    return it != rows.end() ? &it->second : nullptr;
+  }
+};
+
 namespace
 {
+
+/**
+ * The properties a terrain node writes (SC3.2): the TC5 block from the row codec (classname,
+ * name, the rows and terrain_fit in its place), then the node's other properties in order.
+ * An invalid terrain_fit value is not written (the codec would refuse it on reading).
+ */
+std::vector<EntityProperty> terrainProperties(const TerrainNode& terrainNode)
+{
+  const auto& entity = terrainNode.entity();
+  const auto fit = parseTerrainFit(entity.property(Terrain::FitKey));
+  auto rows = terrainNode.terrain().encodeRows(fit);
+  if (!rows)
+  {
+    // a decoded or validated tile always encodes; never drop the node silently: write its
+    // plain properties so the reader reports the refusal
+    return entity.properties();
+  }
+
+  auto result = std::move(rows).value();
+  for (const auto& property : entity.properties())
+  {
+    const auto& key = property.key();
+    if (
+      key != EntityPropertyKeys::Classname && key != Terrain::NameKey
+      && key != Terrain::FitKey)
+    {
+      result.push_back(property);
+    }
+  }
+  return result;
+}
+
+
+void collectTerrainNodes(const Node& node, std::vector<const TerrainNode*>& out)
+{
+  if (const auto* terrainNode = asTerrainNode(&node))
+  {
+    out.push_back(terrainNode);
+    return;
+  }
+  for (const auto* child : node.children())
+  {
+    collectTerrainNodes(*child, out);
+  }
+}
+
+TerrainRowCache encodeTerrainRows(
+  const std::vector<const TerrainNode*>& terrainNodes, kdl::task_manager& taskManager)
+{
+  auto tasks = terrainNodes | std::views::transform([](const auto* terrainNode) {
+                 return std::function{[=]() { return terrainProperties(*terrainNode); }};
+               });
+  auto encoded = taskManager.run_tasks_and_wait(std::move(tasks));
+  auto result = TerrainRowCache{};
+  result.rows.reserve(terrainNodes.size());
+  for (size_t i = 0; i < terrainNodes.size(); ++i)
+  {
+    result.rows.emplace(terrainNodes[i], std::move(encoded[i]));
+  }
+  return result;
+}
 
 void doWriteNodes(
   NodeSerializer& serializer,
   const std::vector<Node*>& nodes,
-  const Node* parent = nullptr)
+  const Node* parent = nullptr,
+  const TerrainRowCache* terrainRows = nullptr)
 {
   auto parentStack = std::vector<const Node*>{parent};
   const auto parentProperties = [&]() {
@@ -82,8 +163,24 @@ void doWriteNodes(
             EntityPropertyKeys::TbProtectedEntityProperties,
             kdl::str_join(escapedProperties, ";"));
         }
-        serializer.entity(
-          entityNode, entityNode.entity().properties(), extraProperties, entityNode);
+        if (const auto* terrainNode = asTerrainNode(&entityNode))
+        {
+          const auto* rows = terrainRows ? terrainRows->find(terrainNode) : nullptr;
+          if (rows)
+          {
+            serializer.entity(entityNode, *rows, extraProperties, entityNode);
+          }
+          else
+          {
+            serializer.entity(
+              entityNode, terrainProperties(*terrainNode), extraProperties, entityNode);
+          }
+        }
+        else
+        {
+          serializer.entity(
+            entityNode, entityNode.entity().properties(), extraProperties, entityNode);
+        }
       },
       [](const BrushNode&) {},
       [](const PatchNode&) {}));
@@ -128,8 +225,13 @@ void NodeWriter::setEntityToAdd(std::optional<Entity> entityToAdd)
 void NodeWriter::writeMap(kdl::task_manager& taskManager)
 {
   m_serializer->beginFile({&m_world}, taskManager);
+  auto terrainNodes = std::vector<const TerrainNode*>{};
+  collectTerrainNodes(m_world, terrainNodes);
+  const auto terrainRows = encodeTerrainRows(terrainNodes, taskManager);
+  m_terrainRows = &terrainRows;
   writeDefaultLayer();
   writeCustomLayers();
+  m_terrainRows = nullptr;
   m_serializer->endFile();
 }
 
@@ -139,7 +241,7 @@ void NodeWriter::writeDefaultLayer()
 
   if (!(m_serializer->exporting() && m_world.defaultLayer()->layer().omitFromExport()))
   {
-    doWriteNodes(*m_serializer, m_world.defaultLayer()->children());
+    doWriteNodes(*m_serializer, m_world.defaultLayer()->children(), nullptr, m_terrainRows);
   }
 }
 
@@ -156,7 +258,7 @@ void NodeWriter::writeCustomLayer(const LayerNode& layerNode)
   if (!(m_serializer->exporting() && layerNode.layer().omitFromExport()))
   {
     m_serializer->customLayer(layerNode);
-    doWriteNodes(*m_serializer, layerNode.children(), &layerNode);
+    doWriteNodes(*m_serializer, layerNode.children(), &layerNode, m_terrainRows);
   }
 }
 

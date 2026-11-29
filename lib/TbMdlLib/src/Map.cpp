@@ -88,6 +88,8 @@
 #include "mdl/ObjSerializer.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PointEntityWithBrushesValidator.h"
+#include "mdl/Map_Terrain.h"
+#include "mdl/TerrainValidators.h"
 #include "mdl/PrefabLibrary.h"
 #include "mdl/PropertyKeyWithDoubleQuotationMarksValidator.h"
 #include "mdl/PropertyValueWithDoubleQuotationMarksValidator.h"
@@ -885,6 +887,8 @@ Result<void> Map::saveAs(const std::filesystem::path& path)
     setLastSaveModificationCount();
     setPath(path);
     mapWasSavedNotifier();
+    // Phase 2C, WP3.12: after the save, never instead of it
+    reportTerrainAfterSave(*this);
   });
 }
 
@@ -1135,6 +1139,9 @@ void Map::registerValidators()
   m_worldNode->registerValidator(std::make_unique<EmptyGroupValidator>());
   m_worldNode->registerValidator(std::make_unique<EmptyBrushEntityValidator>());
   m_worldNode->registerValidator(std::make_unique<PointEntityWithBrushesValidator>());
+  m_worldNode->registerValidator(std::make_unique<TerrainRowsValidator>());
+  m_worldNode->registerValidator(std::make_unique<TerrainNameValidator>());
+  m_worldNode->registerValidator(std::make_unique<TerrainBudgetValidator>(*this));
 
   // with unique entity names, every entity is a link target, referenced or not
   const auto& naming = m_worldNode->entityPropertyConfig().naming;

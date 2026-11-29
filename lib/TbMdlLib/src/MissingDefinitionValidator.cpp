@@ -23,6 +23,7 @@
 #include "mdl/EntityNodeBase.h"
 #include "mdl/Issue.h"
 #include "mdl/IssueQuickFix.h"
+#include "mdl/TerrainNode.h"
 
 #include <string>
 #include <vector>
@@ -43,7 +44,7 @@ MissingDefinitionValidator::MissingDefinitionValidator()
 void MissingDefinitionValidator::doValidate(
   EntityNodeBase& entityNode, std::vector<std::unique_ptr<Issue>>& issues) const
 {
-  if (entityNode.entity().definition() == nullptr)
+  if (entityNode.entity().definition() == nullptr && !asTerrainNode(&entityNode))
   {
     issues.push_back(std::make_unique<Issue>(
       Type, entityNode, entityNode.name() + " not found in entity definitions"));

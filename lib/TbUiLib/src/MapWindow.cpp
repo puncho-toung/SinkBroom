@@ -66,6 +66,7 @@
 #include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Terrain.h"
 #include "mdl/MapFormat.h"
 #include "mdl/Map_Assets.h"
 #include "mdl/Map_Brushes.h"
@@ -1129,7 +1130,13 @@ QString describeSelection(const mdl::Map& map)
 
 void MapWindow::updateStatusBar()
 {
-  m_statusBarLabel->setText(QString{describeSelection(m_document->map())});
+  auto text = describeSelection(m_document->map());
+  // Phase 2C, WP3.9: the live unique-plane count and the modelled areas
+  if (const auto terrain = mdl::describeTerrain(m_document->map()); !terrain.empty())
+  {
+    text += " | " + QString::fromStdString(terrain);
+  }
+  m_statusBarLabel->setText(text);
 }
 
 void MapWindow::updateStatusBarDelayed()
@@ -1227,6 +1234,7 @@ void MapWindow::mapModificationStateDidChange()
 
 void MapWindow::transactionDone(const std::string&, const bool, const bool)
 {
+  updateStatusBarDelayed();
   QTimer::singleShot(0, this, [this]() {
     // FIXME: Delaying this with QTimer::singleShot is a hack to work around the lack of
     // a notification that's called _after_ the CommandProcessor undo/redo stacks are

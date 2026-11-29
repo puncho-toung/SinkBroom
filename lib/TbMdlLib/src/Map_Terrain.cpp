@@ -1,0 +1,1469 @@
+/*
+ Copyright (C) 2026 NecroGame
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "mdl/Map_Terrain.h"
+
+#include "base/Logger.h"
+#include "mdl/EditorContext.h"
+#include "mdl/EntityProperties.h"
+#include "mdl/Hit.h"
+#include "mdl/HitFilter.h"
+#include "mdl/LayerNode.h"
+#include "mdl/Map.h"
+#include "mdl/Map_Nodes.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/PickResult.h"
+#include "mdl/Terrain.h"
+#include "mdl/TerrainNode.h"
+#include "mdl/WorldNode.h"
+#include "mdl/TerrainStrokeCommand.h"
+#include "mdl/TransactionScope.h"
+
+#include "TerrainBudget.h"
+#include "TerrainEdit.h"
+#include "TerrainFit.h"
+
+#include "kd/task_manager.h"
+
+#include <fmt/format.h>
+
+#include "kd/overload.h"
+#include "kd/result.h"
+#include "kd/string_compare.h"
+
+#include <array>
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <functional>
+#include <optional>
+#include <ranges>
+#include <string>
+#include <tuple>
+#include <unordered_map>
+#include <unordered_set>
+
+namespace tb::mdl
+{
+namespace
+{
+
+bool isWhole(const double value)
+{
+  return std::isfinite(value) && std::floor(value) == value;
+}
+
+/**
+ * The (dtx, dty, dz) of a pure translation by whole tiles in X and Y and whole units in Z,
+ * or nothing with the reason.
+ */
+std::optional<std::array<int32_t, 3>> terrainTranslation(
+  const vm::mat4x4d& m, std::string& reason)
+{
+  for (size_t c = 0; c < 3; ++c)
+  {
+    for (size_t r = 0; r < 4; ++r)
+    {
+      if (m[c][r] != (c == r ? 1.0 : 0.0))
+      {
+        reason = "terrain tiles can only be moved, not rotated, scaled or sheared";
+        return std::nullopt;
+      }
+    }
+  }
+  if (m[3][3] != 1.0)
+  {
+    reason = "terrain tiles can only be moved";
+    return std::nullopt;
+  }
+
+  const auto dx = m[3][0], dy = m[3][1], dz = m[3][2];
+  if (
+    !isWhole(dx / 1024.0) || !isWhole(dy / 1024.0) || !isWhole(dz)
+    || std::abs(dx) > 262144.0 || std::abs(dy) > 262144.0 || std::abs(dz) > 262144.0)
+  {
+    reason = "terrain tiles move by whole tiles (1024 units) in X and Y and whole units in Z";
+    return std::nullopt;
+  }
+  return std::array<int32_t, 3>{int32_t(dx / 1024.0), int32_t(dy / 1024.0), int32_t(dz)};
+}
+
+} // namespace
+
+std::optional<std::string> terrainPropertyRefusal(
+  const Entity& entity, const std::string& key, const std::string* value)
+{
+  const auto& terrain = entity.terrain();
+  if (!terrain)
+  {
+    return std::nullopt;
+  }
+  if (key == EntityPropertyKeys::Classname)
+  {
+    if (value && *value == Terrain::Classname)
+    {
+      return std::nullopt;
+    }
+    return "classname is fixed on a terrain tile";
+  }
+  if (key == Terrain::NameKey)
+  {
+    if (value && *value == terrain->name())
+    {
+      return std::nullopt;
+    }
+    return fmt::format("a tile's name is its row name, {}", terrain->name());
+  }
+  if (kdl::ci::str_is_equal(key, EntityPropertyKeys::Classname))
+  {
+    return fmt::format(
+      "Doom 3 reads keys without case, so {} would replace the tile's classname", key);
+  }
+  if (kdl::ci::str_is_equal(key, Terrain::NameKey))
+  {
+    return fmt::format(
+      "Doom 3 reads keys without case, so {} would replace the tile's name", key);
+  }
+  auto index = uint64_t(0);
+  const auto rowClass = exact::terrain::detail::RowClass(key.c_str(), &index);
+  if (rowClass < 0)
+  {
+    return fmt::format(
+      "the row codec owns the keys that start with terrain_ (in any case) and does not know "
+      "{}: the tile would not load after a save",
+      key);
+  }
+  if (rowClass == 8) // terrain_fit
+  {
+    if (value == nullptr || parseTerrainFit(value) >= 0)
+    {
+      return std::nullopt;
+    }
+    return "terrain_fit takes a whole number from 0 to 64";
+  }
+  if (rowClass >= 1 && rowClass <= 12)
+  {
+    return fmt::format("{} is one of the tile's rows, which are written from the tile", key);
+  }
+  return std::nullopt; // not a terrain_ key, or terrain_shade_* (2C-4)
+}
+
+std::optional<std::string> terrainEntityRefusal(const Entity& entity)
+{
+  const auto& terrain = entity.terrain();
+  if (!terrain)
+  {
+    return std::nullopt;
+  }
+  if (entity.property(EntityPropertyKeys::Classname) == nullptr)
+  {
+    return "classname is fixed on a terrain tile";
+  }
+  if (entity.property(Terrain::NameKey) == nullptr)
+  {
+    return fmt::format("a tile's name is its row name, {}", terrain->name());
+  }
+  for (const auto& property : entity.properties())
+  {
+    if (auto refusal = terrainPropertyRefusal(entity, property.key(), &property.value()))
+    {
+      return refusal;
+    }
+  }
+  return std::nullopt;
+}
+
+bool checkTerrainContents(
+  Map& map, const std::vector<std::pair<Node*, NodeContents>>& nodesToSwap)
+{
+  for (const auto& [node, contents] : nodesToSwap)
+  {
+    const auto* entity = std::get_if<Entity>(&contents.get());
+    const auto* terrainNode = entity ? asTerrainNode(node) : nullptr;
+    if (!terrainNode)
+    {
+      continue;
+    }
+    auto refusal = entity->terrain() ? terrainEntityRefusal(*entity)
+                                     : std::optional<std::string>{"its rows would be lost"};
+    if (refusal)
+    {
+      map.logger().error() << "Cannot change " << terrainNode->terrain().name() << ": "
+                           << *refusal;
+      return false;
+    }
+  }
+  return true;
+}
+
+const Hit& terrainSculptHit(const PickResult& pickResult)
+{
+  const auto& hit = pickResult.first(HitFilters::type(nodeHitType()));
+  if (hit.isMatch() && hit.type() == TerrainNode::TerrainHitType)
+  {
+    if (const auto* node = hit.target<TerrainHit>().node; node && node->editable())
+    {
+      return hit;
+    }
+  }
+  return Hit::NoHit;
+}
+
+Entity makeTerrainEntity(Entity entity, std::shared_ptr<const Terrain> terrain)
+{
+  entity.addOrUpdateProperty(Terrain::NameKey, terrain->name());
+  entity.setTerrain(std::move(terrain));
+  return entity;
+}
+
+Result<Entity> transformTerrainEntity(
+  const TerrainNode& terrainNode, const vm::mat4x4d& transformation)
+{
+  auto reason = std::string{};
+  const auto delta = terrainTranslation(transformation, reason);
+  if (!delta)
+  {
+    return Error{reason};
+  }
+  return terrainNode.terrain().translated((*delta)[0], (*delta)[1], (*delta)[2])
+         | kdl::transform([&](auto terrain) {
+             return makeTerrainEntity(terrainNode.entity(), std::move(terrain));
+           });
+}
+
+std::unordered_map<uint32_t, TerrainNode*> collectTerrainTiles(WorldNode& worldNode)
+{
+  auto result = std::unordered_map<uint32_t, TerrainNode*>{};
+  worldNode.accept(kdl::overload(
+    [](auto&& thisLambda, WorldNode& node) { node.visitChildren(thisLambda); },
+    [](auto&& thisLambda, LayerNode& node) { node.visitChildren(thisLambda); },
+    [](GroupNode&) {},
+    [&](EntityNode& node) {
+      if (auto* terrainNode = asTerrainNode(&node))
+      {
+        result.try_emplace(terrainNode->terrain().tileId(), terrainNode);
+      }
+    },
+    [](BrushNode&) {},
+    [](PatchNode&) {}));
+  return result;
+}
+
+std::optional<uint32_t> neighbourTileId(const Terrain& terrain, const int dx, const int dy)
+{
+  const auto tx = int32_t(terrain.tx()) + dx, ty = int32_t(terrain.ty()) + dy;
+  if (tx < -32768 || tx > 32767 || ty < -32768 || ty > 32767)
+  {
+    return std::nullopt;
+  }
+  return Terrain::makeTileId(int16_t(tx), int16_t(ty));
+}
+
+void TerrainTileIndex::invalidate()
+{
+  m_valid = false;
+  m_tiles.clear();
+}
+
+const TerrainNode* TerrainTileIndex::find(WorldNode& worldNode, const uint32_t tileId)
+{
+  if (!m_valid)
+  {
+    m_tiles = collectTerrainTiles(worldNode);
+    m_valid = true;
+  }
+  const auto it = m_tiles.find(tileId);
+  return it != m_tiles.end() ? it->second : nullptr;
+}
+
+TerrainNeighbours TerrainTileIndex::neighbours(WorldNode& worldNode, const Terrain& terrain)
+{
+  static constexpr int offsets[8][2] = {
+    {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+  auto result = TerrainNeighbours{};
+  for (size_t i = 0; i < 8; ++i)
+  {
+    if (const auto id = neighbourTileId(terrain, offsets[i][0], offsets[i][1]))
+    {
+      if (const auto* node = find(worldNode, *id))
+      {
+        result[i] = &node->terrain();
+      }
+    }
+  }
+  return result;
+}
+
+bool checkTerrainAdd(Map& map, const kdl::flat_map<Node*, std::vector<Node*>>& nodes)
+{
+  auto added = std::vector<const TerrainNode*>{};
+  for (const auto& [parent, children] : nodes)
+  {
+    for (const auto* child : children)
+    {
+      if (const auto* terrainNode = asTerrainNode(child))
+      {
+        if (!dynamic_cast<const LayerNode*>(parent))
+        {
+          map.logger().error() << "Cannot add " << terrainNode->terrain().name()
+                               << ": terrain tiles live in a layer only";
+          return false;
+        }
+        if (const auto refusal = terrainEntityRefusal(terrainNode->entity()))
+        {
+          map.logger().error() << "Cannot add " << terrainNode->terrain().name() << ": "
+                               << *refusal;
+          return false;
+        }
+        added.push_back(terrainNode);
+      }
+    }
+  }
+  if (added.empty())
+  {
+    return true;
+  }
+
+  auto ids = std::unordered_set<uint32_t>{};
+  for (const auto& [id, node] : collectTerrainTiles(map.worldNode()))
+  {
+    ids.insert(id);
+  }
+  for (const auto* terrainNode : added)
+  {
+    if (!ids.insert(terrainNode->terrain().tileId()).second)
+    {
+      map.logger().error() << "Cannot add " << terrainNode->terrain().name()
+                           << ": that tile exists";
+      return false;
+    }
+  }
+  return true;
+}
+
+size_t dropTerrainTilesThatCannotBeAdded(
+  Map& map, kdl::flat_map<Node*, std::vector<Node*>>& nodes, const std::string& operation)
+{
+  auto ids = std::optional<std::unordered_set<uint32_t>>{};
+  auto kept = kdl::flat_map<Node*, std::vector<Node*>>{};
+  auto dropped = std::vector<std::string>{};
+  for (const auto& [parent, children] : nodes)
+  {
+    auto keep = std::vector<Node*>{};
+    for (auto* child : children)
+    {
+      const auto* terrainNode = asTerrainNode(child);
+      if (!terrainNode)
+      {
+        keep.push_back(child);
+        continue;
+      }
+      auto reason = std::optional<std::string>{};
+      if (!dynamic_cast<const LayerNode*>(parent))
+      {
+        reason = "a tile lives in a layer only";
+      }
+      else if (auto refusal = terrainEntityRefusal(terrainNode->entity()))
+      {
+        reason = std::move(refusal);
+      }
+      else
+      {
+        if (!ids)
+        {
+          ids.emplace();
+          for (const auto& [id, node] : collectTerrainTiles(map.worldNode()))
+          {
+            ids->insert(id);
+          }
+        }
+        if (!ids->insert(terrainNode->terrain().tileId()).second)
+        {
+          reason = "its tile position is taken";
+        }
+      }
+      if (reason)
+      {
+        dropped.push_back(terrainNode->terrain().name() + " (" + *reason + ")");
+        delete child;
+      }
+      else
+      {
+        keep.push_back(child);
+      }
+    }
+    if (!keep.empty())
+    {
+      kept.insert({parent, std::move(keep)});
+    }
+  }
+  if (dropped.empty())
+  {
+    return 0;
+  }
+
+  auto names = std::string{};
+  for (size_t i = 0; i < dropped.size() && i < 4; ++i)
+  {
+    names += (i == 0 ? "" : ", ") + dropped[i];
+  }
+  map.logger().warn() << operation << " left out " << dropped.size()
+                      << (dropped.size() == 1 ? " terrain tile: " : " terrain tiles: ")
+                      << names << (dropped.size() > 4 ? ", ..." : "");
+  nodes = std::move(kept);
+  return dropped.size();
+}
+
+bool checkTerrainTransform(
+  Map& map, const std::vector<Node*>& nodesToTransform, const vm::mat4x4d& transformation)
+{
+  auto moved = std::vector<const TerrainNode*>{};
+  for (const auto* node : nodesToTransform)
+  {
+    if (const auto* terrainNode = asTerrainNode(node))
+    {
+      moved.push_back(terrainNode);
+    }
+  }
+  if (moved.empty())
+  {
+    return true;
+  }
+
+  auto reason = std::string{};
+  const auto delta = terrainTranslation(transformation, reason);
+  if (!delta)
+  {
+    map.logger().error() << "Cannot transform the selection: " << reason;
+    return false;
+  }
+
+  auto movedIds = std::unordered_set<uint32_t>{};
+  for (const auto* terrainNode : moved)
+  {
+    movedIds.insert(terrainNode->terrain().tileId());
+  }
+
+  const auto existing = collectTerrainTiles(map.worldNode());
+  for (const auto* terrainNode : moved)
+  {
+    const auto& terrain = terrainNode->terrain();
+    const auto tx = int32_t(terrain.tx()) + (*delta)[0];
+    const auto ty = int32_t(terrain.ty()) + (*delta)[1];
+    if (tx < -32768 || tx > 32767 || ty < -32768 || ty > 32767)
+    {
+      map.logger().error() << "Cannot move " << terrain.name()
+                           << ": the tile index leaves int16";
+      return false;
+    }
+    const auto newId = Terrain::makeTileId(int16_t(tx), int16_t(ty));
+    if (existing.contains(newId) && !movedIds.contains(newId))
+    {
+      map.logger().error() << "Cannot move " << terrain.name() << " onto "
+                           << Terrain::rowName(newId) << ": that tile exists";
+      return false;
+    }
+  }
+  return true;
+}
+
+// ---- WP3.9: the budget ----------------------------------------------------------------------------------------------
+
+namespace
+{
+namespace te = terrainedit;
+namespace et = exact::terrain;
+} // namespace
+
+// P5's eight x8k maps (S1raw S1f8 S2raw S2f8 ARraw ARf8 AR1raw AR1f8; areas from P5/RESULTS.md section 1), F, C and
+// T from TerrainAreaFeatures on the same rows; least squares by plans/single-map/2C/T/B/tools/fit_area_model.py.
+// Residuals: aas48 -21.0 % .. +20.9 %, six types -26.0 % .. +19.0 % (largest on the authored-roughness maps, where
+// the model over-predicts). T is 256 on every calibration map, so gamma is only an intercept: a flat or very small
+// document can come out below zero, and the total is clamped at 0.
+const TerrainAreaModel TerrainAreaModels[2] = {
+  {"aas48", 5.166897, 2.521173, -92.556048},
+  {"six types", 23.477554, 9.567800, -281.535869},
+};
+
+TerrainAreaFeatures terrainAreaFeatures(const Terrain& terrain)
+{
+  // the AAS compiler's floor test: minFloorCos 0.6999999881 (base/def/aas.def, both classes)
+  constexpr auto minFloorCos = 0.6999999881f;
+  const auto& tile = terrain.tile();
+  const auto* origin = terrain.origin();
+  auto keys = std::vector<std::pair<int64_t, exact::Plane>>{}; // (cell, key)
+  auto cells = std::vector<int64_t>{};
+  auto floorCaps = uint64_t(0);
+  const auto cellOf = [](const int64_t x, const int64_t y) {
+    const auto floorDiv = [](const int64_t v) { return v >= 0 ? v / 512 : -((-v + 511) / 512); };
+    return (floorDiv(y) << 24) ^ (floorDiv(x) & 0xFFFFFF);
+  };
+  for (uint32_t c = 0; c < tile.numCols; ++c)
+  {
+    const auto& column = tile.cols[c];
+    if (column.flags & et::COL_HOLE)
+    {
+      continue;
+    }
+    for (uint32_t t = 0; t < 2; ++t)
+    {
+      for (uint32_t s = column.first[t]; s < uint32_t(column.first[t]) + column.count[t]; ++s)
+      {
+        const auto& span = tile.spans[s];
+        exact::Point p[3];
+        auto cx = int64_t(0), cy = int64_t(0);
+        for (uint32_t k = 0; k < 3; ++k)
+        {
+          const auto& sample = tile.samples[span.sample[k + 3]];
+          p[k] = exact::Point{
+            int64_t(origin[0]) + sample.x, int64_t(origin[1]) + sample.y, int64_t(origin[2]) + sample.z};
+          cx += p[k].x;
+          cy += p[k].y;
+        }
+        const auto cell = cellOf(cx / 3, cy / 3);
+        cells.push_back(cell);
+        auto key = exact::Plane{};
+        auto orient = 0;
+        if (
+          exact::PlaneFromPoints(p[0], p[1], p[2], &key, &orient) == exact::OK
+          && et::IsFloor(key, orient, minFloorCos))
+        {
+          keys.emplace_back(cell, key);
+          ++floorCaps;
+        }
+      }
+    }
+  }
+  const auto less = [](const auto& a, const auto& b) {
+    return std::tie(a.first, a.second.a, a.second.b, a.second.c, a.second.d)
+           < std::tie(b.first, b.second.a, b.second.b, b.second.c, b.second.d);
+  };
+  const auto same = [](const auto& a, const auto& b) {
+    return a.first == b.first && a.second.a == b.second.a && a.second.b == b.second.b
+           && a.second.c == b.second.c && a.second.d == b.second.d;
+  };
+  std::ranges::sort(keys, less);
+  keys.erase(std::unique(keys.begin(), keys.end(), same), keys.end());
+  std::ranges::sort(cells);
+  cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+  return TerrainAreaFeatures{keys.size(), cells.size(), floorCaps};
+}
+
+TerrainDocumentBudget::TerrainDocumentBudget()
+  : m_budget{std::make_unique<te::LiveBudget>()}
+{
+}
+
+TerrainDocumentBudget::~TerrainDocumentBudget() = default;
+
+void TerrainDocumentBudget::sync(WorldNode& worldNode)
+{
+  const auto current = collectTerrainTiles(worldNode);
+  for (auto it = m_tiles.begin(); it != m_tiles.end();)
+  {
+    if (!current.contains(it->first))
+    {
+      m_budget->Remove(it->first);
+      m_total.floorKeys -= it->second.features.floorKeys;
+      m_total.cells -= it->second.features.cells;
+      m_total.floorCaps -= it->second.features.floorCaps;
+      if (it->second.refused)
+      {
+        --m_refused;
+      }
+      it = m_tiles.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
+  for (const auto& [id, node] : current)
+  {
+    const auto& terrain = node->entity().terrain();
+    auto& entry = m_tiles[id];
+    if (entry.terrain == terrain)
+    {
+      continue;
+    }
+    m_total.floorKeys -= entry.features.floorKeys;
+    m_total.cells -= entry.features.cells;
+    m_total.floorCaps -= entry.features.floorCaps;
+    entry.terrain = terrain;
+    entry.features = terrainAreaFeatures(*terrain);
+    m_total.floorKeys += entry.features.floorKeys;
+    m_total.cells += entry.features.cells;
+    m_total.floorCaps += entry.features.floorCaps;
+    // a refused tile stays counted until its terrain changes or it leaves (review Q-F4)
+    if (entry.refused)
+    {
+      --m_refused;
+    }
+    entry.refused = m_budget->Replace(terrain->tile()) != exact::OK;
+    if (entry.refused)
+    {
+      m_budget->Remove(id);
+      ++m_refused;
+    }
+  }
+}
+
+const terrainedit::LiveBudget& TerrainDocumentBudget::liveBudget() const
+{
+  return *m_budget;
+}
+
+size_t TerrainDocumentBudget::tiles() const
+{
+  return m_tiles.size();
+}
+
+size_t TerrainDocumentBudget::uniquePlanes() const
+{
+  return m_budget->UniquePlanes();
+}
+
+size_t TerrainDocumentBudget::refusedTiles() const
+{
+  return m_refused;
+}
+
+const TerrainAreaFeatures& TerrainDocumentBudget::features() const
+{
+  return m_total;
+}
+
+double TerrainDocumentBudget::modelledAreas(const TerrainAreaModel& model) const
+{
+  return std::max(
+    0.0,
+    model.alpha * double(m_total.floorKeys) + model.beta * double(m_total.floorCaps)
+      + model.gamma * double(m_total.cells));
+}
+
+TerrainDocumentBudget& Map::terrainBudget()
+{
+  if (!m_terrainBudget)
+  {
+    m_terrainBudget = std::make_unique<TerrainDocumentBudget>();
+  }
+  return *m_terrainBudget;
+}
+
+std::string describeTerrain(Map& map)
+{
+  auto& budget = map.terrainBudget();
+  budget.sync(map.worldNode());
+  if (budget.tiles() == 0)
+  {
+    return {};
+  }
+  return fmt::format(
+    "terrain: {} tiles, {} unique planes, ~{:.0f} aas48 / ~{:.0f} areas over six types (model)",
+    budget.tiles(),
+    budget.uniquePlanes(),
+    budget.modelledAreas(TerrainAreaModels[0]),
+    budget.modelledAreas(TerrainAreaModels[1]));
+}
+
+size_t reportTerrainAfterSave(Map& map)
+{
+  const auto tiles = collectTerrainTiles(map.worldNode());
+  if (tiles.empty())
+  {
+    return 0;
+  }
+
+  auto views = std::vector<et::Tile>{};
+  views.reserve(tiles.size());
+  for (const auto& [id, node] : tiles)
+  {
+    views.push_back(node->terrain().tile());
+  }
+  const auto n = uint32_t(views.size());
+  auto cap = uint32_t(8);
+  while (cap < 8 * n)
+  {
+    cap *= 2;
+  }
+  auto table = std::vector<uint32_t>(cap);
+  auto index = et::TileIndex{};
+  auto diagnostics = size_t(0);
+  auto first = std::vector<std::string>{};
+  if (et::BuildTileIndex(views.data(), n, table.data(), cap, &index) != exact::OK)
+  {
+    map.logger().warn() << "Terrain: the tile index refused the document's tiles";
+    return 1;
+  }
+
+  using TileDiags = std::pair<size_t, std::vector<et::Diag>>;
+  auto tasks = std::vector<std::function<TileDiags()>>{};
+  tasks.reserve(n);
+  for (uint32_t i = 0; i < n; ++i)
+  {
+    tasks.emplace_back([&, i]() {
+      auto diags = std::vector<et::Diag>(8);
+      const auto count =
+        et::ValidateTile(views.data(), n, index, i, diags.data(), uint32_t(diags.size()));
+      diags.resize(std::min<size_t>(count, diags.size()));
+      return TileDiags{size_t(count), std::move(diags)};
+    });
+  }
+  for (const auto& [count, diags] : map.taskManager().run_tasks_and_wait(std::move(tasks)))
+  {
+    diagnostics += count;
+    for (const auto& d : diags)
+    {
+      if (first.size() < 8)
+      {
+        first.push_back(fmt::format(
+          "{} {} span {} sample {} stroke {}",
+          Terrain::rowName(d.tileId),
+          et::DiagWord(d.code),
+          d.spanId,
+          d.sampleId,
+          d.generation));
+      }
+    }
+  }
+
+  map.logger().info() << "Saved " << describeTerrain(map) << ", " << diagnostics
+                      << " Validate diagnostics";
+  for (const auto& line : first)
+  {
+    map.logger().warn() << "Terrain: " << line;
+  }
+  return diagnostics;
+}
+
+// ---- WP3.5: strokes -------------------------------------------------------------------------------------------------
+
+uint32_t Map::nextTerrainStrokeId()
+{
+  if (m_terrainStrokeHighWater == 0)
+  {
+    auto highWater = uint32_t(0);
+    for (const auto& [id, node] : collectTerrainTiles(worldNode()))
+    {
+      highWater = std::max(highWater, node->terrain().maxGeneration());
+    }
+    m_terrainStrokeHighWater = highWater;
+  }
+  return ++m_terrainStrokeHighWater;
+}
+
+namespace
+{
+namespace te = terrainedit;
+namespace et = exact::terrain;
+
+TerrainStrokeResult refused(std::string message)
+{
+  return TerrainStrokeResult{te::REFUSED, std::move(message), 0};
+}
+
+std::string firstWord(const te::KOut& k)
+{
+  return k.diags.empty() ? std::string{} : std::string{te::CodeWord(k.diags.front().code)};
+}
+
+/** The tile as the core's edit form, its id counters at the tile's high-water marks (review m6). */
+bool unpack(const Terrain& terrain, te::ETile& out)
+{
+  if (te::Unpack(terrain.tile(), &out) != exact::OK)
+  {
+    return false;
+  }
+  out.nextSpanId = std::max(out.nextSpanId, terrain.spanHighWater() + 1);
+  out.nextSampleId = std::max(out.nextSampleId, terrain.sampleHighWater() + 1);
+  return true;
+}
+
+/** Review F5: a tile the user cannot see or edit, which a stroke never changes. */
+bool frozenTile(const Map& map, const TerrainNode& node)
+{
+  return !map.editorContext().visible(node) || !map.editorContext().editable(node);
+}
+
+/**
+ * Review F5: every sample of a frozen tile's edit copy pinned. The core treats a class with a
+ * pinned member as fixed (ZApply keeps its height, AutoFit its point), so the border the tile
+ * shares with an edited one stays where it is.
+ */
+void pinAll(te::ETile& tile)
+{
+  for (auto& list : tile.vert)
+  {
+    for (auto& sample : list)
+    {
+      sample.flags |= et::SAMPLE_PINNED;
+    }
+  }
+}
+
+/** Whether two edit images hold the same records (the id counters aside). */
+bool sameRecords(const te::ETile& a, const te::ETile& b)
+{
+  const auto sameSample = [](const te::ESample& x, const te::ESample& y) {
+    return std::tie(x.id, x.gen, x.x, x.y, x.z, x.blend, x.flags)
+           == std::tie(y.id, y.gen, y.x, y.y, y.z, y.blend, y.flags);
+  };
+  const auto sameSpan = [](const te::ESpan& x, const te::ESpan& y) {
+    return std::tie(x.id, x.gen, x.flags, x.lotag, x.hitag)
+             == std::tie(y.id, y.gen, y.flags, y.lotag, y.hitag)
+           && std::ranges::equal(x.smp, y.smp) && std::ranges::equal(x.mat, y.mat);
+  };
+  return a.tileId == b.tileId && std::ranges::equal(a.origin, b.origin) && a.step == b.step
+         && a.N == b.N && a.mats == b.mats && a.diag == b.diag && a.colFlags == b.colFlags
+         && a.colGen == b.colGen
+         && std::ranges::equal(
+           a.tri,
+           b.tri,
+           [&](const auto& l, const auto& r) { return std::ranges::equal(l, r, sameSpan); })
+         && std::ranges::equal(a.vert, b.vert, [&](const auto& l, const auto& r) {
+              return std::ranges::equal(l, r, sameSample);
+            });
+}
+
+/**
+ * The gate, stamp and pack of one edit: the changed tiles' new terrains, or nothing with the
+ * refusal's word.
+ */
+double msSince(const std::chrono::steady_clock::time_point start)
+{
+  return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+    .count();
+}
+
+std::optional<std::vector<std::shared_ptr<const Terrain>>> finishEdit(
+  const std::vector<te::ETile>& before,
+  std::vector<te::ETile>& after,
+  const std::vector<TerrainNode*>& nodes,
+  const uint32_t strokeId,
+  std::string& message,
+  TerrainCommitStats* stats = nullptr,
+  const bool gate = true)
+{
+  auto clock = std::chrono::steady_clock::now();
+  if (gate)
+  {
+    auto in = te::EditSet{}, out = te::EditSet{};
+    for (size_t i = 0; i < before.size(); ++i)
+    {
+      in.tiles.push_back(const_cast<te::ETile*>(&before[i]));
+      out.tiles.push_back(&after[i]);
+    }
+    auto diagsIn = std::vector<et::Diag>{}, diagsOut = std::vector<et::Diag>{},
+         fresh = std::vector<et::Diag>{};
+    te::ValidateSet(in, &diagsIn);
+    te::ValidateSet(out, &diagsOut);
+    te::NewDiags(diagsIn, diagsOut, &fresh);
+    if (stats)
+    {
+      stats->gate += msSince(clock);
+      clock = std::chrono::steady_clock::now();
+    }
+    if (!fresh.empty())
+    {
+      message = te::CodeWord(fresh.front().code);
+      return std::nullopt;
+    }
+  }
+
+  auto result = std::vector<std::shared_ptr<const Terrain>>(before.size());
+  for (size_t i = 0; i < before.size(); ++i)
+  {
+    te::Stamp(before[i], &after[i], strokeId);
+    auto packed = te::Packed{};
+    if (te::Pack(after[i], &packed) != exact::OK)
+    {
+      message = "canonical";
+      return std::nullopt;
+    }
+    const auto& old = nodes[i]->terrain();
+    auto terrain = std::make_shared<const Terrain>(
+      old.tileId(),
+      old.origin(),
+      old.step(),
+      std::move(packed.cols),
+      std::move(packed.spans),
+      std::move(packed.samples),
+      std::move(packed.mats),
+      std::max(old.spanHighWater(), after[i].nextSpanId - 1),
+      std::max(old.sampleHighWater(), after[i].nextSampleId - 1));
+    if (!terrain->sameContent(old))
+    {
+      result[i] = std::move(terrain);
+    }
+  }
+  if (stats)
+  {
+    stats->pack += msSince(clock);
+  }
+  return result;
+}
+
+} // namespace
+
+TerrainStroke::TerrainStroke(Map& map, std::string name)
+  : m_map{map}
+  , m_strokeId{map.nextTerrainStrokeId()}
+  , m_tiles{collectTerrainTiles(map.worldNode())}
+{
+  // the document's count from before the stroke: AutoFit's admission reads the untouched tiles
+  // from it (its stale images of touched tiles are overridden by the EditSet's)
+  m_map.terrainBudget().sync(m_map.worldNode());
+  m_map.startTransaction(std::move(name), TransactionScope::LongRunning);
+}
+
+TerrainStroke::~TerrainStroke()
+{
+  if (m_open)
+  {
+    cancel();
+  }
+}
+
+uint32_t TerrainStroke::strokeId() const
+{
+  return m_strokeId;
+}
+
+bool TerrainStroke::open() const
+{
+  return m_open;
+}
+
+TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
+{
+  if (!m_open || dab.radius < 1 || dab.radius > 65536 || dab.role > 1)
+  {
+    return refused("range");
+  }
+  const auto picked = m_tiles.find(dab.tileId);
+  if (picked == m_tiles.end())
+  {
+    return refused("range");
+  }
+  if (frozenTile(m_map, *picked->second))
+  {
+    return refused("locked " + picked->second->terrain().name());
+  }
+
+  // the EditSet: the tiles under the dab and a one-tile ring (SC3.4), ascending tileId
+  const auto lo = [](const double v) { return int32_t(std::floor(v / 1024.0)) - 1; };
+  const auto hi = [](const double v) { return int32_t(std::floor(v / 1024.0)) + 1; };
+  const auto r = double(dab.radius);
+  auto nodes = std::vector<TerrainNode*>{};
+  for (auto ty = lo(dab.center.y() - r); ty <= hi(dab.center.y() + r); ++ty)
+  {
+    for (auto tx = lo(dab.center.x() - r); tx <= hi(dab.center.x() + r); ++tx)
+    {
+      if (tx < -32768 || tx > 32767 || ty < -32768 || ty > 32767)
+      {
+        continue;
+      }
+      if (const auto it = m_tiles.find(Terrain::makeTileId(int16_t(tx), int16_t(ty)));
+          it != m_tiles.end())
+      {
+        nodes.push_back(it->second);
+      }
+    }
+  }
+  if (std::ranges::find(nodes, picked->second) == nodes.end())
+  {
+    nodes.push_back(picked->second);
+  }
+  std::ranges::sort(nodes, [](const auto* a, const auto* b) {
+    return a->terrain().tileId() < b->terrain().tileId();
+  });
+  if (nodes.size() > 65535)
+  {
+    return refused("range");
+  }
+
+  // review F5: locked and hidden tiles are never changed. Such a tile stays in the EditSet, so
+  // the core sees the border it shares, with every sample pinned in its edit copy: a class with
+  // a member there keeps its height, so that border stays sealed. A kernel that changes the tile
+  // anyway (paint, a stamp, the fit brush) is refused.
+  auto before = std::vector<te::ETile>(nodes.size());
+  auto frozen = std::vector<std::optional<te::ETile>>(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (!unpack(nodes[i]->terrain(), before[i]))
+    {
+      return refused("canonical");
+    }
+    if (frozenTile(m_map, *nodes[i]))
+    {
+      frozen[i] = before[i];
+      pinAll(before[i]);
+    }
+  }
+  auto after = before;
+  auto set = te::EditSet{};
+  auto pickIndex = uint16_t(0);
+  for (size_t i = 0; i < after.size(); ++i)
+  {
+    set.tiles.push_back(&after[i]);
+    if (nodes[i] == picked->second)
+    {
+      pickIndex = uint16_t(i);
+    }
+  }
+
+  const auto pick = te::Pick{pickIndex, dab.spanId, uint8_t(dab.role == 1 ? 1 : 0)};
+  const auto kernelDab = te::Dab{
+    int64_t(std::llround(dab.center.x() * 16.0)),
+    int64_t(std::llround(dab.center.y() * 16.0)),
+    dab.radius,
+    dab.falloff};
+
+  auto k = te::KOut{};
+  switch (dab.kind)
+  {
+  case TerrainDabKind::Raise:
+    k = te::RaiseLower(set, pick, kernelDab, dab.amount);
+    break;
+  case TerrainDabKind::Lower:
+    k = te::RaiseLower(set, pick, kernelDab, -dab.amount);
+    break;
+  case TerrainDabKind::Smooth:
+    k = te::Smooth(set, pick, kernelDab, uint32_t(std::max(dab.amount, 0)));
+    break;
+  case TerrainDabKind::Paint:
+    k = te::Paint(
+      set,
+      pick,
+      kernelDab,
+      dab.roleMask,
+      dab.material.empty() ? nullptr : dab.material.c_str(),
+      int16_t(std::clamp(dab.amount, -255, 255)));
+    break;
+  case TerrainDabKind::Add:
+  case TerrainDabKind::Carve: {
+    // the stamp's columns on the world lattice (every tile of the EditSet has the picked tile's
+    // step, I8): a box or an ellipsoid of the dab's radius and half height around the point
+    const auto step = double(picked->second->terrain().step());
+    auto cols = std::vector<te::StampCol>{};
+    const auto i0 = int32_t(std::floor((dab.center.x() - r) / step));
+    const auto i1 = int32_t(std::ceil((dab.center.x() + r) / step));
+    const auto j0 = int32_t(std::floor((dab.center.y() - r) / step));
+    const auto j1 = int32_t(std::ceil((dab.center.y() + r) / step));
+    for (auto j = j0; j <= j1; ++j)
+    {
+      for (auto i = i0; i <= i1; ++i)
+      {
+        const auto dx = double(i) * step - dab.center.x(), dy = double(j) * step - dab.center.y();
+        const auto q = (dx * dx + dy * dy) / (r * r);
+        if (q > 1.0)
+        {
+          continue;
+        }
+        const auto half = dab.box ? double(dab.height) : double(dab.height) * std::sqrt(1.0 - q);
+        cols.push_back(te::StampCol{
+          i,
+          j,
+          int32_t(std::lround(dab.centerZ - half)),
+          int32_t(std::lround(dab.centerZ + half))});
+      }
+    }
+    if (dab.kind == TerrainDabKind::Add)
+    {
+      const auto& mats = picked->second->terrain().materials();
+      const auto& material =
+        dab.material.empty() ? (mats.empty() ? std::string{} : mats.front()) : dab.material;
+      const char* const names[3] = {material.c_str(), material.c_str(), material.c_str()};
+      k = te::Add(set, cols.data(), uint32_t(cols.size()), names, m_strokeId);
+    }
+    else
+    {
+      k = te::Carve(set, cols.data(), uint32_t(cols.size()), m_strokeId);
+    }
+    break;
+  }
+  case TerrainDabKind::Fit: {
+    // the fit brush: AutoFit (M3.4) on the classes under the dab at tau = amount
+    auto classes = te::Classes{};
+    te::BuildClasses(set, &classes);
+    auto dirty = std::vector<uint32_t>{};
+    for (uint32_t c = 0; c < te::NumClasses(classes); ++c)
+    {
+      const auto& member = classes.members[classes.first[c]];
+      uint32_t vertex = 0, pos = 0;
+      const auto& tile = *set.tiles[member.tile];
+      if (te::FindSample(tile, member.sampleId, &vertex, &pos))
+      {
+        const auto& sample = tile.vert[vertex][pos];
+        const auto x16 = 16 * (int64_t(tile.origin[0]) + sample.x);
+        const auto y16 = 16 * (int64_t(tile.origin[1]) + sample.y);
+        if (te::DabWeight(kernelDab, x16, y16) > 0)
+        {
+          dirty.push_back(c);
+        }
+      }
+    }
+    auto fitOut = te::FitOut{};
+    k = te::AutoFit(
+      set,
+      dirty.data(),
+      uint32_t(dirty.size()),
+      std::clamp(dab.amount, 0, 255),
+      &fitOut,
+      &m_map.terrainBudget().liveBudget());
+    break;
+  }
+  }
+  if (k.outcome == te::REFUSED)
+  {
+    const auto tile = k.diags.empty() ? size_t(UINT16_MAX) : size_t(k.diags.front().tile);
+    return refused(
+      tile < nodes.size() && frozen[tile] ? "locked " + nodes[tile]->terrain().name()
+                                          : firstWord(k));
+  }
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (frozen[i])
+    {
+      if (!sameRecords(before[i], after[i]))
+      {
+        return refused("locked " + nodes[i]->terrain().name());
+      }
+      before[i] = after[i] = *frozen[i];
+    }
+  }
+
+  auto message = std::string{};
+  auto terrains = finishEdit(before, after, nodes, m_strokeId, message);
+  if (!terrains)
+  {
+    return refused(message);
+  }
+
+  auto swap = std::vector<std::pair<Node*, NodeContents>>{};
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (auto& terrain = (*terrains)[i])
+    {
+      m_before.try_emplace(nodes[i]->terrain().tileId(), nodes[i]->entity().terrain());
+      swap.emplace_back(nodes[i], NodeContents{makeTerrainEntity(nodes[i]->entity(), terrain)});
+    }
+  }
+  if (!m_started)
+  {
+    m_started = true;
+    m_startTile = dab.tileId;
+  }
+
+  auto result = TerrainStrokeResult{k.outcome, firstWord(k), swap.size()};
+  if (!swap.empty()
+      && !m_map.executeAndStore(std::make_unique<TerrainStrokeCommand>(
+        "Sculpt Terrain", std::move(swap), m_strokeId)))
+  {
+    return refused("command");
+  }
+  return result;
+}
+
+TerrainStrokeResult TerrainStroke::commit(const bool fit)
+{
+  if (!m_open)
+  {
+    return refused("closed");
+  }
+  auto result = TerrainStrokeResult{te::EXACT, {}, 0};
+  m_commitStats = TerrainCommitStats{};
+  auto clock = std::chrono::steady_clock::now();
+  const auto lap = [&](double& slot) {
+    slot += msSince(clock);
+    clock = std::chrono::steady_clock::now();
+  };
+
+  // SC3.7: AutoFit on commit, on the classes the stroke moved plus one ring, at the start
+  // tile's terrain_fit; Shift on release (fit false) skips it
+  const auto start = m_tiles.find(m_startTile);
+  const auto tau = start != m_tiles.end()
+                     ? parseTerrainFit(start->second->entity().property(Terrain::FitKey))
+                     : -1;
+  if (fit && m_started && tau >= 0 && !m_before.empty())
+  {
+    // the fit's EditSet: the tiles holding a sample the stroke moved, plus every tile within
+    // two lattice steps of one (AutoFit dissolves the caps touching a dirty sample and one edge
+    // ring), not every touched tile with all eight neighbours
+    const auto byTileId = [](const auto* a, const auto* b) {
+      return a->terrain().tileId() < b->terrain().tileId();
+    };
+    auto touched = std::vector<TerrainNode*>{};
+    for (const auto& [id, terrain] : m_before)
+    {
+      if (const auto it = m_tiles.find(id); it != m_tiles.end())
+      {
+        touched.push_back(it->second);
+      }
+    }
+    std::ranges::sort(touched, byTileId);
+    auto touchedStart = std::vector<te::ETile>(touched.size());
+    auto touchedNow = std::vector<te::ETile>(touched.size());
+    auto nodes = std::vector<TerrainNode*>{};
+    auto gathered = touched.size() <= 65535;
+    for (size_t i = 0; gathered && i < touched.size(); ++i)
+    {
+      gathered = unpack(*m_before.at(touched[i]->terrain().tileId()), touchedStart[i])
+                 && unpack(touched[i]->terrain(), touchedNow[i]);
+    }
+    if (gathered)
+    {
+      auto startSet = te::EditSet{}, nowSet = te::EditSet{};
+      for (size_t i = 0; i < touched.size(); ++i)
+      {
+        startSet.tiles.push_back(&touchedStart[i]);
+        nowSet.tiles.push_back(&touchedNow[i]);
+      }
+      auto classes = te::Classes{};
+      te::BuildClasses(nowSet, &classes);
+      auto wanted = std::unordered_set<uint32_t>{};
+      for (const auto cls : te::DirtyClasses(startSet, nowSet))
+      {
+        for (auto m = classes.first[cls]; m < classes.first[cls + 1]; ++m)
+        {
+          const auto& member = classes.members[m];
+          const auto& tile = *nowSet.tiles[member.tile];
+          uint32_t vertex = 0, pos = 0;
+          if (!te::FindSample(tile, member.sampleId, &vertex, &pos))
+          {
+            continue;
+          }
+          const auto& sample = tile.vert[vertex][pos];
+          const auto x = int64_t(tile.origin[0]) + sample.x;
+          const auto y = int64_t(tile.origin[1]) + sample.y;
+          const auto margin = 2 * int64_t(tile.step);
+          const auto floorTile = [](const int64_t v) {
+            return v >= 0 ? v / 1024 : -((-v + 1023) / 1024);
+          };
+          for (auto ty = floorTile(y - margin); ty <= floorTile(y + margin); ++ty)
+          {
+            for (auto tx = floorTile(x - margin); tx <= floorTile(x + margin); ++tx)
+            {
+              if (tx >= -32768 && tx <= 32767 && ty >= -32768 && ty <= 32767)
+              {
+                wanted.insert(Terrain::makeTileId(int16_t(tx), int16_t(ty)));
+              }
+            }
+          }
+        }
+      }
+      for (const auto id : wanted)
+      {
+        if (const auto it = m_tiles.find(id); it != m_tiles.end())
+        {
+          nodes.push_back(it->second);
+        }
+      }
+    }
+    std::ranges::sort(nodes, byTileId);
+    m_commitStats.tiles = nodes.size();
+    lap(m_commitStats.gather);
+
+    auto strokeStart = std::vector<te::ETile>(nodes.size());
+    auto current = std::vector<te::ETile>(nodes.size());
+    auto frozen = std::vector<std::optional<te::ETile>>(nodes.size());
+    auto ok = nodes.size() <= 65535;
+    for (size_t i = 0; ok && i < nodes.size(); ++i)
+    {
+      const auto it = m_before.find(nodes[i]->terrain().tileId());
+      ok = unpack(it != m_before.end() ? *it->second : nodes[i]->terrain(), strokeStart[i])
+           && unpack(nodes[i]->terrain(), current[i]);
+      // review F5: a locked or hidden tile in the fit's reach is pinned as in a dab
+      if (ok && frozenTile(m_map, *nodes[i]))
+      {
+        frozen[i] = current[i];
+        pinAll(strokeStart[i]);
+        pinAll(current[i]);
+      }
+    }
+    if (ok)
+    {
+      auto startSet = te::EditSet{}, currentSet = te::EditSet{};
+      for (size_t i = 0; i < nodes.size(); ++i)
+      {
+        startSet.tiles.push_back(&strokeStart[i]);
+        currentSet.tiles.push_back(&current[i]);
+      }
+      lap(m_commitStats.unpack);
+      const auto dirty = te::DirtyClasses(startSet, currentSet);
+      m_commitStats.dirtyClasses = dirty.size();
+      lap(m_commitStats.dirty);
+      auto before = current;
+      lap(m_commitStats.unpack);
+      auto fitOut = te::FitOut{};
+      const auto k = te::AutoFit(
+        currentSet,
+        dirty.data(),
+        uint32_t(dirty.size()),
+        tau,
+        &fitOut,
+        &m_map.terrainBudget().liveBudget());
+      lap(m_commitStats.fit);
+      // review F5: the fit is skipped when it would change a locked or hidden tile
+      auto locked = std::string{};
+      for (size_t i = 0; i < nodes.size() && locked.empty(); ++i)
+      {
+        if (frozen[i] && !sameRecords(before[i], current[i]))
+        {
+          locked = nodes[i]->terrain().name();
+        }
+      }
+      if (!locked.empty())
+      {
+        result.message = "autofit skipped: it would change locked " + locked;
+      }
+      else if (k.outcome != te::REFUSED && k.changed > 0)
+      {
+        for (size_t i = 0; i < nodes.size(); ++i)
+        {
+          if (frozen[i])
+          {
+            before[i] = current[i] = *frozen[i];
+          }
+        }
+        auto message = std::string{};
+        // AutoFit ends with its own strict ZApply and stroke gate (TerrainFit.h): no second gate
+        if (auto terrains = finishEdit(
+              before, current, nodes, m_strokeId, message, &m_commitStats, false))
+        {
+          clock = std::chrono::steady_clock::now();
+          auto swap = std::vector<std::pair<Node*, NodeContents>>{};
+          for (size_t i = 0; i < nodes.size(); ++i)
+          {
+            if (auto& terrain = (*terrains)[i])
+            {
+              swap.emplace_back(
+                nodes[i], NodeContents{makeTerrainEntity(nodes[i]->entity(), terrain)});
+            }
+          }
+          result.tilesChanged = swap.size();
+          if (!swap.empty())
+          {
+            m_map.executeAndStore(std::make_unique<TerrainStrokeCommand>(
+              "Fit Terrain", std::move(swap), m_strokeId));
+          }
+          lap(m_commitStats.command);
+        }
+        else
+        {
+          result.message = "autofit " + message;
+        }
+      }
+    }
+  }
+
+  m_open = false;
+  clock = std::chrono::steady_clock::now();
+  const auto committed = m_map.commitTransaction();
+  lap(m_commitStats.transaction);
+  if (!committed)
+  {
+    return refused("commit");
+  }
+  return result;
+}
+
+const TerrainCommitStats& TerrainStroke::commitStats() const
+{
+  return m_commitStats;
+}
+
+void TerrainStroke::cancel()
+{
+  if (m_open)
+  {
+    m_open = false;
+    m_map.cancelTransaction();
+  }
+}
+
+// ---- WP3.8: the generator --------------------------------------------------------------------------------------------
+
+size_t generateTerrainTiles(Map& map, const TerrainGeneratorSettings& settings)
+{
+  const auto existing = collectTerrainTiles(map.worldNode());
+  auto nodes = std::vector<Node*>{};
+  const char* const mats[3] = {
+    settings.material.c_str(), settings.material.c_str(), settings.material.c_str()};
+  for (auto ty = int32_t(settings.ty0); ty <= settings.ty1; ++ty)
+  {
+    for (auto tx = int32_t(settings.tx0); tx <= settings.tx1; ++tx)
+    {
+      const auto id = Terrain::makeTileId(int16_t(tx), int16_t(ty));
+      if (existing.contains(id))
+      {
+        continue;
+      }
+      auto params = te::GenParams{};
+      params.tx = int16_t(tx);
+      params.ty = int16_t(ty);
+      params.originZ = settings.originZ;
+      params.step = settings.step;
+      params.kind = settings.noise ? te::GEN_NOISE : te::GEN_FLAT;
+      params.base = settings.base;
+      params.height = settings.height;
+      params.amplitude = settings.amplitude;
+      params.frequency = settings.frequency;
+      params.roughness = settings.roughness;
+      params.seed = settings.seed;
+      params.mats[0] = mats[0];
+      params.mats[1] = mats[1];
+      params.mats[2] = mats[2];
+
+      auto tile = te::ETile{};
+      const auto k = te::Generate(params, &tile);
+      auto packed = te::Packed{};
+      if (k.outcome == te::REFUSED || te::Pack(tile, &packed) != exact::OK)
+      {
+        for (auto* node : nodes)
+        {
+          delete node;
+        }
+        map.logger().error() << "Cannot generate " << Terrain::rowName(id) << ": "
+                             << (k.diags.empty() ? "canonical"
+                                                 : te::CodeWord(k.diags.front().code));
+        return 0;
+      }
+      const int32_t origin[3] = {tx * 1024, ty * 1024, settings.originZ};
+      auto terrain = std::make_shared<const Terrain>(
+        id,
+        origin,
+        settings.step,
+        std::move(packed.cols),
+        std::move(packed.spans),
+        std::move(packed.samples),
+        std::move(packed.mats));
+      auto entity = Entity{{{EntityPropertyKeys::Classname, Terrain::Classname}}};
+      nodes.push_back(new TerrainNode{makeTerrainEntity(std::move(entity), std::move(terrain))});
+    }
+  }
+  if (nodes.empty())
+  {
+    return 0;
+  }
+  // addNodes owns the nodes, and deletes them when it refuses them (review F4)
+  return addNodes(map, {{&parentForNodes(map), nodes}}).size();
+}
+
+} // namespace tb::mdl

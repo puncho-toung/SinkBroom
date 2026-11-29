@@ -25,7 +25,9 @@
 #include "render/EntityRenderer.h"
 #include "render/GroupRenderer.h"
 #include "render/PatchRenderer.h"
+#include "render/TerrainRenderer.h"
 
+#include <functional>
 #include <vector>
 
 namespace tb
@@ -61,6 +63,7 @@ private:
   EntityRenderer m_entityRenderer;
   BrushRenderer m_brushRenderer;
   PatchRenderer m_patchRenderer;
+  TerrainRenderer m_terrainRenderer;
 
 public:
   template <typename BrushFilterT>
@@ -73,6 +76,7 @@ public:
     , m_entityRenderer{logger, entityModelManager, editorContext}
     , m_brushRenderer{brushFilter}
     , m_patchRenderer{editorContext}
+    , m_terrainRenderer{editorContext}
   {
   }
 
@@ -85,6 +89,10 @@ public: // object management
   void invalidate();
   void clear();
   void reloadModels();
+
+  /** How the terrain preview finds a tile's neighbours (Phase 2C). */
+  void setTerrainNeighbours(
+    std::function<mdl::TerrainNeighbours(const mdl::Terrain&)> neighbours);
 
 public: // configuration
   void setShowOverlays(bool showOverlays);

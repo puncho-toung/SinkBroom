@@ -29,6 +29,8 @@
 #include "mdl/EditorContext.h"
 #include "mdl/EntityModelManager.h"
 #include "mdl/EntityNode.h"
+#include "mdl/Map_Terrain.h"
+#include "mdl/TerrainNode.h"
 #include "mdl/GameInfo.h"
 #include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
@@ -50,6 +52,7 @@
 #include "kd/overload.h"
 #include "kd/path_utils.h"
 
+#include <algorithm>
 #include <vector>
 
 namespace tb::render
@@ -202,7 +205,15 @@ MapRenderer::MapRenderer(mdl::Map& map)
   , m_entityDecalRenderer{createEntityDecalRenderer(m_map)}
   , m_entityLinkRenderer{std::make_unique<EntityLinkRenderer>(m_map)}
   , m_groupLinkRenderer{std::make_unique<GroupLinkRenderer>(m_map)}
+  , m_terrainIndex{std::make_unique<mdl::TerrainTileIndex>()}
 {
+  const auto neighbours = [this](const mdl::Terrain& terrain) {
+    return m_terrainIndex->neighbours(m_map.worldNode(), terrain);
+  };
+  m_defaultRenderer->setTerrainNeighbours(neighbours);
+  m_selectionRenderer->setTerrainNeighbours(neighbours);
+  m_lockedRenderer->setTerrainNeighbours(neighbours);
+
   connectObservers();
   setupRenderers();
   updateAllNodes();
@@ -685,6 +696,7 @@ void MapRenderer::connectObservers()
 
 void MapRenderer::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
 {
+  m_terrainIndex->invalidate();
   for (auto* node : nodes)
   {
     // The nodes passed in don't include recursive children, so we need to visit them
@@ -697,6 +709,7 @@ void MapRenderer::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
 
 void MapRenderer::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
 {
+  m_terrainIndex->invalidate();
   for (auto* node : nodes)
   {
     // The nodes passed in don't include recursive children, so we need to visit them
@@ -709,6 +722,11 @@ void MapRenderer::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
 
 void MapRenderer::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 {
+  // a moved tile changes its tileId; a stroke keeps it, but invalidating is cheap
+  if (std::ranges::any_of(nodes, [](const auto* node) { return mdl::asTerrainNode(node); }))
+  {
+    m_terrainIndex->invalidate();
+  }
   for (auto* node : mdl::collectNodesAndAncestors(nodes))
   {
     // We update the ancestors along with the nodes, i.e. the world node. So, don't update

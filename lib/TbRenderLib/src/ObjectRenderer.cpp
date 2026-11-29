@@ -20,6 +20,7 @@
 #include "render/ObjectRenderer.h"
 
 #include "mdl/GroupNode.h"
+#include "mdl/TerrainNode.h"
 
 #include "kd/overload.h"
 
@@ -32,7 +33,16 @@ void ObjectRenderer::addNode(mdl::Node& node)
     [](mdl::WorldNode&) {},
     [](mdl::LayerNode&) {},
     [&](mdl::GroupNode& groupNode) { m_groupRenderer.addGroup(groupNode); },
-    [&](mdl::EntityNode& entityNode) { m_entityRenderer.addEntity(entityNode); },
+    [&](mdl::EntityNode& entityNode) {
+      if (auto* terrainNode = mdl::asTerrainNode(&entityNode))
+      {
+        m_terrainRenderer.addTile(*terrainNode);
+      }
+      else
+      {
+        m_entityRenderer.addEntity(entityNode);
+      }
+    },
     [&](mdl::BrushNode& brushNode) { m_brushRenderer.addBrush(brushNode); },
     [&](mdl::PatchNode& patchNode) { m_patchRenderer.addPatch(patchNode); }));
 }
@@ -43,7 +53,16 @@ void ObjectRenderer::removeNode(mdl::Node& node)
     [](mdl::WorldNode&) {},
     [](mdl::LayerNode&) {},
     [&](mdl::GroupNode& groupNode) { m_groupRenderer.removeGroup(groupNode); },
-    [&](mdl::EntityNode& entityNode) { m_entityRenderer.removeEntity(entityNode); },
+    [&](mdl::EntityNode& entityNode) {
+      if (auto* terrainNode = mdl::asTerrainNode(&entityNode))
+      {
+        m_terrainRenderer.removeTile(*terrainNode);
+      }
+      else
+      {
+        m_entityRenderer.removeEntity(entityNode);
+      }
+    },
     [&](mdl::BrushNode& brushNode) { m_brushRenderer.removeBrush(brushNode); },
     [&](mdl::PatchNode& patchNode) { m_patchRenderer.removePatch(patchNode); }));
 }
@@ -67,7 +86,16 @@ void ObjectRenderer::invalidateNode(mdl::Node& node)
     [](mdl::WorldNode&) {},
     [](mdl::LayerNode&) {},
     [&](mdl::GroupNode& groupNode) { m_groupRenderer.invalidateGroup(groupNode); },
-    [&](mdl::EntityNode& entityNode) { m_entityRenderer.invalidateEntity(entityNode); },
+    [&](mdl::EntityNode& entityNode) {
+      if (auto* terrainNode = mdl::asTerrainNode(&entityNode))
+      {
+        m_terrainRenderer.invalidateTile(*terrainNode);
+      }
+      else
+      {
+        m_entityRenderer.invalidateEntity(entityNode);
+      }
+    },
     [&](mdl::BrushNode& brushNode) { m_brushRenderer.invalidateBrush(brushNode); },
     [&](mdl::PatchNode& patchNode) { m_patchRenderer.invalidatePatch(patchNode); }));
 }
@@ -78,6 +106,7 @@ void ObjectRenderer::invalidate()
   m_entityRenderer.invalidate();
   m_brushRenderer.invalidate();
   m_patchRenderer.invalidate();
+  m_terrainRenderer.invalidate();
 }
 
 void ObjectRenderer::clear()
@@ -86,11 +115,18 @@ void ObjectRenderer::clear()
   m_entityRenderer.clear();
   m_brushRenderer.clear();
   m_patchRenderer.clear();
+  m_terrainRenderer.clear();
 }
 
 void ObjectRenderer::reloadModels()
 {
   m_entityRenderer.reloadModels();
+}
+
+void ObjectRenderer::setTerrainNeighbours(
+  std::function<mdl::TerrainNeighbours(const mdl::Terrain&)> neighbours)
+{
+  m_terrainRenderer.setNeighbours(std::move(neighbours));
 }
 
 void ObjectRenderer::setShowOverlays(const bool showOverlays)
@@ -120,6 +156,7 @@ void ObjectRenderer::setTint(const bool tint)
   m_entityRenderer.setTint(tint);
   m_brushRenderer.setTint(tint);
   m_patchRenderer.setTint(tint);
+  m_terrainRenderer.setTint(tint);
 }
 
 void ObjectRenderer::setTintColor(const Color& tintColor)
@@ -127,6 +164,7 @@ void ObjectRenderer::setTintColor(const Color& tintColor)
   m_entityRenderer.setTintColor(tintColor);
   m_brushRenderer.setTintColor(tintColor);
   m_patchRenderer.setTintColor(tintColor);
+  m_terrainRenderer.setTintColor(tintColor);
 }
 
 void ObjectRenderer::setShowOccludedObjects(const bool showOccludedObjects)
@@ -199,6 +237,7 @@ void ObjectRenderer::setBrushEdgeColor(const Color& brushEdgeColor)
 {
   m_brushRenderer.setEdgeColor(brushEdgeColor);
   m_patchRenderer.setEdgeColor(brushEdgeColor);
+  m_terrainRenderer.setEdgeColor(brushEdgeColor);
 }
 
 void ObjectRenderer::setShowHiddenObjects(const bool showHiddenObjects)
@@ -211,6 +250,7 @@ void ObjectRenderer::renderOpaque(RenderContext& renderContext, RenderBatch& ren
 {
   m_brushRenderer.renderOpaque(renderContext, renderBatch);
   m_patchRenderer.renderOpaque(renderContext, renderBatch);
+  m_terrainRenderer.render(renderContext, renderBatch);
   m_entityRenderer.renderOpaque(renderContext, renderBatch);
   m_groupRenderer.render(renderContext, renderBatch);
 }

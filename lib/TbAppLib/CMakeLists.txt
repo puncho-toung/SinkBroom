@@ -58,6 +58,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainSculptTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainSculptToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Tool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolChain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolController.cpp
@@ -135,6 +137,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolUtils.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainSculptTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainSculptToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Tool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolChain.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolController.h

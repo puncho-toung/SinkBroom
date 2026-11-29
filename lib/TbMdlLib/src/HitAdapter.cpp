@@ -23,6 +23,7 @@
 #include "mdl/EntityNode.h"
 #include "mdl/Hit.h"
 #include "mdl/PatchNode.h"
+#include "mdl/TerrainNode.h"
 
 namespace tb::mdl
 {
@@ -40,6 +41,10 @@ Node* hitToNode(const Hit& hit)
   if (hit.type() == BrushNode::BrushHitType)
   {
     return hit.target<BrushFaceHandle>().node();
+  }
+  if (hit.type() == TerrainNode::TerrainHitType)
+  {
+    return hit.target<TerrainHit>().node;
   }
   return nullptr;
 }

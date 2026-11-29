@@ -24,6 +24,7 @@
 #include "mdl/EditorContext.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/NodeQueries.h"
+#include "mdl/TerrainNode.h"
 
 #include "kd/contracts.h"
 #include "kd/flat_set.h"
@@ -48,7 +49,8 @@ namespace tb::mdl
 
 HitType::Type nodeHitType()
 {
-  return EntityNode::EntityHitType | BrushNode::BrushHitType | PatchNode::PatchHitType;
+  return EntityNode::EntityHitType | BrushNode::BrushHitType | PatchNode::PatchHitType
+         | TerrainNode::TerrainHitType;
 }
 
 LayerNode* findContainingLayer(Node* node)

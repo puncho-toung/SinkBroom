@@ -42,6 +42,7 @@
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h" // IWYU pragma: keep
 #include "ui/MapWindow.h"
+#include "ui/TerrainSculptToolPage.h"
 #include "ui/StandardShortcut.h"
 
 #include "kd/contracts.h"
@@ -1537,6 +1538,26 @@ void ActionManager::createToolsMenu()
       return context.hasDocument() && context.mapWindow().toolBox().sweepToolActive();
     },
     std::filesystem::path{"SweepTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Terrain Sculpt Tool",
+    "Terrain Sculpt Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleTerrainSculptTool(); },
+    [](const auto& context) { return context.hasDocument(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().terrainSculptToolActive();
+    },
+    std::filesystem::path{"VertexTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Generate Terrain...",
+    "Generate Terrain...",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { showTerrainGeneratorDialog(&context.mapWindow(), context.map()); },
+    [](const auto& context) { return context.hasDocument(); },
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Scale Tool",

@@ -33,10 +33,14 @@
 #include "mdl/LockState.h"
 #include "mdl/MapFormat.h"
 #include "mdl/PatchNode.h"
+#include "mdl/Terrain.h"
+#include "mdl/TerrainNode.h"
 #include "mdl/VisibilityState.h"
 #include "mdl/WorldNode.h"
 
 #include "kd/contracts.h"
+#include "kd/overload.h"
+#include "kd/ranges/to.h"
 #include "kd/result.h"
 #include "kd/string_format.h"
 #include "kd/string_utils.h"
@@ -49,6 +53,7 @@
 
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -267,11 +272,18 @@ struct InvalidContainerId
   std::string idStr;
 };
 
+/** A func_terrain's rows were refused; the entity is kept as text (SC3.2). */
+struct TerrainRowsIssue
+{
+  std::string message;
+};
+
 /**
  * Records issues that occured during node creation. These issues did not prevent node
  * creation, but they must be logged nevertheless.
  */
-using NodeIssue = std::variant<MalformedTransformationIssue, InvalidContainerId>;
+using NodeIssue =
+  std::variant<MalformedTransformationIssue, InvalidContainerId, TerrainRowsIssue>;
 
 /**
  * The data returned by the functions that create nodes.
@@ -557,9 +569,12 @@ CreateNodeResult createGroupNode(const MapReader::EntityInfo& entityInfo)
 }
 
 /**
- * Creates an entity node for the given entity info.
+ * Creates an entity node for the given entity info. A func_terrain becomes a TerrainNode when
+ * the reader allows it and its rows decode; otherwise it stays a plain entity whose text is
+ * written back unchanged (SC3.2).
  */
-CreateNodeResult createEntityNode(MapReader::EntityInfo entityInfo)
+CreateNodeResult createEntityNode(
+  MapReader::EntityInfo entityInfo, const bool terrainAllowed)
 {
   auto entity = Entity{std::move(entityInfo.properties)};
   if (
@@ -582,7 +597,31 @@ CreateNodeResult createEntityNode(MapReader::EntityInfo entityInfo)
   entity.removeProperty(EntityPropertyKeys::TbLayer);
   entity.removeProperty(EntityPropertyKeys::TbGroup);
 
-  auto entityNode = std::make_unique<EntityNode>(std::move(entity));
+  auto entityNode = std::unique_ptr<EntityNode>{};
+  if (terrainAllowed && entity.classname() == Terrain::Classname)
+  {
+    auto error = std::string{};
+    if (auto terrain = Terrain::decode(entity.properties(), &error))
+    {
+      // the node keeps the keys the row codec does not own; the rows live in the terrain
+      auto properties = entity.properties()
+                        | std::views::filter([](const auto& property) {
+                            return !Terrain::isRowKey(property.key());
+                          })
+                        | kdl::ranges::to<std::vector>();
+      entity.setProperties(std::move(properties));
+      entity.setTerrain(std::move(terrain));
+      entityNode = std::make_unique<TerrainNode>(std::move(entity));
+    }
+    else
+    {
+      nodeIssues.emplace_back(TerrainRowsIssue{std::move(error)});
+    }
+  }
+  if (!entityNode)
+  {
+    entityNode = std::make_unique<EntityNode>(std::move(entity));
+  }
   const auto [startLine, lineCount] = getFilePosition(entityInfo);
   entityNode->setFilePosition(startLine, lineCount);
 
@@ -598,7 +637,8 @@ CreateNodeResult createEntityNode(MapReader::EntityInfo entityInfo)
 CreateNodeResult createNodeFromEntityInfo(
   const EntityPropertyConfig& entityPropertyConfig,
   MapReader::EntityInfo entityInfo,
-  const MapFormat mapFormat)
+  const MapFormat mapFormat,
+  const bool terrainAllowed)
 {
   const auto& classname =
     findEntityPropertyOrDefault(entityInfo.properties, EntityPropertyKeys::Classname);
@@ -614,7 +654,79 @@ CreateNodeResult createNodeFromEntityInfo(
   {
     return createGroupNode(entityInfo);
   }
-  return createEntityNode(std::move(entityInfo));
+  return createEntityNode(std::move(entityInfo), terrainAllowed);
+}
+
+/**
+ * Marks the func_terrain entities that must stay plain entities (SC3.2, review A4): one with
+ * brushes or patches, one in a group, and every tile after the first with the same
+ * terrain_tile value. Decided before any node is created, so no terrain node is ever attached
+ * where it may not live.
+ */
+std::vector<bool> findTerrainKeptAsText(
+  const std::vector<MapReader::ObjectInfo>& objectInfos, ParserStatus& status)
+{
+  auto hasChildren = std::vector<bool>(objectInfos.size(), false);
+  for (const auto& objectInfo : objectInfos)
+  {
+    std::visit(
+      kdl::overload(
+        [](const MapReader::EntityInfo&) {},
+        [&](const MapReader::BrushInfo& brushInfo) {
+          if (brushInfo.parentIndex && *brushInfo.parentIndex < hasChildren.size())
+          {
+            hasChildren[*brushInfo.parentIndex] = true;
+          }
+        },
+        [&](const MapReader::PatchInfo& patchInfo) {
+          if (patchInfo.parentIndex && *patchInfo.parentIndex < hasChildren.size())
+          {
+            hasChildren[*patchInfo.parentIndex] = true;
+          }
+        }),
+      objectInfo);
+  }
+
+  auto keptAsText = std::vector<bool>(objectInfos.size(), false);
+  auto tiles = std::unordered_set<std::string>{};
+  for (size_t i = 0; i < objectInfos.size(); ++i)
+  {
+    if (const auto* entityInfo = std::get_if<MapReader::EntityInfo>(&objectInfos[i]))
+    {
+      const auto& properties = entityInfo->properties;
+      if (
+        findEntityPropertyOrDefault(properties, EntityPropertyKeys::Classname)
+        != Terrain::Classname)
+      {
+        continue;
+      }
+
+      auto reason = std::string{};
+      if (hasChildren[i])
+      {
+        reason = "it has brushes or patches";
+      }
+      else if (!kdl::str_is_blank(
+                 findEntityPropertyOrDefault(properties, EntityPropertyKeys::TbGroup)))
+      {
+        reason = "terrain tiles cannot be grouped";
+      }
+      else if (!tiles.insert(findEntityPropertyOrDefault(properties, "terrain_tile"))
+                  .second)
+      {
+        reason = "an earlier func_terrain has the same terrain_tile";
+      }
+
+      if (!reason.empty())
+      {
+        keptAsText[i] = true;
+        status.warn(
+          entityInfo->startLocation,
+          fmt::format("Keeping func_terrain as a plain entity: {}", reason));
+      }
+    }
+  }
+  return keptAsText;
 }
 
 /**
@@ -683,6 +795,8 @@ std::vector<std::optional<NodeInfo>> createNodesFromObjectInfos(
   ParserStatus& status,
   kdl::task_manager& taskManager)
 {
+  const auto terrainKeptAsText = findTerrainKeptAsText(objectInfos, status);
+
   // create nodes in parallel, moving data out of objectInfos
   // we store optionals in the result vector to make the elements default constructible,
   // which is a requirement for parallel transform
@@ -691,8 +805,12 @@ std::vector<std::optional<NodeInfo>> createNodesFromObjectInfos(
                    return std::visit(
                      kdl::overload(
                        [&](MapReader::EntityInfo& entityInfo) {
+                         const auto index = size_t(&objectInfo - objectInfos.data());
                          return createNodeFromEntityInfo(
-                           entityPropertyConfig, std::move(entityInfo), mapFormat);
+                           entityPropertyConfig,
+                           std::move(entityInfo),
+                           mapFormat,
+                           !terrainKeptAsText[index]);
                        },
                        [&](MapReader::BrushInfo& brushInfo) {
                          return createBrushNode(std::move(brushInfo), worldBounds);
@@ -797,6 +915,11 @@ void logValidationIssues(
                   "Adding object to default layer: Invalid {} ID '{}'",
                   fmt::streamed(c.type),
                   c.idStr));
+            },
+            [&](const TerrainRowsIssue& t) {
+              status.warn(
+                FileLocation{nodeInfo->node->lineNumber()},
+                fmt::format("Keeping func_terrain as a plain entity: {}", t.message));
             }),
           issue);
       }

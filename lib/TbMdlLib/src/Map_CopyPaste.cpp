@@ -35,6 +35,7 @@
 #include "mdl/Map_Brushes.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/Map_Terrain.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/NodeReader.h"
 #include "mdl/NodeWriter.h"
@@ -244,7 +245,17 @@ namespace
 
 bool pasteNodes(Map& map, const std::vector<Node*>& nodes)
 {
-  const auto nodesToAdd = prepareNodesForAdding(map, nodes);
+  // a tile that cannot go here (its position taken, or a group open) is left out, the rest is
+  // pasted (review F4)
+  const auto nodesToAdd = [&]() {
+    auto result = prepareNodesForAdding(map, nodes);
+    dropTerrainTilesThatCannotBeAdded(map, result, "Paste");
+    return result;
+  }();
+  if (nodesToAdd.empty())
+  {
+    return false;
+  }
 
   if (map.worldNode().entityPropertyConfig().naming)
   {

@@ -260,6 +260,16 @@ void Entity::unsetEntityDefinitionAndModel()
   m_cachedModelTransformation = std::nullopt;
 }
 
+const std::shared_ptr<const Terrain>& Entity::terrain() const
+{
+  return m_terrain;
+}
+
+void Entity::setTerrain(std::shared_ptr<const Terrain> terrain)
+{
+  m_terrain = std::move(terrain);
+}
+
 void Entity::addOrUpdateProperty(
   std::string key, std::string value, const bool defaultToProtected)
 {

@@ -28,6 +28,7 @@
 #include "mdl/LayerNode.h"
 #include "mdl/Node.h"
 #include "mdl/PatchNode.h"
+#include "mdl/TerrainNode.h"
 #include "mdl/WorldNode.h"
 
 #include "kd/contracts.h"
@@ -233,6 +234,13 @@ bool EditorContext::visible(const EntityNode& entityNode) const
   if (!entityNode.visible())
   {
     return false;
+  }
+
+  if (asTerrainNode(&entityNode))
+  {
+    // a childless entity, but not a point entity: the point entity toggle and the entity
+    // definition filters do not hide terrain tiles
+    return true;
   }
 
   if (entityNode.entity().pointEntity() && !m_showPointEntities)
