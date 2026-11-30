@@ -1431,14 +1431,16 @@ struct FitRegionSource {
 struct FitAxis {
     bool set; int64_t ln, ld, hn, hd, lo, hi;
 };
-inline void FitBound( FitAxis* a, int64_t dz, int64_t delta, int64_t tau ) {
+// F8 (wave 2): FitBound with the pair's own half-width sum; FitBound is the width 2 tau.
+inline void FitBoundWidth( FitAxis* a, int64_t dz, int64_t delta, int64_t width ) {
     if ( delta < 0 ) { delta = -delta; dz = -dz; }
-    const int64_t ln = dz - 2 * tau, hn = dz + 2 * tau;
+    const int64_t ln = dz - width, hn = dz + width;
     if ( !a->set || ln * a->ld > a->ln * delta ) { a->ln = ln; a->ld = delta; }
     if ( !a->set || hn * a->hd < a->hn * delta ) { a->hn = hn; a->hd = delta; }
     a->set = true;
     a->lo = FitCeil( a->ln, a->ld ); a->hi = FitFloor( a->hn, a->hd );
 }
+inline void FitBound( FitAxis* a, int64_t dz, int64_t delta, int64_t tau ) { FitBoundWidth( a, dz, delta, 2 * tau ); }
 inline int64_t FitEmptyAxis( const FitAxis& a ) {
     return FitFloor( a.ln * a.hd + a.hn * a.ld + a.ld * a.hd, 2 * a.ld * a.hd );
 }
@@ -1462,8 +1464,15 @@ inline bool FitScoreLess( const FitScore& a, const FitScore& b, bool diagnosis )
     if ( a.gj != b.gj ) { return a.gj < b.gj; }
     return a.z0 < b.z0;
 }
+// Called only on points FitSearch's displacement pass accepted, where a point that is not displaced has dx = dy = 0, which
+// FitAdmits always admits (F8, wave 2: that case skips FitLocate and FitAdmits; same offset and residual).
 inline bool FitResidual( const FitNode& p, int32_t s, int64_t x0, int64_t y0,
                          int64_t gi, int64_t gj, int64_t* r, int64_t* offset ) {
+    if ( !p.displaced ) {
+        *offset = ( gi * ( p.x - x0 ) + gj * ( p.y - y0 ) ) / s;
+        *r = p.z - *offset;
+        return true;
+    }
     const FitLattice lattice = FitLocate( p, s );
     if ( !FitAdmits( gi, gj, lattice.dx, lattice.dy, s ) ) { return false; }
     *offset = ( gi * ( p.x - x0 ) + gj * ( p.y - y0 ) ) / s;
@@ -1585,9 +1594,60 @@ inline void FitFailureDiags( const Source& source, int32_t s, int64_t tau, int64
     }
 }
 
+// F8 (wave 2): the gj range a gi leaves to the main search. For two on-lattice points p, q (always admitted, offsets exact)
+// r_q - r_p = dz - gi di - gj dj, and
+// - g.lo <= g.hi needs |r_p - r_q| <= a_p + a_q (a = 0 fixed, tau otherwise): a gradient that fails is one the main loop
+//   skips as g.lo > g.hi;
+// - a move of at most M at both needs |r_p - r_q| <= 2 M: with a best of left 0 and max move M (cap = 2 M), a gradient that
+//   fails has every candidate's max move above M, so it never beats the best (left >= 0 is compared first, then max move)
+//   and the main loop breaks out of it unchanged.
+// Necessary conditions only, so any subset of the points serves: the first 16 on-lattice points (lattice (i, j, z, a)).
+struct FitLatticePoint { int64_t i, j, z, a; };
+inline bool FitPrune( const FitLatticePoint* pts, uint32_t n, int64_t gi, int64_t cap, int64_t* gjLo, int64_t* gjHi ) {
+    for ( uint32_t p = 0; p < n; ++p ) {
+        for ( uint32_t q = p + 1; q < n; ++q ) {
+            int64_t di = pts[q].i - pts[p].i, dj = pts[q].j - pts[p].j, dz = pts[q].z - pts[p].z;
+            const int64_t width = FitMin( pts[p].a + pts[q].a, cap );
+            if ( dj < 0 ) { di = -di; dj = -dj; dz = -dz; }
+            const int64_t c = dz - gi * di;
+            if ( dj == 0 ) {
+                if ( c > width || c < -width ) { return false; }
+                continue;
+            }
+            *gjLo = FitMax( *gjLo, FitCeil( c - width, dj ) ); *gjHi = FitMin( *gjHi, FitFloor( c + width, dj ) );
+            if ( *gjLo > *gjHi ) { return false; }
+        }
+    }
+    return true;
+}
+// F8 (wave 2): the on-lattice points of a source by row (j, i, index) or by column (i, j, index), as indices in a caller's
+// int32 scratch; a heap sort, so no allocation.
+template<class Source>
+inline bool FitLatticeLess( const Source& source, int32_t s, bool byRow, uint32_t a, uint32_t b ) {
+    const FitLattice p = FitLocate( source.get( a ), s ), q = FitLocate( source.get( b ), s );
+    const int64_t p0 = byRow ? p.j : p.i, q0 = byRow ? q.j : q.i, p1 = byRow ? p.i : p.j, q1 = byRow ? q.i : q.j;
+    return p0 != q0 ? p0 < q0 : ( p1 != q1 ? p1 < q1 : a < b );
+}
+template<class Source>
+inline void FitSortLattice( const Source& source, int32_t s, bool byRow, int32_t* a, uint32_t n ) {
+    const auto less = [&]( int32_t x, int32_t y ) { return FitLatticeLess( source, s, byRow, uint32_t( x ), uint32_t( y ) ); };
+    const auto sift = [&]( uint32_t node, uint32_t end ) {
+        while ( node < end / 2 ) {
+            uint32_t child = node * 2 + 1;
+            if ( child + 1 < end && less( a[child], a[child + 1] ) ) { ++child; }
+            if ( !less( a[node], a[child] ) ) { break; }
+            const int32_t t = a[node]; a[node] = a[child]; a[child] = t; node = child;
+        }
+    };
+    for ( uint32_t i = n / 2; i; --i ) { sift( i - 1, n ); }
+    for ( uint32_t end = n; end > 1; --end ) { const int32_t t = a[0]; a[0] = a[end - 1]; a[end - 1] = t; sift( 0, end - 1 ); }
+}
+// scratch: null, or room for one int32 a source index (FitPoints passes its newZ and restores it). With it the axis pairs
+// are taken row by row and column by column (the same unordered pairs as the all-pairs pass: same j and different i, same i
+// and different j), so the pass costs the rows' and columns' pairs, not every pair of points.
 template<class Source>
 inline Status FitSearch( const Source& source, int32_t s, int32_t tolerance,
-                         FitScore* result, int64_t* x0, int64_t* y0, Diag* d, uint32_t maxD ) {
+                         FitScore* result, int64_t* x0, int64_t* y0, Diag* d, uint32_t maxD, int32_t* scratch = nullptr ) {
     const int64_t tau = tolerance;
     // P7 status precedence: all Point-budget checks precede every lattice check.
     for ( uint32_t k = source.first; k < source.end; ++k ) {
@@ -1611,17 +1671,46 @@ inline Status FitSearch( const Source& source, int32_t s, int32_t tolerance,
         if ( first ) { *x0 = a.i * s; *y0 = a.j * s; first = false; }
         else { *x0 = FitMin( *x0, a.i * s ); *y0 = FitMin( *y0, a.j * s ); }
     }
-    FitAxis axisI{}, axisJ{};
+    // F8 (wave 2): beside the box (2 tau a pair) the same pairs give the tight box (a_p + a_q a pair, inside the box), and the
+    // first 16 on-lattice points are kept for FitPrune; the main search visits the tight box less what FitPrune removes, each
+    // removed gradient one that changes nothing there, in the same order. The box still decides BADINPUT and the diagnosis.
+    FitAxis axisI{}, axisJ{}, tightI{}, tightJ{};
+    FitLatticePoint lattice[16]; uint32_t numLattice = 0, numOn = 0;
     for ( uint32_t k = source.first; k < source.end; ++k ) {
         if ( !source.active( k ) ) { continue; }
         const FitNode p = source.get( k ); const FitLattice a = FitLocate( p, s );
         if ( !FitOnLattice( a ) ) { continue; }
+        const int64_t ap = p.fixed ? 0 : tau;
+        if ( numLattice < 16 ) { lattice[numLattice++] = { a.i, a.j, p.z, ap }; }
+        if ( scratch ) { scratch[numOn++] = int32_t( k ); continue; }
         for ( uint32_t l = k + 1; l < source.end; ++l ) {
             if ( !source.active( l ) ) { continue; }
             const FitNode q = source.get( l ); const FitLattice b = FitLocate( q, s );
             if ( !FitOnLattice( b ) ) { continue; }
-            if ( a.j == b.j && a.i != b.i ) { FitBound( &axisI, q.z - p.z, b.i - a.i, tau ); }
-            if ( a.i == b.i && a.j != b.j ) { FitBound( &axisJ, q.z - p.z, b.j - a.j, tau ); }
+            const int64_t width = ap + ( q.fixed ? 0 : tau );
+            if ( a.j == b.j && a.i != b.i ) { FitBound( &axisI, q.z - p.z, b.i - a.i, tau ); FitBoundWidth( &tightI, q.z - p.z, b.i - a.i, width ); }
+            if ( a.i == b.i && a.j != b.j ) { FitBound( &axisJ, q.z - p.z, b.j - a.j, tau ); FitBoundWidth( &tightJ, q.z - p.z, b.j - a.j, width ); }
+        }
+    }
+    for ( uint32_t pass = 0; scratch && pass < 2; ++pass ) {
+        const bool byRow = pass == 0; FitAxis& axis = byRow ? axisI : axisJ; FitAxis& tight = byRow ? tightI : tightJ;
+        FitSortLattice( source, s, byRow, scratch, numOn );
+        for ( uint32_t lineFirst = 0, lineEnd = 0; lineFirst < numOn; lineFirst = lineEnd ) {
+            const FitLattice head = FitLocate( source.get( uint32_t( scratch[lineFirst] ) ), s );
+            for ( lineEnd = lineFirst + 1; lineEnd < numOn; ++lineEnd ) {
+                const FitLattice c = FitLocate( source.get( uint32_t( scratch[lineEnd] ) ), s );
+                if ( byRow ? c.j != head.j : c.i != head.i ) { break; }
+            }
+            for ( uint32_t x = lineFirst; x < lineEnd; ++x ) {
+                const FitNode p = source.get( uint32_t( scratch[x] ) ); const FitLattice a = FitLocate( p, s );
+                const int64_t ap = p.fixed ? 0 : tau;
+                for ( uint32_t y = x + 1; y < lineEnd; ++y ) {
+                    const FitNode q = source.get( uint32_t( scratch[y] ) ); const FitLattice b = FitLocate( q, s );
+                    const int64_t delta = byRow ? b.i - a.i : b.j - a.j;
+                    if ( !delta ) { continue; }
+                    FitBound( &axis, q.z - p.z, delta, tau ); FitBoundWidth( &tight, q.z - p.z, delta, ap + ( q.fixed ? 0 : tau ) );
+                }
+            }
         }
     }
     if ( !axisI.set || !axisJ.set ) {
@@ -1637,8 +1726,13 @@ inline Status FitSearch( const Source& source, int32_t s, int32_t tolerance,
     }
     FitScore best{};
     if ( wi && wj ) {
-        for ( int64_t gi = axisI.lo; gi <= axisI.hi; ++gi ) {
-            for ( int64_t gj = axisJ.lo; gj <= axisJ.hi; ++gj ) {
+        const int64_t iLo = FitMax( axisI.lo, tightI.lo ), iHi = FitMin( axisI.hi, tightI.hi );
+        const int64_t jLo = FitMax( axisJ.lo, tightJ.lo ), jHi = FitMin( axisJ.hi, tightJ.hi );
+        for ( int64_t gi = iLo; gi <= iHi; ++gi ) {
+            int64_t gjLo = jLo, gjHi = jHi;
+            const int64_t cap = best.valid && best.left == 0 ? 2 * best.mmax : INT64_MAX;
+            if ( !FitPrune( lattice, numLattice, gi, cap, &gjLo, &gjHi ) ) { continue; }
+            for ( int64_t gj = gjLo; gj <= gjHi; ++gj ) {
                 const FitGradient g = FitGradientInfo( source, s, tau, *x0, *y0, gi, gj );
                 if ( g.lo > g.hi || ( best.valid && g.left > best.left ) ) { continue; }
                 const int64_t mid = FitFloor( g.rmin + g.rmax, 2 );
@@ -1657,6 +1751,8 @@ inline Status FitSearch( const Source& source, int32_t s, int32_t tolerance,
         }
     }
     if ( best.valid ) { *result = best; return OK; }
+    // F8 (wave 2): the diagnosis below only feeds FitFailureDiags, which writes nothing when maxD is 0.
+    if ( !maxD ) { return DEGENERATE; }
     if ( !wi ) { axisI.lo = axisI.hi = FitEmptyAxis( axisI ); }
     if ( !wj ) { axisJ.lo = axisJ.hi = FitEmptyAxis( axisJ ); }
     FitScore reference{};
@@ -1684,7 +1780,8 @@ inline Status FitPoints( const FitPoint* pts, uint32_t n, int32_t step, int32_t 
     for ( uint32_t k = 0; k < n; ++k ) { if ( pts[k].fixed > 1 || pts[k].displaced > 1 ) { return BADINPUT; } }
     const detail::FitPointSource source{ pts, 0, n };
     detail::FitScore best{}; int64_t x0 = 0, y0 = 0;
-    const Status status = detail::FitSearch( source, step, tolerance, &best, &x0, &y0, d, maxD );
+    const Status status = detail::FitSearch( source, step, tolerance, &best, &x0, &y0, d, maxD, newZ );
+    for ( uint32_t k = 0; k < n; ++k ) { newZ[k] = pts[k].z; }   // F8: newZ was FitSearch's scratch
     if ( status != OK ) { return status; }
     *key = best.key;
     for ( uint32_t k = 0; k < n; ++k ) {
@@ -2315,10 +2412,17 @@ inline uint32_t E7Boundary( E7Job* j, uint32_t k, int16_t z, uint8_t blend ) {
     }
     // SC2.6 m5 (Revision 3): one sample per (vertex, z) in a tile, so an occupied (vertex, z) is reused whoever wrote it;
     // the stroke's own sample first (SC2.10's rule) when a pre-m5 input still holds duplicates.
+    // F8 (wave 2): the view's samples are sorted by (vertex, z) here (a validated input, I1, or E7Build's output), so the
+    // samples at (vertex, z) are one run, found by a binary search and scanned in index order as the whole-array scan was.
+    uint32_t lo = 0, hi = t.numSamples;
+    while ( lo < hi ) {
+        const uint32_t mid = lo + ( hi - lo ) / 2; const Sample& s = t.samples[mid]; const uint32_t v = TVVertex( t, s );
+        if ( v < vertices[k] || ( v == vertices[k] && s.z < z ) ) { lo = mid + 1; } else { hi = mid; }
+    }
     uint32_t occupied = UINT32_MAX;
-    for ( uint32_t i = 0; i < t.numSamples; ++i ) {
+    for ( uint32_t i = lo; i < t.numSamples; ++i ) {
         const Sample& s = t.samples[i];
-        if ( s.z != z || TVVertex( t, s ) != vertices[k] ) { continue; }
+        if ( s.z != z || TVVertex( t, s ) != vertices[k] ) { break; }
         if ( s.generation == j->stroke ) { return i; }
         if ( occupied == UINT32_MAX ) { occupied = i; }
     }
@@ -2328,9 +2432,8 @@ inline uint32_t E7Boundary( E7Job* j, uint32_t k, int16_t z, uint8_t blend ) {
     }
     const uint32_t n = 1024 / t.step, v = vertices[k], m = j->numMade++;
     Sample s{ 0, j->stroke, int16_t( v % ( n + 1 ) * t.step ), int16_t( v / ( n + 1 ) * t.step ), z, blend, 0 };
-    for ( uint32_t i = 0; i < t.numSamples; ++i ) { if ( TVVertex( t, t.samples[i] ) == v ) {
-        s.x = t.samples[i].x; s.y = t.samples[i].y; break;
-    } }
+    const uint32_t first = TVFirstVertex( t, v );   // F8: the first sample at v, by the same sort (was a whole-array scan)
+    if ( first != UINT32_MAX ) { s.x = t.samples[first].x; s.y = t.samples[first].y; }
     if ( E7HoleCorner( t, v ) ) { s.flags = SAMPLE_PINNED; }
     j->made[m] = s; j->madeVertex[m] = v; return t.numSamples + m;
 }
@@ -2519,6 +2622,18 @@ inline uint32_t E7Find( const Tile& t, const Sample& key ) {
     }
     return lo;
 }
+// F8 (wave 2): bit counts over E7Build's used-sample bitmap (byte i >> 3, bit i & 7, as TVBit), 64 bits a word.
+inline uint32_t E7Pop64( uint64_t x ) {
+    x = x - ( ( x >> 1 ) & UINT64_C( 0x5555555555555555 ) );
+    x = ( x & UINT64_C( 0x3333333333333333 ) ) + ( ( x >> 2 ) & UINT64_C( 0x3333333333333333 ) );
+    x = ( x + ( x >> 4 ) ) & UINT64_C( 0x0F0F0F0F0F0F0F0F );
+    return uint32_t( ( x * UINT64_C( 0x0101010101010101 ) ) >> 56 );
+}
+inline uint64_t E7Word( const uint8_t* bits, uint32_t w ) {
+    uint64_t v = 0;
+    for ( uint32_t q = 0; q < 8; ++q ) { v |= uint64_t( bits[8 * w + q] ) << ( 8 * q ); }
+    return v;
+}
 // Builds the canonical candidate of job j (source: j->e's view) into spans[0, capSpans) and samples[0, capSamples), updates
 // j->cols, and returns its view in *candidate and the new-sample count in *newCount. baseSpans/baseSamples only offset the
 // CAPACITY diagnostic (records needed and available, counted from the start of the caller's arrays). Validates nothing.
@@ -2546,12 +2661,57 @@ inline Status E7Build( E7Job* j, Span* spans, uint64_t capSpans, Sample* samples
     if ( uint64_t( e->nextSampleId ) + newCount > UINT32_MAX ) {
         return E7Fail( d, CAPACITY, E7Diag( e, DIAG_CAPS, newCount, UINT32_MAX - e->nextSampleId ) );
     }
+    uint32_t order[6] = {};   // F8: the used made samples by rank, i.e. in (vertex, z) order
     for ( uint32_t i = 0; i < j->numMade; ++i ) { if ( newUsed[i] ) {
         uint32_t rank = 0;
         for ( uint32_t k = 0; k < j->numMade; ++k ) { if ( newUsed[k] &&
             ( j->madeVertex[k] < j->madeVertex[i] || ( j->madeVertex[k] == j->madeVertex[i] && j->made[k].z < j->made[i].z ) ) ) { ++rank; } }
-        j->made[i].id = e->nextSampleId + rank;
+        j->made[i].id = e->nextSampleId + rank; order[rank] = i;
     } }
+    if ( j->kind != E7_CANONICAL ) {
+        // F8 (wave 2): one linear pass instead of the sort and a binary search a reference. Here the view's samples are
+        // sorted by (vertex, z, id) with distinct keys (a validated input, I1, or this function's output) and a made sample's
+        // (vertex, z) is free in the view (E7Boundary), so merging the used samples in index order with the used made
+        // samples in rank order is the order E7VSort gives, and a sample's place in the merge is what E7Find returns: for an
+        // old sample its rank among the used ones plus the made samples before it, for a made sample its rank plus the used
+        // samples before it. E7_CANONICAL (an unsorted input, ids cleared for the lookup) keeps the sort below.
+        uint32_t below[6] = {}, madeAt[6] = {}, prefix[1025]; uint32_t at = 0, r = 0, usedSoFar = 0; prefix[0] = 0;
+        for ( uint32_t i = 0; i < old.numSamples; ++i ) {
+            if ( !TVBit( used, i ) ) { continue; }
+            while ( r < newCount && E7SampleLess( old, j->made[order[r]], old.samples[i] ) ) {
+                below[r] = usedSoFar; madeAt[order[r]] = at; samples[at++] = j->made[order[r]]; ++r;
+            }
+            Sample s = old.samples[i];
+            if ( j->kind == E7_DETACH && j->pin[TVVertex( old, s )] && !( s.flags & SAMPLE_PINNED ) ) {
+                s.flags |= SAMPLE_PINNED; s.generation = j->stroke;
+            }
+            samples[at++] = s; ++usedSoFar;
+        }
+        while ( r < newCount ) { below[r] = usedSoFar; madeAt[order[r]] = at; samples[at++] = j->made[order[r]]; ++r; }
+        const uint32_t words = ( old.numSamples + 63 ) / 64; uint64_t bits[1024];
+        for ( uint32_t w = 0; w < words; ++w ) { bits[w] = E7Word( used, w ); prefix[w + 1] = prefix[w] + E7Pop64( bits[w] ); }
+        const auto place = [&]( uint32_t ref ) -> uint32_t {
+            if ( ref >= old.numSamples ) { return madeAt[ref - old.numSamples]; }
+            const uint32_t w = ref >> 6, bit = ref & 63;
+            const uint32_t rank = prefix[w] + ( bit ? E7Pop64( bits[w] & ( ( UINT64_C( 1 ) << bit ) - 1 ) ) : 0 );
+            uint32_t before = 0; while ( before < newCount && below[before] <= rank ) { ++before; }
+            return rank + before;
+        };
+        Tile candidate = old; candidate.cols = j->cols; candidate.spans = spans; candidate.samples = samples;
+        candidate.numSpans = ns; candidate.numSamples = nv;
+        at = 0;
+        for ( uint32_t c = 0; c < old.numCols; ++c ) { for ( uint32_t tr = 0; tr < 2; ++tr ) {
+            j->cols[c].first[tr] = uint16_t( at ); j->cols[c].count[tr] = uint8_t( counts[c][tr] ); at += counts[c][tr];
+            if ( counts[c][tr] != old.cols[c].count[tr] ) { j->cols[c].generation = j->stroke; }
+        } }
+        at = 0;
+        E7Walk( *j, [&]( uint32_t, uint32_t, const E7Span& in ) {
+            Span s = in.value;
+            for ( uint32_t k = 0; k < 6; ++k ) { s.sample[k] = uint16_t( place( in.ref[k] ) ); }
+            spans[at++] = s;
+        } );
+        *candidateOut = candidate; *newCountOut = newCount; return OK;
+    }
     uint32_t cursor = 0;
     for ( uint32_t i = 0; i < old.numSamples; ++i ) { if ( TVBit( used, i ) ) {
         Sample s = old.samples[i];
@@ -2792,18 +2952,28 @@ inline Status E7BatchRun( TileEdit* e, const IntervalOp* ops, uint32_t n, uint32
     }
     // R9 for spans too: a span stamped by some op whose final content equals its input record (same id, sample ids,
     // materials, flags, tags) gets its input generation back (e.g. a carve and an add of the same void in one stroke).
+    // F8 (wave 2): the input span with a stamped span's id is looked for in the same (column, tri) list first. Span ids are
+    // unique in the validated input, so a hit there is the hit of the whole-array search; an id above every input id has
+    // none; otherwise the whole array is searched as before.
     Span* finalSpans = const_cast<Span*>( w->view.spans );
-    for ( uint32_t i = 0; i < w->view.numSpans; ++i ) {
-        Span& s = finalSpans[i]; if ( s.generation != stroke ) { continue; }
-        for ( uint32_t k = 0; k < e->t->numSpans; ++k ) {
-            const Span& a = e->spans[k]; if ( a.id != s.id ) { continue; }
+    uint32_t maxId = 0;
+    for ( uint32_t k = 0; k < e->t->numSpans; ++k ) { if ( e->spans[k].id > maxId ) { maxId = e->spans[k].id; } }
+    for ( uint32_t c = 0; c < e->t->numCols; ++c ) { for ( uint32_t tr = 0; tr < 2; ++tr ) {
+        const uint32_t inFirst = e->cols[c].first[tr], inEnd = inFirst + e->cols[c].count[tr];
+        const uint32_t outFirst = w->cols[c].first[tr], outEnd = outFirst + w->cols[c].count[tr];
+        for ( uint32_t i = outFirst; i < outEnd; ++i ) {
+            Span& s = finalSpans[i]; if ( s.generation != stroke || s.id > maxId ) { continue; }
+            const Span* found = nullptr;
+            for ( uint32_t k = inFirst; k < inEnd && !found; ++k ) { if ( e->spans[k].id == s.id ) { found = &e->spans[k]; } }
+            for ( uint32_t k = 0; k < e->t->numSpans && !found; ++k ) { if ( e->spans[k].id == s.id ) { found = &e->spans[k]; } }
+            if ( !found ) { continue; }
+            const Span& a = *found;
             bool same = a.flags == s.flags && a.lotag == s.lotag && a.hitag == s.hitag;
             for ( uint32_t q = 0; q < 3 && same; ++q ) { same = a.material[q] == s.material[q]; }
             for ( uint32_t q = 0; q < 6 && same; ++q ) { same = e->samples[a.sample[q]].id == w->view.samples[s.sample[q]].id; }
             if ( same ) { s.generation = a.generation; }
-            break;
         }
-    }
+    } }
     Diag first{};
     if ( E7Validate( &w->view, &first ) ) { return E7Fail( d, NONCONFORMING, first ); }
     if ( commit ) { E7Commit( e, w->view, w->cols, w->e.nextSpanId - e->nextSpanId, w->e.nextSampleId - e->nextSampleId ); }

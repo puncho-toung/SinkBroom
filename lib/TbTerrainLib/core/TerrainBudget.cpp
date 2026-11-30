@@ -1,8 +1,10 @@
 #include "TerrainBudget.h"
 
+#include <algorithm>
 #include <limits>
 #include <new>
 #include <tuple>
+#include <unordered_map>
 #include <exact/ExactTerrain.h>
 
 namespace terrainedit {
@@ -119,69 +121,251 @@ exact::Status TilePlaneKeys( const ETile& tile, std::vector<exact::Plane>* out )
     } catch ( const std::bad_alloc& ) { return exact::CAPACITY; }
 }
 
-exact::Status LiveBudget::Install( uint32_t tileId, const std::vector<exact::Plane>& keys, bool addOnly ) {
-    auto tile = tiles.find( tileId );
-    if ( addOnly && tile != tiles.end() ) { return exact::BADINPUT; }
-    PlaneCounts next;
-    bool insertedTile = false;
+namespace {
+bool SameKey( const exact::Plane& a, const exact::Plane& b ) {
+    return !PlaneLess{}( a, b ) && !PlaneLess{}( b, a );
+}
+// Sorts the multiset and counts each key.
+void Aggregate( std::vector<exact::Plane>& keys, CountedKeys* out ) {
+    std::sort( keys.begin(), keys.end(), PlaneLess{} );
+    CountedKeys counted;
+    for ( size_t i = 0; i < keys.size(); ) {
+        size_t j = i + 1;
+        while ( j < keys.size() && SameKey( keys[i], keys[j] ) ) { ++j; }
+        counted.push_back( { keys[i], uint64_t( j - i ) } );
+        i = j;
+    }
+    out->swap( counted );
+}
+bool EntryLess( const PlaneCount& a, const exact::Plane& key ) { return PlaneLess{}( a.key, key ); }
+} // namespace
+
+exact::Status TileCountedKeys( const et::Tile& tile, CountedKeys* out ) {
+    if ( !out ) { return exact::BADINPUT; }
     try {
-        for ( const exact::Plane& key : keys ) { ++next[key]; }
-        for ( const auto& entry : next ) {
-            const auto old = counts.find( entry.first );
-            const uint64_t current = old == counts.end() ? 0 : old->second;
-            const auto previous = tile == tiles.end() ? next.end() : tile->second.find( entry.first );
-            const uint64_t removed = tile == tiles.end() || previous == tile->second.end() ? 0 : previous->second;
-            if ( entry.second > std::numeric_limits<uint64_t>::max() - ( current - removed ) ) { return exact::OUT_OF_RANGE; }
+        std::vector<exact::Plane> keys;
+        const exact::Status status = TilePlaneKeys( tile, &keys );
+        if ( status != exact::OK ) { return status; }
+        Aggregate( keys, out );
+        return exact::OK;
+    } catch ( const std::bad_alloc& ) { return exact::CAPACITY; }
+}
+
+LiveBudget::LiveBudget() = default;
+
+LiveBudget::LiveBudget( TileSource tileSource ) : source( std::move( tileSource ) ) {}
+
+uint64_t LiveBudget::TableCount( const exact::Plane& key ) const {
+    const auto at = std::lower_bound( table.begin(), table.end(), key, EntryLess );
+    return at != table.end() && SameKey( at->key, key ) ? at->count : 0;
+}
+
+uint64_t LiveBudget::Count( const exact::Plane& key ) const {
+    const auto change = overlay.find( key );
+    return uint64_t( int64_t( TableCount( key ) ) + ( change == overlay.end() ? 0 : change->second ) );
+}
+
+exact::Status LiveBudget::Install( uint32_t tileId, CountedKeys next, bool addOnly ) {
+    const auto tile = tiles.find( tileId );
+    if ( addOnly && tile != tiles.end() ) { return exact::BADINPUT; }
+    bool insertedTile = false;
+    std::vector<std::pair<exact::Plane, int64_t>> delta;
+    try {
+        CountedKeys recounted;
+        const CountedKeys* old = nullptr;
+        if ( tile != tiles.end() ) {
+            if ( source ) {
+                const auto* image = source( tileId );
+                if ( !image || TileCountedKeys( *image, &recounted ) != exact::OK ) { return exact::BADINPUT; }
+                old = &recounted;
+            } else {
+                old = &tile->second;
+            }
         }
-        // Do every allocation before decrementing any existing contribution.
-        if ( tile == tiles.end() ) { tile = tiles.emplace( tileId, PlaneCounts{} ).first; insertedTile = true; }
-        for ( const auto& entry : next ) { counts.emplace( entry.first, 0 ); }
+        // the change: the two sorted lists merged, old counts negative
+        static const CountedKeys none;
+        const CountedKeys& before = old ? *old : none;
+        delta.reserve( before.size() + next.size() );
+        size_t i = 0, j = 0;
+        while ( i < before.size() || j < next.size() ) {
+            if ( j == next.size() || ( i < before.size() && PlaneLess{}( before[i].key, next[j].key ) ) ) {
+                delta.emplace_back( before[i].key, -int64_t( before[i].count ) ); ++i;
+            } else if ( i == before.size() || PlaneLess{}( next[j].key, before[i].key ) ) {
+                delta.emplace_back( next[j].key, int64_t( next[j].count ) ); ++j;
+            } else {
+                const int64_t d = int64_t( next[j].count ) - int64_t( before[i].count );
+                if ( d ) { delta.emplace_back( next[j].key, d ); }
+                ++i; ++j;
+            }
+        }
+        for ( const auto& [key, d] : delta ) {
+            const uint64_t current = Count( key );
+            if ( d > 0 && uint64_t( d ) > std::numeric_limits<uint64_t>::max() - current ) { return exact::OUT_OF_RANGE; }
+            if ( d < 0 && uint64_t( -d ) > current ) { return exact::BADINPUT; }
+        }
+        // every allocation before any count changes
+        if ( tile == tiles.end() ) { tiles.emplace( tileId, CountedKeys{} ); insertedTile = true; }
+        for ( const auto& [key, d] : delta ) { overlay.emplace( key, 0 ); }
     } catch ( const std::bad_alloc& ) {
-        for ( const auto& entry : next ) {
-            const auto key = counts.find( entry.first );
-            if ( key != counts.end() && key->second == 0 ) { counts.erase( key ); }
+        for ( const auto& [key, d] : delta ) {
+            const auto change = overlay.find( key );
+            if ( change != overlay.end() && change->second == 0 ) { overlay.erase( change ); }
         }
         if ( insertedTile ) { tiles.erase( tileId ); }
         return exact::CAPACITY;
     }
-    for ( const auto& entry : tile->second ) { counts.find( entry.first )->second -= entry.second; }
-    for ( const auto& entry : next ) { counts.find( entry.first )->second += entry.second; }
-    tile->second.swap( next );
-    for ( const auto& entry : next ) {
-        const auto key = counts.find( entry.first );
-        if ( key->second == 0 ) { counts.erase( key ); }
+    for ( const auto& [key, d] : delta ) {
+        const uint64_t before = Count( key ), after = uint64_t( int64_t( before ) + d );
+        if ( !before && after ) { ++unique; } else if ( before && !after ) { --unique; }
+        const auto change = overlay.find( key );
+        change->second += d;
+        if ( !change->second ) { overlay.erase( change ); }
     }
+    tiles.find( tileId )->second = source ? CountedKeys{} : std::move( next );
+    if ( overlay.size() > std::max<size_t>( 65536, table.size() / 8 ) ) { Fold(); }
     return exact::OK;
 }
 
+void LiveBudget::Fold() {
+    try {
+        std::vector<PlaneCount> folded;
+        folded.reserve( table.size() + overlay.size() );
+        auto change = overlay.begin();
+        for ( const PlaneCount& entry : table ) {
+            while ( change != overlay.end() && PlaneLess{}( change->first, entry.key ) ) {
+                folded.push_back( { change->first, uint64_t( change->second ) } ); ++change;
+            }
+            if ( change != overlay.end() && SameKey( change->first, entry.key ) ) {
+                const uint64_t count = uint64_t( int64_t( entry.count ) + change->second ); ++change;
+                if ( count ) { folded.push_back( { entry.key, count } ); }
+            } else {
+                folded.push_back( entry );
+            }
+        }
+        for ( ; change != overlay.end(); ++change ) { folded.push_back( { change->first, uint64_t( change->second ) } ); }
+        folded.shrink_to_fit();
+        table.swap( folded );
+        overlay.clear();
+    } catch ( const std::bad_alloc& ) {
+        // the overlay stays as it is and is folded later
+    }
+}
+
 exact::Status LiveBudget::Add( const et::Tile& tile ) {
-    std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
-    return status == exact::OK ? Install( tile.tileId, keys, true ) : status;
+    CountedKeys counted; const exact::Status status = TileCountedKeys( tile, &counted );
+    return status == exact::OK ? Install( tile.tileId, std::move( counted ), true ) : status;
 }
 exact::Status LiveBudget::Add( const ETile& tile ) {
-    std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
-    return status == exact::OK ? Install( tile.tileId, keys, true ) : status;
+    try {
+        std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
+        if ( status != exact::OK ) { return status; }
+        CountedKeys counted; Aggregate( keys, &counted );
+        return Install( tile.tileId, std::move( counted ), true );
+    } catch ( const std::bad_alloc& ) { return exact::CAPACITY; }
 }
 exact::Status LiveBudget::Replace( const et::Tile& tile ) {
-    std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
-    return status == exact::OK ? Install( tile.tileId, keys, false ) : status;
+    CountedKeys counted; const exact::Status status = TileCountedKeys( tile, &counted );
+    return status == exact::OK ? Install( tile.tileId, std::move( counted ), false ) : status;
 }
 exact::Status LiveBudget::Replace( const ETile& tile ) {
-    std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
-    return status == exact::OK ? Install( tile.tileId, keys, false ) : status;
+    try {
+        std::vector<exact::Plane> keys; const exact::Status status = TilePlaneKeys( tile, &keys );
+        if ( status != exact::OK ) { return status; }
+        CountedKeys counted; Aggregate( keys, &counted );
+        return Install( tile.tileId, std::move( counted ), false );
+    } catch ( const std::bad_alloc& ) { return exact::CAPACITY; }
+}
+exact::Status LiveBudget::ReplaceCounted( uint32_t tileId, CountedKeys counted ) {
+    return Install( tileId, std::move( counted ), false );
+}
+
+exact::Status LiveBudget::AddCounted( std::vector<std::pair<uint32_t, CountedKeys>> added ) {
+    // Fable w2 F1: a Remove leaves negative changes in the overlay until the next fold, so a budget whose tiles all left
+    // still holds table entries; with no tile registered every count is zero: start from empty
+    if ( !tiles.empty() ) { return exact::BADINPUT; }
+    Clear();
+    try {
+        std::unordered_map<uint32_t, CountedKeys> registered;
+        size_t total = 0;
+        for ( const auto& [tileId, counted] : added ) {
+            if ( !registered.emplace( tileId, CountedKeys{} ).second ) { return exact::BADINPUT; }
+            total += counted.size();
+        }
+        std::vector<PlaneCount> all;
+        all.reserve( total );
+        for ( auto& [tileId, counted] : added ) {
+            all.insert( all.end(), counted.begin(), counted.end() );
+            if ( source ) { CountedKeys{}.swap( counted ); } else { registered[tileId] = std::move( counted ); }
+        }
+        std::sort( all.begin(), all.end(), []( const PlaneCount& a, const PlaneCount& b ) { return PlaneLess{}( a.key, b.key ); } );
+        size_t out = 0;
+        for ( size_t i = 0; i < all.size(); ) {
+            uint64_t count = 0; size_t j = i;
+            for ( ; j < all.size() && SameKey( all[i].key, all[j].key ); ++j ) {
+                if ( all[j].count > std::numeric_limits<uint64_t>::max() - count ) { return exact::OUT_OF_RANGE; }
+                count += all[j].count;
+            }
+            all[out++] = { all[i].key, count };
+            i = j;
+        }
+        all.resize( out );
+        all.shrink_to_fit();
+        table.swap( all );
+        tiles.swap( registered );
+        unique = table.size();
+        return exact::OK;
+    } catch ( const std::bad_alloc& ) {
+        Clear();
+        return exact::CAPACITY;
+    }
 }
 
 bool LiveBudget::Remove( uint32_t tileId ) {
-    const auto tile = tiles.find( tileId );
-    if ( tile == tiles.end() ) { return false; }
-    for ( const auto& entry : tile->second ) {
-        const auto key = counts.find( entry.first );
-        key->second -= entry.second;
-        if ( !key->second ) { counts.erase( key ); }
-    }
-    tiles.erase( tile );
+    if ( tiles.find( tileId ) == tiles.end() ) { return false; }
+    if ( Install( tileId, CountedKeys{}, false ) != exact::OK ) { return false; }
+    tiles.erase( tileId );
     return true;
 }
-void LiveBudget::Clear() { counts.clear(); tiles.clear(); }
+
+void LiveBudget::Clear() {
+    std::vector<PlaneCount>{}.swap( table );
+    overlay.clear();
+    tiles.clear();
+    unique = 0;
+}
+
+PlaneCounts LiveBudget::Counts() const {
+    PlaneCounts out;
+    for ( const PlaneCount& entry : table ) { out.emplace_hint( out.end(), entry.key, entry.count ); }
+    for ( const auto& [key, d] : overlay ) {
+        const auto at = out.find( key );
+        if ( at == out.end() ) { out.emplace( key, uint64_t( d ) ); continue; }
+        at->second = uint64_t( int64_t( at->second ) + d );
+        if ( !at->second ) { out.erase( at ); }
+    }
+    return out;
+}
+
+bool LiveBudget::Contribution( uint32_t tileId, PlaneCounts* out ) const {
+    const auto tile = tiles.find( tileId );
+    if ( !out || tile == tiles.end() ) { return false; }
+    CountedKeys recounted;
+    const CountedKeys* counted = &tile->second;
+    if ( source ) {
+        const auto* image = source( tileId );
+        if ( !image || TileCountedKeys( *image, &recounted ) != exact::OK ) { return false; }
+        counted = &recounted;
+    }
+    out->clear();
+    for ( const PlaneCount& entry : *counted ) { out->emplace_hint( out->end(), entry.key, entry.count ); }
+    return true;
+}
+
+size_t LiveBudget::MemoryBytes() const {
+    // a map node: three links and a colour beside the value, plus the allocator's header
+    size_t bytes = table.capacity() * sizeof( PlaneCount ) + overlay.size() * ( sizeof( exact::Plane ) + sizeof( int64_t ) + 48 );
+    for ( const auto& [tileId, counted] : tiles ) { bytes += counted.capacity() * sizeof( PlaneCount ) + sizeof( CountedKeys ) + 32; }
+    return bytes;
+}
 
 } // namespace terrainedit

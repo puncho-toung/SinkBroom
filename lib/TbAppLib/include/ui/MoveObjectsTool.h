@@ -54,6 +54,8 @@ public:
 
 public:
   const mdl::Grid& grid() const;
+  /** Whether the selection holds a terrain tile, which moves by whole tiles (Phase 2C). */
+  bool movesTerrainTiles() const;
 
   bool startMove(const InputState& inputState);
   MoveResult move(const InputState& inputState, const vm::vec3d& delta);

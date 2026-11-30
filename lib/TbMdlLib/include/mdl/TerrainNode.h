@@ -125,4 +125,7 @@ std::vector<TerrainPreviewTriangle> buildTerrainPreview(
 /** Every face of forEachTerrainFace with a flat normal: the fallback preview. */
 std::vector<TerrainPreviewTriangle> buildSimpleTerrainPreview(const Terrain& terrain);
 
+/** How many times buildTerrainPreview has run in this process (the renderer's re-mesh count). */
+uint64_t terrainPreviewBuilds();
+
 } // namespace tb::mdl

@@ -386,6 +386,31 @@ uint32_t ValidateSet( const EditSet& s, std::vector<exact::terrain::Diag>* out )
         const uint32_t count = uint32_t( result.size() ); *out = std::move( result ); return count;
     } catch ( ... ) { return UINT32_MAX; }
 }
+uint32_t FreshDiags( const EditSet& before, const EditSet& after, const std::vector<bool>& changed,
+                     std::vector<exact::terrain::Diag>* fresh ) {
+    if ( !fresh || before.tiles.size() != after.tiles.size() || changed.size() != before.tiles.size() ) { return UINT32_MAX; }
+    try {
+        // the changed tiles' (TX, TY) and their eight neighbours'
+        std::set<std::pair<int32_t, int32_t>> near;
+        const auto coord = []( uint32_t value ) { return value < 32768u ? int32_t( value ) : int32_t( value ) - 65536; };
+        for ( size_t i = 0; i < changed.size(); ++i ) {
+            if ( !changed[i] || !before.tiles[i] ) { continue; }
+            const int32_t tx = coord( before.tiles[i]->tileId & 65535u ), ty = coord( before.tiles[i]->tileId >> 16 );
+            for ( int32_t dy = -1; dy <= 1; ++dy ) { for ( int32_t dx = -1; dx <= 1; ++dx ) { near.insert( { tx + dx, ty + dy } ); } }
+        }
+        EditSet in, out;
+        for ( size_t i = 0; i < changed.size(); ++i ) {
+            const ETile* t = before.tiles[i];
+            if ( changed[i] || ( t && near.count( { coord( t->tileId & 65535u ), coord( t->tileId >> 16 ) } ) ) ) {
+                in.tiles.push_back( before.tiles[i] ); out.tiles.push_back( after.tiles[i] );
+            }
+        }
+        std::vector<et::Diag> diagsIn, diagsOut;
+        if ( ValidateSet( in, &diagsIn ) == UINT32_MAX || ValidateSet( out, &diagsOut ) == UINT32_MAX ) { return UINT32_MAX; }
+        NewDiags( diagsIn, diagsOut, fresh );
+        return uint32_t( fresh->size() );
+    } catch ( ... ) { return UINT32_MAX; }
+}
 void NewDiags( const std::vector<exact::terrain::Diag>& before, const std::vector<exact::terrain::Diag>& after,
                std::vector<exact::terrain::Diag>* fresh ) {
     if ( !fresh ) { return; }

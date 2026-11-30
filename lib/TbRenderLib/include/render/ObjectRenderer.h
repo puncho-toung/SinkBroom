@@ -27,7 +27,7 @@
 #include "render/PatchRenderer.h"
 #include "render/TerrainRenderer.h"
 
-#include <functional>
+#include <memory>
 #include <vector>
 
 namespace tb
@@ -90,9 +90,8 @@ public: // object management
   void clear();
   void reloadModels();
 
-  /** How the terrain preview finds a tile's neighbours (Phase 2C). */
-  void setTerrainNeighbours(
-    std::function<mdl::TerrainNeighbours(const mdl::Terrain&)> neighbours);
+  /** The terrain preview's meshes, shared by the map's object renderers (Phase 2C). */
+  void setTerrainMeshes(std::shared_ptr<TerrainMeshes> meshes);
 
 public: // configuration
   void setShowOverlays(bool showOverlays);

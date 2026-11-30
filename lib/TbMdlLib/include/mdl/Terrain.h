@@ -28,6 +28,7 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -65,6 +66,9 @@ private:
   uint32_t m_spanHighWater = 0;
   uint32_t m_sampleHighWater = 0;
   vm::bbox3d m_bounds;
+  uint64_t m_revision = 0;
+  mutable std::once_flag m_previewKeysOnce;
+  mutable std::array<uint64_t, 8> m_previewKeys{};
 
 public:
   Terrain(
@@ -123,6 +127,23 @@ public:
   const vm::bbox3d& bounds() const;
 
   /**
+   * A number unique to this terrain value in the process, from a counter at construction and
+   * never reused (unlike the object's address): the preview's key for the tile's own mesh.
+   */
+  uint64_t revision() const;
+
+  /**
+   * What the exact preview of a neighbour reads from this tile (review F6), for the neighbour on
+   * the given side of it (TerrainNeighbours order: W E S N SW SE NW NE): a 64-bit key over the
+   * step, the records of the columns along that border or at that corner, the samples at their
+   * lattice vertices, and whether the preview core accepts this tile. 0 when the core cannot
+   * read the tile (the neighbour's border counts as open, as with no tile), 1 when it reads but
+   * refuses it (the neighbour falls back to the simple mesh). A neighbour whose key is unchanged
+   * keeps its mesh. Computed once, on first use, from any thread.
+   */
+  uint64_t previewBorderKey(size_t side) const;
+
+  /**
    * The TC5 entity block keys in order (EncodeRowsEx): classname, name, the rows and, when fit
    * is 0..64, terrain_fit in its place. Fails only on a tile the codec refuses.
    */
@@ -142,6 +163,7 @@ public:
 
 private:
   void rebuildView();
+  void computePreviewKeys() const;
 };
 
 /** The integer terrain_fit of an entity property value, or -1 when absent or not 0..64. */

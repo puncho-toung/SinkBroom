@@ -54,6 +54,9 @@ struct MeshTri { float p[3][3], n[3][3], uv[3][2]; uint8_t rgba[3][4]; uint16_t 
 // either cap's crease bit. Floating point is only final position/UV conversion
 // and unit-normal normalization. BADINPUT leaves both output vectors unchanged.
 exact::Status BuildPreview( const EditSet& s, uint16_t tile, std::vector<MeshTri>* tris, std::vector<EdgePiece>* apertures );
+// BuildPreview's input check on one tile alone (the editor's preview keys, review F6): a set
+// of tiles with ascending tileIds and equal steps passes it iff every member does.
+bool PreviewTileValid( const ETile& tile );
 
 // AAS reading: step >=0 && <maxStep, barrier >0 && <maxBarrier, fall abs<maxFall.
 // The requested magnitude table is used; AAS's zero-fall-unlimited special case

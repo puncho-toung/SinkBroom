@@ -55,6 +55,7 @@
 #include "mdl/Map_Brushes.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Geometry.h"
+#include "mdl/Map_Terrain.h"
 #include "mdl/Map_Groups.h"
 #include "mdl/Map_Layers.h"
 #include "mdl/Map_Nodes.h"
@@ -98,6 +99,7 @@
 #include "vm/util.h"
 
 #include <algorithm>
+#include <cmath>
 #include <ranges>
 #include <vector>
 
@@ -486,7 +488,16 @@ void MapViewBase::moveObjects(const vm::direction direction)
 {
   auto& map = m_document.map();
   const auto& grid = map.grid();
-  const auto delta = moveDirection(direction) * double(grid.actualSize());
+  // Phase 2C (review F9): a selection with a terrain tile steps a whole tile in X and Y, and at
+  // least one whole unit in Z (review Q5-F2)
+  const auto axis = moveDirection(direction);
+  const auto delta =
+    mdl::selectionHasTerrainTiles(map)
+      ? vm::vec3d{
+          axis.x() * 1024.0,
+          axis.y() * 1024.0,
+          axis.z() * std::max(1.0, std::round(double(grid.actualSize())))}
+      : axis * double(grid.actualSize());
 
   // a spot light's clicked base takes the step as a shear of its far cap (D68)
   if (!m_toolBox.nudgeLightVolumeElement(delta))
@@ -509,6 +520,12 @@ void MapViewBase::duplicateAndMoveObjects(const vm::direction direction)
   auto& map = m_document.map();
   auto transaction = mdl::Transaction{map};
   duplicateObjects();
+  // Phase 2C (Fable w2 F2): a tile is never duplicated; never move the original instead
+  if (!mdl::terrainDuplicateMayMove(map))
+  {
+    transaction.cancel();
+    return;
+  }
   moveObjects(direction);
   transaction.commit();
 }

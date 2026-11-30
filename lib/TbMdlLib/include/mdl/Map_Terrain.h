@@ -43,6 +43,7 @@ class LiveBudget;
 
 namespace tb::mdl
 {
+class Grid;
 class Hit;
 class Map;
 class Node;
@@ -100,8 +101,30 @@ size_t dropTerrainTilesThatCannotBeAdded(
   Map& map, kdl::flat_map<Node*, std::vector<Node*>>& nodes, const std::string& operation);
 
 /**
+ * Whether the selection holds a terrain tile at any depth: such a selection moves by whole tiles
+ * in X and Y.
+ */
+bool selectionHasTerrainTiles(const Map& map);
+
+/**
+ * After a duplicate that is to be moved (Ctrl+arrow, a Ctrl-drag; Fable w2 F2): a tile is never
+ * duplicated, so a tile still selected is an original the move must not take. Returns false,
+ * with one warning, when the selection holds one.
+ */
+bool terrainDuplicateMayMove(Map& map);
+
+/**
+ * The move of a selection that holds a terrain tile, made one a tile can take (review F9): X and
+ * Y rounded to whole tiles (1024 units; the grid tops at 256), Z to the grid and then to whole
+ * units (the grid goes below one unit; review Q5-F2). The move tool snaps
+ * its drags with it, and a nudge steps a whole tile in X and Y.
+ */
+vm::vec3d snapTerrainMove(const Grid& grid, const vm::vec3d& delta);
+
+/**
  * Checks that transforming the given nodes keeps one tile per (TX, TY) in the document and
- * moves tiles only as transformTerrainEntity allows; logs and returns false otherwise.
+ * moves tiles only as transformTerrainEntity allows; logs (once while it repeats, see
+ * Map::logTerrainRefusal) and returns false otherwise.
  */
 bool checkTerrainTransform(
   Map& map, const std::vector<Node*>& nodesToTransform, const vm::mat4x4d& transformation);
@@ -203,6 +226,10 @@ public:
   TerrainDocumentBudget();
   ~TerrainDocumentBudget();
 
+  // the live count reads tile images through this object (review F6): it never moves
+  TerrainDocumentBudget(const TerrainDocumentBudget&) = delete;
+  TerrainDocumentBudget& operator=(const TerrainDocumentBudget&) = delete;
+
   void sync(WorldNode& worldNode);
 
   const terrainedit::LiveBudget& liveBudget() const;
@@ -210,6 +237,8 @@ public:
   size_t uniquePlanes() const;
   /** Tiles whose keys the core refused (malformed rows kept as nodes); not counted. */
   size_t refusedTiles() const;
+  /** About how many bytes the live count holds (its table and this budget's entries). */
+  size_t memoryBytes() const;
   const TerrainAreaFeatures& features() const;
   double modelledAreas(const TerrainAreaModel& model) const;
 };
@@ -286,6 +315,15 @@ struct TerrainCommitStats
          transaction = 0;
 };
 
+/** Where a dab's time went (ms; review F6): the editor's gather, unpack and copy, pack and
+    command, and the core's kernel and stroke gate (ValidateSet of the set before and after). */
+struct TerrainDabStats
+{
+  size_t tiles = 0;   // the dab's EditSet: the tiles under the dab and a one-tile ring
+  size_t changed = 0; // the tiles the dab changed
+  double gather = 0, unpack = 0, kernel = 0, gate = 0, pack = 0, command = 0;
+};
+
 struct TerrainStrokeResult
 {
   uint8_t outcome = 2;       // terrainedit::Outcome: 0 exact, 1 approximated, 2 refused
@@ -316,6 +354,7 @@ private:
   uint32_t m_startTile = 0;
   bool m_started = false;
   TerrainCommitStats m_commitStats;
+  TerrainDabStats m_dabStats;
 
 public:
   TerrainStroke(Map& map, std::string name = "Sculpt Terrain");
@@ -332,6 +371,8 @@ public:
   void cancel();
 
   const TerrainCommitStats& commitStats() const;
+  /** The last dab's split, including a refused one's. */
+  const TerrainDabStats& dabStats() const;
 };
 
 /** The entity of a TerrainNode for the given terrain: its properties, the new terrain and name. */

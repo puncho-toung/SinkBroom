@@ -56,10 +56,13 @@ struct Indices {
     }
 };
 void GC( ETile& t ) {
-    std::set<uint32_t> used;
-    for ( const auto& list : t.tri ) { for ( const ESpan& p : list ) { used.insert( p.smp, p.smp + 6 ); } }
+    // the referenced sample ids as a sorted array (round 1b: a std::set a changed tile cost about 0.4 ms)
+    std::vector<uint32_t> used;
+    for ( const auto& list : t.tri ) { for ( const ESpan& p : list ) { used.insert( used.end(), p.smp, p.smp + 6 ); } }
+    std::sort( used.begin(), used.end() ); used.erase( std::unique( used.begin(), used.end() ), used.end() );
     for ( auto& list : t.vert ) {
-        list.erase( std::remove_if( list.begin(), list.end(), [&]( const ESample& a ) { return !used.count( a.id ); } ), list.end() );
+        list.erase( std::remove_if( list.begin(), list.end(), [&]( const ESample& a ) {
+            return !std::binary_search( used.begin(), used.end(), a.id ); } ), list.end() );
         std::sort( list.begin(), list.end(), []( const ESample& a, const ESample& b ) { return std::tie( a.z, a.id ) < std::tie( b.z, b.id ); } );
     }
 }
@@ -83,6 +86,25 @@ std::vector<et::Diag> Validate( const EditSet& s ) {
 std::vector<et::Diag> Fresh( const std::vector<et::Diag>& before, const EditSet& s ) {
     std::vector<et::Diag> d; NewDiags( before, Validate( s ), &d ); return d;
 }
+// ClassOfSample with the tiles' slot offsets summed once (review F6, round 1b): ClassOfSample walks every earlier tile on
+// each call, which made ZApply's span loops quadratic in the EditSet. Same result for every argument.
+struct ClassSlots {
+    std::vector<size_t> offset; std::vector<bool> valid;
+    ClassSlots( const EditSet& s ) : offset( s.tiles.size(), 0 ), valid( s.tiles.size(), false ) {
+        size_t slot = 0; bool ok = true;
+        for ( size_t i = 0; i < s.tiles.size(); ++i ) {
+            valid[i] = ok && s.tiles[i] != nullptr; offset[i] = slot;
+            if ( !s.tiles[i] || s.tiles[i]->nextSampleId > std::numeric_limits<size_t>::max() - slot ) { ok = false; continue; }
+            slot += s.tiles[i]->nextSampleId;
+        }
+    }
+    uint32_t operator()( const EditSet& s, const Classes& c, uint16_t tile, uint32_t sampleId ) const {
+        if ( tile >= s.tiles.size() || !s.tiles[tile] || sampleId >= s.tiles[tile]->nextSampleId || !valid[tile] ) { return NO_CLASS; }
+        if ( offset[tile] > std::numeric_limits<size_t>::max() - sampleId ) { return NO_CLASS; }
+        const size_t slot = offset[tile] + sampleId;
+        return slot < c.classOf.size() ? c.classOf[slot] : NO_CLASS;
+    }
+};
 struct ClassData {
     int64_t z, x16, y16;
     bool fixed;
@@ -109,6 +131,44 @@ KDiag ClassDiag( const Classes& c, uint32_t k, uint32_t code, int64_t a, int64_t
 KDiag SpanDiag( uint16_t tile, uint32_t tri, uint32_t span, uint32_t code ) {
     KDiag d = Diag( code ); d.tile = tile; d.column = tri / 2; d.tri = uint8_t( tri % 2 ); d.spanId = span; return d;
 }
+// SheetNeighbours with the spans that use a sample in the role found through a per-tile index built on first use and
+// ClassSlots (round 1b): SheetNeighbours scans every span of a member's tile and walks the earlier tiles for each class it
+// meets, which made the sheet's walk cost the tiles' size times the classes under the dab. The same sorted, unique result.
+struct SheetIndex {
+    const EditSet& s; const Classes& c; const ClassSlots slots; const uint32_t role;
+    std::vector<std::vector<std::vector<const ESpan*>>> uses; // tile, sample id: the spans using it in the role
+    SheetIndex( const EditSet& set, const Classes& classes, bool bottom )
+        : s( set ), c( classes ), slots( set ), role( bottom ? 0u : 3u ), uses( set.tiles.size() ) {}
+    void Neighbours( uint32_t cls, std::vector<uint32_t>* out ) {
+        std::vector<uint32_t> result;
+        if ( cls < NumClasses( c ) ) {
+            for ( uint32_t i = c.first[cls]; i < c.first[cls + 1]; ++i ) {
+                const SRef& ref = c.members[i];
+                if ( ref.tile >= s.tiles.size() ) { continue; }
+                auto& byId = uses[ref.tile];
+                if ( byId.empty() ) {
+                    byId.resize( size_t( s.tiles[ref.tile]->nextSampleId ) + 1 );
+                    for ( const auto& list : s.tiles[ref.tile]->tri ) { for ( const ESpan& span : list ) {
+                        for ( uint32_t k = 0; k < 3; ++k ) {
+                            const uint32_t id = span.smp[role + k];
+                            // a span names a sample once per vertex; record it once per sample
+                            if ( id < byId.size() && ( byId[id].empty() || byId[id].back() != &span ) ) { byId[id].push_back( &span ); }
+                        }
+                    } }
+                }
+                if ( ref.sampleId >= byId.size() ) { continue; }
+                for ( const ESpan* span : byId[ref.sampleId] ) {
+                    for ( uint32_t k = 0; k < 3; ++k ) {
+                        const uint32_t other = slots( s, c, ref.tile, span->smp[role + k] );
+                        if ( other != NO_CLASS && other != cls ) { result.push_back( other ); }
+                    }
+                }
+            }
+        }
+        std::sort( result.begin(), result.end() ); result.erase( std::unique( result.begin(), result.end() ), result.end() );
+        *out = std::move( result );
+    }
+};
 bool Sheet( const EditSet& s, const Classes& c, const std::vector<ClassData>& data,
             const Pick& p, const Dab& d, std::vector<uint32_t>* out ) {
     uint32_t tri = 0, pos = 0;
@@ -120,8 +180,9 @@ bool Sheet( const EditSet& s, const Classes& c, const std::vector<ClassData>& da
         if ( k == NO_CLASS ) { return false; }
         if ( !seen[k] ) { seen[k] = true; queue.push_back( k ); }
     }
+    SheetIndex index( s, c, p.bottom != 0 );
     for ( size_t at = 0; at < queue.size(); ++at ) {
-        std::vector<uint32_t> adj; SheetNeighbours( s, c, queue[at], p.bottom != 0, &adj );
+        std::vector<uint32_t> adj; index.Neighbours( queue[at], &adj );
         for ( uint32_t k : adj ) { if ( !seen[k] && DabWeight( d, data[k].x16, data[k].y16 ) ) { seen[k] = true; queue.push_back( k ); } }
     }
     *out = std::move( queue ); return true;
@@ -232,7 +293,7 @@ KOut ZApply( EditSet& s, const Classes& c, const std::vector<int64_t>& proposedZ
     try {
         const uint32_t count = NumClasses( c );
         if ( proposedZ.size() != count ) { return Refuse( et::DIAG_RANGE ); }
-        const auto data = Data( s, c ); const auto baseline = Validate( s ); const Indices idx( s );
+        const auto data = Data( s, c ); const Indices idx( s ); const ClassSlots slots( s );
         std::vector<bool> restored( count, false ); std::vector<KDiag> restoreDiags, clampDiags;
         // Review m2: the strict form must refuse at its first clamp or restore, so it stops there instead of iterating.
         const auto refuseNow = [&]() {
@@ -240,7 +301,7 @@ KOut ZApply( EditSet& s, const Classes& c, const std::vector<int64_t>& proposedZ
             return KOut{ REFUSED, std::move( diags ), 0 };
         };
         std::vector<std::vector<uint32_t>> lower( count ), upper( count );
-        const auto cls = [&]( uint16_t ti, uint32_t id ) { return ClassOfSample( s, c, ti, id ); };
+        const auto cls = [&]( uint16_t ti, uint32_t id ) { return slots( s, c, ti, id ); };
         const auto edge = [&]( uint16_t ti, uint32_t lo, uint32_t hi ) {
             if ( lo == hi ) { return; }
             const uint32_t a = cls( ti, lo ), b = cls( ti, hi );
@@ -370,7 +431,10 @@ KOut ZApply( EditSet& s, const Classes& c, const std::vector<int64_t>& proposedZ
                 }
             } }
             for ( size_t ti = 0; ti < copy.tiles.size(); ++ti ) { if ( changedTiles[ti] ) { GC( copy.tiles[ti] ); } }
-            const auto fresh = Fresh( baseline, copy.set );
+            // review F6 (round 1b): ValidateSet on the changed tiles and their rings only, before and after on the same
+            // subset (FreshDiags); equal to the whole set's NewDiags, so the same restores and refusals follow
+            std::vector<et::Diag> fresh;
+            if ( FreshDiags( s, copy.set, changedTiles, &fresh ) == UINT32_MAX ) { std::terminate(); }
             for ( const et::Diag& d : fresh ) {
                 const KDiag kd = FromDiag( copy.set, d ); std::vector<uint32_t> involved;
                 if ( kd.tile < s.tiles.size() ) {
@@ -466,9 +530,13 @@ KOut Paint( EditSet& s, const Pick& p, const Dab& d, uint8_t roleMask, const cha
         const auto baseline = Validate( s ); Copy copy( s ); std::vector<bool> changedTiles( s.tiles.size(), false ); uint32_t changed = 0;
         for ( uint32_t k : sheet ) {
             const int64_t delta = Weighted( blendDelta, DabWeight( d, data[k].x16, data[k].y16 ) );
+            // Fable w2 F6 (seam blends): every member takes one value, the first member's blend plus the delta, so a
+            // class whose tiles disagreed agrees after a paint (a class that agreed gets what it got before)
+            const SRef first = c.members[c.first[k]];
+            const uint8_t blend = uint8_t( std::clamp<int64_t>(
+                int64_t( Sample( copy.tiles[first.tile], first.sampleId ).blend ) + delta, 0, 255 ) );
             for ( uint32_t m = c.first[k]; m < c.first[k + 1]; ++m ) {
                 const SRef r = c.members[m]; ESample& a = Sample( copy.tiles[r.tile], r.sampleId );
-                const uint8_t blend = uint8_t( std::clamp<int64_t>( int64_t( a.blend ) + delta, 0, 255 ) );
                 if ( blend != a.blend ) { a.blend = blend; changedTiles[r.tile] = true; ++changed; }
             }
         }

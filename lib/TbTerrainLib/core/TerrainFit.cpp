@@ -170,8 +170,8 @@ struct Ledger {
     Delta overlay;
     Ledger( const EditSet& s, const Data& d, const LiveBudget* doc ) : document( doc ) {
         if ( document ) { for ( const ETile* tile : s.tiles ) {
-            const auto* old = document->Contribution( tile->tileId );
-            if ( old ) { for ( const auto& e : *old ) {
+            PlaneCounts old;
+            if ( document->Contribution( tile->tileId, &old ) ) { for ( const auto& e : old ) {
                 if ( e.second > uint64_t( INT64_MAX ) ) { throw std::overflow_error( "plane count" ); }
                 overlay[e.first] -= int64_t( e.second );
             } }
@@ -179,8 +179,7 @@ struct Ledger {
         for ( const auto& span : d.spans ) { for ( uint32_t k = 0; k < span.numKeys; ++k ) { ++overlay[span.keys[k]]; } }
     }
     int64_t Count( const exact::Plane& key ) const {
-        uint64_t base = 0;
-        if ( document ) { const auto i = document->Counts().find( key ); if ( i != document->Counts().end() ) { base = i->second; } }
+        const uint64_t base = document ? document->Count( key ) : 0;
         if ( base > uint64_t( INT64_MAX ) ) { throw std::overflow_error( "plane count" ); }
         const auto i = overlay.find( key ); return int64_t( base ) + ( i == overlay.end() ? 0 : i->second );
     }

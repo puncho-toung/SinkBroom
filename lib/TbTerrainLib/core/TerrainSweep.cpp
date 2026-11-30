@@ -587,6 +587,11 @@ exact::Status BuildPreview( const EditSet& s, uint16_t tile, std::vector<MeshTri
     tris->swap( mesh ); apertures->swap( air ); return exact::OK;
 }
 
+bool PreviewTileValid( const ETile& tile ) {
+    EditSet s; s.tiles.push_back( const_cast<ETile*>( &tile ) );
+    preview_detail::Context context; return preview_detail::Validate( s, &context );
+}
+
 void Bands( const EditSet& s, uint16_t tile, uint32_t maxStep, uint32_t maxBarrier, uint32_t maxFall, std::vector<Band>* out ) {
     using namespace preview_detail;
     if ( !out ) { return; } out->clear(); if ( tile >= s.tiles.size() || maxStep > maxBarrier || maxBarrier > maxFall ) { return; }

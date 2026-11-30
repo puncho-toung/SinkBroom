@@ -123,10 +123,9 @@ void ObjectRenderer::reloadModels()
   m_entityRenderer.reloadModels();
 }
 
-void ObjectRenderer::setTerrainNeighbours(
-  std::function<mdl::TerrainNeighbours(const mdl::Terrain&)> neighbours)
+void ObjectRenderer::setTerrainMeshes(std::shared_ptr<TerrainMeshes> meshes)
 {
-  m_terrainRenderer.setNeighbours(std::move(neighbours));
+  m_terrainRenderer.setMeshes(std::move(meshes));
 }
 
 void ObjectRenderer::setShowOverlays(const bool showOverlays)

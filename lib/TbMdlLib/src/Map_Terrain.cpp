@@ -22,6 +22,8 @@
 #include "base/Logger.h"
 #include "mdl/EditorContext.h"
 #include "mdl/EntityProperties.h"
+#include "mdl/Grid.h"
+#include "mdl/GroupNode.h"
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
@@ -49,12 +51,14 @@
 
 #include <array>
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cmath>
 #include <functional>
 #include <optional>
 #include <ranges>
 #include <string>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
@@ -430,6 +434,57 @@ size_t dropTerrainTilesThatCannotBeAdded(
   return dropped.size();
 }
 
+bool selectionHasTerrainTiles(const Map& map)
+{
+  // a tile at any depth of the selected nodes (Fable w2 F3; tiles live in layers only today)
+  const auto holds = [](const auto& self, const Node* node) -> bool {
+    return asTerrainNode(node)
+           || ((dynamic_cast<const GroupNode*>(node) || dynamic_cast<const LayerNode*>(node))
+               && std::ranges::any_of(
+                 node->children(), [&](const Node* child) { return self(self, child); }));
+  };
+  return std::ranges::any_of(
+    map.selection().nodes, [&](const Node* node) { return holds(holds, node); });
+}
+
+bool terrainDuplicateMayMove(Map& map)
+{
+  if (!selectionHasTerrainTiles(map))
+  {
+    return true;
+  }
+  map.logger().warn() << "Duplicate and move: terrain tiles are never duplicated, so nothing is "
+                         "moved (the original tiles stay where they are)";
+  return false;
+}
+
+vm::vec3d snapTerrainMove(const Grid& grid, const vm::vec3d& delta)
+{
+  return vm::vec3d{
+    std::round(delta.x() / 1024.0) * 1024.0,
+    std::round(delta.y() / 1024.0) * 1024.0,
+    // a tile moves by whole units in Z (TC1), also on a grid below one unit (review Q5-F2)
+    std::round(grid.snap(delta).z())};
+}
+
+bool Map::logTerrainRefusal(const std::string& message, const std::string& target)
+{
+  // keyed by the message (it names the tile) and the move's target (Fable w2 F6)
+  auto key = message + '\n' + target;
+  if (key == m_terrainRefusal)
+  {
+    return false;
+  }
+  m_terrainRefusal = std::move(key);
+  logger().error() << message;
+  return true;
+}
+
+void Map::clearTerrainRefusal()
+{
+  m_terrainRefusal.clear();
+}
+
 bool checkTerrainTransform(
   Map& map, const std::vector<Node*>& nodesToTransform, const vm::mat4x4d& transformation)
 {
@@ -446,11 +501,25 @@ bool checkTerrainTransform(
     return true;
   }
 
+  const auto target = fmt::format(
+    "{} {} {} {} {} {} {} {} {} {} {} {}",
+    transformation[0][0],
+    transformation[0][1],
+    transformation[0][2],
+    transformation[1][0],
+    transformation[1][1],
+    transformation[1][2],
+    transformation[2][0],
+    transformation[2][1],
+    transformation[2][2],
+    transformation[3][0],
+    transformation[3][1],
+    transformation[3][2]);
   auto reason = std::string{};
   const auto delta = terrainTranslation(transformation, reason);
   if (!delta)
   {
-    map.logger().error() << "Cannot transform the selection: " << reason;
+    map.logTerrainRefusal("Cannot transform the selection: " + reason, target);
     return false;
   }
 
@@ -468,18 +537,21 @@ bool checkTerrainTransform(
     const auto ty = int32_t(terrain.ty()) + (*delta)[1];
     if (tx < -32768 || tx > 32767 || ty < -32768 || ty > 32767)
     {
-      map.logger().error() << "Cannot move " << terrain.name()
-                           << ": the tile index leaves int16";
+      map.logTerrainRefusal(
+        "Cannot move " + terrain.name() + ": the tile index leaves int16", target);
       return false;
     }
     const auto newId = Terrain::makeTileId(int16_t(tx), int16_t(ty));
     if (existing.contains(newId) && !movedIds.contains(newId))
     {
-      map.logger().error() << "Cannot move " << terrain.name() << " onto "
-                           << Terrain::rowName(newId) << ": that tile exists";
+      map.logTerrainRefusal(
+        "Cannot move " + terrain.name() + " onto " + Terrain::rowName(newId)
+          + ": that tile exists",
+        target);
       return false;
     }
   }
+  map.clearTerrainRefusal();
   return true;
 }
 
@@ -566,7 +638,15 @@ TerrainAreaFeatures terrainAreaFeatures(const Terrain& terrain)
 }
 
 TerrainDocumentBudget::TerrainDocumentBudget()
-  : m_budget{std::make_unique<te::LiveBudget>()}
+  // review F6: the live count keeps no key list a tile; it counts a registered tile's keys
+  // again from the image this budget holds for it (entry.terrain, replaced only after the live
+  // count has read the old one)
+  : m_budget{std::make_unique<te::LiveBudget>(
+      [this](const uint32_t tileId) -> const et::Tile* {
+        const auto it = m_tiles.find(tileId);
+        return it != m_tiles.end() && it->second.terrain ? &it->second.terrain->tile()
+                                                         : nullptr;
+      })}
 {
 }
 
@@ -574,12 +654,26 @@ TerrainDocumentBudget::~TerrainDocumentBudget() = default;
 
 void TerrainDocumentBudget::sync(WorldNode& worldNode)
 {
+  // a Remove that fails (allocation; Fable w2 F1) would leave a tile counted that this budget
+  // no longer holds: start over from the document instead
+  const auto startOver = [&]() {
+    m_budget->Clear();
+    m_tiles.clear();
+    m_total = TerrainAreaFeatures{};
+    m_refused = 0;
+    sync(worldNode);
+  };
   const auto current = collectTerrainTiles(worldNode);
   for (auto it = m_tiles.begin(); it != m_tiles.end();)
   {
     if (!current.contains(it->first))
     {
-      m_budget->Remove(it->first);
+      // the live count reads the old image through the entry: remove it before erasing
+      if (m_budget->Contains(it->first) && !m_budget->Remove(it->first))
+      {
+        startOver();
+        return;
+      }
       m_total.floorKeys -= it->second.features.floorKeys;
       m_total.cells -= it->second.features.cells;
       m_total.floorCaps -= it->second.features.floorCaps;
@@ -594,33 +688,127 @@ void TerrainDocumentBudget::sync(WorldNode& worldNode)
       ++it;
     }
   }
+
+  // the changed tiles' keys and features, counted on worker threads (immutable terrains)
+  struct Change
+  {
+    uint32_t id = 0;
+    std::shared_ptr<const Terrain> terrain;
+    te::CountedKeys keys;
+    exact::Status status = exact::OK;
+    TerrainAreaFeatures features;
+  };
+  auto changes = std::vector<Change>{};
   for (const auto& [id, node] : current)
   {
     const auto& terrain = node->entity().terrain();
-    auto& entry = m_tiles[id];
-    if (entry.terrain == terrain)
+    const auto it = m_tiles.find(id);
+    if (it == m_tiles.end() || it->second.terrain != terrain)
     {
-      continue;
+      auto change = Change{};
+      change.id = id;
+      change.terrain = terrain;
+      changes.push_back(std::move(change));
     }
-    m_total.floorKeys -= entry.features.floorKeys;
-    m_total.cells -= entry.features.cells;
-    m_total.floorCaps -= entry.features.floorCaps;
-    entry.terrain = terrain;
-    entry.features = terrainAreaFeatures(*terrain);
-    m_total.floorKeys += entry.features.floorKeys;
-    m_total.cells += entry.features.cells;
-    m_total.floorCaps += entry.features.floorCaps;
+  }
+  if (changes.empty())
+  {
+    return;
+  }
+  const auto count = [](Change& change) {
+    change.status = te::TileCountedKeys(change.terrain->tile(), &change.keys);
+    change.features = terrainAreaFeatures(*change.terrain);
+  };
+  const auto workers = std::min<size_t>(
+    changes.size(), std::max<size_t>(1, std::thread::hardware_concurrency()));
+  if (workers <= 1)
+  {
+    for (auto& change : changes)
+    {
+      count(change);
+    }
+  }
+  else
+  {
+    auto next = std::atomic<size_t>{0};
+    auto threads = std::vector<std::thread>{};
+    threads.reserve(workers);
+    for (size_t w = 0; w < workers; ++w)
+    {
+      threads.emplace_back([&]() {
+        for (auto i = next++; i < changes.size(); i = next++)
+        {
+          count(changes[i]);
+        }
+      });
+    }
+    for (auto& thread : threads)
+    {
+      thread.join();
+    }
+  }
+
+  const auto account = [&](Entry& entry, Change& change, const bool refused) {
+    m_total.floorKeys += change.features.floorKeys - entry.features.floorKeys;
+    m_total.cells += change.features.cells - entry.features.cells;
+    m_total.floorCaps += change.features.floorCaps - entry.features.floorCaps;
+    entry.features = change.features;
+    entry.terrain = std::move(change.terrain);
     // a refused tile stays counted until its terrain changes or it leaves (review Q-F4)
     if (entry.refused)
     {
       --m_refused;
     }
-    entry.refused = m_budget->Replace(terrain->tile()) != exact::OK;
-    if (entry.refused)
+    entry.refused = refused;
+    if (refused)
     {
-      m_budget->Remove(id);
       ++m_refused;
     }
+  };
+
+  if (m_tiles.empty() && m_budget->NumTiles() == 0)
+  {
+    // the first sync of a document: every tile into the live count at once
+    auto added = std::vector<std::pair<uint32_t, te::CountedKeys>>{};
+    added.reserve(changes.size());
+    for (auto& change : changes)
+    {
+      const auto refused = change.status != exact::OK;
+      if (!refused)
+      {
+        added.emplace_back(change.id, std::move(change.keys));
+      }
+      account(m_tiles[change.id], change, refused);
+    }
+    if (m_budget->AddCounted(std::move(added)) != exact::OK)
+    {
+      // out of memory: nothing is counted, so every tile counts as refused
+      m_budget->Clear();
+      for (auto& [id, entry] : m_tiles)
+      {
+        if (!entry.refused)
+        {
+          entry.refused = true;
+          ++m_refused;
+        }
+      }
+    }
+    return;
+  }
+
+  for (auto& change : changes)
+  {
+    auto& entry = m_tiles[change.id];
+    // the live count reads the tile's old image through the entry: account for it after
+    const auto refused =
+      change.status != exact::OK
+      || m_budget->ReplaceCounted(change.id, std::move(change.keys)) != exact::OK;
+    if (refused && m_budget->Contains(change.id) && !m_budget->Remove(change.id))
+    {
+      startOver();
+      return;
+    }
+    account(entry, change, refused);
   }
 }
 
@@ -642,6 +830,11 @@ size_t TerrainDocumentBudget::uniquePlanes() const
 size_t TerrainDocumentBudget::refusedTiles() const
 {
   return m_refused;
+}
+
+size_t TerrainDocumentBudget::memoryBytes() const
+{
+  return m_budget->MemoryBytes() + m_tiles.size() * (sizeof(uint32_t) + sizeof(Entry) + 32);
 }
 
 const TerrainAreaFeatures& TerrainDocumentBudget::features() const
@@ -842,6 +1035,62 @@ bool sameRecords(const te::ETile& a, const te::ETile& b)
 }
 
 /**
+ * Seam blends (Fable w2 F6, builder A): no rule makes two tiles' samples at one vertex carry one
+ * blend, and a sample T7 makes (a stamp's split) takes its cap's blend or 0. A sample the edit
+ * made (an id the tile did not have) in a coincidence class takes the blend of the class's first
+ * member the tile had, or, in a class made whole by the edit, of its first member. Only edits
+ * that allocate sample ids pay for the class build.
+ */
+void unifyMadeSampleBlends(const std::vector<te::ETile>& before, std::vector<te::ETile>& after)
+{
+  if (!std::ranges::any_of(std::views::iota(size_t(0), after.size()), [&](const size_t i) {
+        return after[i].nextSampleId > before[i].nextSampleId;
+      }))
+  {
+    return;
+  }
+  auto set = te::EditSet{};
+  for (auto& tile : after)
+  {
+    set.tiles.push_back(&tile);
+  }
+  auto classes = te::Classes{};
+  te::BuildClasses(set, &classes);
+  for (uint32_t k = 0; k < te::NumClasses(classes); ++k)
+  {
+    const te::ESample* reference = nullptr;
+    auto made = std::vector<te::ESample*>{};
+    for (auto m = classes.first[k]; m < classes.first[k + 1]; ++m)
+    {
+      const auto& member = classes.members[m];
+      uint32_t vertex = 0, pos = 0;
+      if (!te::FindSample(after[member.tile], member.sampleId, &vertex, &pos))
+      {
+        continue;
+      }
+      auto& sample = after[member.tile].vert[vertex][pos];
+      uint32_t v = 0, p = 0;
+      if (te::FindSample(before[member.tile], member.sampleId, &v, &p))
+      {
+        reference = reference ? reference : &sample;
+      }
+      else
+      {
+        made.push_back(&sample);
+      }
+    }
+    if (!reference && !made.empty())
+    {
+      reference = made.front();
+    }
+    for (auto* sample : made)
+    {
+      sample->blend = reference->blend;
+    }
+  }
+}
+
+/**
  * The gate, stamp and pack of one edit: the changed tiles' new terrains, or nothing with the
  * refusal's word.
  */
@@ -857,26 +1106,35 @@ std::optional<std::vector<std::shared_ptr<const Terrain>>> finishEdit(
   const std::vector<TerrainNode*>& nodes,
   const uint32_t strokeId,
   std::string& message,
-  TerrainCommitStats* stats = nullptr,
+  double* gateMs = nullptr,
+  double* packMs = nullptr,
   const bool gate = true)
 {
+  unifyMadeSampleBlends(before, after);
   auto clock = std::chrono::steady_clock::now();
   if (gate)
   {
+    // the stroke gate on the changed tiles and their rings (te::FreshDiags, round 1b): exactly
+    // the whole set's NewDiags, at the changed region's cost
     auto in = te::EditSet{}, out = te::EditSet{};
+    auto changed = std::vector<bool>(before.size());
     for (size_t i = 0; i < before.size(); ++i)
     {
       in.tiles.push_back(const_cast<te::ETile*>(&before[i]));
       out.tiles.push_back(&after[i]);
+      changed[i] = !sameRecords(before[i], after[i])
+                   || before[i].nextSpanId != after[i].nextSpanId
+                   || before[i].nextSampleId != after[i].nextSampleId;
     }
-    auto diagsIn = std::vector<et::Diag>{}, diagsOut = std::vector<et::Diag>{},
-         fresh = std::vector<et::Diag>{};
-    te::ValidateSet(in, &diagsIn);
-    te::ValidateSet(out, &diagsOut);
-    te::NewDiags(diagsIn, diagsOut, &fresh);
-    if (stats)
+    auto fresh = std::vector<et::Diag>{};
+    if (te::FreshDiags(in, out, changed, &fresh) == UINT32_MAX)
     {
-      stats->gate += msSince(clock);
+      message = "capacity";
+      return std::nullopt;
+    }
+    if (gateMs)
+    {
+      *gateMs += msSince(clock);
       clock = std::chrono::steady_clock::now();
     }
     if (!fresh.empty())
@@ -889,6 +1147,12 @@ std::optional<std::vector<std::shared_ptr<const Terrain>>> finishEdit(
   auto result = std::vector<std::shared_ptr<const Terrain>>(before.size());
   for (size_t i = 0; i < before.size(); ++i)
   {
+    // review F6: a tile the kernel left as it was is neither stamped nor packed (Stamp marks
+    // changed records only, and a canonical tile packs to its own arrays)
+    if (sameRecords(before[i], after[i]))
+    {
+      continue;
+    }
     te::Stamp(before[i], &after[i], strokeId);
     auto packed = te::Packed{};
     if (te::Pack(after[i], &packed) != exact::OK)
@@ -912,9 +1176,9 @@ std::optional<std::vector<std::shared_ptr<const Terrain>>> finishEdit(
       result[i] = std::move(terrain);
     }
   }
-  if (stats)
+  if (packMs)
   {
-    stats->pack += msSince(clock);
+    *packMs += msSince(clock);
   }
   return result;
 }
@@ -952,6 +1216,12 @@ bool TerrainStroke::open() const
 
 TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
 {
+  m_dabStats = TerrainDabStats{};
+  auto clock = std::chrono::steady_clock::now();
+  const auto lap = [&](double& slot) {
+    slot += msSince(clock);
+    clock = std::chrono::steady_clock::now();
+  };
   if (!m_open || dab.radius < 1 || dab.radius > 65536 || dab.role > 1)
   {
     return refused("range");
@@ -997,6 +1267,8 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
   {
     return refused("range");
   }
+  m_dabStats.tiles = nodes.size();
+  lap(m_dabStats.gather);
 
   // review F5: locked and hidden tiles are never changed. Such a tile stays in the EditSet, so
   // the core sees the border it shares, with every sample pinned in its edit copy: a class with
@@ -1017,6 +1289,7 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
     }
   }
   auto after = before;
+  lap(m_dabStats.unpack);
   auto set = te::EditSet{};
   auto pickIndex = uint16_t(0);
   for (size_t i = 0; i < after.size(); ++i)
@@ -1130,6 +1403,7 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
     break;
   }
   }
+  lap(m_dabStats.kernel);
   if (k.outcome == te::REFUSED)
   {
     const auto tile = k.diags.empty() ? size_t(UINT16_MAX) : size_t(k.diags.front().tile);
@@ -1150,7 +1424,10 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
   }
 
   auto message = std::string{};
-  auto terrains = finishEdit(before, after, nodes, m_strokeId, message);
+  clock = std::chrono::steady_clock::now();
+  auto terrains = finishEdit(
+    before, after, nodes, m_strokeId, message, &m_dabStats.gate, &m_dabStats.pack);
+  clock = std::chrono::steady_clock::now();
   if (!terrains)
   {
     return refused(message);
@@ -1172,12 +1449,14 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
   }
 
   auto result = TerrainStrokeResult{k.outcome, firstWord(k), swap.size()};
+  m_dabStats.changed = swap.size();
   if (!swap.empty()
       && !m_map.executeAndStore(std::make_unique<TerrainStrokeCommand>(
         "Sculpt Terrain", std::move(swap), m_strokeId)))
   {
     return refused("command");
   }
+  lap(m_dabStats.command);
   return result;
 }
 
@@ -1204,8 +1483,10 @@ TerrainStrokeResult TerrainStroke::commit(const bool fit)
   if (fit && m_started && tau >= 0 && !m_before.empty())
   {
     // the fit's EditSet: the tiles holding a sample the stroke moved, plus every tile within
-    // two lattice steps of one (AutoFit dissolves the caps touching a dirty sample and one edge
-    // ring), not every touched tile with all eight neighbours
+    // three lattice steps of one, not every touched tile with all eight neighbours. AutoFit
+    // dissolves the caps touching a dirty sample and one edge ring, which two steps hold; the
+    // third step is insurance (Fable's review of wave 1): a kept cap with a dissolved cap's key
+    // one step beyond the ring is still in the set
     const auto byTileId = [](const auto* a, const auto* b) {
       return a->terrain().tileId() < b->terrain().tileId();
     };
@@ -1252,7 +1533,7 @@ TerrainStrokeResult TerrainStroke::commit(const bool fit)
           const auto& sample = tile.vert[vertex][pos];
           const auto x = int64_t(tile.origin[0]) + sample.x;
           const auto y = int64_t(tile.origin[1]) + sample.y;
-          const auto margin = 2 * int64_t(tile.step);
+          const auto margin = 3 * int64_t(tile.step);
           const auto floorTile = [](const int64_t v) {
             return v >= 0 ? v / 1024 : -((-v + 1023) / 1024);
           };
@@ -1333,7 +1614,12 @@ TerrainStrokeResult TerrainStroke::commit(const bool fit)
       {
         result.message = "autofit skipped: it would change locked " + locked;
       }
-      else if (k.outcome != te::REFUSED && k.changed > 0)
+      else if (k.outcome == te::REFUSED)
+      {
+        // review F9: the stroke stays as sculpted; say why it was not fitted
+        result.message = "autofit refused: " + firstWord(k);
+      }
+      else if (k.changed > 0)
       {
         for (size_t i = 0; i < nodes.size(); ++i)
         {
@@ -1345,7 +1631,14 @@ TerrainStrokeResult TerrainStroke::commit(const bool fit)
         auto message = std::string{};
         // AutoFit ends with its own strict ZApply and stroke gate (TerrainFit.h): no second gate
         if (auto terrains = finishEdit(
-              before, current, nodes, m_strokeId, message, &m_commitStats, false))
+              before,
+              current,
+              nodes,
+              m_strokeId,
+              message,
+              &m_commitStats.gate,
+              &m_commitStats.pack,
+              false))
         {
           clock = std::chrono::steady_clock::now();
           auto swap = std::vector<std::pair<Node*, NodeContents>>{};
@@ -1387,6 +1680,11 @@ TerrainStrokeResult TerrainStroke::commit(const bool fit)
 const TerrainCommitStats& TerrainStroke::commitStats() const
 {
   return m_commitStats;
+}
+
+const TerrainDabStats& TerrainStroke::dabStats() const
+{
+  return m_dabStats;
 }
 
 void TerrainStroke::cancel()

@@ -1654,6 +1654,7 @@ void Map::clearRepeatableCommands()
 
 void Map::startTransaction(std::string name, const TransactionScope scope)
 {
+  clearTerrainRefusal();
   logger().debug() << "Starting transaction '" + name + "'";
   m_commandProcessor->startTransaction(std::move(name), scope);
   m_repeatStack->startTransaction();

@@ -112,6 +112,15 @@ uint32_t ValidateSet( const EditSet& s, std::vector<exact::terrain::Diag>* out )
 // TC4 diagnostic Validate can see", not "TC4-valid I1-I13" (review m4). Pack failure contributes canonical for that tile.
 void NewDiags( const std::vector<exact::terrain::Diag>& before, const std::vector<exact::terrain::Diag>& after, std::vector<exact::terrain::Diag>* fresh );
 // Multiset difference by (code,tileId,spanId,sampleId), retaining after order.
+// The stroke gate on what an edit changed (review F6; builder A's note B/a-answer-gate.md): before and after hold the same
+// tiles in the same (ascending tileId) order and changed[i] marks the tiles whose image differs. ValidateSet runs on the
+// changed tiles and every tile of the set among their eight neighbours (corners included), in set order, before and after
+// alike, and the result is NewDiags of the two: equal to NewDiags( ValidateSet( before ), ValidateSet( after ) ) over the
+// whole set, as a tile-local rule of an unchanged tile and a pair rule of two unchanged tiles give the same diagnostics
+// before and after, a pair rule lands on the later tile of the pair in either order, and the set-wide rules (duplicate id
+// or origin, the tile cap) cannot change in an edit. Returns the fresh count, or UINT32_MAX when a ValidateSet fails.
+uint32_t FreshDiags( const EditSet& before, const EditSet& after, const std::vector<bool>& changed,
+                     std::vector<exact::terrain::Diag>* fresh );
 
 enum StrokeKind : uint8_t { SK_RAISE, SK_LOWER, SK_SMOOTH, SK_ADD, SK_CARVE, SK_PINCH, SK_PAINT, SK_FIT, SK_SNAP, SK_DISPLACE, SK_DETACH, SK_AUTOFIT, SK_COUNT };
 const char* StrokeKindWord( uint8_t kind );

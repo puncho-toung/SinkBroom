@@ -122,6 +122,7 @@ private:
 
   uint32_t m_terrainStrokeHighWater = 0; // 0: not scanned yet (Phase 2C)
   std::unique_ptr<TerrainDocumentBudget> m_terrainBudget;
+  std::string m_terrainRefusal; // the terrain refusal logged last (Phase 2C, review F9)
 
   std::unique_ptr<NodeIndex> m_nodeIndex;
   std::unique_ptr<EntityLinkManager> m_entityLinkManager;
@@ -437,6 +438,15 @@ public: // command processing
 
   /** The document's terrain budget (WP3.9), created on first use; sync() it before reading. */
   TerrainDocumentBudget& terrainBudget();
+
+  /**
+   * Logs a refused terrain edit as an error once while the same refusal repeats, as when a drag
+   * keeps proposing a move the terrain refuses (review F9); a new transaction, a terrain move
+   * that passes, another message (another tile) or another target logs again (Fable w2 F6).
+   * Returns whether it logged. Defined in Map_Terrain.cpp.
+   */
+  bool logTerrainRefusal(const std::string& message, const std::string& target = {});
+  void clearTerrainRefusal();
 
   void startTransaction(std::string name, TransactionScope scope);
   void rollbackTransaction();

@@ -32,6 +32,7 @@
 #include "TerrainSweep.h"
 
 #include <algorithm>
+#include <atomic>
 #include <limits>
 
 namespace tb::mdl
@@ -210,9 +211,20 @@ void forEachTerrainFace(
   }
 }
 
+namespace
+{
+std::atomic<uint64_t> previewBuilds{0};
+} // namespace
+
+uint64_t terrainPreviewBuilds()
+{
+  return previewBuilds.load(std::memory_order_relaxed);
+}
+
 std::vector<TerrainPreviewTriangle> buildTerrainPreview(
   const Terrain& terrain, const TerrainNeighbours& neighbours)
 {
+  previewBuilds.fetch_add(1, std::memory_order_relaxed);
   // the edit set: the tile and its neighbours, ascending tileId (BuildPreview's precondition)
   auto members = std::vector<const Terrain*>{&terrain};
   for (const auto* neighbour : neighbours)

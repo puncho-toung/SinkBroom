@@ -21,9 +21,12 @@
 
 #include "mdl/EntityProperties.h"
 
+#include "TerrainSweep.h"
+
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <atomic>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -42,6 +45,39 @@ constexpr int64_t MaxTileOriginZ = 131072;
 bool sameRecords(const void* a, const void* b, const size_t bytes)
 {
   return bytes == 0 || std::memcmp(a, b, bytes) == 0;
+}
+
+std::atomic<uint64_t> nextRevision{1};
+
+/** FNV-1a over 64 bits, then a final avalanche (splitmix64's): the preview's border keys. */
+class KeyHash
+{
+private:
+  uint64_t m_value = 14695981039346656037ull;
+
+public:
+  void add(const uint64_t value)
+  {
+    for (size_t i = 0; i < 8; ++i)
+    {
+      m_value = (m_value ^ ((value >> (8 * i)) & 0xffu)) * 1099511628211ull;
+    }
+  }
+
+  uint64_t value() const
+  {
+    auto z = m_value + 0x9e3779b97f4a7c15ull;
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ull;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebull;
+    return z ^ (z >> 31);
+  }
+};
+
+void addSample(KeyHash& hash, const et::Sample& sample)
+{
+  hash.add(sample.id);
+  hash.add(uint64_t(uint16_t(sample.x)) | (uint64_t(uint16_t(sample.y)) << 16)
+           | (uint64_t(uint16_t(sample.z)) << 32) | (uint64_t(sample.flags) << 48));
 }
 
 } // namespace
@@ -86,6 +122,7 @@ Terrain::Terrain(
   }
   m_spanHighWater = std::max(spanHighWater, maxSpanId);
   m_sampleHighWater = std::max(sampleHighWater, maxSampleId);
+  m_revision = nextRevision.fetch_add(1, std::memory_order_relaxed);
 
   rebuildView();
 }
@@ -296,6 +333,104 @@ uint32_t Terrain::sampleHighWater() const
 const vm::bbox3d& Terrain::bounds() const
 {
   return m_bounds;
+}
+
+uint64_t Terrain::revision() const
+{
+  return m_revision;
+}
+
+uint64_t Terrain::previewBorderKey(const size_t side) const
+{
+  std::call_once(m_previewKeysOnce, [&]() { computePreviewKeys(); });
+  return side < m_previewKeys.size() ? m_previewKeys[side] : 0;
+}
+
+void Terrain::computePreviewKeys() const
+{
+  // buildTerrainPreview: a neighbour the core cannot unpack is left out (its border open, as
+  // with no tile); one it unpacks but BuildPreview's input check refuses fails the whole set
+  // (the tile falls back to the simple mesh)
+  auto unpacked = terrainedit::ETile{};
+  if (terrainedit::Unpack(m_tile, &unpacked) != exact::OK)
+  {
+    m_previewKeys.fill(0);
+    return;
+  }
+  if (!terrainedit::PreviewTileValid(unpacked))
+  {
+    m_previewKeys.fill(1);
+    return;
+  }
+
+  // what BuildPreview reads from a neighbour on a side (TerrainSweep.cpp): its origin (every map
+  // frame position: edge traces, cap keys and normals; review Q5-F1), its step and lattice, the
+  // spans of the columns touching the shared border or corner (their edge traces, crease bits,
+  // and the cap fans and normals around the shared vertices) and the samples at those columns'
+  // lattice vertices (the equal-Z ranks the fans compare); the rest of the tile only through
+  // the input check above
+  static constexpr int offsets[8][2] = {
+    {-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}};
+  const auto n = m_step > 0 ? uint32_t(1024 / m_step) : uint32_t(0);
+  const auto inColumns = [&](const int offset, const uint32_t index) {
+    return offset == 0 || (offset < 0 ? index == 0 : index + 1 == n);
+  };
+  const auto inVertices = [&](const int offset, const uint32_t index) {
+    return offset == 0 || (offset < 0 ? index <= 1 : index + 1 >= n);
+  };
+  for (size_t side = 0; side < 8; ++side)
+  {
+    const auto dx = offsets[side][0], dy = offsets[side][1];
+    auto hash = KeyHash{};
+    hash.add(m_step);
+    hash.add(side);
+    hash.add(m_tileId);
+    for (const auto coordinate : m_origin)
+    {
+      hash.add(uint32_t(coordinate));
+    }
+    for (uint32_t c = 0; n > 0 && c < m_columns.size(); ++c)
+    {
+      if (!inColumns(dx, c % n) || !inColumns(dy, c / n))
+      {
+        continue;
+      }
+      const auto& column = m_columns[c];
+      hash.add(c);
+      hash.add(
+        uint64_t(column.count[0]) | (uint64_t(column.count[1]) << 8)
+        | (uint64_t(column.diagonal) << 16) | (uint64_t(column.flags) << 24));
+      for (uint32_t t = 0; t < 2; ++t)
+      {
+        for (uint32_t s = column.first[t]; s < uint32_t(column.first[t]) + column.count[t]
+                                           && s < m_spans.size();
+             ++s)
+        {
+          const auto& span = m_spans[s];
+          hash.add(span.id);
+          hash.add(span.flags);
+          for (const auto sample : span.sample)
+          {
+            if (sample < m_samples.size())
+            {
+              addSample(hash, m_samples[sample]);
+            }
+          }
+        }
+      }
+    }
+    for (const auto& sample : m_samples)
+    {
+      if (
+        n > 0 && inVertices(dx, uint32_t(uint16_t(sample.x)) / m_step)
+        && inVertices(dy, uint32_t(uint16_t(sample.y)) / m_step))
+      {
+        addSample(hash, sample);
+      }
+    }
+    // 0 and 1 are the two refusal keys above
+    m_previewKeys[side] = hash.value() | 2u;
+  }
 }
 
 Result<std::vector<EntityProperty>> Terrain::encodeRows(const int32_t fit) const
