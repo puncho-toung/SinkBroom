@@ -31,6 +31,7 @@
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Groups.h"    // IWYU pragma: keep
 #include "mdl/Map_Selection.h" // IWYU pragma: keep
+#include "mdl/Map_VisportalCurtains.h"
 #include "mdl/Tag.h"
 #include "prefs/Preferences.h"
 #include "ui/ActionExecutionContext.h"
@@ -44,6 +45,7 @@
 #include "ui/MapWindow.h"
 #include "ui/TerrainSculptToolPage.h"
 #include "ui/StandardShortcut.h"
+#include "ui/VisportalCurtainsDialog.h"
 
 #include "kd/contracts.h"
 
@@ -1558,6 +1560,16 @@ void ActionManager::createToolsMenu()
     KeySequence{},
     [](auto& context) { showTerrainGeneratorDialog(&context.mapWindow(), context.map()); },
     [](const auto& context) { return context.hasDocument(); },
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Create Visportal Curtains...",
+    "Create Visportal Curtains...",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { showVisportalCurtainsDialog(&context.mapWindow(), context.map()); },
+    [](const auto& context) {
+      return context.hasDocument() && mdl::canCreateVisportalCurtains(context.map());
+    },
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Scale Tool",
