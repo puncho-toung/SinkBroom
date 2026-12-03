@@ -68,6 +68,7 @@
 #include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
+#include "render/AasOverlayRenderer.h"
 #include "render/Compass.h"
 #include "render/LightVolumeRenderer.h"
 #include "render/MapRenderer.h"
@@ -222,6 +223,10 @@ void MapViewBase::connectObservers()
     this, &MapViewBase::portalFileDidChange);
   m_notifierConnection += m_document.portalFileWasUnloadedNotifier.connect(
     this, &MapViewBase::portalFileDidChange);
+  m_notifierConnection += m_document.aasOverlayDidChangeNotifier.connect(
+    this, &MapViewBase::aasOverlayDidChange);
+  m_notifierConnection += m_document.aasOverlayPlaceRequestNotifier.connect(
+    this, &MapViewBase::aasOverlayPlaceWasRequested);
 
   m_notifierConnection +=
     m_document.gridDidChangeNotifier.connect(this, &MapViewBase::gridDidChange);
@@ -346,6 +351,16 @@ void MapViewBase::portalFileDidChange()
 {
   invalidatePortalFileRenderer();
   update();
+}
+
+void MapViewBase::aasOverlayDidChange()
+{
+  update();
+}
+
+void MapViewBase::aasOverlayPlaceWasRequested(const vm::vec3f& place, const float distance)
+{
+  moveCameraToShowPlace(place, distance);
 }
 
 void MapViewBase::preferenceDidChange(const std::filesystem::path& path)
@@ -1145,6 +1160,7 @@ void MapViewBase::renderContents(gl::Gl& gl)
   renderSoftWorldBounds(renderContext, renderBatch);
   renderPointFile(renderContext, renderBatch);
   renderPortalFile(renderContext, renderBatch);
+  renderAasOverlay(renderContext, renderBatch);
   renderCompass(renderBatch);
   renderFPS(renderContext, renderBatch);
 
@@ -1220,6 +1236,21 @@ void MapViewBase::renderPortalFile(
 void MapViewBase::invalidatePortalFileRenderer()
 {
   m_portalFileRenderer = nullptr;
+}
+
+void MapViewBase::renderAasOverlay(
+  render::RenderContext& renderContext, render::RenderBatch& renderBatch)
+{
+  // Phase 2C K5: no overlay loaded, no renderer and no cost
+  if (auto* renderer = m_document.aasOverlayRenderer())
+  {
+    renderer->render(renderContext, renderBatch);
+  }
+}
+
+void MapViewBase::moveCameraToShowPlace(const vm::vec3f& place, float)
+{
+  moveCameraToPosition(place, true);
 }
 
 void MapViewBase::renderLightVolumeFills(

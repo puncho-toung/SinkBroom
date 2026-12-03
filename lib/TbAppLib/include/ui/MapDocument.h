@@ -68,8 +68,9 @@ struct SelectionChange;
 
 namespace render
 {
+class AasOverlayRenderer;
 class MapRenderer;
-}
+} // namespace render
 
 namespace ui
 {
@@ -160,6 +161,12 @@ public:
   Notifier<> portalFileWasLoadedNotifier;
   Notifier<> portalFileWasUnloadedNotifier;
 
+  // Phase 2C K5: the AAS panel's overlay was loaded, changed or unloaded (the views repaint)
+  Notifier<> aasOverlayDidChangeNotifier;
+  // Phase 2C K5: the AAS panel asks the map views to show a place: the 3D view looks at it
+  // from above, the 2D views centre it (Phase 2C K5 fix2: from the given distance back and up)
+  Notifier<const vm::vec3f&, float> aasOverlayPlaceRequestNotifier;
+
 private:
   // pointer so that MapDocument can be moveable
   kdl::task_manager* m_taskManager;
@@ -173,6 +180,8 @@ private:
   std::optional<PortalFile> m_portalFile;
 
   std::unique_ptr<render::MapRenderer> m_mapRenderer;
+  // Phase 2C K5: null while the AAS panel has no overlay loaded; nothing is drawn then
+  std::unique_ptr<render::AasOverlayRenderer> m_aasOverlayRenderer;
 
   NotifierConnection m_notifierConnection;
 
@@ -249,6 +258,11 @@ public: // portal file management
   bool canReloadPortalFile() const;
   void reloadPortalFile();
   void unloadPortalFile();
+
+public: // AAS overlay (Phase 2C K5), set by the AAS panel and drawn by the map views
+  render::AasOverlayRenderer* aasOverlayRenderer();
+  void setAasOverlayRenderer(std::unique_ptr<render::AasOverlayRenderer> renderer);
+  void requestAasOverlayPlace(const vm::vec3f& place, float distance = 128.0f);
 
 private: // observers
   void connectObservers();

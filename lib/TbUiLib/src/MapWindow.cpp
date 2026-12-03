@@ -92,6 +92,7 @@
 #include "ui/Action.h"
 #include "ui/ActionBuilder.h"
 #include "ui/ActionExecutionContext.h"
+#include "ui/AasPanel.h"
 #include "ui/ActionManager.h"
 #include "ui/AppController.h"
 #include "ui/ChoosePathTypeDialog.h"
@@ -2603,6 +2604,29 @@ void MapWindow::moveCameraToPreviousPoint()
 bool MapWindow::canMoveCameraToPreviousPoint() const
 {
   return m_mapView->canMoveCameraToPreviousTracePoint();
+}
+
+void MapWindow::moveCameraToNextAasProblem()
+{
+  if (auto* aasPanel = qobject_cast<AasPanel*>(m_sidebarManager->panel(AasPanel::PanelId)))
+  {
+    aasPanel->showNextProblem(1);
+  }
+}
+
+void MapWindow::moveCameraToPreviousAasProblem()
+{
+  if (auto* aasPanel = qobject_cast<AasPanel*>(m_sidebarManager->panel(AasPanel::PanelId)))
+  {
+    aasPanel->showNextProblem(-1);
+  }
+}
+
+bool MapWindow::canMoveCameraToAasProblem() const
+{
+  const auto* aasPanel =
+    qobject_cast<const AasPanel*>(m_sidebarManager->panel(AasPanel::PanelId));
+  return aasPanel && aasPanel->hasProblems();
 }
 
 void MapWindow::reset2dCameras()

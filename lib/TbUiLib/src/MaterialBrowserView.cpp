@@ -612,6 +612,14 @@ QString MaterialBrowserView::tooltip(const Cell& cell)
     ss << QString::fromStdString(utilityMaterial->description) << "\n";
   }
 
+  // Phase 2C K5 (2C-7 Q7.3): the AAS takes its cluster portals from area portals and drops
+  // every walk-off reach that crosses one
+  if (material.surfaceParms().contains("areaportal"))
+  {
+    ss << tr("AI: a visportal along a ledge rim drops the AI's walk-off moves across it")
+       << "\n";
+  }
+
   if (const auto* texture = material.texture())
   {
     ss << texture->width() << "x" << texture->height();

@@ -165,6 +165,8 @@ private:
   void gridDidChange();
   void pointFileDidChange();
   void portalFileDidChange();
+  void aasOverlayDidChange();
+  void aasOverlayPlaceWasRequested(const vm::vec3f& place, float distance);
   void preferenceDidChange(const std::filesystem::path& path);
 
 private: // shortcut setup
@@ -361,6 +363,14 @@ private: // implement RenderView interface
     render::RenderContext& renderContext, render::RenderBatch& renderBatch);
   void invalidatePortalFileRenderer();
   void validatePortalFileRenderer(render::RenderContext& renderContext);
+
+  void renderAasOverlay(
+    render::RenderContext& renderContext, render::RenderBatch& renderBatch);
+  /**
+   * Shows a place the AAS panel asked for (Phase 2C K5): centres it; the 3D view
+   * overrides this to look down at it from the given distance back and up (K5 fix2).
+   */
+  virtual void moveCameraToShowPlace(const vm::vec3f& place, float distance);
 
   void renderCompass(render::RenderBatch& renderBatch);
   void renderFPS(render::RenderContext& renderContext, render::RenderBatch& renderBatch);

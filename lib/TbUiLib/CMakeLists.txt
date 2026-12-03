@@ -2,6 +2,7 @@ add_library(TbUiLib STATIC)
 
 target_sources(TbUiLib
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AboutDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Action.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ActionBuilder.cpp
@@ -193,6 +194,7 @@ target_sources(TbUiLib
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
     FILES
     # Cmake' automoc needs the header files to be added to the source files if they are in a separate folder
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AasPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AboutDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Action.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ActionBuilder.h

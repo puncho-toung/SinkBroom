@@ -2,6 +2,7 @@ add_library(TbRenderLib STATIC)
 
 target_sources(TbRenderLib
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasOverlayRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AllocationTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BoundsGuideRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushRenderer.cpp

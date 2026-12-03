@@ -478,6 +478,20 @@ void MapView3D::moveCameraToCurrentTracePoint()
   }
 }
 
+void MapView3D::moveCameraToShowPlace(const vm::vec3f& place, const float distance)
+{
+  // Phase 2C K5: look down at the place at 45 degrees from above it, keeping the camera's
+  // heading; K5 fix2: from the distance the panel gives (the core's rule, 128 u for a
+  // small problem, a component's size for a large one)
+  auto heading = vm::vec3f{m_camera->direction().x(), m_camera->direction().y(), 0.0f};
+  heading = vm::squared_length(heading) > 0.0001f ? vm::normalize(heading)
+                                                  : vm::vec3f{1.0f, 0.0f, 0.0f};
+  const auto position = place - heading * distance + vm::vec3f{0.0f, 0.0f, distance};
+  const auto direction = vm::normalize(place - position);
+  const auto right = vm::normalize(vm::cross(direction, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  animateCamera(position, direction, vm::cross(right, direction), m_camera->zoom());
+}
+
 gl::Camera& MapView3D::camera()
 {
   return *m_camera;

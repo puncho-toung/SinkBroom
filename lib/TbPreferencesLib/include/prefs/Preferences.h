@@ -324,6 +324,14 @@ inline auto LightVolumeHandleThreshold =
 inline auto LightVolumeHandleColor =
   Preference<Color>{"render/Colors/Light volume handle", RgbF{1.0f, 0.85f, 0.2f}};
 
+// The AAS panel's overlay (Phase 2C K5); not under "Map view/" either. The alpha of the
+// floor fills, and the radius around the 3D camera inside which reaches are drawn
+inline auto AasOverlayAlpha = Preference<float>{"render/AAS overlay alpha", 0.5f};
+inline auto AasOverlayReachRadius =
+  Preference<float>{"render/AAS overlay reach radius", 2048.0f};
+inline auto AasOverlayEdgeColor =
+  Preference<Color>{"render/Colors/AAS overlay edge", RgbaF{0.0f, 0.0f, 0.0f, 0.5f}};
+
 std::vector<Preference<Color>*> colorPreferences();
 
 std::vector<Preference<std::vector<KeySequence>>*> keyPreferences();

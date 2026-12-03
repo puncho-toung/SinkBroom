@@ -19,6 +19,7 @@
 
 #include "ui/SidebarPanels.h"
 
+#include "ui/AasPanel.h"
 #include "ui/Console.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
@@ -48,6 +49,7 @@ std::vector<std::unique_ptr<SidebarPanel>> createSidebarPanels(
   panels.push_back(std::make_unique<IssueBrowser>(context.document));
   panels.push_back(std::make_unique<LightEditorPanel>(context));
   panels.push_back(std::make_unique<PrefabPanel>(context));
+  panels.push_back(std::make_unique<AasPanel>(context));
 #ifdef TB_ENABLE_LIT_PREVIEW
   panels.push_back(std::make_unique<LitPreviewPanel>(context));
 #endif

@@ -1877,6 +1877,27 @@ void ActionManager::createViewMenu()
       return context.hasDocument() && context.mapWindow().canMoveCameraToPreviousPoint();
     },
   }));
+  // Phase 2C K5: the AAS panel's problem table, as the point file's points above
+  cameraMenu.addItem(addAction(Action{
+    "Menu/View/Camera/Move to Next AAS Problem",
+    "Move Camera to Next AAS Problem",
+    ActionContext::Any,
+    KeySequence{"Ctrl+."},
+    [](auto& context) { context.mapWindow().moveCameraToNextAasProblem(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canMoveCameraToAasProblem();
+    },
+  }));
+  cameraMenu.addItem(addAction(Action{
+    "Menu/View/Camera/Move to Previous AAS Problem",
+    "Move Camera to Previous AAS Problem",
+    ActionContext::Any,
+    KeySequence{"Ctrl+,"},
+    [](auto& context) { context.mapWindow().moveCameraToPreviousAasProblem(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canMoveCameraToAasProblem();
+    },
+  }));
   cameraMenu.addItem(addAction(Action{
     "Menu/View/Camera/Reset 2D Cameras",
     "Reset 2D Cameras",

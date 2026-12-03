@@ -2,6 +2,7 @@ add_library(TbMdlLib STATIC)
 
 target_sources(TbMdlLib
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasOverlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Autosaver.cpp

@@ -43,6 +43,7 @@
 #include "mdl/UpdateLinkedGroupsHelper.h"
 #include "mdl/WorldReader.h"
 #include "prefs/Preferences.h"
+#include "render/AasOverlayRenderer.h"
 #include "render/MapRenderer.h"
 
 #include "kd/contracts.h"
@@ -370,6 +371,23 @@ void MapDocument::unloadPortalFile()
 
   logger().info() << "Unloaded portal file";
   portalFileWasUnloadedNotifier();
+}
+
+render::AasOverlayRenderer* MapDocument::aasOverlayRenderer()
+{
+  return m_aasOverlayRenderer.get();
+}
+
+void MapDocument::setAasOverlayRenderer(
+  std::unique_ptr<render::AasOverlayRenderer> renderer)
+{
+  m_aasOverlayRenderer = std::move(renderer);
+  aasOverlayDidChangeNotifier();
+}
+
+void MapDocument::requestAasOverlayPlace(const vm::vec3f& place, const float distance)
+{
+  aasOverlayPlaceRequestNotifier(place, distance);
 }
 
 void MapDocument::connectObservers()

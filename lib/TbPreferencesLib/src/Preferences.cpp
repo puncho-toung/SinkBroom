@@ -49,6 +49,7 @@ std::vector<Preference<Color>*> colorPreferences()
     &PointFileColor,
     &PortalFileBorderColor,
     &PortalFileFillColor,
+    &AasOverlayEdgeColor,
     &CompassBackgroundColor,
     &CompassBackgroundOutlineColor,
     &CompassAxisOutlineColor,

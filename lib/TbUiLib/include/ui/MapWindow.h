@@ -458,6 +458,11 @@ public:
   void moveCameraToPreviousPoint();
   bool canMoveCameraToPreviousPoint() const;
 
+  // Phase 2C K5: the AAS panel's next and previous problem
+  void moveCameraToNextAasProblem();
+  void moveCameraToPreviousAasProblem();
+  bool canMoveCameraToAasProblem() const;
+
   void reset2dCameras();
 
   void focusCameraOnSelection();

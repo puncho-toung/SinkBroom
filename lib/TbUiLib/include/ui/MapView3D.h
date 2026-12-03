@@ -111,6 +111,8 @@ private: // implement MapView interface
 private: // implement MapViewBase interface
   gl::Camera& camera() override;
 
+  void moveCameraToShowPlace(const vm::vec3f& place, float distance) override;
+
   vm::vec3d moveDirection(vm::direction direction) const override;
   size_t flipAxis(vm::direction direction) const override;
   vm::vec3d computePointEntityPosition(const vm::bbox3d& bounds) const override;
