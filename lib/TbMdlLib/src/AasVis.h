@@ -102,26 +102,27 @@ inline const char* KindName( int k )
 		"sealedIsland", "oneWayWalk", "treeDepth" };
 	return ( k >= 0 && k < K_COUNT ) ? names[k] : "?";
 }
-// what each kind asks the mapper to change
+// what each kind asks the mapper to change, naming the helper that does it (Phase 2C H12; core issue 10: a solid brush
+// removes areas only up to the ceiling or sky)
 inline const char* KindFix( int k )
 {
 	static const char* const fixes[K_COUNT] = {
-		"refused: break up the open air (curtains) or turn the air split on",
-		"refused: too many travel times; break up the open air (curtains) or the air split",
-		"near the reach cap: break up the open air (curtains) or the air split before a refusal",
-		"a pure-air area above the split trigger: turn the air split on, or curtains",
-		"floor cut off from the main set both ways: a separate section by design, or a missing ramp or step",
-		"reached from the main set with no way back (a one-way drop or door): by design, or a missing way out",
-		"leads into the main set but cannot be reached from it: by design, or a missing way in",
-		"monsters that cannot get to the main set (an island or a one-way section): by design, or move them",
-		"no floor of this type under the monster within the fall height: move it (or it is placed in the air by design)",
-		"adjacent floors with no reach either way: weld or snap the seam",
-		"a step walking monsters cannot take: lower the step or add a ramp",
-		"a cluster's routing cache is over aas_routingCacheKB: the AI package's budget",
-		"a curtain removed a walk-off reach: move the curtain off the ledge",
-		"no player start stands on this type's floor (not a type the player's places use?): the main set is the largest component",
-		"player starts in parts that cannot reach each other both ways: the main set is their union; by design, or a missing way",
-		"floor no reach of any type enters or leaves (no walk, drop, jump or ladder), nothing placed on it: a rock, pillar or post top; nothing goes there",
+		"refused: break up the open air with editor/visportal curtains (sinkbroom's curtain helper), or turn the air split on",
+		"refused: too many travel times; break up the open air with editor/visportal curtains (sinkbroom's curtain helper), or the air split",
+		"near the reach cap: editor/visportal curtains (sinkbroom's curtain helper) or the air split, before a refusal",
+		"a pure-air area above the split trigger: turn the air split on, or editor/visportal curtains",
+		"floor cut off from the main set both ways: a separate section by design, or a missing ramp or step (a common/monster_clip ramp: monsters collide with it too); where no monster goes, an editor/aassolid or func_aas_solid brush up to the ceiling or sky removes it (a lower one leaves a floor on its top)",
+		"reached from the main set with no way back (a one-way drop or door): by design, or a missing way out (a step, or a common/monster_clip ramp); filling it with editor/aassolid or func_aas_solid removes it",
+		"leads into the main set but cannot be reached from it: by design, or a missing way in (a step, or a common/monster_clip ramp)",
+		"monsters that cannot get to the main set (an island or a one-way section): by design, or move them, or join the parts (a step, or a common/monster_clip ramp)",
+		"no floor of this type under the monster within the fall height: move it (or it is placed in the air by design); on detail the AAS does not see (func_static, models), put a common/monster_clip floor under it",
+		"adjacent floors with no reach either way: weld or snap the seam, or lay a common/monster_clip slab over it (one floor, and monsters collide with it)",
+		"a step walking monsters cannot take: lower the step, or add a ramp (common/monster_clip: monsters collide with it too)",
+		"a cluster's routing cache is over aas_routingCacheKB: editor/visportal curtains split the cluster; else the AI package's budget",
+		"a curtain removed a walk-off reach: move the curtain (editor/visportal) off the ledge",
+		"no player start stands on this type's floor (not a type the player's places use?): the main set is the largest component; sealed func_aas_solid walls (up to the ceiling or sky) keep a boss type to its arena",
+		"player starts in parts that cannot reach each other both ways: the main set is their union; by design, or a missing way (a step, or a common/monster_clip ramp)",
+		"floor no reach of any type enters or leaves (no walk, drop, jump or ladder), nothing placed on it: a rock, pillar or post top; nothing goes there (an editor/aassolid or func_aas_solid brush over it up to the ceiling or sky drops its areas; a lower one leaves a floor on its top)",
 		"the compiler made a reach one way only between floors within a step (sloped terrain): nothing to author; a trap or entryOnly row says when it cuts a part off",
 		"refused: the area tree is deeper than the game allows (128); a convex brush of very many sides wider than a cell is the known cause: split it" };
 	return ( k >= 0 && k < K_COUNT ) ? fixes[k] : "?";

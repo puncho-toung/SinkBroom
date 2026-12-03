@@ -207,6 +207,8 @@ TEST_CASE("GameConfigParser")
         // the brushes of the AAS entities, which must not be area portals
         {"AASPortal", "classname", {"func_aas_portal"}, true, "editor/aasportal"},
         {"AASObstacle", "classname", {"func_aas_obstacle"}, true, "editor/aasobstacle"},
+        // Phase 2C H12: AAS solid for the AAS types its aas_types key lists
+        {"AASTypeSolid", "classname", {"func_aas_solid"}, true, "editor/aassolid"},
         {"Caulk", "material", {"common/caulk"}, true},
         {"Nodraw", "material", {"common/nodraw*"}, true},
         {"Clip", "material", {"common/*clip*"}, true},
