@@ -50,6 +50,7 @@ class ResourceManager;
 
 namespace mdl
 {
+struct AasEdgePick;
 class Autosaver;
 class Command;
 class Map;
@@ -166,6 +167,10 @@ public:
   // Phase 2C K5: the AAS panel asks the map views to show a place: the 3D view looks at it
   // from above, the 2D views centre it (Phase 2C K5 fix2: from the given distance back and up)
   Notifier<const vm::vec3f&, float> aasOverlayPlaceRequestNotifier;
+  // Phase 2C H3: the AAS panel's edge pick mode was turned on or off, and a click in a map
+  // view picked a floor edge in it (null: no edge near the click)
+  Notifier<bool> aasEdgePickModeDidChangeNotifier;
+  Notifier<const mdl::AasEdgePick*> aasEdgeWasPickedNotifier;
 
 private:
   // pointer so that MapDocument can be moveable
@@ -182,6 +187,8 @@ private:
   std::unique_ptr<render::MapRenderer> m_mapRenderer;
   // Phase 2C K5: null while the AAS panel has no overlay loaded; nothing is drawn then
   std::unique_ptr<render::AasOverlayRenderer> m_aasOverlayRenderer;
+  // Phase 2C H3: while on, a left click in a map view picks an AAS floor edge
+  bool m_aasEdgePickMode = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -261,8 +268,13 @@ public: // portal file management
 
 public: // AAS overlay (Phase 2C K5), set by the AAS panel and drawn by the map views
   render::AasOverlayRenderer* aasOverlayRenderer();
+  const render::AasOverlayRenderer* aasOverlayRenderer() const; // Phase 2C H3
   void setAasOverlayRenderer(std::unique_ptr<render::AasOverlayRenderer> renderer);
   void requestAasOverlayPlace(const vm::vec3f& place, float distance = 128.0f);
+  // Phase 2C H3: the edge pick mode (on only while an overlay is loaded), and the pick
+  bool aasEdgePickMode() const;
+  void setAasEdgePickMode(bool on);
+  void aasEdgeWasPicked(const mdl::AasEdgePick* pick);
 
 private: // observers
   void connectObservers();

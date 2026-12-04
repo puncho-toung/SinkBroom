@@ -322,6 +322,7 @@ public:
   gl::VertexArray reaches;
   gl::VertexArray markers;
   gl::VertexArray highlight;
+  gl::VertexArray edgeMarks; // Phase 2C H3
   Color edgeColor;
   bool edges = true;
 
@@ -357,6 +358,7 @@ void AasOverlayBatch::prepare(gl::Gl& gl, gl::VboManager& vboManager)
   reaches.prepare(gl, vboManager);
   markers.prepare(gl, vboManager);
   highlight.prepare(gl, vboManager);
+  edgeMarks.prepare(gl, vboManager);
 }
 
 void AasOverlayBatch::render(RenderContext& renderContext)
@@ -450,6 +452,21 @@ void AasOverlayBatch::render(RenderContext& renderContext)
       highlight.render(gl, gl::PrimType::Lines);
       gl.enable(GL_DEPTH_TEST);
       highlight.cleanup(gl, shader.program());
+    }
+  }
+
+  // Phase 2C H3: the picked edge and the edge under the mouse, over everything
+  {
+    auto shader =
+      gl::ActiveShader{gl, renderContext.shaderManager(), gl::Shaders::VaryingPCShader};
+    shader.set("ApplyTinting", false);
+    gl.lineWidth(4.0f * dpi);
+    if (edgeMarks.setup(gl, shader.program()))
+    {
+      gl.disable(GL_DEPTH_TEST);
+      edgeMarks.render(gl, gl::PrimType::Lines);
+      gl.enable(GL_DEPTH_TEST);
+      edgeMarks.cleanup(gl, shader.program());
     }
   }
 
@@ -618,6 +635,28 @@ void AasOverlayRenderer::setSelectedProblem(const int index)
     m_selectedProblem = index;
     m_markersValid = false;
   }
+}
+
+bool AasOverlayRenderer::setPickedEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge)
+{
+  if (edge == m_pickedEdge)
+  {
+    return false;
+  }
+  m_pickedEdge = std::move(edge);
+  m_edgeMarksValid = false;
+  return true;
+}
+
+bool AasOverlayRenderer::setHoverEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge)
+{
+  if (edge == m_hoverEdge)
+  {
+    return false;
+  }
+  m_hoverEdge = std::move(edge);
+  m_edgeMarksValid = false;
+  return true;
 }
 
 const AasOverlayRenderer::Stats& AasOverlayRenderer::stats() const
@@ -885,6 +924,34 @@ void AasOverlayRenderer::buildHighlight()
   m_highlightValid = true;
 }
 
+void AasOverlayRenderer::buildEdgeMarks()
+{
+  // Phase 2C H3: the picked edge magenta with ticks at its ends (one shows where it stops),
+  // the edge under the mouse yellow; both a little above the highlight
+  auto vertices = std::vector<ColorVertex>{};
+  const auto lift = vm::vec3f{0.0f, 0.0f, HighlightLift + 1.0f};
+  if (m_hoverEdge && m_hoverEdge != m_pickedEdge)
+  {
+    const auto yellow = rgba(255, 230, 40);
+    vertices.emplace_back(m_hoverEdge->first + lift, yellow);
+    vertices.emplace_back(m_hoverEdge->second + lift, yellow);
+  }
+  if (m_pickedEdge)
+  {
+    const auto magenta = rgba(255, 40, 255);
+    const auto& [a, b] = *m_pickedEdge;
+    vertices.emplace_back(a + lift, magenta);
+    vertices.emplace_back(b + lift, magenta);
+    const auto tick = vm::vec3f{0.0f, 0.0f, 16.0f};
+    vertices.emplace_back(a + lift, magenta);
+    vertices.emplace_back(a + lift + tick, magenta);
+    vertices.emplace_back(b + lift, magenta);
+    vertices.emplace_back(b + lift + tick, magenta);
+  }
+  m_edgeMarks = gl::VertexArray::move(std::move(vertices));
+  m_edgeMarksValid = true;
+}
+
 void AasOverlayRenderer::render(RenderContext& renderContext, RenderBatch& renderBatch)
 {
   if (m_colors.empty())
@@ -933,9 +1000,14 @@ void AasOverlayRenderer::render(RenderContext& renderContext, RenderBatch& rende
   {
     buildHighlight();
   }
+  if (!m_edgeMarksValid)
+  {
+    buildEdgeMarks();
+  }
   batch->reaches = m_reaches;
   batch->markers = m_markers;
   batch->highlight = m_highlight;
+  batch->edgeMarks = m_edgeMarks;
 
   renderBatch.addOneShot(batch.release());
 }

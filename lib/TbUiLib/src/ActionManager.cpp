@@ -38,6 +38,7 @@
 #include "ui/AppController.h" // IWYU pragma: keep
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
+#include "ui/MapDocument.h"
 #include "ui/MapInspector.h"
 #include "ui/MapView.h"
 #include "ui/MapViewBase.h"
@@ -1896,6 +1897,24 @@ void ActionManager::createViewMenu()
     [](auto& context) { context.mapWindow().moveCameraToPreviousAasProblem(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().canMoveCameraToAasProblem();
+    },
+  }));
+  // Phase 2C H3: the AAS panel's edge pick mode; no default key (the user binds one)
+  cameraMenu.addItem(addAction(Action{
+    "Menu/View/Camera/Pick AAS Edge",
+    "Pick AAS Edge",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) {
+      auto& document = context.mapWindow().document();
+      document.setAasEdgePickMode(!document.aasEdgePickMode());
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().document().aasOverlayRenderer() != nullptr;
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().document().aasEdgePickMode();
     },
   }));
   cameraMenu.addItem(addAction(Action{

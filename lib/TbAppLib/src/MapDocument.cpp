@@ -378,16 +378,46 @@ render::AasOverlayRenderer* MapDocument::aasOverlayRenderer()
   return m_aasOverlayRenderer.get();
 }
 
+const render::AasOverlayRenderer* MapDocument::aasOverlayRenderer() const
+{
+  return m_aasOverlayRenderer.get();
+}
+
 void MapDocument::setAasOverlayRenderer(
   std::unique_ptr<render::AasOverlayRenderer> renderer)
 {
   m_aasOverlayRenderer = std::move(renderer);
+  // Phase 2C H3: nothing to pick without an overlay
+  if (!m_aasOverlayRenderer)
+  {
+    setAasEdgePickMode(false);
+  }
   aasOverlayDidChangeNotifier();
 }
 
 void MapDocument::requestAasOverlayPlace(const vm::vec3f& place, const float distance)
 {
   aasOverlayPlaceRequestNotifier(place, distance);
+}
+
+bool MapDocument::aasEdgePickMode() const
+{
+  return m_aasEdgePickMode;
+}
+
+void MapDocument::setAasEdgePickMode(const bool on)
+{
+  const auto mode = on && m_aasOverlayRenderer != nullptr;
+  if (mode != m_aasEdgePickMode)
+  {
+    m_aasEdgePickMode = mode;
+    aasEdgePickModeDidChangeNotifier(mode);
+  }
+}
+
+void MapDocument::aasEdgeWasPicked(const mdl::AasEdgePick* pick)
+{
+  aasEdgeWasPickedNotifier(pick);
 }
 
 void MapDocument::connectObservers()

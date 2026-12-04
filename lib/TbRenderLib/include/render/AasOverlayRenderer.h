@@ -28,6 +28,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tb
@@ -146,6 +147,12 @@ private:
   gl::VertexArray m_highlight;
   bool m_highlightValid = false;
 
+  // Phase 2C H3: the edge the AAS panel names, and the one a click would pick now
+  std::optional<std::pair<vm::vec3f, vm::vec3f>> m_pickedEdge;
+  std::optional<std::pair<vm::vec3f, vm::vec3f>> m_hoverEdge;
+  gl::VertexArray m_edgeMarks;
+  bool m_edgeMarksValid = false;
+
   Stats m_stats;
 
 public:
@@ -166,6 +173,14 @@ public:
   void setFocus(const vm::vec3f& focus);
   void setHighlightedArea(uint32_t area);
   void setSelectedProblem(int index);
+  /**
+   * Phase 2C H3: the picked floor edge (drawn thick over everything) and the edge under
+   * the mouse in the edge pick mode (drawn thin); nullopt: none. True if it changed.
+   */
+  bool setPickedEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge);
+  bool setHoverEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge);
+  /** Whether the floor is drawn now (its area's colour and the radius filter). */
+  bool floorShown(uint32_t floorIndex) const;
 
   void render(RenderContext& renderContext, RenderBatch& renderBatch);
 
@@ -177,7 +192,7 @@ private:
   void buildReaches();
   void buildMarkers();
   void buildHighlight();
-  bool floorShown(uint32_t floorIndex) const;
+  void buildEdgeMarks();
 };
 
 } // namespace render

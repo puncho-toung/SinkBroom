@@ -22,11 +22,13 @@
 #include <QDateTime>
 
 #include "base/NotifierConnection.h"
+#include "mdl/AasExportNumbering.h"
 #include "mdl/AasOverlay.h"
 #include "ui/SidebarPanel.h"
 
 #include "vm/vec.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -62,6 +64,11 @@ class MapDocument;
  * visportal point files. It reloads the overlay after a recompile once the file is whole,
  * and says when the map was edited after it. Nothing is read or drawn until the panel is
  * shown; closing it unloads the overlay.
+ *
+ * Phase 2C H3: "Pick edge" turns on the edge pick mode; a click in a map view picks the
+ * drawn floor edge nearest the mouse, and the panel says what made it (the overlay's cut
+ * source) and selects the brush or the face that caused it, once it has checked that the
+ * map still holds that brush as the compiler read it.
  */
 class AasPanel : public SidebarPanel
 {
@@ -93,6 +100,13 @@ private:
   QSpinBox* m_areaSpin = nullptr;
 
   QLabel* m_crosshairLabel = nullptr;
+
+  // Phase 2C H3: the edge pick
+  QPushButton* m_pickEdgeButton = nullptr;
+  QLabel* m_edgeLabel = nullptr;
+  QPushButton* m_selectBrushButton = nullptr;
+  QPushButton* m_selectFaceButton = nullptr;
+  QPushButton* m_showEdgeButton = nullptr;
 
   QCheckBox* m_infoCheck = nullptr;
   QComboBox* m_kindChoice = nullptr; // K5 fix2: every kind, or one kind at every level
@@ -132,6 +146,18 @@ private:
   std::optional<vm::vec3f> m_cameraDirection;
   uint32_t m_crosshairArea = 0;
 
+  // Phase 2C H3: the picked edge, and the export's numbering of the map's nodes, built
+  // when a pick needs it and dropped at every change of the map (it holds node pointers)
+  std::optional<mdl::AasEdgePick> m_pickedEdge;
+  bool m_pickMissed = false;
+  bool m_edgeUpdateQueued = false;
+  std::string m_selectNote; // why the last Select did not select (hidden, locked)
+  std::optional<mdl::AasExportNumbering> m_numbering;
+  // the map's brushes and patches by shape, built when a record's number does not hold;
+  // dropped with the numbering (it holds node pointers too)
+  mdl::AasShapeIndex m_shapes;
+  double m_numberingMilliseconds = 0.0;
+
   NotifierConnection m_notifierConnection;
 
 public:
@@ -156,10 +182,24 @@ public:
   /** Looks for the map's overlays and point files again. */
   void rescan();
 
+  /** Phase 2C H3: the edge pick mode, the picked edge and what the panel says about it. */
+  void setEdgePickMode(bool on);
+  void pickEdge(const mdl::AasEdgePick* pick);
+  const std::optional<mdl::AasEdgePick>& pickedEdge() const;
+  QString edgeText();
+  /** Selects the picked edge's brush (or its face); false when it cannot. */
+  bool selectEdgeSource(bool face);
+  /** The numbering of the map's nodes as the export numbers them (built if needed). */
+  const mdl::AasExportNumbering& exportNumbering();
+  double exportNumberingMilliseconds() const;
+  /** The shape index as the last match left it (for the cost gate). */
+  const mdl::AasShapeIndex& shapeIndex() const;
+
 private:
   void createGui();
   QWidget* createTopBar();
   QWidget* createDisplayControls();
+  QWidget* createEdgeControls();
   void connectObservers();
 
   void documentWasLoaded();
@@ -169,6 +209,8 @@ private:
   void folderDidChange();
   void watchTimerDidRunOut();
   void pickTimerDidRunOut();
+  void edgePickModeDidChange(bool on);
+  void mapNodesDidChange();
 
   std::vector<std::filesystem::path> searchDirectories() const;
   void watchSearchDirectories();
@@ -187,6 +229,12 @@ private:
   void updateCrosshair();
   void updateRenderer();
   void updateFixLabel();
+  void updateEdge();
+  /** The picked edge's recorded source checked against the map now, or nullopt. */
+  std::optional<mdl::AasSourceMatch> edgeMatch();
+  /** Whether the picked edge is the BSP's own cut (midsplit, grid): nothing to select. */
+  bool pickedBspCut() const;
+  void showEdge();
   void notifyViews();
 
   void selectProblemRow(int row, bool showPlace);

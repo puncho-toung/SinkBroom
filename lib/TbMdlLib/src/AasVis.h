@@ -3,8 +3,9 @@
 // Header-only C++17, no engine or Qt includes, no exceptions thrown, no locale use. One analysis for every user: rbdmap's
 // overlay writer, the game's aasVis view, the offline tool aasvis and the sinkbroom panel vendor this file byte for byte.
 // A producer fills a Data (the plain-data view of one AAS file), calls Normalize, then Analyze; WriteOverlay writes
-// "aasvis 1", ReadOverlay reads it back. Everything a producer gives is put in one canonical order first, so the same
-// file gives the same bytes whatever the producer's list order (the game's reach lists are reversed against the file).
+// "aasvis 2", ReadOverlay reads it back (and "aasvis 1", issue 10 and older, with no cut sources). Everything a producer
+// gives is put in one canonical order first, so the same file gives the same bytes whatever the producer's list order
+// (the game's reach lists are reversed against the file).
 #ifndef AASVIS_H
 #define AASVIS_H
 
@@ -53,7 +54,12 @@
 namespace aasvis
 {
 
-constexpr int FORMAT_VERSION = 1;
+// issue 11 (Phase 2C H3): "aasvis 2" = "aasvis 1" with the cut sources' sections (prims, cuts, edgecuts) before the end
+// line; the lines from the second to the problems are written as issue 10 wrote them. Readers take 1 and 2 (1: no cut
+// sources). issue 12 (H3's review round, before any release of version 2): a prims line ends with the primitive's vertex
+// centroid (PointCentroid), so an editor can find the primitive by its shape when its numbers moved.
+constexpr int FORMAT_VERSION = 2;
+constexpr int FORMAT_VERSION_MIN = 1;
 
 // travel flags, area flags, contents and face flags: the values of neo/aas/AASFile.h
 constexpr uint32_t AV_TFL_INVALID = 1u << 0, AV_TFL_WALK = 1u << 1, AV_TFL_CROUCH = 1u << 2, AV_TFL_WALKOFFLEDGE = 1u << 3,
@@ -139,6 +145,92 @@ inline int KindFromName( const std::string& s )
 	return -1;
 }
 
+// issue 11 (Phase 2C H3, "why is this AAS edge here"): what made a floor edge. The compiler records the source of every
+// plane it cuts on (the BSP's splits, the gravity, ledge and air-split cuts) and gives each floor edge the source of the
+// area's other face along it. The numbers are fixed (the overlay writes the names). What Cut::prim, Cut::side and Cut's
+// plane hold for each kind:
+//   kind      prim                         side                          plane
+//   unknown   -1                           -1                            0 0 0 0
+//   side      the brush                    its side, in the file's order  that side as written (see Cut)
+//   bevel     the brush                    -1                            the bevel before the box expansion
+//   patch     the patch                    -1                            the piece's side before the box expansion
+//   terrain   the func_terrain (Prim)      the made brush's side          that side before the box expansion
+//   grid      -1                           -1                            the cut (expanded space)
+//   midsplit  the brush whose side's       that side                      that side as written
+//             plane the BSP took (no brush
+//             to change: the BSP's layout
+//             placed the cut there)
+//   gravity   the brush whose floor ends   its side (-1: a bevel)        that side as written (the cut stands upright
+//             at the cut, or -1                                           at the floor's rim; -1 -1 0 0 0 0 when unknown)
+//   ledge     the brush whose side stands  that side (-1: a bevel)        the cut (expanded space)
+//             at the drop, else the brush
+//             whose floor ends there, or -1
+//   air       -1                           -1                            the cut (expanded space)
+//   bounds    -1                           -1                            the cut (expanded space)
+enum CutKind : uint8_t
+{
+	CUT_UNKNOWN, CUT_SIDE, CUT_BEVEL, CUT_PATCH, CUT_TERRAIN, CUT_GRID, CUT_MIDSPLIT, CUT_GRAVITY, CUT_LEDGE, CUT_AIR,
+	CUT_BOUNDS, CUT_COUNT
+};
+// Cut::flags. SHARED: the cut's plane also holds a side of another map primitive where the compiler cut on it (sides of
+// several brushes lie on it: the plane stays while one of them does). OPEN: the area's face along the edge lies between
+// two areas, not on a solid: the cut runs on through open space (a side's plane carried on past the brush, a drop's
+// edge); without it the face is a wall the edge stands against.
+constexpr uint8_t CUT_FLAG_SHARED = 1u << 0;
+constexpr uint8_t CUT_FLAG_OPEN = 1u << 1;
+constexpr uint8_t CUT_FLAG_MASK = CUT_FLAG_SHARED | CUT_FLAG_OPEN;
+enum PrimType : uint8_t { PRIM_BRUSH, PRIM_PATCH, PRIM_TERRAIN, PRIM_COUNT };
+inline const char* CutKindName( int k )
+{
+	static const char* const names[CUT_COUNT] = { "unknown", "side", "bevel", "patch", "terrain", "grid", "midsplit", "gravity",
+		"ledge", "air", "bounds" };
+	return ( k >= 0 && k < CUT_COUNT ) ? names[k] : "?";
+}
+// one plain line a kind: what made the edge, and what moves it (the panel and the tool show the same)
+inline const char* CutKindText( int k )
+{
+	static const char* const texts[CUT_COUNT] = {
+		"no source recorded: the compiler could not trace this edge",
+		"a side of this brush, moved out by the type's box: edit the brush to move the edge",
+		"a bevel the compiler adds to this brush at a sloped edge or corner so the box cannot clip it: the brush's shape sets it",
+		"a piece of this patch (patches make AAS pieces only for a type with usePatches): edit the patch",
+		"a side of a brush the terrain fold made from this func_terrain: edit the terrain there",
+		"the AAS BSP's 512-unit world grid (aas_bspMidSplit 0): no brush made it",
+		"the AAS BSP's cut of a large region (the midsplit), placed on the plane of this brush side: no brush to change, the BSP's layout sets it",
+		"a cut at the rim of this brush's floor, where it ends above a drop or a slope too steep to walk (gravity subdivision): moving the rim moves the edge",
+		"a cut at a ledge, so the floor above a drop stays its own area (ledge subdivision): this brush's side at the drop, or its floor's rim, sets it",
+		"the air split of an open air region with too many neighbours (aas_airSplit): no brush made it",
+		"the map's outer bounds" };
+	return ( k >= 0 && k < CUT_COUNT ) ? texts[k] : "?";
+}
+inline int CutKindFromName( const std::string& s )
+{
+	for( int k = 0; k < CUT_COUNT; k++ )
+	{
+		if( s == CutKindName( k ) )
+		{
+			return k;
+		}
+	}
+	return -1;
+}
+inline const char* PrimTypeName( int t )
+{
+	static const char* const names[PRIM_COUNT] = { "brush", "patch", "terrain" };
+	return ( t >= 0 && t < PRIM_COUNT ) ? names[t] : "?";
+}
+inline int PrimTypeFromName( const std::string& s )
+{
+	for( int t = 0; t < PRIM_COUNT; t++ )
+	{
+		if( s == PrimTypeName( t ) )
+		{
+			return t;
+		}
+	}
+	return -1;
+}
+
 // ------------------------------------------------------------------------------------------------------------------
 // Input: the plain-data view a producer fills
 // ------------------------------------------------------------------------------------------------------------------
@@ -199,8 +291,96 @@ struct Dropped
 	int32_t from = 0, to = 0;
 	Vec3 start, end;
 };
+// issue 11: a map primitive a cut source names, in the editor's terms, so the editor can find it and check that it is
+// still the one the compiler read. entity / brush: the "// entity N" / "// brush M" numbers sinkbroom writes (entities
+// in file order, brushes and patches counted together within their entity, from 0); -1 = not known (an entity the map
+// file did not hold: a layer's or a patch file's). Terrain: entity = the func_terrain, brush = -1. sides: the brush's
+// sides as written (terrain: the made brush's; patch: 0). mins / maxs: the primitive's bounds in the file's coordinates,
+// from its own planes or points, before the entity's origin is taken off and before any rotation or box expansion.
+// issue 12: centroid = PointCentroid of the primitive's vertices in the same coordinates (a brush: the corners of its
+// sides' polygons; terrain: the made brush's; a patch: its control points; a polygon mesh: its vertices). Side count,
+// bounds and centroid together tell every brush of a real map from every other (k4base32, vor x8k: none ambiguous), so
+// an editor can find the primitive by its shape when its numbers moved; compare each within 0.25 u.
+struct Prim
+{
+	uint8_t type = PRIM_BRUSH;
+	int32_t entity = -1, brush = -1, sides = 0;
+	float mins[3] = { 0, 0, 0 }, maxs[3] = { 0, 0, 0 };
+	float centroid[3] = { 0, 0, 0 };    // issue 12
+};
+// issue 12: the mean of the distinct points of xyz (count points, x y z each): a point within CENTROID_WELD of an earlier
+// kept point in every axis is the same corner (the earlier stands), so the compiler's polygons, which repeat each corner
+// once a side with float noise, and an editor's exact vertex list give the same mean. Summed in double, in the order
+// given; a non-finite point is skipped; 0 0 0 when none is kept. Linear time (a grid of cells twice the weld).
+constexpr float CENTROID_WELD = 0.1f;
+inline void PointCentroid( const float* xyz, size_t count, float out[3] )
+{
+	std::unordered_map<uint64_t, uint32_t> cellFirst;    // a cell's first kept point; the rest chained through next
+	std::vector<uint32_t> next( count, UINT32_MAX );
+	const auto cellOf = []( float v ) { return static_cast<int64_t>( std::floor( v / ( 2.0f * CENTROID_WELD ) ) ); };
+	const auto key = []( int64_t x, int64_t y, int64_t z ) {
+		return ( static_cast<uint64_t>( x & 0x1FFFFF ) << 42 ) | ( static_cast<uint64_t>( y & 0x1FFFFF ) << 21 ) | static_cast<uint64_t>( z & 0x1FFFFF );
+	};
+	double sum[3] = { 0, 0, 0 };
+	size_t kept = 0;
+	for( size_t i = 0; i < count && i < UINT32_MAX; i++ )
+	{
+		const float* p = xyz + 3 * i;
+		if( !std::isfinite( p[0] ) || !std::isfinite( p[1] ) || !std::isfinite( p[2] ) || std::fabs( p[0] ) > 1e9f || std::fabs( p[1] ) > 1e9f ||
+		    std::fabs( p[2] ) > 1e9f )
+		{
+			continue;
+		}
+		const int64_t cx = cellOf( p[0] ), cy = cellOf( p[1] ), cz = cellOf( p[2] );
+		bool same = false;
+		for( int64_t dx = -1; dx <= 1 && !same; dx++ )
+		{
+			for( int64_t dy = -1; dy <= 1 && !same; dy++ )
+			{
+				for( int64_t dz = -1; dz <= 1 && !same; dz++ )
+				{
+					const auto it = cellFirst.find( key( cx + dx, cy + dy, cz + dz ) );
+					for( uint32_t j = ( it == cellFirst.end() ) ? UINT32_MAX : it->second; j != UINT32_MAX && !same; j = next[j] )
+					{
+						const float* q = xyz + 3 * static_cast<size_t>( j );
+						same = std::fabs( p[0] - q[0] ) <= CENTROID_WELD && std::fabs( p[1] - q[1] ) <= CENTROID_WELD &&
+						       std::fabs( p[2] - q[2] ) <= CENTROID_WELD;
+					}
+				}
+			}
+		}
+		if( same )
+		{
+			continue;
+		}
+		auto ins = cellFirst.emplace( key( cx, cy, cz ), static_cast<uint32_t>( i ) );
+		if( !ins.second )
+		{
+			next[i] = ins.first->second;
+			ins.first->second = static_cast<uint32_t>( i );
+		}
+		kept++;
+		for( int k = 0; k < 3; k++ )
+		{
+			sum[k] += static_cast<double>( p[k] );
+		}
+	}
+	for( int k = 0; k < 3; k++ )
+	{
+		out[k] = kept ? static_cast<float>( sum[k] / static_cast<double>( kept ) ) : 0.0f;
+	}
+}
+// issue 11: one cut source (see CutKind for what prim, side and the plane hold a kind). The plane: normal (unit) and
+// dist with normal . p = dist on it; a side's plane in the file's coordinates as written, its normal out of the brush.
+struct Cut
+{
+	uint8_t kind = CUT_UNKNOWN, flags = 0;
+	int32_t prim = -1, side = -1;    // prim: into Data::prims
+	float normal[3] = { 0, 0, 0 }, dist = 0;
+};
 struct Data
 {
+	int32_t version = FORMAT_VERSION;    // issue 11: the overlay's version when read (ReadOverlay); producers leave it
 	std::string map, type;
 	uint32_t crc = 0;
 	bool refused = false;
@@ -224,6 +404,13 @@ struct Data
 	std::vector<Seed> seeds;
 	std::vector<ClusterIn> clusters;      // index = cluster number; [0] the dummy; empty = unknown
 	std::vector<Dropped> dropped;         // rbdmap: walk-off reaches a cluster portal removed (Normalize sorts them)
+	// issue 11, the cut sources (rbdmap only; the game and the tool have none): floorCuts is empty, or parallel to
+	// floorVerts: the source of floor f's edge k (vertex k to k + 1, the last back to the first) is
+	// cuts[floorCuts[floors[f].first + k]]. Normalize keeps only the cuts the edges use and the prims those name, gives
+	// each floor its own run (as floorVerts), sorts both tables and merges equal records.
+	std::vector<Prim> prims;
+	std::vector<Cut> cuts;
+	std::vector<uint32_t> floorCuts;
 };
 
 // ------------------------------------------------------------------------------------------------------------------
@@ -724,6 +911,168 @@ std::vector<int32_t> SplitGroups( size_t numNodes, size_t numAreas, ChildFn chil
 	return split;
 }
 
+namespace detail
+{
+// issue 11: the cut sources in one order. Only the cuts the floor edges use are kept, and only the prims those name;
+// prims are sorted by (type, entity, brush, sides, mins, maxs, centroid) and cuts by (kind, flags, prim, side, normal, dist), the
+// numbers canonical (-0 made +0); equal records merge and the indexes follow. No edge sources: both tables empty.
+// Normalize calls it once floorCuts runs along the canonical floors (indexes checked there).
+inline void NormalizeCuts( Data& d )
+{
+	if( d.floorCuts.empty() )
+	{
+		d.prims.clear();
+		d.cuts.clear();
+		return;
+	}
+	for( Prim& pm : d.prims )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			pm.mins[k] = Canon( pm.mins[k] );
+			pm.maxs[k] = Canon( pm.maxs[k] );
+			pm.centroid[k] = Canon( pm.centroid[k] );    // issue 12
+		}
+	}
+	for( Cut& cu : d.cuts )
+	{
+		for( int k = 0; k < 3; k++ )
+		{
+			cu.normal[k] = Canon( cu.normal[k] );
+		}
+		cu.dist = Canon( cu.dist );
+	}
+	std::vector<uint8_t> cutUsed( d.cuts.size(), 0 ), primUsed( d.prims.size(), 0 );
+	for( uint32_t ci : d.floorCuts )
+	{
+		cutUsed[ci] = 1;
+	}
+	for( size_t i = 0; i < d.cuts.size(); i++ )
+	{
+		if( cutUsed[i] && d.cuts[i].prim >= 0 )
+		{
+			primUsed[static_cast<size_t>( d.cuts[i].prim )] = 1;
+		}
+	}
+	auto primLess = []( const Prim& a, const Prim& b ) {
+		if( a.type != b.type )
+		{
+			return a.type < b.type;
+		}
+		if( a.entity != b.entity )
+		{
+			return a.entity < b.entity;
+		}
+		if( a.brush != b.brush )
+		{
+			return a.brush < b.brush;
+		}
+		if( a.sides != b.sides )
+		{
+			return a.sides < b.sides;
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( a.mins[k] != b.mins[k] )
+			{
+				return a.mins[k] < b.mins[k];
+			}
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( a.maxs[k] != b.maxs[k] )
+			{
+				return a.maxs[k] < b.maxs[k];
+			}
+		}
+		for( int k = 0; k < 3; k++ )    // issue 12
+		{
+			if( a.centroid[k] != b.centroid[k] )
+			{
+				return a.centroid[k] < b.centroid[k];
+			}
+		}
+		return false;
+	};
+	auto cutLess = []( const Cut& a, const Cut& b ) {
+		if( a.kind != b.kind )
+		{
+			return a.kind < b.kind;
+		}
+		if( a.flags != b.flags )
+		{
+			return a.flags < b.flags;
+		}
+		if( a.prim != b.prim )
+		{
+			return a.prim < b.prim;
+		}
+		if( a.side != b.side )
+		{
+			return a.side < b.side;
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			if( a.normal[k] != b.normal[k] )
+			{
+				return a.normal[k] < b.normal[k];
+			}
+		}
+		return a.dist < b.dist;
+	};
+	std::vector<uint32_t> order;
+	for( size_t i = 0; i < d.prims.size(); i++ )
+	{
+		if( primUsed[i] )
+		{
+			order.push_back( static_cast<uint32_t>( i ) );
+		}
+	}
+	std::sort( order.begin(), order.end(), [&]( uint32_t x, uint32_t y ) {
+		return primLess( d.prims[x], d.prims[y] ) || ( !primLess( d.prims[y], d.prims[x] ) && x < y );
+	} );
+	std::vector<int32_t> primNew( d.prims.size(), -1 );
+	std::vector<Prim> prims;
+	for( uint32_t i : order )
+	{
+		if( prims.empty() || primLess( prims.back(), d.prims[i] ) )
+		{
+			prims.push_back( d.prims[i] );
+		}
+		primNew[i] = static_cast<int32_t>( prims.size() - 1 );
+	}
+	order.clear();
+	for( size_t i = 0; i < d.cuts.size(); i++ )
+	{
+		if( cutUsed[i] )
+		{
+			Cut& cu = d.cuts[i];
+			cu.prim = cu.prim >= 0 ? primNew[static_cast<size_t>( cu.prim )] : -1;
+			order.push_back( static_cast<uint32_t>( i ) );
+		}
+	}
+	std::sort( order.begin(), order.end(), [&]( uint32_t x, uint32_t y ) {
+		return cutLess( d.cuts[x], d.cuts[y] ) || ( !cutLess( d.cuts[y], d.cuts[x] ) && x < y );
+	} );
+	std::vector<uint32_t> cutNew( d.cuts.size(), 0 );
+	std::vector<Cut> cuts;
+	for( uint32_t i : order )
+	{
+		if( cuts.empty() || cutLess( cuts.back(), d.cuts[i] ) )
+		{
+			cuts.push_back( d.cuts[i] );
+		}
+		cutNew[i] = static_cast<uint32_t>( cuts.size() - 1 );
+	}
+	for( uint32_t& ci : d.floorCuts )
+	{
+		ci = cutNew[ci];
+	}
+	d.prims.swap( prims );
+	d.cuts.swap( cuts );
+}
+} // namespace detail
+
 // ------------------------------------------------------------------------------------------------------------------
 // Normalize: one canonical order for everything a producer gives
 // ------------------------------------------------------------------------------------------------------------------
@@ -770,6 +1119,39 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 			return detail::Err( err, "box area out of range: " + std::to_string( bx.area ) );
 		}
 	}
+	// issue 11: the cut sources' indexes and numbers (a non-finite one would reach the sorts)
+	if( !d.floorCuts.empty() && d.floorCuts.size() != d.floorVerts.size() )
+	{
+		return detail::Err( err, "floor edge sources: " + std::to_string( d.floorCuts.size() ) + " for " + std::to_string( d.floorVerts.size() ) + " floor vertices" );
+	}
+	for( uint32_t ci : d.floorCuts )
+	{
+		if( ci >= d.cuts.size() )
+		{
+			return detail::Err( err, "floor edge source out of range: " + std::to_string( ci ) );
+		}
+	}
+	for( const Cut& cu : d.cuts )
+	{
+		if( cu.kind >= CUT_COUNT || ( cu.flags & ~CUT_FLAG_MASK ) || cu.prim < -1 || cu.prim >= static_cast<int64_t>( d.prims.size() ) ||
+		    cu.side < -1 || !std::isfinite( cu.normal[0] ) || !std::isfinite( cu.normal[1] ) || !std::isfinite( cu.normal[2] ) ||
+		    !std::isfinite( cu.dist ) )
+		{
+			return detail::Err( err, "bad cut source (kind " + std::to_string( cu.kind ) + ", prim " + std::to_string( cu.prim ) + ")" );
+		}
+	}
+	for( const Prim& pm : d.prims )
+	{
+		bool finite = true;
+		for( int k = 0; k < 3; k++ )
+		{
+			finite = finite && std::isfinite( pm.mins[k] ) && std::isfinite( pm.maxs[k] ) && std::isfinite( pm.centroid[k] );
+		}
+		if( pm.type >= PRIM_COUNT || pm.entity < -1 || pm.brush < -1 || pm.sides < 0 || !finite )
+		{
+			return detail::Err( err, "bad cut source primitive (entity " + std::to_string( pm.entity ) + ", brush " + std::to_string( pm.brush ) + ")" );
+		}
+	}
 	for( Vec3& v : d.vertices )
 	{
 		v.x = Canon( v.x );
@@ -783,6 +1165,9 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 	auto vert = [&]( uint32_t vi ) { return vi < nv ? d.vertices[vi] : Vec3(); };
 	std::vector<uint32_t> seq( static_cast<size_t>( floorVertTotal ) );
 	std::vector<uint32_t> seqFirst( d.floors.size() );
+	// issue 11: the edge sources go with their edges: cseq[at + i] is the source of the edge from seq[at + i] to the next
+	const bool hasCuts = !d.floorCuts.empty();
+	std::vector<uint32_t> cseq( hasCuts ? seq.size() : 0 );
 	{
 		uint32_t at = 0;
 		for( size_t fi = 0; fi < d.floors.size(); fi++ )
@@ -812,6 +1197,12 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 			{
 				// fewer than 3 vertices: from the smallest (a 2-vertex floor in either order gives one sequence)
 				seq[at + i] = n >= 3 ? ( reverse ? src[( m + n - i ) % n] : src[( m + i ) % n] ) : src[( m + i ) % n];
+				if( hasCuts )
+				{
+					// issue 11: turned, new edge i runs from old vertex m - i to m - i - 1, the old edge m - i - 1 reversed
+					const uint64_t e = ( n >= 3 && reverse ) ? ( static_cast<uint64_t>( m ) + 2ull * n - 1 - i ) % n : ( static_cast<uint64_t>( m ) + i ) % n;
+					cseq[at + i] = d.floorCuts[static_cast<size_t>( f.first ) + static_cast<size_t>( e )];
+				}
 			}
 			at += n;
 		}
@@ -950,12 +1341,18 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 	floorVerts.reserve( seq.size() );
 	std::vector<Floor> floors;
 	floors.reserve( d.floors.size() );
+	std::vector<uint32_t> floorCuts;
+	floorCuts.reserve( cseq.size() );
 	for( uint32_t fi : order )
 	{
 		Floor f = d.floors[fi];
 		const uint32_t first = static_cast<uint32_t>( floorVerts.size() );
 		for( uint32_t i = 0; i < f.count; i++ )
 		{
+			if( hasCuts )
+			{
+				floorCuts.push_back( cseq[seqFirst[fi] + i] );    // issue 11
+			}
 			const uint32_t vi = seq[seqFirst[fi] + i];
 			if( vi >= nv )
 			{
@@ -976,6 +1373,7 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 	d.vertices.swap( vertices );
 	d.floorVerts.swap( floorVerts );
 	d.floors.swap( floors );
+	d.floorCuts.swap( floorCuts );
 
 	AASVIS_STAGE( "normalize.vertices" );
 	for( AreaIn& a : d.areas )
@@ -1197,6 +1595,7 @@ inline bool Normalize( Data& d, std::string* err = nullptr )
 			*s = "_";
 		}
 	}
+	detail::NormalizeCuts( d );
 	return true;
 }
 
@@ -3149,7 +3548,7 @@ inline bool Analyze( Data& d, const Options& o, Result& r, std::string* err )
 }
 
 // ------------------------------------------------------------------------------------------------------------------
-// The overlay "aasvis 1": write
+// The overlay "aasvis 2": write
 // ------------------------------------------------------------------------------------------------------------------
 namespace detail
 {
@@ -3432,6 +3831,76 @@ void WriteOverlay( const Data& d, const Result& r, Sink&& sink )
 		o.D( pr.value );
 		o.Nl();
 	}
+	// issue 11: the cut sources; "edgecuts" counts the floors, or 0 when the producer has none (the game, the tool)
+	AASVIS_ASSERT( d.floorCuts.empty() || d.floorCuts.size() == d.floorVerts.size() );
+	o.S( "prims " );
+	o.I( static_cast<int64_t>( d.prims.size() ) );
+	o.Nl();
+	for( const Prim& pm : d.prims )
+	{
+		o.S( PrimTypeName( pm.type ) );
+		o.Sp();
+		o.I( pm.entity );
+		o.Sp();
+		o.I( pm.brush );
+		o.Sp();
+		o.I( pm.sides );
+		for( int k = 0; k < 3; k++ )
+		{
+			o.Sp();
+			o.Fv( pm.mins[k] );
+		}
+		for( int k = 0; k < 3; k++ )
+		{
+			o.Sp();
+			o.Fv( pm.maxs[k] );
+		}
+		for( int k = 0; k < 3; k++ )    // issue 12
+		{
+			o.Sp();
+			o.Fv( pm.centroid[k] );
+		}
+		o.Nl();
+	}
+	o.S( "cuts " );
+	o.I( static_cast<int64_t>( d.cuts.size() ) );
+	o.Nl();
+	for( const Cut& cu : d.cuts )
+	{
+		o.S( CutKindName( cu.kind ) );
+		o.Sp();
+		o.I( cu.flags );
+		o.Sp();
+		o.I( cu.prim );
+		o.Sp();
+		o.I( cu.side );
+		for( int k = 0; k < 3; k++ )
+		{
+			o.Sp();
+			o.Fv( cu.normal[k] );
+		}
+		o.Sp();
+		o.Fv( cu.dist );
+		o.Nl();
+	}
+	o.S( "edgecuts " );
+	o.I( d.floorCuts.empty() ? 0 : static_cast<int64_t>( d.floors.size() ) );
+	o.Nl();
+	if( !d.floorCuts.empty() )
+	{
+		for( const Floor& f : d.floors )
+		{
+			for( uint32_t i = 0; i < f.count; i++ )
+			{
+				if( i )
+				{
+					o.Sp();
+				}
+				o.I( d.floorCuts[f.first + i] );
+			}
+			o.Nl();
+		}
+	}
 	const int64_t lines = o.lines;
 	o.S( "end " );
 	o.I( lines );
@@ -3640,10 +4109,12 @@ inline bool ReadHeader( Cursor& c, Data& d, Summary& sum, std::string* err )
 	{
 		return fail();
 	}
-	if( version != FORMAT_VERSION )
+	// issue 11: 1 (no cut sources) and 2; issue 10 and older readers refuse a 2 here with this message
+	if( version < FORMAT_VERSION_MIN || version > FORMAT_VERSION )
 	{
-		return detail::Err( err, "overlay version " + std::to_string( version ) + ", this reader knows " + std::to_string( FORMAT_VERSION ) );
+		return detail::Err( err, "overlay version " + std::to_string( version ) + ", this reader knows " + std::to_string( FORMAT_VERSION_MIN ) + " to " + std::to_string( FORMAT_VERSION ) );
 	}
+	d.version = static_cast<int32_t>( version );
 	std::string state;
 	if( !c.Expect( "map" ) || !c.Word( d.map ) || !c.Expect( "type" ) || !c.Word( d.type ) || !c.Expect( "crc" ) ||
 	    !c.Get( d.crc, 0, U32MAX ) || !c.Expect( "state" ) || !c.Word( state ) )
@@ -3871,6 +4342,92 @@ inline bool ReadOverlayBody( const char* text, size_t size, Overlay& ov, std::st
 			return fail();
 		}
 	}
+	// issue 11: the cut sources of a version 2 overlay (a version 1 one has none: the tables stay empty)
+	if( d.version >= 2 )
+	{
+		if( !c.Section( "prims", n, c.Left() ) )
+		{
+			return fail();
+		}
+		d.prims.resize( n );
+		for( Prim& pm : d.prims )
+		{
+			std::string type;
+			if( !c.Word( type ) )
+			{
+				return fail();
+			}
+			const int t = PrimTypeFromName( type );
+			if( t < 0 )
+			{
+				c.Fail( "unknown primitive type " + type );
+				return fail();
+			}
+			pm.type = static_cast<uint8_t>( t );
+			if( !c.Get( pm.entity, -1, I32MAX ) || !c.Get( pm.brush, -1, I32MAX ) || !c.Get( pm.sides, 0, I32MAX ) || !c.Flt( pm.mins[0] ) ||
+			    !c.Flt( pm.mins[1] ) || !c.Flt( pm.mins[2] ) || !c.Flt( pm.maxs[0] ) || !c.Flt( pm.maxs[1] ) || !c.Flt( pm.maxs[2] ) ||
+			    !c.Flt( pm.centroid[0] ) || !c.Flt( pm.centroid[1] ) || !c.Flt( pm.centroid[2] ) || !c.Eol() )    // issue 12: centroid
+			{
+				return fail();
+			}
+		}
+		const int64_t np = static_cast<int64_t>( n );
+		if( !c.Section( "cuts", n, c.Left() ) )
+		{
+			return fail();
+		}
+		d.cuts.resize( n );
+		for( Cut& cu : d.cuts )
+		{
+			std::string kind;
+			if( !c.Word( kind ) )
+			{
+				return fail();
+			}
+			const int k = CutKindFromName( kind );
+			if( k < 0 )
+			{
+				c.Fail( "unknown cut kind " + kind );
+				return fail();
+			}
+			cu.kind = static_cast<uint8_t>( k );
+			if( !c.Get( cu.flags, 0, CUT_FLAG_MASK ) || !c.Get( cu.prim, -1, np - 1 ) || !c.Get( cu.side, -1, I32MAX ) || !c.Flt( cu.normal[0] ) ||
+			    !c.Flt( cu.normal[1] ) || !c.Flt( cu.normal[2] ) || !c.Flt( cu.dist ) || !c.Eol() )
+			{
+				return fail();
+			}
+		}
+		const int64_t nc = static_cast<int64_t>( n );
+		if( !c.Section( "edgecuts", n, c.Left() ) )
+		{
+			return fail();
+		}
+		if( n != 0 && n != d.floors.size() )
+		{
+			c.Fail( "edgecuts counts " + std::to_string( n ) + " floors, the overlay has " + std::to_string( d.floors.size() ) );
+			return fail();
+		}
+		if( n != 0 )
+		{
+			d.floorCuts.reserve( d.floorVerts.size() );
+			for( const Floor& f : d.floors )
+			{
+				for( uint32_t i = 0; i < f.count; i++ )
+				{
+					uint32_t ci = 0;
+					if( !c.Get( ci, 0, nc - 1 ) )
+					{
+						return fail();
+					}
+					d.floorCuts.push_back( ci );
+				}
+				if( !c.Eol() )
+				{
+					return fail();
+				}
+			}
+		}
+	}
 	int64_t lines = 0;
 	if( !c.Expect( "end" ) || !c.Int( lines, 0, INT64_MAX ) || !c.Eol() )
 	{
@@ -3903,9 +4460,10 @@ inline bool ReadOverlayBody( const char* text, size_t size, Overlay& ov, std::st
 	return true;
 }
 } // namespace detail
-// Reads "aasvis 1". The file must end with its "end" line: a file without it is incomplete (a watcher waits and reads
-// again). The per-area geometry (floor, centroid, z range) and the layer grid are computed again from the floors.
-// On false the Overlay is left empty (as default-constructed), never half filled.
+// Reads "aasvis 2", and "aasvis 1" (issue 10 and older: Data::version 1, no cut sources). The file must end with its
+// "end" line: a file without it is incomplete (a watcher waits and reads again). The per-area geometry (floor,
+// centroid, z range) and the layer grid are computed again from the floors. On false the Overlay is left empty (as
+// default-constructed), never half filled.
 inline bool ReadOverlay( const char* text, size_t size, Overlay& ov, std::string* err )
 {
 	if( !detail::ReadOverlayBody( text, size, ov, err ) )
@@ -3968,6 +4526,7 @@ inline bool ReadOverlayHeader( const char* text, size_t size, OverlayHeader& h, 
 		h = OverlayHeader();    // never half filled
 		return false;
 	}
+	h.version = d.version;    // issue 11
 	h.map = d.map;
 	h.type = d.type;
 	h.crc = d.crc;
@@ -3992,6 +4551,36 @@ inline bool ReadOverlayHeader( const char* text, size_t size, OverlayHeader& h, 
 		h.complete = r.ec == std::errc() && r.ptr == text + size - 1 && n == lines - 1;
 	}
 	return true;
+}
+
+// issue 11: the source of floor f's edge k (from vertex k to k + 1, the last back to the first); nullptr when the data
+// has no cut sources (a version 1 overlay, the game, the tool) or f / k is out of range
+inline const Cut* FloorEdgeCut( const Data& d, size_t f, uint32_t k )
+{
+	if( d.floorCuts.empty() || f >= d.floors.size() || k >= d.floors[f].count )
+	{
+		return nullptr;
+	}
+	const size_t at = static_cast<size_t>( d.floors[f].first ) + k;
+	return ( at < d.floorCuts.size() && d.floorCuts[at] < d.cuts.size() ) ? &d.cuts[d.floorCuts[at]] : nullptr;
+}
+// the primitive a cut names; nullptr for none (prim -1) or out of range
+inline const Prim* CutPrim( const Data& d, const Cut& c )
+{
+	return ( c.prim >= 0 && static_cast<size_t>( c.prim ) < d.prims.size() ) ? &d.prims[static_cast<size_t>( c.prim )] : nullptr;
+}
+// the floor edges of each kind (all zero without cut sources)
+inline std::array<uint64_t, CUT_COUNT> CutKindCounts( const Data& d )
+{
+	std::array<uint64_t, CUT_COUNT> counts{};
+	for( uint32_t ci : d.floorCuts )
+	{
+		if( ci < d.cuts.size() && d.cuts[ci].kind < CUT_COUNT )
+		{
+			counts[d.cuts[ci].kind]++;
+		}
+	}
+	return counts;
 }
 
 // ------------------------------------------------------------------------------------------------------------------

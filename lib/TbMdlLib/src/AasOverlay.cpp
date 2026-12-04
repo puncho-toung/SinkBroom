@@ -253,6 +253,41 @@ AasOverlay convert(aasvis::Overlay&& source, std::filesystem::path path)
       AasOverlaySeed{seed.kind, seed.cls, toVec(seed.pos), seed.area});
   }
 
+  // Phase 2C H3: the cut sources ("aasvis 2"; an older overlay has none); the edges keep
+  // the core's floor vertex runs, so they index beside floorVertexIndices
+  overlay.formatVersion = data.version;
+  overlay.hasCutSources = !data.floorCuts.empty();
+  overlay.cutPrimitives.reserve(data.prims.size());
+  for (const auto& prim : data.prims)
+  {
+    overlay.cutPrimitives.push_back(AasCutPrimitive{
+      prim.type == aasvis::PRIM_PATCH     ? AasCutPrimitive::Type::Patch
+      : prim.type == aasvis::PRIM_TERRAIN ? AasCutPrimitive::Type::Terrain
+                                          : AasCutPrimitive::Type::Brush,
+      prim.entity,
+      prim.brush,
+      prim.sides,
+      vm::bbox3f{
+        vm::vec3f{prim.mins[0], prim.mins[1], prim.mins[2]},
+        vm::vec3f{prim.maxs[0], prim.maxs[1], prim.maxs[2]}},
+      vm::vec3f{prim.centroid[0], prim.centroid[1], prim.centroid[2]}});
+  }
+  overlay.cutSources.reserve(data.cuts.size());
+  for (const auto& cut : data.cuts)
+  {
+    overlay.cutSources.push_back(AasCutSource{
+      cut.kind,
+      (cut.flags & aasvis::CUT_FLAG_SHARED) != 0,
+      (cut.flags & aasvis::CUT_FLAG_OPEN) != 0,
+      // the kinds whose plane is a side as written (core issue 11 entry 3: gravity too)
+      cut.kind == aasvis::CUT_SIDE || cut.kind == aasvis::CUT_MIDSPLIT
+        || cut.kind == aasvis::CUT_GRAVITY,
+      cut.prim,
+      cut.side,
+      vm::plane3f{cut.dist, vm::vec3f{cut.normal[0], cut.normal[1], cut.normal[2]}}});
+  }
+  overlay.edgeSources = data.floorCuts;
+
   overlay.problems.reserve(result.problems.size());
   for (const auto& problem : result.problems)
   {
@@ -383,6 +418,107 @@ std::optional<float> intersectBox(
   return tmin;
 }
 
+/** Phase 2C H3: a point projected by the view's matrix, in clip space. */
+vm::vec4f toClip(const vm::mat4x4f& viewProjection, const vm::vec3f& p)
+{
+  return viewProjection * vm::vec4f{p, 1.0f};
+}
+
+/** In front of the near plane (OpenGL's clip volume: z >= -w). */
+float nearSide(const vm::vec4f& c)
+{
+  return c.z() + c.w();
+}
+
+vm::vec2f toScreen(const vm::vec4f& c, const AasEdgePickQuery& query)
+{
+  return vm::vec2f{
+    (c.x() / c.w() * 0.5f + 0.5f) * query.viewportWidth,
+    (c.y() / c.w() * 0.5f + 0.5f) * query.viewportHeight};
+}
+
+/**
+ * The screen distance from the point to the segment between two clip-space points, the
+ * part behind the near plane cut off; nullopt when all of it lies behind.
+ */
+std::optional<float> screenDistance(
+  vm::vec4f c0, vm::vec4f c1, const vm::vec2f& point, const AasEdgePickQuery& query)
+{
+  const auto d0 = nearSide(c0);
+  const auto d1 = nearSide(c1);
+  if (d0 < 0.0f && d1 < 0.0f)
+  {
+    return std::nullopt;
+  }
+  if (d0 < 0.0f)
+  {
+    c0 = c0 + (c1 - c0) * (d0 / (d0 - d1));
+  }
+  else if (d1 < 0.0f)
+  {
+    c1 = c1 + (c0 - c1) * (d1 / (d1 - d0));
+  }
+  if (c0.w() <= 0.0f || c1.w() <= 0.0f)
+  {
+    return std::nullopt;
+  }
+  const auto s0 = toScreen(c0, query);
+  const auto s1 = toScreen(c1, query);
+  const auto edge = s1 - s0;
+  const auto length2 = vm::dot(edge, edge);
+  const auto u =
+    length2 > 0.0f ? std::clamp(vm::dot(point - s0, edge) / length2, 0.0f, 1.0f) : 0.0f;
+  return vm::length(point - (s0 + edge * u));
+}
+
+/** The distance along the ray to the point of the segment nearest the ray. */
+float rayDistance(
+  const vm::vec3f& origin, const vm::vec3f& direction, const vm::vec3f& a, const vm::vec3f& b)
+{
+  // the segment a + v (b - a) and the line origin + t direction (direction is a unit)
+  const auto e = b - a;
+  const auto w = a - origin;
+  const auto ee = vm::dot(e, e);
+  const auto de = vm::dot(direction, e);
+  const auto denominator = ee - de * de;
+  auto v = 0.0f;
+  if (ee > 0.0f && denominator > 1e-6f * ee)
+  {
+    v = std::clamp((de * vm::dot(direction, w) - vm::dot(e, w)) / denominator, 0.0f, 1.0f);
+  }
+  return vm::dot(direction, a + e * v - origin);
+}
+
+/** The screen rectangle of a box grown by the margin contains the point (or the box
+ * reaches behind the near plane, so its rectangle is not known). */
+bool boxNearPoint(
+  const vm::bbox3f& box,
+  const vm::vec2f& point,
+  const float margin,
+  const AasEdgePickQuery& query)
+{
+  auto lo = vm::vec2f{std::numeric_limits<float>::max(), std::numeric_limits<float>::max()};
+  auto hi = -lo;
+  for (size_t k = 0; k < 8; ++k)
+  {
+    const auto c = toClip(
+      query.viewProjection,
+      vm::vec3f{
+        k & 1 ? box.max.x() : box.min.x(),
+        k & 2 ? box.max.y() : box.min.y(),
+        k & 4 ? box.max.z() : box.min.z()});
+    if (nearSide(c) < 0.0f || c.w() <= 0.0f)
+    {
+      return true;
+    }
+    const auto s = toScreen(c, query);
+    lo = vm::min(lo, s);
+    hi = vm::max(hi, s);
+  }
+  return point.x() >= lo.x() - margin && point.x() <= hi.x() + margin
+         && point.y() >= lo.y() - margin && point.y() <= hi.y() + margin;
+}
+
 } // namespace
 
 std::optional<std::string_view> AasOverlay::summaryValue(const std::string_view key) const
@@ -428,6 +564,102 @@ uint32_t AasOverlay::pickFloorArea(
   return bestArea;
 }
 
+std::optional<AasEdgePick> AasOverlay::pickFloorEdge(const AasEdgePickQuery& query) const
+{
+  // the pick point: every point of the ray falls on the same pixel
+  const auto pickClip = toClip(query.viewProjection, query.origin + query.direction);
+  if (pickClip.w() <= 0.0f)
+  {
+    return std::nullopt;
+  }
+  const auto point = toScreen(pickClip, query);
+
+  auto best = std::optional<AasEdgePick>{};
+  auto bestHit = false;
+  auto clip = std::vector<vm::vec4f>{};
+  for (const auto& chunk : chunks)
+  {
+    if (!boxNearPoint(chunk.bounds, point, query.maxPixels, query))
+    {
+      continue;
+    }
+    for (const auto f : chunk.floors)
+    {
+      const auto& floor = floors[f];
+      if (floor.count < 2 || (query.shown && !query.shown(f)))
+      {
+        continue;
+      }
+      clip.clear();
+      for (uint32_t k = 0; k < floor.count; ++k)
+      {
+        clip.push_back(
+          toClip(query.viewProjection, vertices[floorVertexIndices[floor.first + k]]));
+      }
+      for (uint32_t k = 0; k < floor.count; ++k)
+      {
+        const auto next = (k + 1) % floor.count;
+        const auto pixels = screenDistance(clip[k], clip[next], point, query);
+        if (!pixels || *pixels > query.maxPixels)
+        {
+          continue;
+        }
+        const auto& a = vertices[floorVertexIndices[floor.first + k]];
+        const auto& b = vertices[floorVertexIndices[floor.first + next]];
+        const auto distance = rayDistance(query.origin, query.direction, a, b);
+        if (distance > query.maxDistance)
+        {
+          continue;
+        }
+        // nearer on the screen; as near, nearer along the ray; as near again (an edge two
+        // floors share), the floor the ray hits
+        auto better = !best || *pixels < best->pixels - 0.5f;
+        auto hit = false;
+        if (!better && std::abs(*pixels - best->pixels) <= 0.5f)
+        {
+          if (distance < best->distance - 1.0f)
+          {
+            better = true;
+          }
+          else if (distance <= best->distance + 1.0f && !bestHit)
+          {
+            hit = intersectFloor(*this, floor, query.origin, query.direction).has_value();
+            better = hit;
+          }
+        }
+        if (better)
+        {
+          best = AasEdgePick{f, k, floor.area, a, b, *pixels, distance};
+          bestHit =
+            hit || intersectFloor(*this, floor, query.origin, query.direction).has_value();
+        }
+      }
+    }
+  }
+  return best;
+}
+
+const AasCutSource* AasOverlay::edgeSource(const uint32_t floor, const uint32_t edge) const
+{
+  if (floor >= floors.size() || edge >= floors[floor].count)
+  {
+    return nullptr;
+  }
+  const auto entry = size_t(floors[floor].first) + edge;
+  if (entry >= edgeSources.size() || edgeSources[entry] >= cutSources.size())
+  {
+    return nullptr;
+  }
+  return &cutSources[edgeSources[entry]];
+}
+
+const AasCutPrimitive* AasOverlay::cutPrimitive(const AasCutSource& source) const
+{
+  return source.prim >= 0 && size_t(source.prim) < cutPrimitives.size()
+           ? &cutPrimitives[size_t(source.prim)]
+           : nullptr;
+}
+
 size_t AasOverlay::memoryBytes() const
 {
   auto bytes = vertices.capacity() * sizeof(vm::vec3f)
@@ -440,7 +672,11 @@ size_t AasOverlay::memoryBytes() const
                + walkTargets.capacity() * sizeof(uint32_t)
                + seeds.capacity() * sizeof(AasOverlaySeed)
                + problems.capacity() * sizeof(AasOverlayProblem)
-               + chunks.capacity() * sizeof(AasOverlayChunk);
+               + chunks.capacity() * sizeof(AasOverlayChunk)
+               // Phase 2C H3: the cut sources
+               + cutPrimitives.capacity() * sizeof(AasCutPrimitive)
+               + cutSources.capacity() * sizeof(AasCutSource)
+               + edgeSources.capacity() * sizeof(uint32_t);
   for (const auto& chunk : chunks)
   {
     bytes += chunk.floors.capacity() * sizeof(uint32_t);
@@ -840,6 +1076,29 @@ std::string_view aasProblemFix(const std::string_view kind)
 float aasProblemShowDistance(const AasOverlayProblem& problem)
 {
   return float(aasvis::ShowDistance(aasvis::KindFromName(problem.kind), problem.floor));
+}
+
+vm::vec3f aasPointCentroid(const std::vector<vm::vec3f>& points)
+{
+  auto xyz = std::vector<float>{};
+  xyz.reserve(3 * points.size());
+  for (const auto& p : points)
+  {
+    xyz.insert(xyz.end(), {p.x(), p.y(), p.z()});
+  }
+  float out[3] = {0.0f, 0.0f, 0.0f};
+  aasvis::PointCentroid(xyz.data(), points.size(), out);
+  return vm::vec3f{out[0], out[1], out[2]};
+}
+
+std::string_view aasCutKindName(const int32_t kind)
+{
+  return aasvis::CutKindName(kind);
+}
+
+std::string_view aasCutKindText(const int32_t kind)
+{
+  return aasvis::CutKindText(kind);
 }
 
 } // namespace tb::mdl

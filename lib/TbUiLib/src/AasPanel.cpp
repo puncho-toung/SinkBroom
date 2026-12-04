@@ -31,6 +31,7 @@
 #include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QSplitter>
 #include <QTableWidget>
@@ -39,15 +40,32 @@
 
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushFaceHandle.h"
+#include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
+#include "mdl/Entity.h"
+#include "mdl/EntityNode.h"
 #include "mdl/GameInfo.h"
+#include "mdl/GroupNode.h"
+#include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Selection.h"
 #include "mdl/Map_World.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/PatchNode.h"
+#include "mdl/Transaction.h"
+#include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "render/AasOverlayRenderer.h"
+#include "ui/AasEdgePickTool.h"
 #include "ui/MapDocument.h"
 #include "ui/QPathUtils.h"
 #include "ui/QStyleUtils.h"
 #include "ui/ViewConstants.h"
+
+#include "kd/overload.h"
 
 #include <fmt/format.h>
 
@@ -263,6 +281,111 @@ QDateTime fileTime(const std::filesystem::path& path)
   return QFileInfo{pathAsQString(path)}.lastModified();
 }
 
+QString escaped(const std::string_view text)
+{
+  return QString::fromUtf8(text.data(), qsizetype(text.size())).toHtmlEscaped();
+}
+
+/** Phase 2C H3: a written entity as the mapper knows it. */
+QString entityName(const mdl::Node& node)
+{
+  return node.accept(kdl::overload(
+    [](const mdl::WorldNode&) { return QObject::tr("worldspawn"); },
+    [](const mdl::LayerNode& layerNode) {
+      return QObject::tr("layer \"%1\" (written as a func_group)")
+        .arg(escaped(layerNode.name()));
+    },
+    [](const mdl::GroupNode& groupNode) {
+      return QObject::tr("group \"%1\" (written as a func_group)")
+        .arg(escaped(groupNode.name()));
+    },
+    [](const mdl::EntityNode& entityNode) {
+      const auto& entity = entityNode.entity();
+      auto text = escaped(entity.classname());
+      if (const auto* name = entity.property("name"))
+      {
+        text += " \"" + escaped(*name) + "\"";
+      }
+      return text;
+    },
+    [](const mdl::BrushNode&) { return QString{}; },
+    [](const mdl::PatchNode&) { return QString{}; }));
+}
+
+/** Phase 2C H3: a cut kind in plain words; the core's name follows it in the text. */
+QString kindLead(const std::string_view kind, const bool open)
+{
+  if (kind == "side")
+  {
+    return open ? QObject::tr("Brush side, carried on") : QObject::tr("Wall");
+  }
+  if (kind == "bevel")
+  {
+    return QObject::tr("Bevel");
+  }
+  if (kind == "patch")
+  {
+    return QObject::tr("Patch piece");
+  }
+  if (kind == "terrain")
+  {
+    return QObject::tr("Terrain");
+  }
+  if (kind == "grid")
+  {
+    return QObject::tr("BSP grid");
+  }
+  if (kind == "midsplit")
+  {
+    return QObject::tr("BSP midsplit");
+  }
+  if (kind == "gravity")
+  {
+    return QObject::tr("Floor rim");
+  }
+  if (kind == "ledge")
+  {
+    return QObject::tr("Ledge");
+  }
+  if (kind == "air")
+  {
+    return QObject::tr("Air split");
+  }
+  if (kind == "bounds")
+  {
+    return QObject::tr("Map bounds");
+  }
+  return QObject::tr("Unknown");
+}
+
+/**
+ * Phase 2C H3: the BSP's own cuts (midsplit, grid): no brush changes them (a midsplit
+ * lies on a brush side's plane, but the BSP may cut on another plane without it).
+ */
+bool bspCut(const std::string_view kind)
+{
+  return kind == "midsplit" || kind == "grid";
+}
+
+/** Phase 2C H3: why a node cannot be selected now, or empty. */
+QString notSelectable(const mdl::Map& map, const mdl::Node& node)
+{
+  const auto& context = map.editorContext();
+  if (!context.visible(node))
+  {
+    return QObject::tr("it is hidden (or in a hidden layer): show it to select it");
+  }
+  if (node.locked())
+  {
+    return QObject::tr("it is locked (or in a locked layer): unlock it to select it");
+  }
+  if (!context.selectable(node))
+  {
+    return QObject::tr("it cannot be selected in the current group: close the group");
+  }
+  return {};
+}
+
 } // namespace
 
 AasPanel::AasPanel(const SidebarContext& context, QWidget* parent)
@@ -293,6 +416,10 @@ AasPanel::AasPanel(const SidebarContext& context, QWidget* parent)
 
 AasPanel::~AasPanel()
 {
+  // Phase 2C H3: no notification reaches a panel being destroyed (the document may be
+  // going too: the edge text would walk its nodes)
+  m_notifierConnection.disconnect();
+
   // the document outlives the panel's window only briefly; never leave it drawing an
   // overlay nobody can unload
   if (m_overlay)
@@ -389,6 +516,7 @@ void AasPanel::createGui()
   m_crosshairLabel->setWordWrap(true);
   m_crosshairLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   topLayout->addWidget(m_crosshairLabel);
+  topLayout->addWidget(createEdgeControls());
   topLayout->addStretch(1);
   top->setLayout(topLayout);
 
@@ -500,6 +628,7 @@ void AasPanel::createGui()
   updateCrosshair();
   updateFixLabel();
   updatePointFiles();
+  updateEdge();
 }
 
 QWidget* AasPanel::createTopBar()
@@ -652,6 +781,64 @@ QWidget* AasPanel::createDisplayControls()
   return widget;
 }
 
+QWidget* AasPanel::createEdgeControls()
+{
+  // Phase 2C H3: "why is this AAS edge here"
+  auto* widget = new QWidget{};
+  auto* layout = new QVBoxLayout{};
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(LayoutConstants::NarrowVMargin);
+
+  auto* pickRow = new QHBoxLayout{};
+  m_pickEdgeButton = new QPushButton{tr("Pick edge")};
+  m_pickEdgeButton->setObjectName("AasPanel_pickEdge");
+  m_pickEdgeButton->setCheckable(true);
+  m_pickEdgeButton->setToolTip(
+    tr("Click an edge of the drawn AAS floor in a map view to see what made it (left "
+       "clicks pick instead of select while this is on; Escape in the view ends it)"));
+  pickRow->addWidget(m_pickEdgeButton);
+  pickRow->addStretch(1);
+  layout->addLayout(pickRow);
+
+  m_edgeLabel = new QLabel{};
+  m_edgeLabel->setObjectName("AasPanel_edge");
+  m_edgeLabel->setWordWrap(true);
+  m_edgeLabel->setTextFormat(Qt::RichText);
+  m_edgeLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
+  layout->addWidget(m_edgeLabel);
+
+  auto* selectRow = new QHBoxLayout{};
+  m_selectBrushButton = new QPushButton{tr("Select brush")};
+  m_selectBrushButton->setObjectName("AasPanel_selectBrush");
+  m_selectBrushButton->setToolTip(
+    tr("Select the brush, patch or entity that made the picked edge (its group when the "
+       "group is closed)"));
+  m_selectFaceButton = new QPushButton{tr("Select face")};
+  m_selectFaceButton->setObjectName("AasPanel_selectFace");
+  m_selectFaceButton->setToolTip(tr("Select the brush side that made the picked edge"));
+  m_showEdgeButton = new QPushButton{tr("Show")};
+  m_showEdgeButton->setObjectName("AasPanel_showEdge");
+  m_showEdgeButton->setToolTip(tr("Move the 3D camera to look at the picked edge"));
+  selectRow->addWidget(m_selectBrushButton);
+  selectRow->addWidget(m_selectFaceButton);
+  selectRow->addWidget(m_showEdgeButton);
+  selectRow->addStretch(1);
+  layout->addLayout(selectRow);
+  widget->setLayout(layout);
+
+  connect(m_pickEdgeButton, &QPushButton::toggled, this, [&](const bool checked) {
+    setEdgePickMode(checked);
+  });
+  connect(m_selectBrushButton, &QPushButton::clicked, this, [&]() {
+    selectEdgeSource(false);
+  });
+  connect(m_selectFaceButton, &QPushButton::clicked, this, [&]() {
+    selectEdgeSource(true);
+  });
+  connect(m_showEdgeButton, &QPushButton::clicked, this, &AasPanel::showEdge);
+  return widget;
+}
+
 void AasPanel::connectObservers()
 {
   m_notifierConnection +=
@@ -660,6 +847,19 @@ void AasPanel::connectObservers()
     m_document.documentWasSavedNotifier.connect(this, &AasPanel::documentWasSaved);
   m_notifierConnection +=
     m_document.documentDidChangeNotifier.connect(this, &AasPanel::documentDidChange);
+  // Phase 2C H3: the edge pick; any change of the map's nodes drops the export numbering
+  m_notifierConnection += m_document.aasEdgePickModeDidChangeNotifier.connect(
+    this, &AasPanel::edgePickModeDidChange);
+  m_notifierConnection +=
+    m_document.aasEdgeWasPickedNotifier.connect(this, &AasPanel::pickEdge);
+  m_notifierConnection += m_document.nodesWereAddedNotifier.connect(
+    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+  m_notifierConnection += m_document.nodesWereRemovedNotifier.connect(
+    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
+    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
     prefs.preferenceDidChangeNotifier.connect([&](const std::filesystem::path& path) {
@@ -697,6 +897,10 @@ void AasPanel::documentWasLoaded()
   // and the map was last edited when its file was written
   const auto& map = m_document.map();
   const auto mapPath = map.persistent() ? map.path() : std::filesystem::path{};
+  // Phase 2C H3: another map's nodes (the same file reloaded too): nothing of the old
+  // document's nodes is kept (the numbering, the shape index, the last Select's note)
+  mapNodesDidChange();
+  m_selectNote.clear();
   if (mapPath != m_mapPath)
   {
     unloadOverlay();
@@ -719,6 +923,8 @@ void AasPanel::documentDidChange()
   {
     updateStatus();
   }
+  // Phase 2C H3: an undo, a redo or an edit
+  mapNodesDidChange();
 }
 
 void AasPanel::cameraDidChange(const gl::Camera& camera)
@@ -943,6 +1149,12 @@ bool AasPanel::loadOverlay(const std::filesystem::path& path)
   updateOverlayMismatch();
   m_crosshairArea = 0;
   m_currentRow = -1;
+  // Phase 2C H3: the picked edge was the old overlay's floor; the records are new
+  m_pickedEdge = std::nullopt;
+  m_pickMissed = false;
+  m_selectNote.clear();
+  m_numbering = std::nullopt;
+  m_shapes = mdl::AasShapeIndex{};
   if (!m_watcher->files().contains(pathAsQString(path)))
   {
     m_watcher->addPath(pathAsQString(path));
@@ -966,6 +1178,7 @@ bool AasPanel::loadOverlay(const std::filesystem::path& path)
   updateKindChoice();
   updateProblemTable();
   updateCrosshair();
+  updateEdge();
   if (!m_pickTimer->isActive())
   {
     m_pickTimer->start();
@@ -982,6 +1195,11 @@ void AasPanel::unloadOverlay()
     m_overlayMismatch.clear();
     m_crosshairArea = 0;
     m_currentRow = -1;
+    m_pickedEdge = std::nullopt;
+    m_pickMissed = false;
+    m_selectNote.clear();
+    m_numbering = std::nullopt;
+    m_shapes = mdl::AasShapeIndex{};
     m_document.setAasOverlayRenderer(nullptr);
     if (const auto files = m_watcher->files(); !files.isEmpty())
     {
@@ -993,6 +1211,7 @@ void AasPanel::unloadOverlay()
   updateKindChoice();
   updateProblemTable();
   updateCrosshair();
+  updateEdge();
 }
 
 const mdl::AasOverlay* AasPanel::overlay() const
@@ -1435,6 +1654,365 @@ void AasPanel::showNextProblem(const int step)
 bool AasPanel::hasProblems() const
 {
   return !m_visibleProblems.empty();
+}
+
+void AasPanel::setEdgePickMode(const bool on)
+{
+  m_document.setAasEdgePickMode(on);
+  // the document refuses it without an overlay: the button follows the document
+  edgePickModeDidChange(m_document.aasEdgePickMode());
+}
+
+void AasPanel::edgePickModeDidChange(const bool on)
+{
+  {
+    const auto blocker = QSignalBlocker{m_pickEdgeButton};
+    m_pickEdgeButton->setChecked(on);
+  }
+  if (!on)
+  {
+    if (auto* renderer = m_document.aasOverlayRenderer();
+        renderer && renderer->setHoverEdge(std::nullopt))
+    {
+      notifyViews();
+    }
+  }
+  updateEdge();
+}
+
+void AasPanel::pickEdge(const mdl::AasEdgePick* pick)
+{
+  if (!m_overlay)
+  {
+    return;
+  }
+  m_pickedEdge = pick ? std::optional{*pick} : std::nullopt;
+  m_pickMissed = pick == nullptr;
+  m_selectNote.clear();
+  if (auto* renderer = m_document.aasOverlayRenderer())
+  {
+    renderer->setPickedEdge(
+      pick ? std::optional{std::pair{pick->start, pick->end}} : std::nullopt);
+    notifyViews();
+  }
+  updateEdge();
+}
+
+const std::optional<mdl::AasEdgePick>& AasPanel::pickedEdge() const
+{
+  return m_pickedEdge;
+}
+
+void AasPanel::mapNodesDidChange()
+{
+  // the numbering and the shape index hold node pointers: build them again when a pick
+  // needs them, and never while a command is still adding or removing nodes (the text
+  // waits for the event loop)
+  m_numbering = std::nullopt;
+  m_shapes = mdl::AasShapeIndex{};
+  if (m_pickedEdge && !m_edgeUpdateQueued)
+  {
+    m_edgeUpdateQueued = true;
+    QMetaObject::invokeMethod(
+      this,
+      [&]() {
+        m_edgeUpdateQueued = false;
+        updateEdge();
+      },
+      Qt::QueuedConnection);
+  }
+}
+
+const mdl::AasExportNumbering& AasPanel::exportNumbering()
+{
+  if (!m_numbering)
+  {
+    // the compilation profiles export with no strip pattern (the "test:" ones strip the
+    // player starts and add one, which renumbers: the record's check then refuses)
+    const auto start = std::chrono::steady_clock::now();
+    m_numbering = mdl::AasExportNumbering::build(m_document.map().worldNode());
+    m_shapes = mdl::AasShapeIndex{};
+    m_numberingMilliseconds = std::chrono::duration<double, std::milli>(
+                                std::chrono::steady_clock::now() - start)
+                                .count();
+  }
+  return *m_numbering;
+}
+
+double AasPanel::exportNumberingMilliseconds() const
+{
+  return m_numberingMilliseconds;
+}
+
+const mdl::AasShapeIndex& AasPanel::shapeIndex() const
+{
+  return m_shapes;
+}
+
+bool AasPanel::pickedBspCut() const
+{
+  // a midsplit or a grid cut: no brush to change it, so nothing to select
+  const auto* source =
+    m_overlay && m_pickedEdge
+      ? m_overlay->edgeSource(m_pickedEdge->floor, m_pickedEdge->edge)
+      : nullptr;
+  return source && bspCut(mdl::aasCutKindName(source->kind));
+}
+
+std::optional<mdl::AasSourceMatch> AasPanel::edgeMatch()
+{
+  if (!m_overlay || !m_pickedEdge)
+  {
+    return std::nullopt;
+  }
+  const auto* source = m_overlay->edgeSource(m_pickedEdge->floor, m_pickedEdge->edge);
+  const auto* primitive = source ? m_overlay->cutPrimitive(*source) : nullptr;
+  if (!primitive)
+  {
+    return std::nullopt;
+  }
+  // the record's number is the first guess; its shape decides
+  const auto& numbering = exportNumbering();
+  return mdl::matchAasCutSource(numbering, *source, primitive, &m_shapes);
+}
+
+QString AasPanel::edgeText()
+{
+  if (!m_overlay)
+  {
+    return {};
+  }
+  if (!m_pickedEdge)
+  {
+    if (m_pickMissed)
+    {
+      return tr("No AAS floor edge within %1 pixels of the click (only the floors the "
+                "panel shows; in the 3D view, none behind the wall the click hit)")
+        .arg(double(AasEdgePickTool::PickPixels), 0, 'f', 0);
+    }
+    return m_document.aasEdgePickMode()
+             ? tr("Click an edge of the AAS floor in a map view")
+             : tr("Pick edge, then click an edge of the AAS floor: the panel says what "
+                  "made it and selects that brush");
+  }
+
+  const auto& pick = *m_pickedEdge;
+  auto lines = QStringList{};
+  lines << tr("Edge %1 of area %2's floor, %3 u long, %4 to %5")
+             .arg(pick.edge)
+             .arg(pick.area)
+             .arg(double(vm::length(pick.end - pick.start)), 0, 'f', 0)
+             .arg(formatPlace(pick.start))
+             .arg(formatPlace(pick.end));
+  if (!m_overlay->hasCutSources)
+  {
+    lines << (m_overlay->formatVersion < 2
+                ? tr("This overlay is from before H3 (aasvis 1): it records no cut sources. "
+                     "Compile the AAS again to see what made the edge.")
+                : tr("This overlay records no cut sources (it was written without them, "
+                     "e.g. by runReach). Compile the AAS again to see what made the edge."));
+    return lines.join("<br>");
+  }
+  const auto* source = m_overlay->edgeSource(pick.floor, pick.edge);
+  if (!source)
+  {
+    lines << tr("The compiler recorded no source for this edge.");
+    return lines.join("<br>");
+  }
+  const auto kind = mdl::aasCutKindName(source->kind);
+  lines << QString{"<b>%1</b> (%2): %3"}
+             .arg(kindLead(kind, source->open))
+             .arg(escaped(kind))
+             .arg(escaped(mdl::aasCutKindText(source->kind)));
+  if (source->shared)
+  {
+    lines << tr("Sides of other brushes lie on this plane too: editing this one alone may "
+                "leave the edge.");
+  }
+  if (source->open)
+  {
+    lines << tr("The cut runs on through open space past its source.");
+  }
+  const auto* primitive = m_overlay->cutPrimitive(*source);
+  const auto match = edgeMatch();
+  if (!match || !primitive)
+  {
+    return lines.join("<br>");
+  }
+
+  // the numbers as the export gives them now (a primitive found by its shape moved)
+  const auto numbers =
+    tr("entity %1%2")
+      .arg(match->entityNumber)
+      .arg(
+        match->primitiveNumber >= 0 ? tr(", brush %1").arg(match->primitiveNumber)
+                                    : QString{});
+  const auto moved =
+    match->foundByShape
+      ? tr("; found by its shape: the compile numbered it %1%2")
+          .arg(tr("entity %1").arg(primitive->entity))
+          .arg(
+            primitive->primitive >= 0 ? tr(", brush %1").arg(primitive->primitive)
+                                      : QString{})
+      : QString{};
+  switch (match->status)
+  {
+  case mdl::AasSourceMatchStatus::Matched: {
+    const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(match->primitive);
+    auto what = bspCut(kind) ? tr("Placed by ") : QString{};
+    what += brushNode ? tr("Brush %1").arg(match->primitiveNumber)
+                      : tr("Patch %1").arg(match->primitiveNumber);
+    what += tr(" of %1 (%2)").arg(entityName(*match->entity)).arg(numbers);
+    if (brushNode && match->face)
+    {
+      const auto& face = brushNode->brush().face(*match->face);
+      what += tr(", side %1 of %2, material %3")
+                .arg(*match->face)
+                .arg(brushNode->brush().faceCount())
+                .arg(escaped(face.materialName()));
+      if (match->faceMoved)
+      {
+        what += tr(" (the compiler's side %1: the brush's sides were reordered since)")
+                  .arg(source->side);
+      }
+    }
+    lines << what + moved;
+    break;
+  }
+  case mdl::AasSourceMatchStatus::MatchedEntity:
+    lines << tr("%1 (%2)%3")
+               .arg(entityName(*match->entity))
+               .arg(numbers)
+               .arg(
+                 primitive->type == mdl::AasCutPrimitive::Type::Terrain
+                   ? tr(", the fold's brush at %1 to %2")
+                       .arg(formatPlace(primitive->bounds.min))
+                       .arg(formatPlace(primitive->bounds.max))
+                   : QString{})
+             + moved;
+    break;
+  case mdl::AasSourceMatchStatus::NoPrimitive:
+    break;
+  case mdl::AasSourceMatchStatus::NoEntity:
+  case mdl::AasSourceMatchStatus::NoBrush:
+  case mdl::AasSourceMatchStatus::Ambiguous:
+  case mdl::AasSourceMatchStatus::SideChanged:
+    lines << QString{"<span style=\"color:#d04040\">%1</span>"}.arg(
+      tr("The map changed since the compile: %1. Compile again to name the brush.")
+        .arg(escaped(match->reason)));
+    break;
+  }
+  if (
+    (match->status == mdl::AasSourceMatchStatus::Matched
+     || match->status == mdl::AasSourceMatchStatus::MatchedEntity)
+    && m_overlayTime && *m_overlayTime < m_lastEdit)
+  {
+    lines << tr("The map was edited after this compile; this brush still agrees with the "
+                "compiler's record.");
+  }
+  if (!m_selectNote.empty())
+  {
+    lines << escaped(m_selectNote);
+  }
+  return lines.join("<br>");
+}
+
+void AasPanel::updateEdge()
+{
+  if (!m_edgeLabel)
+  {
+    return;
+  }
+  m_pickEdgeButton->setEnabled(m_overlay != nullptr);
+  m_edgeLabel->setText(edgeText());
+  m_edgeLabel->setVisible(m_overlay != nullptr);
+
+  const auto match = edgeMatch();
+  const auto matched = match && !pickedBspCut()
+                       && (match->status == mdl::AasSourceMatchStatus::Matched
+                           || (match->status == mdl::AasSourceMatchStatus::MatchedEntity
+                               && dynamic_cast<const mdl::EntityNode*>(match->entity)));
+  m_selectBrushButton->setEnabled(matched);
+  m_selectFaceButton->setEnabled(
+    matched && match->face && dynamic_cast<const mdl::BrushNode*>(match->primitive));
+  m_showEdgeButton->setEnabled(m_pickedEdge.has_value());
+}
+
+bool AasPanel::selectEdgeSource(const bool face)
+{
+  const auto match = edgeMatch();
+  if (
+    !match || pickedBspCut()
+    || (match->status != mdl::AasSourceMatchStatus::Matched
+        && match->status != mdl::AasSourceMatchStatus::MatchedEntity))
+  {
+    return false;
+  }
+  auto& map = m_document.map();
+  auto* target = match->primitive ? match->primitive : match->entity;
+  if (!dynamic_cast<mdl::EntityNode*>(target) && !match->primitive)
+  {
+    // worldspawn, a layer or a group named without a brush: nothing to select
+    return false;
+  }
+  m_selectNote.clear();
+
+  auto* brushNode = dynamic_cast<mdl::BrushNode*>(target);
+  if (face && brushNode && match->face)
+  {
+    const auto& brushFace = brushNode->brush().face(*match->face);
+    if (const auto why = notSelectable(map, *brushNode); !why.isEmpty())
+    {
+      m_selectNote = tr("Cannot select the face: %1").arg(why).toStdString();
+    }
+    else if (!map.editorContext().selectable(*brushNode, brushFace))
+    {
+      m_selectNote = tr("Cannot select the face: the brush is in a closed group (open the "
+                        "group first)")
+                       .toStdString();
+    }
+    else
+    {
+      auto transaction = mdl::Transaction{map, "Select AAS Edge Source Face"};
+      mdl::deselectAll(map);
+      mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, *match->face}});
+      transaction.commit();
+    }
+  }
+  else
+  {
+    // what a click on it would select: its outermost closed group
+    auto* node = mdl::findOutermostClosedGroupOrNode(target);
+    if (const auto why = notSelectable(map, *node); !why.isEmpty())
+    {
+      m_selectNote = tr("Cannot select it: %1").arg(why).toStdString();
+    }
+    else
+    {
+      auto transaction = mdl::Transaction{map, "Select AAS Edge Source"};
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {node});
+      transaction.commit();
+      if (node != target)
+      {
+        m_selectNote =
+          tr("Selected its closed group; open the group to edit the brush").toStdString();
+      }
+    }
+  }
+  updateEdge();
+  return m_selectNote.empty() || m_selectNote.starts_with("Selected");
+}
+
+void AasPanel::showEdge()
+{
+  if (m_pickedEdge)
+  {
+    const auto& pick = *m_pickedEdge;
+    const auto middle = (pick.start + pick.end) * 0.5f;
+    m_document.requestAasOverlayPlace(
+      middle, std::max(128.0f, vm::length(pick.end - pick.start)));
+  }
 }
 
 } // namespace tb::ui
