@@ -3,6 +3,7 @@ add_library(TbUiLib STATIC)
 target_sources(TbUiLib
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasPanelAreas.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AboutDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Action.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ActionBuilder.cpp

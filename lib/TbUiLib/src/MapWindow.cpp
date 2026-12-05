@@ -2629,6 +2629,23 @@ bool MapWindow::canMoveCameraToAasProblem() const
   return aasPanel && aasPanel->hasProblems();
 }
 
+void MapWindow::startAasAreaCommand(const AasAreaCommand command)
+{
+  if (auto* aasPanel = qobject_cast<AasPanel*>(m_sidebarManager->panel(AasPanel::PanelId)))
+  {
+    // the panel asks before it writes: show it
+    showSidebarPanel(QString::fromLatin1(AasPanel::PanelId));
+    aasPanel->startAreaCommand(command);
+  }
+}
+
+bool MapWindow::canStartAasAreaCommand() const
+{
+  const auto* aasPanel =
+    qobject_cast<const AasPanel*>(m_sidebarManager->panel(AasPanel::PanelId));
+  return aasPanel && aasPanel->hasAreaSelection();
+}
+
 void MapWindow::reset2dCameras()
 {
   if (auto* mapView2d = dynamic_cast<ui::MapView2D*>(currentMapViewBase()))

@@ -37,6 +37,7 @@
 #include "render/MapRenderer.h"
 #include "render/RenderContext.h"
 #include "render/SelectionBoundsRenderer.h"
+#include "ui/AasAreaPickTool.h"
 #include "ui/AasEdgePickTool.h"
 #include "ui/AnimationManager.h"
 #include "ui/CameraAnimation.h"
@@ -141,6 +142,8 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<CameraTool2D>(*m_camera));
   // Phase 2C H3: the AAS panel's edge pick mode takes left clicks and drags first
   addToolController(std::make_unique<AasEdgePickTool>(m_document));
+  // Phase 2C H4: and its area pick mode (one of the two is on at a time)
+  addToolController(std::make_unique<AasAreaPickTool>(m_document));
   // before the move controller, which takes any drag that starts on a selected node
   addToolController(std::make_unique<LightVolumeToolController2D>(
     toolBox.lightVolumeTool(), toolBox.moveObjectsTool(), m_document));

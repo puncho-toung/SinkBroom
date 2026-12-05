@@ -2,6 +2,7 @@ add_library(TbAppLib STATIC)
 
 target_sources(TbAppLib
   PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaPickTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasEdgePickTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AngleIndicatorRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Animation.cpp
@@ -77,6 +78,7 @@ target_sources(TbAppLib
   PUBLIC FILE_SET headers TYPE HEADERS
     BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
     FILES
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AasAreaPickTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AasEdgePickTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AngleIndicatorRenderer.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Animation.h

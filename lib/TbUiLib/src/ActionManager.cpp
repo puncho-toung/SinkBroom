@@ -34,6 +34,7 @@
 #include "mdl/Map_VisportalCurtains.h"
 #include "mdl/Tag.h"
 #include "prefs/Preferences.h"
+#include "ui/AasPanel.h"
 #include "ui/ActionExecutionContext.h"
 #include "ui/AppController.h" // IWYU pragma: keep
 #include "ui/EntityInspector.h"
@@ -54,7 +55,9 @@
 
 #include <fmt/format.h>
 
+#include <initializer_list>
 #include <string>
+#include <utility>
 
 namespace tb::ui
 {
@@ -1572,6 +1575,27 @@ void ActionManager::createToolsMenu()
       return context.hasDocument() && mdl::canCreateVisportalCurtains(context.map());
     },
   }));
+  // Phase 2C H4: the AAS panel's area commands; each shows what it would write and asks
+  // first; no default keys (the user binds them)
+  for (const auto& [command, name] :
+       std::initializer_list<std::pair<AasAreaCommand, std::string>>{
+         {AasAreaCommand::DeleteThisType, "Delete AAS Areas for This Type..."},
+         {AasAreaCommand::DeleteAllTypes, "Delete AAS Areas for All Types..."},
+         // H4 fix 1: Merge's name in the UI (the user's)
+         {AasAreaCommand::Merge, "Ramp over selected floors (monster clip)..."},
+       })
+  {
+    toolsMenu.addItem(addAction(Action{
+      "Menu/Edit/Tools/" + name,
+      name,
+      ActionContext::Any,
+      KeySequence{},
+      [command](auto& context) { context.mapWindow().startAasAreaCommand(command); },
+      [](const auto& context) {
+        return context.hasDocument() && context.mapWindow().canStartAasAreaCommand();
+      },
+    }));
+  }
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Scale Tool",
     "Scale Tool",
@@ -1915,6 +1939,24 @@ void ActionManager::createViewMenu()
     },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().document().aasEdgePickMode();
+    },
+  }));
+  // Phase 2C H4: the AAS panel's area pick mode; no default key (the user binds one)
+  cameraMenu.addItem(addAction(Action{
+    "Menu/View/Camera/Pick AAS Areas",
+    "Pick AAS Areas",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) {
+      auto& document = context.mapWindow().document();
+      document.setAasAreaPickMode(!document.aasAreaPickMode());
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().document().aasOverlayRenderer() != nullptr;
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().document().aasAreaPickMode();
     },
   }));
   cameraMenu.addItem(addAction(Action{

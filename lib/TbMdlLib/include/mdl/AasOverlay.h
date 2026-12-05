@@ -245,6 +245,9 @@ public:
   float stepHeight = 0.0f;
   float barrierHeight = 0.0f;
   float fallHeight = 0.0f;
+  // Phase 2C H4: the type's bounding box (the settings line), by which the compiler expands
+  // every AAS-solid brush
+  vm::bbox3f box;
 
   std::vector<std::pair<std::string, std::string>> summary;
 

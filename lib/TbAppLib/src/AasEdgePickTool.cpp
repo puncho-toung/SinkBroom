@@ -52,19 +52,21 @@ public:
   void cancel() override {}
 };
 
+} // namespace
+
 /**
  * How far along the pick ray the first opaque brush, patch or terrain face lies: the
  * edges behind it are hidden in the 3D view. A see-through brush (clip, trigger) hides
- * nothing.
+ * nothing. (Phase 2C H4: shared with the area pick, for any ray's pick result.)
  */
-float firstOpaqueHit(const InputState& inputState)
+float AasEdgePickTool::firstOpaqueHit(const mdl::PickResult& pickResult)
 {
   const auto types =
     mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType
     | mdl::TerrainNode::TerrainHitType;
   // the nearest, whatever order the view sorts its hits in
   auto nearest = std::numeric_limits<float>::max();
-  for (const auto& hit : inputState.pickResult().all())
+  for (const auto& hit : pickResult.all())
   {
     if ((hit.type() & types) == 0)
     {
@@ -83,8 +85,6 @@ float firstOpaqueHit(const InputState& inputState)
   }
   return nearest;
 }
-
-} // namespace
 
 AasEdgePickTool::AasEdgePickTool(MapDocument& document)
   : ToolController{}
@@ -131,7 +131,7 @@ std::optional<mdl::AasEdgePick> AasEdgePickTool::pickEdge(
   {
     // an edge at the hit face counts: a flat floor lies on the brush top it is drawn over
     // (a sloped one above it, nearer the camera)
-    const auto hit = firstOpaqueHit(inputState);
+    const auto hit = firstOpaqueHit(inputState.pickResult());
     if (hit < std::numeric_limits<float>::max())
     {
       query.maxDistance = hit + 8.0f + hit * 0.02f;

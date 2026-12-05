@@ -391,6 +391,7 @@ void MapDocument::setAasOverlayRenderer(
   if (!m_aasOverlayRenderer)
   {
     setAasEdgePickMode(false);
+    setAasAreaPickMode(false); // Phase 2C H4
   }
   aasOverlayDidChangeNotifier();
 }
@@ -408,6 +409,11 @@ bool MapDocument::aasEdgePickMode() const
 void MapDocument::setAasEdgePickMode(const bool on)
 {
   const auto mode = on && m_aasOverlayRenderer != nullptr;
+  if (mode)
+  {
+    // Phase 2C H4: one pick mode at a time; the area mode ends first
+    setAasAreaPickMode(false);
+  }
   if (mode != m_aasEdgePickMode)
   {
     m_aasEdgePickMode = mode;
@@ -418,6 +424,31 @@ void MapDocument::setAasEdgePickMode(const bool on)
 void MapDocument::aasEdgeWasPicked(const mdl::AasEdgePick* pick)
 {
   aasEdgeWasPickedNotifier(pick);
+}
+
+bool MapDocument::aasAreaPickMode() const
+{
+  return m_aasAreaPickMode;
+}
+
+void MapDocument::setAasAreaPickMode(const bool on)
+{
+  // Phase 2C H4: on only with an overlay; the edge pick mode ends first
+  const auto mode = on && m_aasOverlayRenderer != nullptr;
+  if (mode)
+  {
+    setAasEdgePickMode(false);
+  }
+  if (mode != m_aasAreaPickMode)
+  {
+    m_aasAreaPickMode = mode;
+    aasAreaPickModeDidChangeNotifier(mode);
+  }
+}
+
+void MapDocument::aasAreasWerePicked(const AasPickedAreas& pick)
+{
+  aasAreasWerePickedNotifier(pick);
 }
 
 void MapDocument::connectObservers()

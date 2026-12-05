@@ -41,6 +41,7 @@
 #include "vm/vec.h"
 
 #include <algorithm>
+#include <chrono>
 #include <initializer_list>
 #include <cmath>
 #include <utility>
@@ -58,6 +59,8 @@ using PosVertex = gl::VertexTypes::P3::Vertex;
 // fills do not fight the faces' depth
 constexpr float FloorLift = 1.0f;
 constexpr float HighlightLift = 2.0f;
+// Phase 2C H4: the selected areas' fill above the type colours' (fills write no depth)
+constexpr float SelectionLift = 1.5f;
 
 AasRgba rgba(const int r, const int g, const int b, const int a = 255)
 {
@@ -323,6 +326,12 @@ public:
   gl::VertexArray markers;
   gl::VertexArray highlight;
   gl::VertexArray edgeMarks; // Phase 2C H3
+  // Phase 2C H4: the selected areas, the area under the mouse, the ghost brushes
+  gl::VertexArray selectionFills;
+  gl::VertexArray selectionLines;
+  gl::VertexArray hover;
+  gl::VertexArray ghostFills;
+  gl::VertexArray ghostLines;
   Color edgeColor;
   bool edges = true;
 
@@ -359,6 +368,11 @@ void AasOverlayBatch::prepare(gl::Gl& gl, gl::VboManager& vboManager)
   markers.prepare(gl, vboManager);
   highlight.prepare(gl, vboManager);
   edgeMarks.prepare(gl, vboManager);
+  selectionFills.prepare(gl, vboManager);
+  selectionLines.prepare(gl, vboManager);
+  hover.prepare(gl, vboManager);
+  ghostFills.prepare(gl, vboManager);
+  ghostLines.prepare(gl, vboManager);
 }
 
 void AasOverlayBatch::render(RenderContext& renderContext)
@@ -440,6 +454,41 @@ void AasOverlayBatch::render(RenderContext& renderContext)
     }
   }
 
+  // Phase 2C H4: the selected areas over the type colours, then the ghost brushes: the
+  // faces translucent (no depth writes), the lines dimmed through walls, then in full
+  {
+    auto shader =
+      gl::ActiveShader{gl, renderContext.shaderManager(), gl::Shaders::VaryingPCShader};
+    shader.set("ApplyTinting", false);
+    gl.lineWidth(2.0f * dpi);
+    for (const auto& [fills, lines] :
+         std::initializer_list<std::pair<gl::VertexArray*, gl::VertexArray*>>{
+           {&selectionFills, &selectionLines},
+           {&ghostFills, &ghostLines},
+         })
+    {
+      if (fills->setup(gl, shader.program()))
+      {
+        gl.depthMask(GL_FALSE);
+        fills->render(gl, gl::PrimType::Triangles);
+        gl.depthMask(GL_TRUE);
+        fills->cleanup(gl, shader.program());
+      }
+      if (lines->setup(gl, shader.program()))
+      {
+        gl.disable(GL_DEPTH_TEST);
+        shader.set("ApplyTinting", true);
+        // as the markers: VaryingPC.fragsh doubles rgb x tint x tint alpha
+        shader.set("TintColor", Color{RgbaF{0.5f, 0.5f, 0.5f, 0.35f}});
+        lines->render(gl, gl::PrimType::Lines);
+        gl.enable(GL_DEPTH_TEST);
+        shader.set("ApplyTinting", false);
+        lines->render(gl, gl::PrimType::Lines);
+        lines->cleanup(gl, shader.program());
+      }
+    }
+  }
+
   {
     auto shader = gl::ActiveShader{
       gl, renderContext.shaderManager(), gl::Shaders::VaryingPUniformCShader};
@@ -467,6 +516,15 @@ void AasOverlayBatch::render(RenderContext& renderContext)
       edgeMarks.render(gl, gl::PrimType::Lines);
       gl.enable(GL_DEPTH_TEST);
       edgeMarks.cleanup(gl, shader.program());
+    }
+    // Phase 2C H4: the area a click would pick, over everything
+    gl.lineWidth(2.0f * dpi);
+    if (hover.setup(gl, shader.program()))
+    {
+      gl.disable(GL_DEPTH_TEST);
+      hover.render(gl, gl::PrimType::Lines);
+      gl.enable(GL_DEPTH_TEST);
+      hover.cleanup(gl, shader.program());
     }
   }
 
@@ -547,6 +605,108 @@ AasRgba aasReachColor(const uint32_t type)
     return rgba(200, 160, 255);
   }
   return rgba(220, 220, 220);
+}
+
+namespace
+{
+
+/** Phase 2C H4: a convex polygon into the mesh (a fan, a loop). */
+template <typename Point>
+void addPolygon(AasPolygonMesh& mesh, const size_t count, const Point& point)
+{
+  if (count < 3)
+  {
+    return;
+  }
+  for (size_t k = 0; k < count; ++k)
+  {
+    mesh.lines.push_back(point(k));
+    mesh.lines.push_back(point((k + 1) % count));
+  }
+  for (size_t k = 1; k + 1 < count; ++k)
+  {
+    mesh.triangles.push_back(point(0));
+    mesh.triangles.push_back(point(k));
+    mesh.triangles.push_back(point(k + 1));
+  }
+}
+
+/** Phase 2C H4: the mesh in one colour; the fills at the given alpha. */
+void meshVertices(
+  const AasPolygonMesh& mesh,
+  const AasRgba& color,
+  const uint8_t fillAlpha,
+  std::vector<ColorVertex>& fills,
+  std::vector<ColorVertex>& lines)
+{
+  auto fillColor = color;
+  fillColor[3] = fillAlpha;
+  fills.reserve(mesh.triangles.size());
+  lines.reserve(mesh.lines.size());
+  for (const auto& p : mesh.triangles)
+  {
+    fills.emplace_back(p, fillColor);
+  }
+  for (const auto& p : mesh.lines)
+  {
+    lines.emplace_back(p, color);
+  }
+}
+
+} // namespace
+
+AasPolygonMesh aasAreaFloorMesh(
+  const mdl::AasOverlay& overlay, const std::vector<uint32_t>& areas, const float lift)
+{
+  auto mesh = AasPolygonMesh{};
+  const auto up = vm::vec3f{0.0f, 0.0f, lift};
+  // one allocation each: the exact count
+  auto lines = size_t(0);
+  auto triangles = size_t(0);
+  for (const auto a : areas)
+  {
+    if (a == 0 || a >= overlay.areas.size())
+    {
+      continue;
+    }
+    const auto& area = overlay.areas[a];
+    for (auto f = area.firstFloor; f < area.firstFloor + area.floorCount; ++f)
+    {
+      if (const auto count = overlay.floors[f].count; count >= 3)
+      {
+        lines += 2 * count;
+        triangles += 3 * (count - 2);
+      }
+    }
+  }
+  mesh.lines.reserve(lines);
+  mesh.triangles.reserve(triangles);
+  for (const auto a : areas)
+  {
+    if (a == 0 || a >= overlay.areas.size())
+    {
+      continue;
+    }
+    const auto& area = overlay.areas[a];
+    for (auto f = area.firstFloor; f < area.firstFloor + area.floorCount; ++f)
+    {
+      const auto& floor = overlay.floors[f];
+      addPolygon(mesh, floor.count, [&](const size_t k) {
+        return overlay.vertices[overlay.floorVertexIndices[floor.first + k]] + up;
+      });
+    }
+  }
+  return mesh;
+}
+
+AasPolygonMesh aasPolygonMesh(const std::vector<std::vector<vm::vec3f>>& polygons)
+{
+  auto mesh = AasPolygonMesh{};
+  for (const auto& polygon : polygons)
+  {
+    addPolygon(mesh, polygon.size(), [&](const size_t k) { return polygon[k]; });
+  }
+  return mesh;
 }
 
 AasOverlayRenderer::AasOverlayRenderer(std::shared_ptr<const mdl::AasOverlay> overlay)
@@ -657,6 +817,54 @@ bool AasOverlayRenderer::setHoverEdge(std::optional<std::pair<vm::vec3f, vm::vec
   m_hoverEdge = std::move(edge);
   m_edgeMarksValid = false;
   return true;
+}
+
+void AasOverlayRenderer::setSelectedAreas(std::vector<uint32_t> areas)
+{
+  std::ranges::sort(areas);
+  const auto [first, last] = std::ranges::unique(areas);
+  areas.erase(first, last);
+  if (areas != m_selectedAreas)
+  {
+    m_selectedAreas = std::move(areas);
+    m_selectionValid = false;
+  }
+}
+
+const std::vector<uint32_t>& AasOverlayRenderer::selectedAreas() const
+{
+  return m_selectedAreas;
+}
+
+bool AasOverlayRenderer::setHoverArea(const uint32_t area)
+{
+  if (area == m_hoverArea)
+  {
+    return false;
+  }
+  m_hoverArea = area;
+  m_hoverValid = false;
+  return true;
+}
+
+uint32_t AasOverlayRenderer::hoverArea() const
+{
+  return m_hoverArea;
+}
+
+void AasOverlayRenderer::setGhost(std::shared_ptr<const AasGhost> ghost)
+{
+  // H4 fix 1: the same ghost again needs no new buffers
+  if (ghost != m_ghost)
+  {
+    m_ghost = std::move(ghost);
+    m_ghostValid = false;
+  }
+}
+
+const std::shared_ptr<const AasGhost>& AasOverlayRenderer::ghost() const
+{
+  return m_ghost;
 }
 
 const AasOverlayRenderer::Stats& AasOverlayRenderer::stats() const
@@ -952,6 +1160,84 @@ void AasOverlayRenderer::buildEdgeMarks()
   m_edgeMarksValid = true;
 }
 
+void AasOverlayRenderer::buildSelection()
+{
+  // Phase 2C H4: orange over the type colours (whose palettes keep orange for ledges and
+  // ledge drops only), the outline lighter
+  const auto start = std::chrono::steady_clock::now();
+  auto fills = std::vector<ColorVertex>{};
+  auto lines = std::vector<ColorVertex>{};
+  meshVertices(
+    aasAreaFloorMesh(*m_overlay, m_selectedAreas, SelectionLift),
+    rgba(255, 150, 0),
+    150,
+    fills,
+    lines);
+  m_stats.selectionVertices = fills.size() + lines.size();
+  m_selectionFills = gl::VertexArray::move(std::move(fills));
+  m_selectionLines = gl::VertexArray::move(std::move(lines));
+  m_selectionValid = true;
+  ++m_stats.selectionBuilds;
+  m_stats.selectionMilliseconds =
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
+void AasOverlayRenderer::buildHover()
+{
+  // Phase 2C H4: the area a click would pick, yellow as H3's hover edge
+  auto vertices = std::vector<ColorVertex>{};
+  if (m_hoverArea != 0)
+  {
+    const auto yellow = rgba(255, 230, 40);
+    for (const auto& p :
+         aasAreaFloorMesh(*m_overlay, {m_hoverArea}, HighlightLift + 1.0f).lines)
+    {
+      vertices.emplace_back(p, yellow);
+    }
+  }
+  m_hover = gl::VertexArray::move(std::move(vertices));
+  m_hoverValid = true;
+}
+
+void AasOverlayRenderer::buildGhost()
+{
+  // Phase 2C H4: a Delete's brushes red, a Merge's blue
+  const auto start = std::chrono::steady_clock::now();
+  auto fills = std::vector<ColorVertex>{};
+  auto lines = std::vector<ColorVertex>{};
+  if (m_ghost)
+  {
+    const auto color =
+      m_ghost->kind == AasGhost::Kind::Delete ? rgba(255, 50, 50) : rgba(40, 160, 255);
+    meshVertices(aasPolygonMesh(m_ghost->faces), color, 80, fills, lines);
+    // the predicted floors a little above the floors drawn, white; the marked places as
+    // posts with a cross at their foot
+    const auto white = rgba(255, 255, 255);
+    const auto lift = vm::vec3f{0.0f, 0.0f, HighlightLift};
+    for (const auto& p : aasPolygonMesh(m_ghost->floors).lines)
+    {
+      lines.emplace_back(p + lift, white);
+    }
+    for (const auto& p : m_ghost->marks)
+    {
+      lines.emplace_back(p, color);
+      lines.emplace_back(p + vm::vec3f{0.0f, 0.0f, 96.0f}, color);
+      lines.emplace_back(p + vm::vec3f{-16.0f, -16.0f, 1.0f}, color);
+      lines.emplace_back(p + vm::vec3f{16.0f, 16.0f, 1.0f}, color);
+      lines.emplace_back(p + vm::vec3f{-16.0f, 16.0f, 1.0f}, color);
+      lines.emplace_back(p + vm::vec3f{16.0f, -16.0f, 1.0f}, color);
+    }
+  }
+  m_ghostFills = gl::VertexArray::move(std::move(fills));
+  m_ghostLines = gl::VertexArray::move(std::move(lines));
+  m_ghostValid = true;
+  ++m_stats.ghostBuilds;
+  m_stats.ghostMilliseconds =
+    std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start)
+      .count();
+}
+
 void AasOverlayRenderer::render(RenderContext& renderContext, RenderBatch& renderBatch)
 {
   if (m_colors.empty())
@@ -1004,10 +1290,27 @@ void AasOverlayRenderer::render(RenderContext& renderContext, RenderBatch& rende
   {
     buildEdgeMarks();
   }
+  if (!m_selectionValid)
+  {
+    buildSelection();
+  }
+  if (!m_hoverValid)
+  {
+    buildHover();
+  }
+  if (!m_ghostValid)
+  {
+    buildGhost();
+  }
   batch->reaches = m_reaches;
   batch->markers = m_markers;
   batch->highlight = m_highlight;
   batch->edgeMarks = m_edgeMarks;
+  batch->selectionFills = m_selectionFills;
+  batch->selectionLines = m_selectionLines;
+  batch->hover = m_hover;
+  batch->ghostFills = m_ghostFills;
+  batch->ghostLines = m_ghostLines;
 
   renderBatch.addOneShot(batch.release());
 }

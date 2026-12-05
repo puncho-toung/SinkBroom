@@ -75,6 +75,7 @@ class MapRenderer;
 
 namespace ui
 {
+struct AasPickedAreas;
 class AsyncTaskRunner;
 class CachingLogger;
 
@@ -171,6 +172,10 @@ public:
   // view picked a floor edge in it (null: no edge near the click)
   Notifier<bool> aasEdgePickModeDidChangeNotifier;
   Notifier<const mdl::AasEdgePick*> aasEdgeWasPickedNotifier;
+  // Phase 2C H4: the AAS panel's area pick mode was turned on or off, and a click or a
+  // drag in a map view picked floor areas in it
+  Notifier<bool> aasAreaPickModeDidChangeNotifier;
+  Notifier<const AasPickedAreas&> aasAreasWerePickedNotifier;
 
 private:
   // pointer so that MapDocument can be moveable
@@ -189,6 +194,8 @@ private:
   std::unique_ptr<render::AasOverlayRenderer> m_aasOverlayRenderer;
   // Phase 2C H3: while on, a left click in a map view picks an AAS floor edge
   bool m_aasEdgePickMode = false;
+  // Phase 2C H4: while on, a left click or drag in a map view picks AAS floor areas
+  bool m_aasAreaPickMode = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -275,6 +282,11 @@ public: // AAS overlay (Phase 2C K5), set by the AAS panel and drawn by the map 
   bool aasEdgePickMode() const;
   void setAasEdgePickMode(bool on);
   void aasEdgeWasPicked(const mdl::AasEdgePick* pick);
+  // Phase 2C H4: the area pick mode (on only while an overlay is loaded, never together
+  // with the edge pick mode), and the pick
+  bool aasAreaPickMode() const;
+  void setAasAreaPickMode(bool on);
+  void aasAreasWerePicked(const AasPickedAreas& pick);
 
 private: // observers
   void connectObservers();

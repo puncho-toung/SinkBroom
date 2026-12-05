@@ -22,6 +22,7 @@
 #include <QDateTime>
 
 #include "base/NotifierConnection.h"
+#include "mdl/AasAreaEdit.h"
 #include "mdl/AasExportNumbering.h"
 #include "mdl/AasOverlay.h"
 #include "ui/SidebarPanel.h"
@@ -30,8 +31,11 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <map>
 #include <memory>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 class QCheckBox;
@@ -51,9 +55,28 @@ namespace tb::gl
 class Camera;
 }
 
+namespace tb::mdl
+{
+class Node;
+}
+
+namespace tb::render
+{
+struct AasGhost;
+}
+
 namespace tb::ui
 {
+struct AasPickedAreas;
 class MapDocument;
+
+/** Phase 2C H4: what the AAS panel writes over its selected areas. */
+enum class AasAreaCommand
+{
+  DeleteThisType, // a func_aas_solid for the shown type: no navigation for it there
+  DeleteAllTypes, // aassolid brushes: no navigation for any type there
+  Merge,          // a monster-clip prism, "Ramp" in the UI (H4 fix 1)
+};
 
 /**
  * The "AAS" sidebar panel (Phase 2C K5): shows the AAS overlay rbdmap writes beside a
@@ -69,6 +92,17 @@ class MapDocument;
  * drawn floor edge nearest the mouse, and the panel says what made it (the overlay's cut
  * source) and selects the brush or the face that caused it, once it has checked that the
  * map still holds that brush as the compiler read it.
+ *
+ * Phase 2C H4: "Pick areas" turns on the area pick mode (H3's edge pick mode goes off); a
+ * click in a map view selects the AAS area under the mouse, Ctrl + click adds or removes
+ * one, a drag selects the areas in a rectangle (Ctrl adds them, Ctrl + Shift removes
+ * them). The selection is held as geometry and found again in every overlay the panel
+ * loads (an area number is new every compile); the panel says what it found and lost.
+ * Delete (for the shown type or for all types) and Ramp (H4 fix 1: Merge's name in the
+ * UI, a monster clip ramp over the selected floors) show the brushes they would write
+ * (the ghost) and the numbers (the floor removed and left, the largest lift, what the
+ * other types get), and write them on Write, in one undo step, selected; a compile shows
+ * the result.
  */
 class AasPanel : public SidebarPanel
 {
@@ -108,6 +142,20 @@ private:
   QPushButton* m_selectFaceButton = nullptr;
   QPushButton* m_showEdgeButton = nullptr;
 
+  // Phase 2C H4: the area selection and its commands
+  QPushButton* m_pickAreasButton = nullptr;
+  QPushButton* m_clearAreasButton = nullptr;
+  QPushButton* m_showAreasButton = nullptr;
+  QCheckBox* m_previewCheck = nullptr;
+  QLabel* m_areaLabel = nullptr;
+  QPushButton* m_deleteTypeButton = nullptr;
+  QPushButton* m_deleteAllButton = nullptr;
+  QPushButton* m_mergeButton = nullptr;
+  QWidget* m_confirmBox = nullptr;
+  QLabel* m_confirmLabel = nullptr;
+  QPushButton* m_writeButton = nullptr;
+  QPushButton* m_cancelButton = nullptr;
+
   QCheckBox* m_infoCheck = nullptr;
   QComboBox* m_kindChoice = nullptr; // K5 fix2: every kind, or one kind at every level
   QTableWidget* m_problemTable = nullptr;
@@ -130,6 +178,10 @@ private:
   std::vector<std::filesystem::path> m_pointFiles;
   std::shared_ptr<const mdl::AasOverlay> m_overlay;
   std::optional<QDateTime> m_overlayTime;
+  // H4 review (Opus C): the time of the map the overlay was compiled from: the earlier of
+  // the overlay file's time and the time of the .map beside it (the profile exports the map
+  // there before rbdmap runs, so an edit made while it runs is newer than this)
+  std::optional<QDateTime> m_overlaySourceTime;
   // why the loaded overlay cannot belong to the .aas beside it (empty: nothing says so)
   std::string m_overlayMismatch;
   bool m_overlayGone = false; // the shown file was deleted (a recompile)
@@ -157,6 +209,58 @@ private:
   // dropped with the numbering (it holds node pointers too)
   mdl::AasShapeIndex m_shapes;
   double m_numberingMilliseconds = 0.0;
+
+  // Phase 2C H4: one area selection a type, held as geometry (the shown one is the loaded
+  // overlay's type; each is found again in the next overlay of its type); the command
+  // waiting for Write, its plan and the ghost drawn of it; what the panel says about the
+  // last pick, write and overlay load
+  std::map<std::string, mdl::AasAreaSelection> m_areaSelections;
+  std::optional<AasAreaCommand> m_command;
+  std::optional<mdl::AasEditPlan> m_plan;
+  std::shared_ptr<const render::AasGhost> m_planGhost;
+  bool m_planQueued = false;
+  bool m_planAfterTransaction = false; // a map change inside a transaction (a drag)
+  QString m_areaNote;
+  QString m_resolveNote;
+  std::optional<QDateTime> m_resolveNoteTime; // the overlay file time the note is about
+  double m_planMilliseconds = 0.0;
+  double m_resolveMilliseconds = 0.0;
+  // the last change of the map that was not an H4 write, nor an undo or redo of one: a
+  // write is refused when it comes after the compile of the loaded overlay
+  QDateTime m_lastMapEdit;
+  // Phase 2C H4 fix 1: only a change of the AAS's geometry counts (brushes, terrain
+  // tiles, brush entities, the layers and groups holding them; never a point entity or
+  // worldspawn's keys): the nodes the running transaction touched, told when it ends; why
+  // the map is newer than an older overlay; whether the geometry changed since the last
+  // load or save (recorded for the next session once)
+  bool m_aasGeometryChanged = false;
+  // Phase 2C H4 fix 2: the running transaction touched a point entity (or what holds one): a
+  // waiting Delete is planned again when its flood seeds moved (Opus C)
+  bool m_pointEntitiesChanged = false;
+  QString m_lastMapEditReason;
+  bool m_unsavedGeometry = false;
+  bool m_writingAreas = false;
+  // the last write: the next overlay of its type says what became of its areas
+  struct AreaWrite
+  {
+    AasAreaCommand command = AasAreaCommand::Merge;
+    size_t areas = 0;   // the selected areas it covered
+    size_t staying = 0; // Delete: those its plan said keep a floor
+    std::string type;   // the overlay type it was planned in
+    std::optional<QDateTime>
+      overlayTime;             // that overlay's file time: a newer one shows it
+    double removedFloor = 0.0; // Delete: the floor its plan removes and leaves, u^2
+    double leftFloor = 0.0;
+  };
+  std::optional<AreaWrite> m_lastWrite;
+  // H4 writes undone since the last write (a redo counts one back): its line shows at 0
+  size_t m_writesUndone = 0;
+  // H4 review (Opus C): when each H4 write in the undo history was made, oldest first, and
+  // those undone, the next redo last: an undo of a write that an overlay's compile saw
+  // changes the map that overlay was compiled from; H4 fix 2: a redo enters its time again
+  // (when the write last went into the map)
+  std::vector<QDateTime> m_writeTimes;
+  std::vector<QDateTime> m_undoneWriteTimes;
 
   NotifierConnection m_notifierConnection;
 
@@ -195,11 +299,47 @@ public:
   /** The shape index as the last match left it (for the cost gate). */
   const mdl::AasShapeIndex& shapeIndex() const;
 
+  /** Phase 2C H4: the area pick mode, and a map view's pick (MapDocument's notifier). */
+  void setAreaPickMode(bool on);
+  void pickAreas(const AasPickedAreas& pick);
+  /** Phase 2C H4: the selected areas as the loaded overlay numbers them (ascending). */
+  std::vector<uint32_t> selectedAreas() const;
+  bool hasAreaSelection() const;
+  /** Phase 2C H4: the loaded overlay type's selection (null: no overlay loaded). */
+  const mdl::AasAreaSelection* areaSelection() const;
+  /** Phase 2C H4: the waiting command's plan, or null. */
+  const mdl::AasEditPlan* areaPlan() const;
+  /**
+   * Phase 2C H4: why a write is refused now because the map changed since the compile of
+   * the loaded overlay (H4's own writes, their undo and redo aside); empty: it is not.
+   */
+  QString areaStaleReason() const;
+  void clearAreas();
+  /** Phase 2C H4: moves the 3D camera to look at the selected areas. */
+  void showAreas();
+  /** Phase 2C H4: whether the views draw the waiting command's brushes (the ghost). */
+  void setAreaPreview(bool on);
+  /**
+   * Phase 2C H4: plans the command over the selection and asks for Write (the ghost, the
+   * numbers, any refusal); a later selection change plans it again.
+   */
+  void startAreaCommand(AasAreaCommand command);
+  void cancelAreaCommand();
+  std::optional<AasAreaCommand> waitingAreaCommand() const;
+  /** Phase 2C H4: writes the waiting command's brushes; the nodes written (or none). */
+  std::vector<mdl::Node*> writeAreaCommand();
+  /** Phase 2C H4: the Areas section's texts (the selection, the waiting command). */
+  QString areaText() const;
+  QString confirmText() const;
+  double areaPlanMilliseconds() const;
+  double areaResolveMilliseconds() const;
+
 private:
   void createGui();
   QWidget* createTopBar();
   QWidget* createDisplayControls();
   QWidget* createEdgeControls();
+  QWidget* createAreaControls(); // Phase 2C H4
   void connectObservers();
 
   void documentWasLoaded();
@@ -210,6 +350,7 @@ private:
   void watchTimerDidRunOut();
   void pickTimerDidRunOut();
   void edgePickModeDidChange(bool on);
+  void areaPickModeDidChange(bool on); // Phase 2C H4
   void mapNodesDidChange();
 
   std::vector<std::filesystem::path> searchDirectories() const;
@@ -235,6 +376,24 @@ private:
   /** Whether the picked edge is the BSP's own cut (midsplit, grid): nothing to select. */
   bool pickedBspCut() const;
   void showEdge();
+  // Phase 2C H4: the section's text and buttons and the renderer's selection; the waiting
+  // command's plan (now, or once the event loop runs); the selection found again in a new
+  // overlay; the selection dropped (a new or reloaded document)
+  void updateAreas();
+  void updateAreaPlan();
+  void queueAreaPlan();
+  void resolveAreaSelection();
+  void dropAreaSelection(const QString& note);
+  mdl::AasAreaSelection* currentAreaSelection();
+  // a transaction done, undone or redone
+  void mapTransactionDone(
+    const std::string& name, bool observable, bool isModification, bool undone);
+  // Phase 2C H4 fix 1: nodes added, removed or changed (the geometry rule above); the map
+  // edit time a loaded map starts with; the record a save (or a first unsaved change of
+  // the geometry) leaves for the next session
+  void mapNodesTouched(const std::vector<mdl::Node*>& nodes);
+  void loadMapEditTime();
+  void writeMapEditRecord(bool unsaved);
   void notifyViews();
 
   void selectProblemRow(int row, bool showPlace);

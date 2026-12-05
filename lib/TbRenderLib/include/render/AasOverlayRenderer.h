@@ -95,6 +95,45 @@ struct AasOverlayStyle
 };
 
 /**
+ * Phase 2C H4: the brushes a Delete or a Merge would write, as the AAS panel previews
+ * them before the write (the ghost): each face a convex polygon in map coordinates; the
+ * floors the next compile should remove or make, outlined; places the panel names (the
+ * largest lift, a refusal, a warning), marked with a post.
+ */
+struct AasGhost
+{
+  enum class Kind
+  {
+    Delete,
+    Merge,
+  };
+  Kind kind = Kind::Delete;
+  std::vector<std::vector<vm::vec3f>> faces;
+  std::vector<std::vector<vm::vec3f>> floors;
+  std::vector<vm::vec3f> marks;
+};
+
+/**
+ * Phase 2C H4: polygons as the renderer draws them: three points a triangle (a fan a
+ * polygon) and two points a line (a loop a polygon).
+ */
+struct AasPolygonMesh
+{
+  std::vector<vm::vec3f> triangles;
+  std::vector<vm::vec3f> lines;
+};
+
+/**
+ * Phase 2C H4: the floor polygons of the given areas (numbers out of range or without a
+ * floor are skipped), lifted by the given height.
+ */
+AasPolygonMesh aasAreaFloorMesh(
+  const mdl::AasOverlay& overlay, const std::vector<uint32_t>& areas, float lift);
+
+/** Phase 2C H4: convex polygons (fewer than three points are skipped). */
+AasPolygonMesh aasPolygonMesh(const std::vector<std::vector<vm::vec3f>>& polygons);
+
+/**
  * Draws one AAS overlay (Phase 2C K5) in every map view: the floors filled in their
  * areas' colours, in vertex buffers per 4,096 x 4,096 cell of the overlay culled against
  * the camera's frustum, as TerrainRenderer culls its tiles; the special reaches near the
@@ -111,6 +150,12 @@ public:
     uint64_t chunksBuilt = 0;
     uint64_t reachBuilds = 0;
     size_t vertexBytes = 0; // of the buffers built now
+    // Phase 2C H4: the selection's and the ghost's builds, the last one's time
+    uint64_t selectionBuilds = 0;
+    double selectionMilliseconds = 0.0;
+    size_t selectionVertices = 0;
+    uint64_t ghostBuilds = 0;
+    double ghostMilliseconds = 0.0;
   };
 
 private:
@@ -153,6 +198,20 @@ private:
   gl::VertexArray m_edgeMarks;
   bool m_edgeMarksValid = false;
 
+  // Phase 2C H4: the AAS panel's selected areas (ascending), the area under the mouse in
+  // the area pick mode, and the ghost of the brushes a Delete or a Merge would write
+  std::vector<uint32_t> m_selectedAreas;
+  gl::VertexArray m_selectionFills;
+  gl::VertexArray m_selectionLines;
+  bool m_selectionValid = false;
+  uint32_t m_hoverArea = 0;
+  gl::VertexArray m_hover;
+  bool m_hoverValid = false;
+  std::shared_ptr<const AasGhost> m_ghost; // H4 fix 1: the panel's, not a copy
+  gl::VertexArray m_ghostFills;
+  gl::VertexArray m_ghostLines;
+  bool m_ghostValid = false;
+
   Stats m_stats;
 
 public:
@@ -179,6 +238,24 @@ public:
    */
   bool setPickedEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge);
   bool setHoverEdge(std::optional<std::pair<vm::vec3f, vm::vec3f>> edge);
+  /**
+   * Phase 2C H4: the areas the AAS panel holds selected: their floors filled and outlined
+   * in the selection colour over the type colours in every view, whatever the colour
+   * filters hide, the outline dimmed through walls; built again only when the set
+   * changes.
+   */
+  void setSelectedAreas(std::vector<uint32_t> areas);
+  const std::vector<uint32_t>& selectedAreas() const;
+  /** Phase 2C H4: the area under the mouse in the pick mode (0: none); true if changed. */
+  bool setHoverArea(uint32_t area);
+  uint32_t hoverArea() const;
+  /**
+   * Phase 2C H4: the ghost of the brushes a Delete (red) or a Merge (blue) would write:
+   * translucent faces and their edges, the edges dimmed through walls; null: none. H4
+   * fix 1: held, not copied (the AAS panel keeps the same ghost for its plan).
+   */
+  void setGhost(std::shared_ptr<const AasGhost> ghost);
+  const std::shared_ptr<const AasGhost>& ghost() const;
   /** Whether the floor is drawn now (its area's colour and the radius filter). */
   bool floorShown(uint32_t floorIndex) const;
 
@@ -193,6 +270,9 @@ private:
   void buildMarkers();
   void buildHighlight();
   void buildEdgeMarks();
+  void buildSelection(); // Phase 2C H4
+  void buildHover();
+  void buildGhost();
 };
 
 } // namespace render

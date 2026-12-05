@@ -412,6 +412,10 @@ AasPanel::AasPanel(const SidebarContext& context, QWidget* parent)
   connectObservers();
   m_notifierConnection +=
     context.cameraDidChangeNotifier.connect(this, &AasPanel::cameraDidChange);
+
+  // Phase 2C H4: a map loaded before the panel was made (documentWasLoaded sets it for
+  // the maps loaded later); H4 fix 1: from the record its last save here left
+  loadMapEditTime();
 }
 
 AasPanel::~AasPanel()
@@ -517,6 +521,7 @@ void AasPanel::createGui()
   m_crosshairLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
   topLayout->addWidget(m_crosshairLabel);
   topLayout->addWidget(createEdgeControls());
+  topLayout->addWidget(createAreaControls());
   topLayout->addStretch(1);
   top->setLayout(topLayout);
 
@@ -629,6 +634,7 @@ void AasPanel::createGui()
   updateFixLabel();
   updatePointFiles();
   updateEdge();
+  updateAreas();
 }
 
 QWidget* AasPanel::createTopBar()
@@ -852,14 +858,37 @@ void AasPanel::connectObservers()
     this, &AasPanel::edgePickModeDidChange);
   m_notifierConnection +=
     m_document.aasEdgeWasPickedNotifier.connect(this, &AasPanel::pickEdge);
-  m_notifierConnection += m_document.nodesWereAddedNotifier.connect(
-    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+  // Phase 2C H4: the area pick
+  m_notifierConnection += m_document.aasAreaPickModeDidChangeNotifier.connect(
+    this, &AasPanel::areaPickModeDidChange);
+  m_notifierConnection +=
+    m_document.aasAreasWerePickedNotifier.connect(this, &AasPanel::pickAreas);
+  m_notifierConnection += m_document.transactionDoneNotifier.connect(
+    [&](const std::string& name, const bool observable, const bool isModification) {
+      mapTransactionDone(name, observable, isModification, false);
+    });
+  m_notifierConnection += m_document.transactionUndoneNotifier.connect(
+    [&](const std::string& name, const bool observable, const bool isModification) {
+      mapTransactionDone(name, observable, isModification, true);
+    });
+  // H4 fix 1: the nodes a transaction touches, before it ends
+  m_notifierConnection +=
+    m_document.nodesWereAddedNotifier.connect([&](const std::vector<mdl::Node*>& nodes) {
+      mapNodesTouched(nodes);
+      mapNodesDidChange();
+    });
   m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
-    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+    [&](const std::vector<mdl::Node*>& nodes) {
+      mapNodesTouched(nodes);
+      mapNodesDidChange();
+    });
   m_notifierConnection += m_document.nodesWereRemovedNotifier.connect(
     [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
-  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
-    [&](const std::vector<mdl::Node*>&) { mapNodesDidChange(); });
+  m_notifierConnection +=
+    m_document.nodesDidChangeNotifier.connect([&](const std::vector<mdl::Node*>& nodes) {
+      mapNodesTouched(nodes);
+      mapNodesDidChange();
+    });
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
     prefs.preferenceDidChangeNotifier.connect([&](const std::filesystem::path& path) {
@@ -876,6 +905,8 @@ void AasPanel::connectObservers()
 void AasPanel::documentWasSaved()
 {
   // saving is no edit: the edit time stays; a new name has other overlays
+  // Phase 2C H4 fix 1: the next session finds the edit time in the record of this save
+  writeMapEditRecord(false);
   const auto& map = m_document.map();
   const auto mapPath = map.persistent() ? map.path() : std::filesystem::path{};
   if (mapPath != m_mapPath)
@@ -901,6 +932,8 @@ void AasPanel::documentWasLoaded()
   // document's nodes is kept (the numbering, the shape index, the last Select's note)
   mapNodesDidChange();
   m_selectNote.clear();
+  // Phase 2C H4: the selected areas were the old document's (the same file reloaded too)
+  dropAreaSelection(tr("A map was loaded: the area selection was dropped."));
   if (mapPath != m_mapPath)
   {
     unloadOverlay();
@@ -908,6 +941,7 @@ void AasPanel::documentWasLoaded()
     m_scanned = false;
   }
   m_lastEdit = map.persistent() ? fileTime(mapPath) : QDateTime::currentDateTime();
+  loadMapEditTime(); // Phase 2C H4, fix 1
   if (isVisible())
   {
     panelShown();
@@ -1145,6 +1179,14 @@ bool AasPanel::loadOverlay(const std::filesystem::path& path)
 
   m_overlay = std::make_shared<const mdl::AasOverlay>(std::move(*result.overlay));
   m_overlayTime = fileTime(path);
+  // H4 review (Opus C): no newer than the map the profile exported beside it
+  m_overlaySourceTime = m_overlayTime;
+  auto error = std::error_code{};
+  if (const auto source = path.parent_path() / (path.stem().stem().string() + ".map");
+      std::filesystem::is_regular_file(source, error))
+  {
+    m_overlaySourceTime = std::min(*m_overlayTime, fileTime(source));
+  }
   m_overlayGone = false;
   updateOverlayMismatch();
   m_crosshairArea = 0;
@@ -1155,6 +1197,8 @@ bool AasPanel::loadOverlay(const std::filesystem::path& path)
   m_selectNote.clear();
   m_numbering = std::nullopt;
   m_shapes = mdl::AasShapeIndex{};
+  // Phase 2C H4: nothing drawn of the old overlay's plan until it is planned again
+  m_planGhost = nullptr;
   if (!m_watcher->files().contains(pathAsQString(path)))
   {
     m_watcher->addPath(pathAsQString(path));
@@ -1179,6 +1223,8 @@ bool AasPanel::loadOverlay(const std::filesystem::path& path)
   updateProblemTable();
   updateCrosshair();
   updateEdge();
+  // Phase 2C H4: the selection found again in this overlay, the waiting command planned
+  resolveAreaSelection();
   if (!m_pickTimer->isActive())
   {
     m_pickTimer->start();
@@ -1192,6 +1238,7 @@ void AasPanel::unloadOverlay()
   {
     m_overlay = nullptr;
     m_overlayTime = std::nullopt;
+    m_overlaySourceTime = std::nullopt; // H4 review (Opus C)
     m_overlayMismatch.clear();
     m_crosshairArea = 0;
     m_currentRow = -1;
@@ -1200,6 +1247,10 @@ void AasPanel::unloadOverlay()
     m_selectNote.clear();
     m_numbering = std::nullopt;
     m_shapes = mdl::AasShapeIndex{};
+    // Phase 2C H4: the selection stays (geometry); the waiting command needs an overlay
+    m_command = std::nullopt;
+    m_plan = std::nullopt;
+    m_planGhost = nullptr;
     m_document.setAasOverlayRenderer(nullptr);
     if (const auto files = m_watcher->files(); !files.isEmpty())
     {
@@ -1212,6 +1263,7 @@ void AasPanel::unloadOverlay()
   updateProblemTable();
   updateCrosshair();
   updateEdge();
+  updateAreas();
 }
 
 const mdl::AasOverlay* AasPanel::overlay() const
@@ -1720,6 +1772,12 @@ void AasPanel::mapNodesDidChange()
         updateEdge();
       },
       Qt::QueuedConnection);
+  }
+  // Phase 2C H4: the selected areas are geometry and stay; the waiting command is planned
+  // again against the map as it is now (H4 fix 1: only the AAS's geometry changes a plan)
+  if (m_aasGeometryChanged)
+  {
+    queueAreaPlan();
   }
 }
 

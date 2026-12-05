@@ -74,6 +74,7 @@ struct SelectionChange;
 
 namespace ui
 {
+enum class AasAreaCommand; // Phase 2C H4
 class Action;
 class AppController;
 class CompilationDialog;
@@ -462,6 +463,10 @@ public:
   void moveCameraToNextAasProblem();
   void moveCameraToPreviousAasProblem();
   bool canMoveCameraToAasProblem() const;
+  // Phase 2C H4: the AAS panel's area commands: the panel shows what the command would
+  // write (the ghost and the numbers) and asks to write it
+  void startAasAreaCommand(AasAreaCommand command);
+  bool canStartAasAreaCommand() const;
 
   void reset2dCameras();
 

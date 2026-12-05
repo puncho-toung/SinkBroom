@@ -127,6 +127,10 @@ AasOverlay convert(aasvis::Overlay&& source, std::filesystem::path path)
   overlay.stepHeight = data.settings.step;
   overlay.barrierHeight = data.settings.barrier;
   overlay.fallHeight = data.settings.fall;
+  // Phase 2C H4: the box the plans of AasAreaEdit draw their brushes in by
+  overlay.box = vm::bbox3f{
+    vm::vec3f{data.settings.boxMin[0], data.settings.boxMin[1], data.settings.boxMin[2]},
+    vm::vec3f{data.settings.boxMax[0], data.settings.boxMax[1], data.settings.boxMax[2]}};
 
   auto count = size_t(0);
   const auto* keys = aasvis::SummaryKeys(count);
