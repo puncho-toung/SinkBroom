@@ -11,7 +11,9 @@ target_sources(TbTerrainLib
     ${CMAKE_CURRENT_SOURCE_DIR}/core/StrokeZ.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainBudget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainEdit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainField.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainFit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainPath.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/core/TerrainSweep.cpp
 )
 

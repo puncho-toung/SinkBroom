@@ -39,6 +39,7 @@
 
 #include "TerrainBudget.h"
 #include "TerrainEdit.h"
+#include "TerrainField.h"
 #include "TerrainFit.h"
 
 #include "kd/task_manager.h"
@@ -664,6 +665,22 @@ void TerrainDocumentBudget::sync(WorldNode& worldNode)
     sync(worldNode);
   };
   const auto current = collectTerrainTiles(worldNode);
+  // many tiles leaving at once (an undo of a large generate): one fresh count of the tiles
+  // that stay (the first sync's path: keys on the workers, one AddCounted) is cheaper than a
+  // Remove, a recount and a merge into the overlay, for each tile that leaves (measured: 1.1 s
+  // for 4,096 tiles leaving, against 0.16 s for counting 4,096 tiles afresh)
+  auto leaving = size_t(0);
+  for (const auto& [id, entry] : m_tiles)
+  {
+    leaving += current.contains(id) ? 0 : 1;
+  }
+  if (leaving >= 32 && leaving * 4 > current.size())
+  {
+    m_budget->Clear();
+    m_tiles.clear();
+    m_total = TerrainAreaFeatures{};
+    m_refused = 0;
+  }
   for (auto it = m_tiles.begin(); it != m_tiles.end();)
   {
     if (!current.contains(it->first))
@@ -1183,6 +1200,101 @@ std::optional<std::vector<std::shared_ptr<const Terrain>>> finishEdit(
   return result;
 }
 
+/** LF3: a path's tiles: those its stamp's columns can touch plus a one-tile ring,
+ * ascending tileId. */
+struct PathGather
+{
+  std::vector<TerrainNode*> nodes;
+  uint16_t step = 0;
+  size_t first = 0; // the tile under the first point, an index into nodes
+  te::PathGeometry geometry;
+  std::string refused;
+};
+
+PathGather gatherPath(
+  const std::unordered_map<uint32_t, TerrainNode*>& tiles, const TerrainPathDab& path)
+{
+  auto result = PathGather{};
+  const auto tileOf = [&](const vm::vec3d& p) -> TerrainNode* {
+    const auto tx = std::floor(p.x() / 1024.0), ty = std::floor(p.y() / 1024.0);
+    if (!(tx >= -32768.0 && tx <= 32767.0 && ty >= -32768.0 && ty <= 32767.0))
+    {
+      return nullptr;
+    }
+    const auto it = tiles.find(Terrain::makeTileId(int16_t(tx), int16_t(ty)));
+    return it != tiles.end() ? it->second : nullptr;
+  };
+  // the lattice step: the first point's tile's, else the first tile under a point (I8:
+  // tiles that share an edge share a step)
+  auto* start = path.points.empty() ? nullptr : tileOf(path.points.front());
+  for (size_t i = 1; !start && i < path.points.size(); ++i)
+  {
+    start = tileOf(path.points[i]);
+  }
+  if (!start)
+  {
+    result.refused = "no terrain under the points";
+    return result;
+  }
+  result.step = start->terrain().step();
+  auto points = std::vector<te::PathPoint>{};
+  for (const auto& p : path.points)
+  {
+    points.push_back(te::PathPoint{p.x(), p.y(), p.z()});
+  }
+  if (!te::BuildPathGeometry(points, path.settings, result.step, &result.geometry))
+  {
+    result.refused = result.geometry.refused;
+    return result;
+  }
+  auto spots = std::vector<std::pair<int32_t, int32_t>>{};
+  te::PathTiles(result.geometry, &spots);
+  auto ids = std::unordered_set<uint32_t>{};
+  for (const auto& [tx, ty] : spots)
+  {
+    for (auto dy = -1; dy <= 1; ++dy)
+    {
+      for (auto dx = -1; dx <= 1; ++dx)
+      {
+        if (tx + dx < -32768 || tx + dx > 32767 || ty + dy < -32768 || ty + dy > 32767)
+        {
+          continue;
+        }
+        const auto id = Terrain::makeTileId(int16_t(tx + dx), int16_t(ty + dy));
+        if (tiles.contains(id))
+        {
+          ids.insert(id);
+        }
+      }
+    }
+  }
+  ids.insert(start->terrain().tileId());
+  for (const auto id : ids)
+  {
+    auto* node = tiles.at(id);
+    if (node->terrain().step() != result.step)
+    {
+      // a stamp is one lattice: its keys would land on wrong vertices of another step's
+      // tile
+      result.refused = "steps: the path reaches step-"
+                       + std::to_string(node->terrain().step()) + " tile "
+                       + node->terrain().name();
+      return result;
+    }
+    result.nodes.push_back(node);
+  }
+  std::ranges::sort(result.nodes, [](const auto* a, const auto* b) {
+    return a->terrain().tileId() < b->terrain().tileId();
+  });
+  if (result.nodes.size() > 65535)
+  {
+    result.refused = "range";
+    return result;
+  }
+  result.first = size_t(std::ranges::find(result.nodes, start) - result.nodes.begin());
+  return result;
+}
+
 } // namespace
 
 TerrainStroke::TerrainStroke(Map& map, std::string name)
@@ -1460,6 +1572,199 @@ TerrainStrokeResult TerrainStroke::dab(const TerrainDab& dab)
   return result;
 }
 
+TerrainStrokeResult TerrainStroke::path(
+  const TerrainPathDab& path, te::PathReadout* readout)
+{
+  m_dabStats = TerrainDabStats{};
+  auto clock = std::chrono::steady_clock::now();
+  const auto lap = [&](double& slot) {
+    slot += msSince(clock);
+    clock = std::chrono::steady_clock::now();
+  };
+  if (readout)
+  {
+    *readout = te::PathReadout{};
+  }
+  if (!m_open)
+  {
+    if (readout)
+    {
+      readout->why = "closed"; // fix round 1 (F5): the readout says why, as the result does
+    }
+    return refused("closed");
+  }
+  auto gathered = gatherPath(m_tiles, path);
+  if (!gathered.refused.empty())
+  {
+    if (readout)
+    {
+      readout->why = gathered.refused;
+    }
+    return refused(gathered.refused);
+  }
+  const auto& nodes = gathered.nodes;
+  m_dabStats.tiles = nodes.size();
+  lap(m_dabStats.gather);
+
+  // review F5, as in a dab: a locked or hidden tile stays in the EditSet with every
+  // sample pinned, and an apply that would change it anyway is refused
+  auto before = std::vector<te::ETile>(nodes.size());
+  auto frozen = std::vector<std::optional<te::ETile>>(nodes.size());
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (!unpack(nodes[i]->terrain(), before[i]))
+    {
+      if (readout)
+      {
+        readout->why = "canonical";
+      }
+      return refused("canonical");
+    }
+    if (frozenTile(m_map, *nodes[i]))
+    {
+      frozen[i] = before[i];
+      pinAll(before[i]);
+    }
+  }
+  auto after = before;
+  lap(m_dabStats.unpack);
+  auto set = te::EditSet{};
+  for (auto& tile : after)
+  {
+    set.tiles.push_back(&tile);
+  }
+
+  // the stamp against the set's surface; the readout's refusals (grade, spans, nothing
+  // below the ground) stop the apply before any kernel runs
+  auto stamp = te::PathStamp{};
+  te::BuildPathStamp(
+    gathered.geometry, path.settings, te::PathSurface{set, gathered.step}, &stamp);
+  if (readout)
+  {
+    *readout = stamp.readout;
+  }
+  if (stamp.readout.verdict == te::PATH_REFUSED)
+  {
+    return refused(stamp.readout.why);
+  }
+  auto k = te::Carve(set, stamp.cut.data(), uint32_t(stamp.cut.size()), m_strokeId);
+  if (k.outcome != te::REFUSED && !stamp.fill.empty())
+  {
+    // a ramp's fill, on the cut's result
+    const auto& mats = nodes[gathered.first]->terrain().materials();
+    const auto& material = path.material.empty()
+                             ? (mats.empty() ? std::string{} : mats.front())
+                             : path.material;
+    const char* const names[3] = {material.c_str(), material.c_str(), material.c_str()};
+    auto fill =
+      te::Add(set, stamp.fill.data(), uint32_t(stamp.fill.size()), names, m_strokeId);
+    if (fill.outcome == te::REFUSED)
+    {
+      k = std::move(fill);
+    }
+    else
+    {
+      k.outcome = std::max(k.outcome, fill.outcome);
+      k.changed += fill.changed;
+      k.diags.insert(k.diags.end(), fill.diags.begin(), fill.diags.end());
+    }
+  }
+  lap(m_dabStats.kernel);
+  if (k.outcome == te::REFUSED)
+  {
+    const auto tile = k.diags.empty() ? size_t(UINT16_MAX) : size_t(k.diags.front().tile);
+    return refused(
+      tile < nodes.size() && frozen[tile] ? "locked " + nodes[tile]->terrain().name()
+                                          : firstWord(k));
+  }
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (frozen[i])
+    {
+      if (!sameRecords(before[i], after[i]))
+      {
+        return refused("locked " + nodes[i]->terrain().name());
+      }
+      before[i] = after[i] = *frozen[i];
+    }
+    // the first design's cap: at most three spans a triangle where the path added one
+    // (the kernels allow sixteen)
+    for (size_t t = 0; t < after[i].tri.size(); ++t)
+    {
+      if (
+        after[i].tri[t].size() > te::PATH_MAX_SPANS
+        && after[i].tri[t].size() > before[i].tri[t].size())
+      {
+        return refused("spans");
+      }
+    }
+  }
+
+  auto message = std::string{};
+  clock = std::chrono::steady_clock::now();
+  auto terrains = finishEdit(
+    before, after, nodes, m_strokeId, message, &m_dabStats.gate, &m_dabStats.pack);
+  clock = std::chrono::steady_clock::now();
+  if (!terrains)
+  {
+    return refused(message);
+  }
+
+  auto swap = std::vector<std::pair<Node*, NodeContents>>{};
+  for (size_t i = 0; i < nodes.size(); ++i)
+  {
+    if (auto& terrain = (*terrains)[i])
+    {
+      m_before.try_emplace(nodes[i]->terrain().tileId(), nodes[i]->entity().terrain());
+      swap.emplace_back(
+        nodes[i], NodeContents{makeTerrainEntity(nodes[i]->entity(), terrain)});
+    }
+  }
+  if (!m_started)
+  {
+    m_started = true;
+    m_startTile = nodes[gathered.first]->terrain().tileId();
+  }
+
+  auto result = TerrainStrokeResult{k.outcome, firstWord(k), swap.size()};
+  m_dabStats.changed = swap.size();
+  if (
+    !swap.empty()
+    && !m_map.executeAndStore(std::make_unique<TerrainStrokeCommand>(
+      "Terrain Path", std::move(swap), m_strokeId)))
+  {
+    return refused("command");
+  }
+  lap(m_dabStats.command);
+  return result;
+}
+
+te::PathReadout terrainPathReadout(Map& map, const TerrainPathDab& path)
+{
+  auto result = te::PathReadout{};
+  const auto gathered = gatherPath(collectTerrainTiles(map.worldNode()), path);
+  if (!gathered.refused.empty())
+  {
+    result.why = gathered.refused;
+    return result;
+  }
+  auto images = std::vector<te::ETile>(gathered.nodes.size());
+  auto set = te::EditSet{};
+  for (size_t i = 0; i < gathered.nodes.size(); ++i)
+  {
+    if (!unpack(gathered.nodes[i]->terrain(), images[i]))
+    {
+      result.why = "canonical";
+      return result;
+    }
+    set.tiles.push_back(&images[i]);
+  }
+  auto stamp = te::PathStamp{};
+  te::BuildPathStamp(
+    gathered.geometry, path.settings, te::PathSurface{set, gathered.step}, &stamp);
+  return stamp.readout;
+}
+
 TerrainStrokeResult TerrainStroke::commit(const bool fit)
 {
   if (!m_open)
@@ -1698,53 +2003,289 @@ void TerrainStroke::cancel()
 
 // ---- WP3.8: the generator --------------------------------------------------------------------------------------------
 
-size_t generateTerrainTiles(Map& map, const TerrainGeneratorSettings& settings)
+namespace
 {
-  const auto existing = collectTerrainTiles(map.worldNode());
-  auto nodes = std::vector<Node*>{};
-  const char* const mats[3] = {
-    settings.material.c_str(), settings.material.c_str(), settings.material.c_str()};
-  for (auto ty = int32_t(settings.ty0); ty <= settings.ty1; ++ty)
+
+bool isLandform(const TerrainGeneratorKind kind)
+{
+  return kind != TerrainGeneratorKind::Flat && kind != TerrainGeneratorKind::Noise;
+}
+
+uint8_t landformPreset(const TerrainGeneratorKind kind)
+{
+  switch (kind)
   {
-    for (auto tx = int32_t(settings.tx0); tx <= settings.tx1; ++tx)
+  case TerrainGeneratorKind::Plains:
+    return te::PRESET_PLAINS;
+  case TerrainGeneratorKind::Hills:
+    return te::PRESET_HILLS;
+  case TerrainGeneratorKind::Dunes:
+    return te::PRESET_DUNES;
+  case TerrainGeneratorKind::Ridges:
+    return te::PRESET_RIDGES;
+  case TerrainGeneratorKind::Mesa:
+    return te::PRESET_MESA;
+  default:
+    return te::PRESET_TERRACES;
+  }
+}
+
+// LF1/LF2: the settings as the core's field (the tile and the materials are the caller's)
+te::FieldParams fieldParams(const TerrainGeneratorSettings& settings)
+{
+  auto p = te::FieldParams{};
+  p.originZ = settings.originZ;
+  p.step = settings.step;
+  p.base = settings.base;
+  p.floor = settings.floor;
+  p.height = settings.relief;
+  p.shape =
+    settings.kind == TerrainGeneratorKind::Dunes ? te::FIELD_DUNES : te::FIELD_NOISE;
+  p.size = settings.size;
+  p.sharpness = settings.sharpness;
+  p.erosion = settings.erosion;
+  p.detail = settings.detail;
+  p.wind = settings.wind;
+  p.seed = settings.seed;
+  te::SetFieldDetail(uint8_t(settings.finish), &p);
+  p.shelf = settings.kind == TerrainGeneratorKind::Mesa       ? te::SHELF_MESA
+            : settings.kind == TerrainGeneratorKind::Terraces ? te::SHELF_TERRACES
+                                                              : te::SHELF_NONE;
+  p.levels = settings.levels;
+  p.riser = settings.riser;
+  p.ramp = settings.ramp;
+  p.breaks = settings.breaks;
+  p.cover = settings.cover;
+  return p;
+}
+
+} // namespace
+
+void setTerrainGeneratorPreset(
+  TerrainGeneratorSettings& settings, const TerrainGeneratorKind kind)
+{
+  // fix round 1 (F6): a landform's base leaves room under the tops for paths; fix round 2:
+  // the base takes the new kind's default only while it holds the old kind's (a typed base
+  // stays)
+  const auto defaultBase = [](const TerrainGeneratorKind k) {
+    return isLandform(k) ? TerrainLandformBase : 0;
+  };
+  if (settings.base == defaultBase(settings.kind))
+  {
+    settings.base = defaultBase(kind);
+  }
+  settings.kind = kind;
+  if (!isLandform(kind))
+  {
+    return;
+  }
+  auto p = fieldParams(settings);
+  te::SetFieldPreset(landformPreset(kind), &p);
+  settings.floor = p.floor;
+  settings.relief = p.height;
+  settings.size = std::max(p.size, te::FieldMinSize(settings.step, p.shape));
+  settings.sharpness = p.sharpness;
+  settings.erosion = p.erosion;
+  settings.detail = p.detail;
+  settings.wind = p.wind;
+  settings.finish = TerrainGeneratorDetail(te::FieldPresetDetail(landformPreset(kind)));
+  settings.levels = p.levels;
+  settings.riser = p.riser;
+  settings.ramp = p.ramp;
+  settings.breaks = p.breaks;
+  settings.cover = p.cover;
+}
+
+int32_t terrainGeneratorMinSize(const TerrainGeneratorSettings& settings)
+{
+  return te::FieldMinSize(
+    settings.step,
+    settings.kind == TerrainGeneratorKind::Dunes ? te::FIELD_DUNES : te::FIELD_NOISE);
+}
+
+std::unordered_map<uint32_t, uint16_t> terrainTileSteps(WorldNode& worldNode)
+{
+  auto result = std::unordered_map<uint32_t, uint16_t>{};
+  for (const auto& [id, node] : collectTerrainTiles(worldNode))
+  {
+    result.emplace(id, node->terrain().step());
+  }
+  return result;
+}
+
+uint64_t terrainBorderKey(const int64_t x, const int64_t y)
+{
+  return (uint64_t(uint32_t(int32_t(x))) << 32) | uint32_t(int32_t(y));
+}
+
+namespace
+{
+
+// fix round 1 (F4): the highest sample at each of the tile's border vertices, map frame;
+// fix round 2: on the given sides only (bit 0 west, 1 east, 2 south, 3 north)
+void addBorderTops(const et::Tile& tile, TerrainBorderTops& tops, const uint32_t sides = 15)
+{
+  for (uint32_t i = 0; i < tile.numSamples; ++i)
+  {
+    const auto& sample = tile.samples[i];
+    if (
+      !((sides & 1u) && sample.x == 0) && !((sides & 2u) && sample.x == 1024)
+      && !((sides & 4u) && sample.y == 0) && !((sides & 8u) && sample.y == 1024))
     {
-      const auto id = Terrain::makeTileId(int16_t(tx), int16_t(ty));
-      if (existing.contains(id))
+      continue;
+    }
+    const auto key = terrainBorderKey(
+      int64_t(tile.origin[0]) + sample.x, int64_t(tile.origin[1]) + sample.y);
+    const auto z = int32_t(tile.origin[2] + sample.z);
+    if (const auto [it, added] = tops.try_emplace(key, z); !added)
+    {
+      it->second = std::max(it->second, z);
+    }
+  }
+}
+
+} // namespace
+
+TerrainBorderTops terrainBorderTops(WorldNode& worldNode)
+{
+  auto result = TerrainBorderTops{};
+  for (const auto& [id, node] : collectTerrainTiles(worldNode))
+  {
+    addBorderTops(node->terrain().tile(), result);
+  }
+  return result;
+}
+
+TerrainGeneration generateTerrain(
+  const std::unordered_map<uint32_t, uint16_t>& existing,
+  const TerrainGeneratorSettings& settings,
+  const std::atomic<bool>* cancel,
+  const TerrainBorderTops* borders)
+{
+  auto result = TerrainGeneration{};
+  const auto tx0 = int32_t(std::min(settings.tx0, settings.tx1));
+  const auto tx1 = int32_t(std::max(settings.tx0, settings.tx1));
+  const auto ty0 = int32_t(std::min(settings.ty0, settings.ty1));
+  const auto ty1 = int32_t(std::max(settings.ty0, settings.ty1));
+  const auto count = size_t(tx1 - tx0 + 1) * size_t(ty1 - ty0 + 1);
+  if (count > TerrainGeneratorMaxTiles)
+  {
+    result.refusal = fmt::format(
+      "{} x {} tiles: a generate takes at most {}",
+      tx1 - tx0 + 1,
+      ty1 - ty0 + 1,
+      TerrainGeneratorMaxTiles);
+    return result;
+  }
+
+  // LF1 item 4: tiles sharing an edge must have one step (DIAG_STEP); refused before
+  // anything is built
+  for (auto ty = ty0; ty <= ty1; ++ty)
+  {
+    for (auto tx = tx0; tx <= tx1; ++tx)
+    {
+      if (existing.contains(Terrain::makeTileId(int16_t(tx), int16_t(ty))))
       {
+        ++result.skipped;
         continue;
       }
-      auto params = te::GenParams{};
-      params.tx = int16_t(tx);
-      params.ty = int16_t(ty);
-      params.originZ = settings.originZ;
-      params.step = settings.step;
-      params.kind = settings.noise ? te::GEN_NOISE : te::GEN_FLAT;
-      params.base = settings.base;
-      params.height = settings.height;
-      params.amplitude = settings.amplitude;
-      params.frequency = settings.frequency;
-      params.roughness = settings.roughness;
-      params.seed = settings.seed;
-      params.mats[0] = mats[0];
-      params.mats[1] = mats[1];
-      params.mats[2] = mats[2];
+      static constexpr int32_t sides[4][2] = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+      for (const auto& side : sides)
+      {
+        const auto nx = tx + side[0], ny = ty + side[1];
+        if (nx < INT16_MIN || nx > INT16_MAX || ny < INT16_MIN || ny > INT16_MAX)
+        {
+          continue;
+        }
+        const auto neighbour = Terrain::makeTileId(int16_t(nx), int16_t(ny));
+        if (const auto it = existing.find(neighbour);
+            it != existing.end() && it->second != settings.step)
+        {
+          result.refusal = fmt::format(
+            "Cannot generate {} at step {}: it would share an edge with {}, a step-{} "
+            "tile, and tiles that share an edge need one step: choose step {} or leave a "
+            "tile's gap",
+            Terrain::rowName(Terrain::makeTileId(int16_t(tx), int16_t(ty))),
+            settings.step,
+            Terrain::rowName(neighbour),
+            it->second,
+            it->second);
+          return result;
+        }
+      }
+    }
+  }
 
+  const auto& cliff =
+    settings.cliffMaterial.empty() ? settings.material : settings.cliffMaterial;
+  const char* const mats[3] = {
+    settings.material.c_str(), settings.material.c_str(), cliff.c_str()};
+  const auto landform = isLandform(settings.kind);
+  const auto cancelled = [cancel]() {
+    return cancel && cancel->load(std::memory_order_relaxed);
+  };
+  // the empty positions, row by row; each tile is a pure function of its position and the
+  // settings, so the workers fill their own slots in any order and the bytes are the same
+  auto positions = std::vector<std::pair<int32_t, int32_t>>{};
+  for (auto ty = ty0; ty <= ty1; ++ty)
+  {
+    for (auto tx = tx0; tx <= tx1; ++tx)
+    {
+      if (!existing.contains(Terrain::makeTileId(int16_t(tx), int16_t(ty))))
+      {
+        positions.emplace_back(tx, ty);
+      }
+    }
+  }
+  auto tiles = std::vector<std::shared_ptr<const Terrain>>(positions.size());
+  auto refusals = std::vector<std::string>(positions.size());
+  auto next = std::atomic<size_t>{0};
+  const auto build = [&]() {
+    auto field = fieldParams(settings);
+    std::copy(std::begin(mats), std::end(mats), std::begin(field.mats));
+    for (auto i = next++; i < positions.size() && !cancelled(); i = next++)
+    {
+      const auto [tx, ty] = positions[i];
+      const auto id = Terrain::makeTileId(int16_t(tx), int16_t(ty));
       auto tile = te::ETile{};
-      const auto k = te::Generate(params, &tile);
+      auto k = te::KOut{};
+      if (landform)
+      {
+        field.tx = int16_t(tx);
+        field.ty = int16_t(ty);
+        k = te::GenerateField(field, &tile);
+      }
+      else
+      {
+        auto params = te::GenParams{};
+        params.tx = int16_t(tx);
+        params.ty = int16_t(ty);
+        params.originZ = settings.originZ;
+        params.step = settings.step;
+        params.kind =
+          settings.kind == TerrainGeneratorKind::Noise ? te::GEN_NOISE : te::GEN_FLAT;
+        params.base = settings.base;
+        params.height = settings.height;
+        params.amplitude = settings.amplitude;
+        params.frequency = settings.frequency;
+        params.roughness = settings.roughness;
+        params.seed = settings.seed;
+        params.mats[0] = mats[0];
+        params.mats[1] = mats[1];
+        params.mats[2] = mats[1]; // the old kinds keep one material
+        k = te::Generate(params, &tile);
+      }
       auto packed = te::Packed{};
       if (k.outcome == te::REFUSED || te::Pack(tile, &packed) != exact::OK)
       {
-        for (auto* node : nodes)
-        {
-          delete node;
-        }
-        map.logger().error() << "Cannot generate " << Terrain::rowName(id) << ": "
-                             << (k.diags.empty() ? "canonical"
-                                                 : te::CodeWord(k.diags.front().code));
-        return 0;
+        refusals[i] = fmt::format(
+          "Cannot generate {}: {}",
+          Terrain::rowName(id),
+          k.diags.empty() ? "canonical" : te::CodeWord(k.diags.front().code));
+        continue;
       }
       const int32_t origin[3] = {tx * 1024, ty * 1024, settings.originZ};
-      auto terrain = std::make_shared<const Terrain>(
+      tiles[i] = std::make_shared<const Terrain>(
         id,
         origin,
         settings.step,
@@ -1752,9 +2293,122 @@ size_t generateTerrainTiles(Map& map, const TerrainGeneratorSettings& settings)
         std::move(packed.spans),
         std::move(packed.samples),
         std::move(packed.mats));
-      auto entity = Entity{{{EntityPropertyKeys::Classname, Terrain::Classname}}};
-      nodes.push_back(new TerrainNode{makeTerrainEntity(std::move(entity), std::move(terrain))});
     }
+  };
+  // one core stays free for the UI and the rest of the PC (fix round 1)
+  const auto cores = size_t(std::thread::hardware_concurrency());
+  const auto workers =
+    std::min<size_t>(cores > 1 ? cores - 1 : 1, (positions.size() + 15) / 16);
+  if (workers <= 1)
+  {
+    build();
+  }
+  else
+  {
+    auto threads = std::vector<std::thread>{};
+    threads.reserve(workers);
+    for (size_t w = 0; w < workers; ++w)
+    {
+      threads.emplace_back(build);
+    }
+    for (auto& thread : threads)
+    {
+      thread.join();
+    }
+  }
+  if (cancelled())
+  {
+    result.cancelled = true;
+    return result;
+  }
+  // the first refusal in row order, as one thread would have met it
+  for (const auto& refusal : refusals)
+  {
+    if (!refusal.empty())
+    {
+      result.refusal = refusal;
+      return result;
+    }
+  }
+  result.tiles = std::move(tiles);
+
+  // LF1 item 6 and LF2 item 4: the readout of what OK would add
+  auto views = std::vector<const et::Tile*>{};
+  views.reserve(result.tiles.size());
+  for (const auto& terrain : result.tiles)
+  {
+    views.push_back(&terrain->tile());
+  }
+  auto readout = te::ReadFields(
+    views,
+    settings.kind == TerrainGeneratorKind::Mesa
+      || settings.kind == TerrainGeneratorKind::Terraces,
+    cancel);
+  if (cancelled())
+  {
+    result.cancelled = true;
+    result.tiles.clear();
+    return result;
+  }
+  result.planes = readout.planes;
+  result.zmin = readout.zmin;
+  result.zmax = readout.zmax;
+  result.islands = std::move(readout.islands);
+
+  // fix round 1 (F4): the seam the new tiles leave against the existing terrain, on the
+  // lattice vertices they share with it (no tile changes: a readout only)
+  if (borders && !borders->empty())
+  {
+    auto tops = TerrainBorderTops{};
+    for (const auto& terrain : result.tiles)
+    {
+      // fix round 2: only the sides a new tile shares with an existing tile (a corner contact
+      // is no border a walker crosses)
+      static constexpr int32_t across[4][2] = {{-1, 0}, {1, 0}, {0, -1}, {0, 1}};
+      auto sides = uint32_t(0);
+      for (uint32_t k = 0; k < 4; ++k)
+      {
+        const auto nx = int32_t(terrain->tx()) + across[k][0];
+        const auto ny = int32_t(terrain->ty()) + across[k][1];
+        if (
+          nx >= INT16_MIN && nx <= INT16_MAX && ny >= INT16_MIN && ny <= INT16_MAX
+          && existing.contains(Terrain::makeTileId(int16_t(nx), int16_t(ny))))
+        {
+          sides |= 1u << k;
+        }
+      }
+      if (sides)
+      {
+        addBorderTops(terrain->tile(), tops, sides);
+      }
+    }
+    for (const auto& [key, z] : tops)
+    {
+      if (const auto it = borders->find(key); it != borders->end())
+      {
+        const auto diff = z > it->second ? int64_t(z) - it->second : int64_t(it->second) - z;
+        ++result.seamVertices;
+        result.seamSteps += diff > te::PATH_STEP_HEIGHT ? 1 : 0;
+        result.seamWorst = std::max(result.seamWorst, int32_t(diff));
+      }
+    }
+  }
+  return result;
+}
+
+size_t addGeneratedTerrain(Map& map, TerrainGeneration generation)
+{
+  if (!generation.refusal.empty())
+  {
+    map.logger().error() << generation.refusal;
+    return 0;
+  }
+  auto nodes = std::vector<Node*>{};
+  for (auto& terrain : generation.tiles)
+  {
+    auto entity = Entity{{{EntityPropertyKeys::Classname, Terrain::Classname}}};
+    nodes.push_back(
+      new TerrainNode{makeTerrainEntity(std::move(entity), std::move(terrain))});
   }
   if (nodes.empty())
   {
@@ -1762,6 +2416,12 @@ size_t generateTerrainTiles(Map& map, const TerrainGeneratorSettings& settings)
   }
   // addNodes owns the nodes, and deletes them when it refuses them (review F4)
   return addNodes(map, {{&parentForNodes(map), nodes}}).size();
+}
+
+size_t generateTerrainTiles(Map& map, const TerrainGeneratorSettings& settings)
+{
+  return addGeneratedTerrain(
+    map, generateTerrain(terrainTileSteps(map.worldNode()), settings));
 }
 
 } // namespace tb::mdl

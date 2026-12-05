@@ -24,11 +24,14 @@
 #include "mdl/NodeContents.h"
 #include "mdl/TerrainNode.h"
 
+#include "TerrainPath.h"
+
 #include "kd/flat_map.h"
 
 #include "vm/mat.h"
 #include "vm/vec.h"
 
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <optional>
@@ -283,21 +286,124 @@ struct TerrainDab
   bool box = false;          // add/carve: a box instead of an ellipsoid
 };
 
-/** WP3.8: the generator's settings (M3.2a GenParams over world tiles). */
+/** WP3.8: RB's flat and Voronoi noise; LF1/LF2: the landform presets (TerrainField.h). */
+enum class TerrainGeneratorKind
+{
+  Flat,
+  Noise,
+  Plains,
+  Hills,
+  Dunes,
+  Ridges,
+  Mesa,
+  Terraces,
+};
+
+/** LF1's finish (README 3.4 ruling 1): fine = quantum 8, medium 16, coarse facet 256 on 16. */
+enum class TerrainGeneratorDetail
+{
+  Fine,
+  Medium,
+  Coarse,
+};
+
+/** WP3.8: the generator's settings (M3.2a GenParams over world tiles); LF1/LF2's too. */
 struct TerrainGeneratorSettings
 {
   int16_t tx0 = 0, ty0 = 0, tx1 = 0, ty1 = 0; // inclusive tile rectangle
   int32_t originZ = 0;
   uint16_t step = 128;
-  bool noise = true;          // RB's Voronoi noise on world-lattice integers, else flat
-  int32_t base = 0;           // tile-relative bottom of the generated solid
-  int32_t height = 256;       // its top above base
-  int32_t amplitude = 256;    // the noise's amplitude
-  double frequency = 1.0 / 2048.0;
+  TerrainGeneratorKind kind = TerrainGeneratorKind::Noise;
+  int32_t base = 0;        // map-frame bottom of the generated solid
+  int32_t height = 256;    // flat and noise: the map-frame top
+  int32_t amplitude = 256; // the noise's amplitude
+  double frequency = 0.5;  // cycles a 1024-unit tile (LF1: the wavelength is 1024 / it)
   double roughness = 0.5;
   int32_t seed = 1;
   std::string material = "common/caulk";
+  // LF1/LF2, the landforms (terrainedit::FieldParams; a preset sets them)
+  int32_t floor = 256;    // the map-frame top where the field is 0
+  int32_t relief = 320;   // the top where it is 1, above floor
+  int32_t size = 2048;    // the base wavelength; dunes: the crest spacing
+  double sharpness = 0.0; // 0 rolling, 1 ridged crests
+  double erosion = 0.0;   // octaves damped by the slope below
+  double detail = 0.67;   // the weight of each finer octave
+  int32_t wind = 37;      // dunes: whole degrees the wind blows toward (0 = +X, 90 = +Y)
+  TerrainGeneratorDetail finish = TerrainGeneratorDetail::Medium;
+  int32_t levels = 4; // terraces: shelves; mesa: tiers
+  int32_t riser = 128;
+  bool ramp = false;         // ramp risers instead of walls
+  double breaks = 0.5;       // walls: the share opened into ramps
+  double cover = 0.4;        // mesa: about the plateaus' share of the ground
+  std::string cliffMaterial; // wall sides and steep caps; empty = material
 };
+
+/**
+ * LF1/LF2: the kind, and a landform's preset sliders and finish (SetFieldPreset). Fix round 2:
+ * settings.kind is the kind being left; the base takes the new kind's default (a landform
+ * TerrainLandformBase, Flat and Noise 0) only while it still holds the old kind's, so a typed
+ * base survives a preset change.
+ */
+void setTerrainGeneratorPreset(
+  TerrainGeneratorSettings& settings, TerrainGeneratorKind kind);
+
+/** LF1: the smallest size the kind takes at the settings' step (4 lattice steps, dunes 8). */
+int32_t terrainGeneratorMinSize(const TerrainGeneratorSettings& settings);
+
+/** LF1: the most tiles one generate builds (64 x 64, a 64k map). */
+inline constexpr size_t TerrainGeneratorMaxTiles = 4096;
+
+/**
+ * Fix round 1 (F6): the base (the solid's bottom, map frame) a landform preset sets, deep
+ * enough under the presets' tops for the path tool's default cuts; Flat and Noise keep theirs.
+ */
+inline constexpr int32_t TerrainLandformBase = -512;
+
+/** What a generate would add, built off the document. */
+struct TerrainGeneration
+{
+  std::vector<std::shared_ptr<const Terrain>> tiles; // row by row
+  size_t skipped = 0;                                // positions a tile already holds
+  std::string refusal; // why nothing can be added; empty when the tiles can be
+  bool cancelled = false;
+  size_t planes = 0;          // the readout: the unique planes of the tiles alone,
+  int32_t zmin = 0, zmax = 0; // their tops' z range
+  std::vector<uint32_t> islands; // and (LF2) its walk islands in floor caps, largest first
+  // fix round 1 (F4): the lattice vertices on the edges the new tiles share with existing
+  // terrain (fix round 2: a corner contact is none), those where the two tops differ by more
+  // than a step (terrainedit::PATH_STEP_HEIGHT), the most
+  size_t seamVertices = 0, seamSteps = 0;
+  int32_t seamWorst = 0;
+};
+
+/** The document's tiles and their steps: what a generation reads of the document. */
+std::unordered_map<uint32_t, uint16_t> terrainTileSteps(WorldNode& worldNode);
+
+/**
+ * Fix round 1 (F4): the document's terrain top at each lattice vertex on a tile border (the
+ * highest sample of every tile holding it, map frame), keyed by terrainBorderKey: what a
+ * generation's seam readout reads of the document.
+ */
+using TerrainBorderTops = std::unordered_map<uint64_t, int32_t>;
+uint64_t terrainBorderKey(int64_t x, int64_t y);
+TerrainBorderTops terrainBorderTops(WorldNode& worldNode);
+
+/**
+ * Builds a tile at every empty position of the rectangle, or the refusal: more than
+ * TerrainGeneratorMaxTiles, a new tile that would share an edge with a tile of another
+ * step (DIAG_STEP, README 3.2), or a tile the core refuses. Reads no document (any
+ * thread); cancel, when given, is polled between tiles. With borders (F4), the readout's
+ * seam counts compare the new tiles' tops with the existing terrain's on the vertices of the
+ * edges they share.
+ */
+TerrainGeneration generateTerrain(
+  const std::unordered_map<uint32_t, uint16_t>& existing,
+  const TerrainGeneratorSettings& settings,
+  const std::atomic<bool>* cancel = nullptr,
+  const TerrainBorderTops* borders = nullptr);
+
+/** Adds the generation's tiles in one transaction, or logs its refusal; returns how many. */
+size_t addGeneratedTerrain(Map& map, TerrainGeneration generation);
 
 /**
  * Adds a generated tile at every empty position of the rectangle (one transaction, existing
@@ -330,6 +436,25 @@ struct TerrainStrokeResult
   std::string message;       // a refusal's or approximation's first diagnostic word
   size_t tilesChanged = 0;
 };
+
+/**
+ * LF3, the path tool: points clicked on the terrain (map frame, z = the surface where
+ * each was clicked) and the path's settings (terrainedit::PathSettings). Nothing is added
+ * to the map.
+ */
+struct TerrainPathDab
+{
+  std::vector<vm::vec3d> points;
+  terrainedit::PathSettings settings;
+  std::string material; // a ramp's fill: empty = the first point's tile's first material
+};
+
+/**
+ * LF3: the readout of a path against the document's tiles (the AAS types that fit, the
+ * worst grade, the thinnest roof), built as TerrainStroke::path builds its stamp; changes
+ * nothing.
+ */
+terrainedit::PathReadout terrainPathReadout(Map& map, const TerrainPathDab& path);
 
 /**
  * One terrain stroke (WP3.5, SC3.3-SC3.5, SC3.7): a long-running transaction holding one
@@ -367,6 +492,16 @@ public:
   bool open() const;
 
   TerrainStrokeResult dab(const TerrainDab& dab);
+  /**
+   * LF3: a path's stamp (TerrainPath.h) as one more command of this stroke: its EditSet
+   * is every tile the stamp's columns can touch plus a one-tile ring, locked and hidden
+   * tiles pinned as in a dab; Carve, and for a ramp Add, then the dab's gate, stamp and
+   * swap. Refused when the readout refuses the path, when a gathered tile has another
+   * step, when a locked or hidden tile would change, or when a triangle would hold more
+   * than three spans. Writes the readout when asked for one.
+   */
+  TerrainStrokeResult path(
+    const TerrainPathDab& path, terrainedit::PathReadout* readout = nullptr);
   TerrainStrokeResult commit(bool fit = true);
   void cancel();
 

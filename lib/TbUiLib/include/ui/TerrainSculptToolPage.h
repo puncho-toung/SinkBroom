@@ -21,8 +21,11 @@
 
 #include <QWidget>
 
+#include "base/NotifierConnection.h"
+
 class QCheckBox;
 class QComboBox;
+class QLabel;
 class QLineEdit;
 class QSpinBox;
 
@@ -33,9 +36,14 @@ class Map;
 
 namespace tb::ui
 {
+class SliderWithLabel;
 class TerrainSculptTool;
 
-/** The terrain sculpt tool's page (Phase 2C, WP3.6/3.7): mode, radius, amount, falloff, stamp, material. */
+/**
+ * The terrain sculpt tool's page (Phase 2C, WP3.6/3.7): mode, radius, amount, falloff,
+ * stamp, material. LF3: in the path mode the path's preset, sliders (3.1 ruling 9), Apply
+ * and Clear instead of the dab's controls.
+ */
 class TerrainSculptToolPage : public QWidget
 {
   Q_OBJECT
@@ -49,17 +57,37 @@ private:
   QCheckBox* m_stampBox = nullptr;
   QLineEdit* m_material = nullptr;
 
+  // LF3
+  QWidget* m_sculptControls = nullptr;
+  QWidget* m_pathControls = nullptr;
+  QLabel* m_pathNote = nullptr; // fix round 2: why Depth changes nothing
+  QComboBox* m_pathPreset = nullptr;
+  SliderWithLabel* m_pathWidth = nullptr;
+  SliderWithLabel* m_pathDepth = nullptr;
+  SliderWithLabel* m_pathRoof = nullptr;
+  SliderWithLabel* m_pathTalus = nullptr;
+  SliderWithLabel* m_pathWander = nullptr;
+  SliderWithLabel* m_pathMinRoof = nullptr;
+  SliderWithLabel* m_pathVary = nullptr;
+  QCheckBox* m_pathArch = nullptr;
+  QCheckBox* m_pathEnds = nullptr;
+  QCheckBox* m_pathLevel = nullptr; // fix round 2: a canyon's level floor
+  QWidget* m_pathDepthBox = nullptr;
+  QWidget* m_pathRoofBox = nullptr;
+  QWidget* m_pathMinRoofBox = nullptr;
+  QWidget* m_pathVaryBox = nullptr;
+  bool m_updatingPath = false;
+  NotifierConnection m_notifierConnection;
+
 public:
   explicit TerrainSculptToolPage(TerrainSculptTool& tool, QWidget* parent = nullptr);
 
 private:
   void createGui();
+  void createPathControls();
+  void showModeControls();
+  void pathDidChange();
+  void pathControlChanged();
 };
-
-/**
- * WP3.8: the terrain generator dialog (RB's settings over M3.2a Generate on world-lattice
- * integers): a rectangle of world tiles, flat or noise; empty positions only, one undo step.
- */
-void showTerrainGeneratorDialog(QWidget* parent, mdl::Map& map);
 
 } // namespace tb::ui

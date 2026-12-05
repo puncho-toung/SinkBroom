@@ -19,19 +19,25 @@
 
 #pragma once
 
+#include "base/Notifier.h"
+#include "base/NotifierConnection.h"
 #include "mdl/Map_Terrain.h"
 #include "ui/Tool.h"
 
 #include "vm/vec.h"
 
+#include <array>
 #include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace tb::mdl
 {
+class Command;
 struct TerrainHit;
+class UndoableCommand;
 }
 
 namespace tb::ui
@@ -45,6 +51,12 @@ class MapDocument;
  * smooth, paint, fit brush, add, carve), radius, amount, falloff, the stamp's half height and
  * shape and the material; a held modifier overrides the mode for one drag (Ctrl lower, Alt
  * smooth, Ctrl + Alt paint, Shift + Alt fit). Shift on release skips AutoFit (SC3.7).
+ *
+ * LF3, the path mode: points clicked on the terrain, held here (nothing is added to the
+ * map), edited until applied, applied as one stroke (one undo step, no AutoFit). They
+ * stay when the mode or the tool is left and go with a new document. An applied path is
+ * kept with its stroke id: an undo of that stroke brings it back for editing, a redo
+ * takes it away again.
  */
 class TerrainSculptTool : public Tool
 {
@@ -58,6 +70,7 @@ public:
     Fit,
     Add,
     Carve,
+    Path, // LF3
   };
 
 private:
@@ -74,7 +87,27 @@ private:
   mdl::TerrainStrokeResult m_lastResult;
   std::string m_lockedReported; // the last "locked <tile>" refusal logged in this stroke
 
+  // LF3: the path's points (map frame, on the surface where clicked), each preset's
+  // sliders, the readout (built on first use after a change), the applied paths by stroke
+  // id
+  struct AppliedPath
+  {
+    uint32_t strokeId = 0;
+    std::vector<vm::vec3d> points;
+    terrainedit::PathSettings settings;
+  };
+  std::vector<vm::vec3d> m_pathPoints;
+  uint8_t m_pathPreset = terrainedit::PATH_CANYON;
+  std::array<terrainedit::PathSettings, terrainedit::PATH_PRESETS> m_pathSettings;
+  mutable std::optional<terrainedit::PathReadout> m_pathReadout;
+  std::vector<AppliedPath> m_appliedPaths;
+  std::optional<uint32_t> m_restoredStroke; // an undo brought this applied path back
+  NotifierConnection m_notifierConnection;
+
 public:
+  /** LF3: the path's points, preset or sliders changed (the page shows them). */
+  Notifier<> pathDidChangeNotifier;
+
   explicit TerrainSculptTool(MapDocument& document);
   ~TerrainSculptTool() override;
 
@@ -105,7 +138,33 @@ public:
 
   const mdl::TerrainStrokeResult& lastResult() const;
 
+  // LF3, the path mode
+  const std::vector<vm::vec3d>& pathPoints() const;
+  void addPathPoint(const vm::vec3d& point);
+  /** Into the segment nearest the point in plan (Shift+click); appended to a path of one.
+   */
+  void insertPathPoint(const vm::vec3d& point);
+  void movePathPoint(size_t index, const vm::vec3d& point);
+  void removeLastPathPoint();
+  void clearPath();
+  uint8_t pathPreset() const;
+  /** Switches the preset; each preset keeps its own sliders. */
+  void setPathPreset(uint8_t preset);
+  const terrainedit::PathSettings& pathSettings() const;
+  void setPathSettings(const terrainedit::PathSettings& settings);
+  /** The readout of the path against the document, rebuilt after a change of either. */
+  const terrainedit::PathReadout& pathReadout() const;
+  /** One stroke (one undo step, no AutoFit); clears the path when applied. Logs a
+   * refusal. */
+  bool applyPath();
+
 private:
+  void pathChanged();
+  void documentChanged();
+  void documentLoaded();
+  void commandDone(mdl::Command& command);
+  void commandUndone(mdl::UndoableCommand& command);
+
   bool doActivate() override;
   bool doDeactivate() override;
 };

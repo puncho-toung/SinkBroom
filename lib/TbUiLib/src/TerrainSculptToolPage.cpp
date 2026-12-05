@@ -28,11 +28,13 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QSpinBox>
 
 #include "mdl/Map.h"
 #include "mdl/Map_Terrain.h"
 #include "mdl/Selection.h"
+#include "ui/SliderWithLabel.h"
 #include "ui/TerrainSculptTool.h"
 #include "ui/ViewConstants.h"
 
@@ -46,6 +48,8 @@ TerrainSculptToolPage::TerrainSculptToolPage(TerrainSculptTool& tool, QWidget* p
   , m_tool{tool}
 {
   createGui();
+  m_notifierConnection +=
+    m_tool.pathDidChangeNotifier.connect(this, &TerrainSculptToolPage::pathDidChange);
 }
 
 void TerrainSculptToolPage::createGui()
@@ -58,8 +62,11 @@ void TerrainSculptToolPage::createGui()
   m_mode->addItem(tr("Fit"), int(TerrainSculptTool::Mode::Fit));
   m_mode->addItem(tr("Add"), int(TerrainSculptTool::Mode::Add));
   m_mode->addItem(tr("Carve"), int(TerrainSculptTool::Mode::Carve));
-  m_mode->setToolTip(tr("Ctrl lowers, Alt smooths, Ctrl+Alt paints, Shift+Alt fits for one "
-                        "drag; Shift on release skips AutoFit"));
+  m_mode->addItem(tr("Path"), int(TerrainSculptTool::Mode::Path));
+  m_mode->setToolTip(
+    tr("Ctrl lowers, Alt smooths, Ctrl+Alt paints, Shift+Alt fits for one "
+       "drag; Shift on release skips AutoFit. Path: click points on the "
+       "terrain, Enter applies"));
   m_mode->setCurrentIndex(m_mode->findData(int(m_tool.mode())));
 
   m_radius = new QSpinBox{};
@@ -89,11 +96,12 @@ void TerrainSculptToolPage::createGui()
   m_stampBox->setToolTip(tr("Stamp a box instead of an ellipsoid"));
 
   m_material = new QLineEdit{};
-  m_material->setPlaceholderText(tr("material (paint, add)"));
+  m_material->setPlaceholderText(tr("material (paint, add, ramp)"));
   m_material->setText(QString::fromStdString(m_tool.material()));
 
   connect(m_mode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
     m_tool.setMode(TerrainSculptTool::Mode(m_mode->currentData().toInt()));
+    showModeControls();
   });
   connect(m_radius, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int v) {
     m_tool.setRadius(v);
@@ -115,117 +123,218 @@ void TerrainSculptToolPage::createGui()
   auto* layout = new QHBoxLayout{};
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
-  const auto add = [&](const QString& label, QWidget* widget) {
+  // LF3: the dab's controls in a box of their own, hidden in the path mode
+  auto* sculpt = new QHBoxLayout{};
+  sculpt->setContentsMargins(0, 0, 0, 0);
+  sculpt->setSpacing(0);
+  const auto add = [&](QHBoxLayout* row, const QString& label, QWidget* widget) {
     if (!label.isEmpty())
     {
-      layout->addWidget(new QLabel{label}, 0, Qt::AlignVCenter);
-      layout->addSpacing(LayoutConstants::NarrowHMargin);
+      row->addWidget(new QLabel{label}, 0, Qt::AlignVCenter);
+      row->addSpacing(LayoutConstants::NarrowHMargin);
     }
-    layout->addWidget(widget, 0, Qt::AlignVCenter);
-    layout->addSpacing(LayoutConstants::WideHMargin);
+    row->addWidget(widget, 0, Qt::AlignVCenter);
+    row->addSpacing(LayoutConstants::WideHMargin);
   };
-  add(tr("Terrain"), m_mode);
-  add(tr("Radius"), m_radius);
-  add(tr("Amount"), m_amount);
-  add(tr("Falloff"), m_falloff);
-  add(tr("Stamp"), m_stampHeight);
-  add({}, m_stampBox);
-  add(tr("Material"), m_material);
+  add(layout, tr("Terrain"), m_mode);
+  add(sculpt, tr("Radius"), m_radius);
+  add(sculpt, tr("Amount"), m_amount);
+  add(sculpt, tr("Falloff"), m_falloff);
+  add(sculpt, tr("Stamp"), m_stampHeight);
+  add(sculpt, {}, m_stampBox);
+  m_sculptControls = new QWidget{};
+  m_sculptControls->setLayout(sculpt);
+  layout->addWidget(m_sculptControls, 0, Qt::AlignVCenter);
+  createPathControls();
+  layout->addWidget(m_pathControls, 0, Qt::AlignVCenter);
+  add(layout, tr("Material"), m_material);
   layout->addStretch(1);
   setLayout(layout);
+  showModeControls();
 }
 
-void showTerrainGeneratorDialog(QWidget* parent, mdl::Map& map)
+void TerrainSculptToolPage::createPathControls()
 {
-  auto dialog = QDialog{parent};
-  dialog.setWindowTitle(QObject::tr("Generate Terrain"));
-
-  // the rectangle: the selection's bounds in tiles, else four tiles around the origin
-  auto settings = mdl::TerrainGeneratorSettings{};
-  settings.tx0 = -2;
-  settings.ty0 = -2;
-  settings.tx1 = 1;
-  settings.ty1 = 1;
-  if (const auto bounds = map.selectionBounds())
-  {
-    const auto tile = [](const double v) {
-      return int16_t(std::clamp(std::floor(v / 1024.0), -127.0, 126.0));
-    };
-    settings.tx0 = tile(bounds->min.x());
-    settings.ty0 = tile(bounds->min.y());
-    settings.tx1 = tile(bounds->max.x() - 1.0);
-    settings.ty1 = tile(bounds->max.y() - 1.0);
-  }
-
-  const auto spin = [](const int lo, const int hi, const int value) {
-    auto* box = new QSpinBox{};
-    box->setRange(lo, hi);
-    box->setValue(value);
-    return box;
+  m_pathPreset = new QComboBox{};
+  m_pathPreset->addItem(tr("Canyon"), int(terrainedit::PATH_CANYON));
+  m_pathPreset->addItem(tr("Tunnel"), int(terrainedit::PATH_TUNNEL));
+  m_pathPreset->addItem(tr("Cave"), int(terrainedit::PATH_CAVE));
+  m_pathPreset->addItem(tr("Ramp"), int(terrainedit::PATH_RAMP));
+  m_pathPreset->setToolTip(
+    tr("Click points on the terrain (Shift+click inserts, drag moves); Enter applies, "
+       "Backspace removes the last point, Esc clears"));
+  const auto slider = [](const int minimum, const int maximum, const QString& tip) {
+    auto* widget = new SliderWithLabel{minimum, maximum};
+    widget->setFixedWidth(150);
+    widget->setToolTip(tip);
+    return widget;
   };
-  auto* tx0 = spin(-127, 126, settings.tx0);
-  auto* ty0 = spin(-127, 126, settings.ty0);
-  auto* tx1 = spin(-127, 126, settings.tx1);
-  auto* ty1 = spin(-127, 126, settings.ty1);
-  auto* step = new QComboBox{};
-  step->addItem("128", 128);
-  step->addItem("256", 256);
-  auto* noise = new QCheckBox{QObject::tr("Voronoi noise (else flat)")};
-  noise->setChecked(settings.noise);
-  auto* originZ = spin(-32768, 32768, settings.originZ);
-  auto* base = spin(-16384, 16384, settings.base);
-  auto* height = spin(4, 16384, settings.height);
-  auto* amplitude = spin(0, 16384, settings.amplitude);
-  auto* wavelength = spin(64, 65536, int(std::lround(1.0 / settings.frequency)));
-  auto* roughness = new QDoubleSpinBox{};
-  roughness->setRange(0.0, 1.0);
-  roughness->setSingleStep(0.05);
-  roughness->setValue(settings.roughness);
-  auto* seed = spin(0, 1 << 30, settings.seed);
-  auto* material = new QLineEdit{QString::fromStdString(settings.material)};
+  // the ranges are the core's (TerrainPath.h, fix round 1 F3): one source for the bar and ClampPathSettings
+  m_pathWidth = slider(
+    terrainedit::PATH_WIDTH_MIN,
+    terrainedit::PATH_WIDTH_MAX,
+    tr("Half width of a canyon or a ramp, radius of a tunnel or a cave"));
+  m_pathDepth = slider(
+    0,
+    terrainedit::PATH_DEPTH_MAX,
+    tr("The floor below the clicked surface at the inner points; the ends stay on it"));
+  m_pathRoof = slider(
+    terrainedit::PATH_ROOF_MIN,
+    terrainedit::PATH_ROOF_MAX,
+    tr("Floor to ceiling on the axis"));
+  m_pathTalus = slider(
+    0,
+    terrainedit::PATH_TALUS_MAX,
+    tr("0: vertical walls; else the run of a slope beside the cut"));
+  m_pathWander = slider(
+    0, terrainedit::PATH_WANDER_MAX, tr("How far the axis meanders between two points"));
+  m_pathMinRoof = slider(
+    terrainedit::PATH_MINROOF_MIN,
+    terrainedit::PATH_MINROOF_MAX,
+    tr("Where less rock than this would stay over the cut, it opens to the sky"));
+  m_pathVary = slider(
+    0, terrainedit::PATH_VARY_MAX, tr("The cave's radius varies by up to this percent"));
+  m_pathArch = new QCheckBox{tr("Arch")};
+  m_pathArch->setToolTip(tr("An arched ceiling, else flat"));
+  m_pathEnds = new QCheckBox{tr("Ends rise")};
+  m_pathEnds->setToolTip(tr("The ends' floor meets the ground: a way in for the AI"));
+  m_pathLevel = new QCheckBox{tr("Level floor")};
+  m_pathLevel->setToolTip(
+    tr("The floor runs straight between the first and the last point cut to depth (a "
+       "river valley never runs uphill); the ends rise as set"));
+  auto* apply = new QPushButton{tr("Apply")};
+  apply->setToolTip(tr("Apply the path as one undo step (Enter)"));
+  auto* clear = new QPushButton{tr("Clear")};
+  clear->setToolTip(tr("Remove every point (Esc)"));
 
-  auto* form = new QFormLayout{};
-  auto* rect = new QHBoxLayout{};
-  for (auto* box : {tx0, ty0, tx1, ty1})
+  connect(
+    m_pathPreset, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int) {
+      if (!m_updatingPath)
+      {
+        m_tool.setPathPreset(uint8_t(m_pathPreset->currentData().toInt()));
+      }
+    });
+  for (auto* widget :
+       {m_pathWidth,
+        m_pathDepth,
+        m_pathRoof,
+        m_pathTalus,
+        m_pathWander,
+        m_pathMinRoof,
+        m_pathVary})
   {
-    rect->addWidget(box);
+    connect(widget, &SliderWithLabel::valueChanged, this, [this](int) {
+      pathControlChanged();
+    });
   }
-  form->addRow(QObject::tr("Tiles (x0 y0 x1 y1)"), rect);
-  form->addRow(QObject::tr("Step"), step);
-  form->addRow({}, noise);
-  form->addRow(QObject::tr("Origin z"), originZ);
-  form->addRow(QObject::tr("Base"), base);
-  form->addRow(QObject::tr("Height"), height);
-  form->addRow(QObject::tr("Amplitude"), amplitude);
-  form->addRow(QObject::tr("Wavelength"), wavelength);
-  form->addRow(QObject::tr("Roughness"), roughness);
-  form->addRow(QObject::tr("Seed"), seed);
-  form->addRow(QObject::tr("Material"), material);
-  auto* buttons = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel};
-  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
-  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-  form->addRow(buttons);
-  dialog.setLayout(form);
+  connect(m_pathArch, &QCheckBox::toggled, this, [this](bool) { pathControlChanged(); });
+  connect(m_pathEnds, &QCheckBox::toggled, this, [this](bool) { pathControlChanged(); });
+  connect(m_pathLevel, &QCheckBox::toggled, this, [this](bool) { pathControlChanged(); });
+  connect(apply, &QPushButton::clicked, this, [this]() { m_tool.applyPath(); });
+  connect(clear, &QPushButton::clicked, this, [this]() { m_tool.clearPath(); });
 
-  if (dialog.exec() != QDialog::Accepted)
+  auto* row = new QHBoxLayout{};
+  row->setContentsMargins(0, 0, 0, 0);
+  row->setSpacing(0);
+  // a label and its control in a box, so a preset can hide what it does not use
+  const auto box = [&](const QString& label, QWidget* widget) {
+    auto* boxLayout = new QHBoxLayout{};
+    boxLayout->setContentsMargins(0, 0, 0, 0);
+    boxLayout->setSpacing(0);
+    if (!label.isEmpty())
+    {
+      boxLayout->addWidget(new QLabel{label}, 0, Qt::AlignVCenter);
+      boxLayout->addSpacing(LayoutConstants::NarrowHMargin);
+    }
+    boxLayout->addWidget(widget, 0, Qt::AlignVCenter);
+    boxLayout->addSpacing(LayoutConstants::WideHMargin);
+    auto* container = new QWidget{};
+    container->setLayout(boxLayout);
+    row->addWidget(container, 0, Qt::AlignVCenter);
+    return container;
+  };
+  box(tr("Path"), m_pathPreset);
+  box(tr("Width"), m_pathWidth);
+  m_pathDepthBox = box(tr("Depth"), m_pathDepth);
+  box({}, m_pathLevel);
+  m_pathRoofBox = box(tr("Roof"), m_pathRoof);
+  box(tr("Talus"), m_pathTalus);
+  box(tr("Wander"), m_pathWander);
+  m_pathMinRoofBox = box(tr("Min roof"), m_pathMinRoof);
+  m_pathVaryBox = box(tr("Vary"), m_pathVary);
+  box({}, m_pathArch);
+  box({}, m_pathEnds);
+  box({}, apply);
+  box({}, clear);
+  m_pathNote = new QLabel{};
+  box({}, m_pathNote);
+  m_pathControls = new QWidget{};
+  m_pathControls->setLayout(row);
+  pathDidChange();
+}
+
+void TerrainSculptToolPage::showModeControls()
+{
+  const auto path = m_tool.mode() == TerrainSculptTool::Mode::Path;
+  m_sculptControls->setVisible(!path);
+  m_pathControls->setVisible(path);
+  m_tool.refreshViews();
+}
+
+void TerrainSculptToolPage::pathDidChange()
+{
+  // the tool's preset and sliders into the controls (after a preset switch or an undo
+  // that brought a path back)
+  const auto& settings = m_tool.pathSettings();
+  m_updatingPath = true;
+  m_pathPreset->setCurrentIndex(m_pathPreset->findData(int(settings.preset)));
+  m_pathWidth->setValue(settings.width);
+  m_pathDepth->setValue(settings.depth);
+  m_pathLevel->setChecked(settings.levelFloor);
+  m_pathLevel->setVisible(settings.preset == terrainedit::PATH_CANYON);
+  m_pathRoof->setValue(settings.roof);
+  m_pathTalus->setValue(settings.talus);
+  m_pathWander->setValue(settings.wander);
+  m_pathMinRoof->setValue(settings.minRoof);
+  m_pathVary->setValue(settings.vary);
+  m_pathArch->setChecked(settings.arch);
+  m_pathEnds->setChecked(settings.risenEnds);
+  const auto roofed = settings.preset == terrainedit::PATH_TUNNEL
+                      || settings.preset == terrainedit::PATH_CAVE;
+  m_pathDepthBox->setVisible(settings.preset != terrainedit::PATH_RAMP);
+  m_pathRoofBox->setVisible(roofed);
+  m_pathMinRoofBox->setVisible(roofed);
+  m_pathVaryBox->setVisible(settings.preset == terrainedit::PATH_CAVE);
+  m_pathArch->setVisible(roofed);
+  m_pathEnds->setVisible(settings.preset == terrainedit::PATH_CANYON);
+  m_updatingPath = false;
+  // fix round 2: why Depth changes nothing (a canyon of two risen ends)
+  const auto* note = terrainedit::PathDepthNote(settings, m_tool.pathPoints().size());
+  m_pathNote->setText(
+    note ? QString{"<span style=\"color:#d08030\">Depth unused: %1</span>"}.arg(
+             QString::fromUtf8(note).toHtmlEscaped())
+         : QString{});
+  m_pathNote->setVisible(note != nullptr);
+}
+
+void TerrainSculptToolPage::pathControlChanged()
+{
+  if (m_updatingPath)
   {
     return;
   }
-  settings.tx0 = int16_t(std::min(tx0->value(), tx1->value()));
-  settings.tx1 = int16_t(std::max(tx0->value(), tx1->value()));
-  settings.ty0 = int16_t(std::min(ty0->value(), ty1->value()));
-  settings.ty1 = int16_t(std::max(ty0->value(), ty1->value()));
-  settings.step = uint16_t(step->currentData().toInt());
-  settings.noise = noise->isChecked();
-  settings.originZ = originZ->value();
-  settings.base = base->value();
-  settings.height = height->value();
-  settings.amplitude = amplitude->value();
-  settings.frequency = 1.0 / double(wavelength->value());
-  settings.roughness = roughness->value();
-  settings.seed = seed->value();
-  settings.material = material->text().trimmed().toStdString();
-  mdl::generateTerrainTiles(map, settings);
+  auto settings = m_tool.pathSettings();
+  settings.width = m_pathWidth->value();
+  settings.depth = m_pathDepth->value();
+  settings.roof = m_pathRoof->value();
+  settings.talus = m_pathTalus->value();
+  settings.wander = m_pathWander->value();
+  settings.minRoof = m_pathMinRoof->value();
+  settings.vary = m_pathVary->value();
+  settings.arch = m_pathArch->isChecked();
+  settings.risenEnds = m_pathEnds->isChecked();
+  settings.levelFloor = m_pathLevel->isChecked();
+  m_tool.setPathSettings(settings);
 }
 
 } // namespace tb::ui

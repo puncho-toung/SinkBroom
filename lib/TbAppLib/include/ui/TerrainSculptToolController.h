@@ -27,7 +27,12 @@ namespace tb::ui
 {
 class TerrainSculptTool;
 
-/** The 3D controller of the terrain sculpt tool: a left drag on a terrain cap is one stroke. */
+/**
+ * The 3D controller of the terrain sculpt tool: a left drag on a terrain cap is one
+ * stroke. In the path mode (LF3) a click on the terrain adds a point (Shift+click inserts
+ * it into the nearest segment), a drag on a point moves it, any other left drag on the
+ * terrain is taken and does nothing (no selected tile moves), Escape clears the path.
+ */
 class TerrainSculptToolController : public ToolController
 {
 private:
@@ -41,8 +46,14 @@ private:
   Tool& tool() override;
   const Tool& tool() const override;
 
+  /** LF3: the path's points as handles. */
+  void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
+  bool mouseClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
-  /** The cursor: the dab's circle on the picked point and the mode, radius and amount. */
+  /**
+   * The cursor: the dab's circle on the picked point and the mode, radius and amount; in
+   * the path mode the path, its band, its points and the readout.
+   */
   void render(
     const InputState& inputState,
     render::RenderContext& renderContext,

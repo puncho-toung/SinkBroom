@@ -145,6 +145,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RotateToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainSculptToolPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainGeneratorDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SavePrefabDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SearchBox.cpp
@@ -340,6 +341,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RotateToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainSculptToolPage.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainGeneratorDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SavePrefabDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SearchBox.h
