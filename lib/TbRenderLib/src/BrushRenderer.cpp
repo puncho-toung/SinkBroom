@@ -63,6 +63,17 @@ public:
   }
 };
 
+// A material with real per-pixel blending (water, glass: BlendFunc UseFactors) must be
+// drawn sorted back to front with its own factors. Everything else that ends up in the
+// transparent pass is see-through only by the whole-batch X-ray/tag fade (caulk, clip,
+// trigger, visportal), which composites the same at any order, so it can be batched.
+bool isRealBlendMaterial(const gl::Material* material)
+{
+  return material
+         && material->effectiveBlendFunc().enable
+              == gl::MaterialBlendFunc::Enable::UseFactors;
+}
+
 bool shouldRenderEdge(
   const mdl::BrushRendererBrushCache::CachedEdge& edge,
   const BrushRenderer::Filter::EdgeRenderPolicy policy)
@@ -275,6 +286,7 @@ void BrushRenderer::invalidate()
 
   contract_post(m_brushInfo.empty());
   contract_post(m_transparentFaces->empty());
+  contract_post(m_fadeFaces->empty());
   contract_post(m_opaqueFaces->empty());
 }
 
@@ -325,9 +337,11 @@ void BrushRenderer::clear()
   m_vertexArray = std::make_shared<BrushVertexArray>();
   m_edgeIndices = std::make_shared<BrushIndexArray>();
   m_transparentFaces = std::make_shared<MaterialToBrushIndicesMap>();
+  m_fadeFaces = std::make_shared<MaterialToBrushIndicesMap>();
   m_opaqueFaces = std::make_shared<MaterialToBrushIndicesMap>();
 
   m_opaqueFaceRenderer = FaceRenderer{m_vertexArray, m_opaqueFaces, m_faceColor};
+  m_fadeFaceRenderer = FaceRenderer{m_vertexArray, m_fadeFaces, m_faceColor};
   m_transparentFaceRenderer = FaceRenderer{
     m_vertexArray, m_transparentFaces, m_faceColor, collectTransparentDrawItems()};
   m_edgeRenderer = IndexedEdgeRenderer{m_vertexArray, m_edgeIndices};
@@ -449,8 +463,25 @@ void BrushRenderer::renderOpaqueFaces(RenderBatch& renderBatch)
   m_opaqueFaceRenderer.render(renderBatch);
 }
 
+void BrushRenderer::renderFadeFaces(RenderBatch& renderBatch)
+{
+  // The see-through-by-setting faces (caulk and the like), batched per material with
+  // depth-writes off and no sort. Drawn before the sorted real-blend faces below, so
+  // that water and glass still composite over the caulk behind them in the common case;
+  // caulk standing in front of water is the one case this reorders (D1). When the
+  // X-ray alpha is 1.0 these faces are opaque and this map is empty, so nothing draws.
+  m_fadeFaceRenderer.setGrayscale(m_grayscale);
+  m_fadeFaceRenderer.setTint(m_tint);
+  m_fadeFaceRenderer.setTintColor(m_tintColor);
+  m_fadeFaceRenderer.setAlpha(m_transparencyAlpha);
+  m_fadeFaceRenderer.setDisableDepthWrite(true);
+  m_fadeFaceRenderer.render(renderBatch);
+}
+
 void BrushRenderer::renderTransparentFaces(RenderBatch& renderBatch)
 {
+  renderFadeFaces(renderBatch);
+
   m_transparentFaceRenderer.setGrayscale(m_grayscale);
   m_transparentFaceRenderer.setTint(m_tint);
   m_transparentFaceRenderer.setTintColor(m_tintColor);
@@ -481,6 +512,7 @@ void BrushRenderer::validate()
   contract_assert(valid());
 
   m_opaqueFaceRenderer = FaceRenderer{m_vertexArray, m_opaqueFaces, m_faceColor};
+  m_fadeFaceRenderer = FaceRenderer{m_vertexArray, m_fadeFaces, m_faceColor};
   m_transparentFaceRenderer = FaceRenderer{
     m_vertexArray, m_transparentFaces, m_faceColor, collectTransparentDrawItems()};
   m_edgeRenderer = IndexedEdgeRenderer{m_vertexArray, m_edgeIndices};
@@ -494,9 +526,7 @@ bool BrushRenderer::shouldDrawFaceInTransparentPass(
   // A material with real per-pixel blending must always be drawn in the transparent pass
   // (with depth-writes off) regardless of the X-ray/hidden-brush preference below --
   // that preference only concerns the whole-brush fade, an unrelated feature.
-  if (
-    material
-    && material->effectiveBlendFunc().enable == gl::MaterialBlendFunc::Enable::UseFactors)
+  if (isRealBlendMaterial(material))
   {
     return true;
   }
@@ -588,8 +618,16 @@ void BrushRenderer::validateBrush(const mdl::BrushNode& brushNode)
   {
     const auto* material = facesSortedByMaterial[i].material;
 
+    // Faces that end up in the transparent pass split in two: those of a real-blend
+    // material (water, glass) still draw sorted back to front; the see-through-by-setting
+    // faces (caulk and the like) are batched per material, unsorted, like opaque faces
+    // but with depth-writes off (B1). The split is a property of the material, so it is
+    // the same for every face of this group.
+    const auto realBlend = isRealBlendMaterial(material);
+
     size_t opaqueIndexCount = 0;
-    size_t transparentIndexCount = 0;
+    size_t fadeIndexCount = 0;
+    size_t sortedIndexCount = 0;
 
     // find the i value for the next material
     for (nextI = i + 1; nextI < facesSortedByMaterialCount
@@ -607,7 +645,14 @@ void BrushRenderer::validateBrush(const mdl::BrushNode& brushNode)
         contract_assert(cache.material == material);
         if (shouldDrawFaceInTransparentPass(brushNode, *cache.face, material))
         {
-          transparentIndexCount += triIndicesCountForPolygon(cache.vertexCount);
+          if (realBlend)
+          {
+            sortedIndexCount += triIndicesCountForPolygon(cache.vertexCount);
+          }
+          else
+          {
+            fadeIndexCount += triIndicesCountForPolygon(cache.vertexCount);
+          }
         }
         else
         {
@@ -616,7 +661,7 @@ void BrushRenderer::validateBrush(const mdl::BrushNode& brushNode)
       }
     }
 
-    if (transparentIndexCount > 0)
+    if (sortedIndexCount > 0)
     {
       auto& faceVboMap = *m_transparentFaces;
       auto& holderPtr = faceVboMap[material];
@@ -627,7 +672,7 @@ void BrushRenderer::validateBrush(const mdl::BrushNode& brushNode)
       }
 
       auto [key, insertDest] =
-        holderPtr->getPointerToInsertElementsAt(transparentIndexCount);
+        holderPtr->getPointerToInsertElementsAt(sortedIndexCount);
 
       // process all faces with this material (they'll be consecutive)
       auto* currentDest = insertDest;
@@ -655,11 +700,46 @@ void BrushRenderer::validateBrush(const mdl::BrushNode& brushNode)
         }
       }
 
-      contract_assert(currentDest == (insertDest + transparentIndexCount));
+      contract_assert(currentDest == (insertDest + sortedIndexCount));
       contract_assert(sortPositionCount > 0);
 
       info.transparentFaceIndicesKeys.emplace_back(
         material, key, sortPositionSum / static_cast<float>(sortPositionCount));
+    }
+
+    if (fadeIndexCount > 0)
+    {
+      auto& faceVboMap = *m_fadeFaces;
+      auto& holderPtr = faceVboMap[material];
+      if (holderPtr == nullptr)
+      {
+        // inserts into map!
+        holderPtr = std::make_shared<BrushIndexArray>();
+      }
+
+      auto [key, insertDest] = holderPtr->getPointerToInsertElementsAt(fadeIndexCount);
+      info.fadeFaceIndicesKeys.emplace_back(material, key);
+
+      // process all faces with this material (they'll be consecutive)
+      auto* currentDest = insertDest;
+      for (size_t j = i; j < nextI; ++j)
+      {
+        const auto& cache = facesSortedByMaterial[j];
+        if (
+          cache.face->isMarked()
+          && shouldDrawFaceInTransparentPass(brushNode, *cache.face, material))
+        {
+          addTriIndicesForPolygon(
+            currentDest,
+            static_cast<GLuint>(
+              brushVerticesStartIndex + cache.indexOfFirstVertexRelativeToBrush),
+            cache.vertexCount);
+
+          currentDest += triIndicesCountForPolygon(cache.vertexCount);
+        }
+      }
+
+      contract_assert(currentDest == (insertDest + fadeIndexCount));
     }
 
     if (opaqueIndexCount > 0)
@@ -772,6 +852,18 @@ void BrushRenderer::removeBrushFromVbo(const mdl::BrushNode& brushNode)
       // There are no indices left to render for this material, so delete the <Material,
       // BrushIndexArray> entry from the map
       m_opaqueFaces->erase(material);
+    }
+  }
+  for (const auto& [material, fadeKey] : info.fadeFaceIndicesKeys)
+  {
+    auto faceIndexHolder = m_fadeFaces->at(material);
+    faceIndexHolder->zeroElementsWithKey(fadeKey);
+
+    if (!faceIndexHolder->hasValidIndices())
+    {
+      // There are no indices left to render for this material, so delete the <Material,
+      // BrushIndexArray> entry from the map
+      m_fadeFaces->erase(material);
     }
   }
   for (const auto& transparentKey : info.transparentFaceIndicesKeys)

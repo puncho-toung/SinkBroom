@@ -160,6 +160,10 @@ private:
     AllocationTracker::Block* edgeIndicesKey;
     std::vector<std::pair<const gl::Material*, AllocationTracker::Block*>>
       opaqueFaceIndicesKeys;
+    // See-through-by-setting faces (caulk and the like): batched per material, no sort.
+    std::vector<std::pair<const gl::Material*, AllocationTracker::Block*>>
+      fadeFaceIndicesKeys;
+    // Only materials with real per-pixel blending (water, glass): drawn sorted.
     std::vector<TransparentFaceIndicesKey> transparentFaceIndicesKeys;
   };
   /**
@@ -183,9 +187,11 @@ private:
   using MaterialToBrushIndicesMap =
     std::unordered_map<const gl::Material*, std::shared_ptr<BrushIndexArray>>;
   std::shared_ptr<MaterialToBrushIndicesMap> m_transparentFaces;
+  std::shared_ptr<MaterialToBrushIndicesMap> m_fadeFaces;
   std::shared_ptr<MaterialToBrushIndicesMap> m_opaqueFaces;
 
   FaceRenderer m_opaqueFaceRenderer;
+  FaceRenderer m_fadeFaceRenderer;
   FaceRenderer m_transparentFaceRenderer;
   IndexedEdgeRenderer m_edgeRenderer;
 
@@ -228,8 +234,8 @@ public:
    * Brush object for modification.
    *
    * Additionally, calling `invalidate()` guarantees the m_brushInfo, m_transparentFaces,
-   * and m_opaqueFaces maps will be empty, so the BrushRenderer will not have any
-   * lingering Material* pointers.
+   * m_fadeFaces and m_opaqueFaces maps will be empty, so the BrushRenderer will not have
+   * any lingering Material* pointers.
    */
   void invalidate();
   void invalidateMaterials(const std::vector<const gl::Material*>& materials);
@@ -311,6 +317,7 @@ public: // rendering
 
 private:
   void renderOpaqueFaces(RenderBatch& renderBatch);
+  void renderFadeFaces(RenderBatch& renderBatch);
   void renderTransparentFaces(RenderBatch& renderBatch);
   void renderEdges(RenderBatch& renderBatch);
 
