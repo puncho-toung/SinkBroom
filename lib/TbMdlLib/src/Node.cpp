@@ -308,8 +308,10 @@ bool Node::canRemoveChild(const Node& child) const
 void Node::doAddChild(Node* child)
 {
   contract_pre(child != nullptr);
+  // a child already held by this node has parent() == this, and one held by another node
+  // has a non-null parent, so the parent check above already rejects a double add; the
+  // linear scan it replaced made addChildren quadratic (ES1)
   contract_pre(child->parent() == nullptr);
-  contract_pre(!kdl::ranges::contains(m_children, child));
   contract_pre(canAddChild(*child));
 
   childWillBeAdded(*child);

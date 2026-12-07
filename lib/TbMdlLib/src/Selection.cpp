@@ -37,6 +37,8 @@
 #include "kd/reflection_impl.h"
 
 #include <ranges>
+#include <type_traits>
+#include <unordered_set>
 
 namespace tb::mdl
 {
@@ -119,9 +121,28 @@ std::vector<BrushFaceHandle> computeAllBrushFaces(
 template <typename T, std::ranges::range S>
 auto applyChange(std::vector<T>& s1, S&& remove, S&& add)
 {
-  for (const auto& x : remove)
+  // removing the deselected objects one at a time scanned the whole selection each time,
+  // so deselecting a large selection was quadratic (ES1). For the node lists (T is a
+  // pointer) take them out in one stable pass; the kept objects keep their order, so the
+  // selection reads exactly as before. The brush-face list is small and keeps the loop.
+  if constexpr (std::is_pointer_v<T>)
   {
-    std::erase(s1, x);
+    auto removed = std::unordered_set<T>{};
+    for (const auto& x : remove)
+    {
+      removed.insert(x);
+    }
+    if (!removed.empty())
+    {
+      std::erase_if(s1, [&](const auto& x) { return removed.contains(x); });
+    }
+  }
+  else
+  {
+    for (const auto& x : remove)
+    {
+      std::erase(s1, x);
+    }
   }
   s1.insert(s1.end(), add.begin(), add.end());
 }

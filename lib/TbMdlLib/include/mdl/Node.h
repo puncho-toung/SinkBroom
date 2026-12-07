@@ -34,6 +34,7 @@
 #include <algorithm>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace tb::mdl
@@ -195,11 +196,34 @@ public:
   template <typename I>
   void removeChildren(I cur, I end)
   {
+    // doRemoveChild erases each child from m_children with an O(size) scan, so removing
+    // many at once (a large delete, or undoing a large add) was quadratic (ES1). Here the
+    // same per-child hooks run in the same order, but the children leave m_children in one
+    // stable pass. The was-removed hook must see the final child list, because
+    // EntityNode's reads hasChildren(), so it runs after the single erase; childWillBeRemoved
+    // and setParent read nothing of this node's children, so they stay in the first pass as
+    // doRemoveChild has them (before the erase). Kept children keep their order.
+    auto removed = std::vector<Node*>{};
     size_t descendantCountDelta = 0;
     std::for_each(cur, end, [&](auto* child) {
-      doRemoveChild(child);
+      contract_pre(child != nullptr);
+      contract_pre(child->parent() == this);
+      contract_pre(canRemoveChild(*child));
+
+      childWillBeRemoved(*child);
+      child->setParent(nullptr);
+      removed.push_back(child);
       descendantCountDelta += child->descendantCount() + 1;
     });
+    if (!removed.empty())
+    {
+      const auto removedSet = std::unordered_set<Node*>{removed.begin(), removed.end()};
+      std::erase_if(m_children, [&](auto* child) { return removedSet.contains(child); });
+      for (auto* child : removed)
+      {
+        childWasRemoved(*child);
+      }
+    }
     decDescendantCount(descendantCountDelta);
   }
 
