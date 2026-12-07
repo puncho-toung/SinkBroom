@@ -1195,6 +1195,17 @@ void MapWindow::connectObservers()
 
   m_notifierConnection +=
     m_mapView->toolBox().toolActivatedNotifier.connect(this, &MapWindow::toolActivated);
+  // the first click after a pick button is already a pick
+  const auto pickModeDidChange = [this](const bool on) {
+    if (on)
+    {
+      m_mapView->activateAndFocus();
+    }
+  };
+  m_notifierConnection +=
+    m_document->aasEdgePickModeDidChangeNotifier.connect(pickModeDidChange);
+  m_notifierConnection +=
+    m_document->aasAreaPickModeDidChangeNotifier.connect(pickModeDidChange);
   m_notifierConnection += m_mapView->toolBox().toolDeactivatedNotifier.connect(
     this, &MapWindow::toolDeactivated);
   m_notifierConnection += m_mapView->toolBox().toolHandleSelectionChangedNotifier.connect(

@@ -78,6 +78,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_CopyPaste.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_Entities.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_EntityLinks.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AasAreaEdit.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_Geometry.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_Terrain.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Map_Groups.cpp

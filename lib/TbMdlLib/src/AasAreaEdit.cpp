@@ -843,20 +843,37 @@ public:
 
   /**
    * Phase 2C H4 fix 1: the ground the type's box stands on with its bottom centre over the
-   * point: the highest top at or below z under the box's footprint (its corners, edge middles
-   * and centre), or -inf; the AAS floor's height there when there is one.
+   * point: the highest top at or below z under the box's footprint, or -inf; the AAS floor's
+   * height there when there is one. Exact: on a crest, a cliff's corner or a wall's edge the
+   * box rests on a point that can lie anywhere under it.
    */
   double standGround(const vm::vec2d& p, const double z, const vm::bbox3f& box) const
   {
+    const auto min = vm::vec2d{p.x() + double(box.min.x()), p.y() + double(box.min.y())};
+    const auto max = vm::vec2d{p.x() + double(box.max.x()), p.y() + double(box.max.y())};
+    auto polygon = std::vector<vm::vec2d>{};
+    auto clipped = std::vector<vm::vec2d>{};
     auto best = -Inf;
-    for (const auto fx : {0.0, 0.5, 1.0})
+    for (auto x = cell(min.x()); x <= cell(max.x()); ++x)
     {
-      for (const auto fy : {0.0, 0.5, 1.0})
+      for (auto y = cell(min.y()); y <= cell(max.y()); ++y)
       {
-        const auto s = vm::vec2d{
-          p.x() + double(box.min.x()) + fx * double(box.max.x() - box.min.x()),
-          p.y() + double(box.min.y()) + fy * double(box.max.y() - box.min.y())};
-        best = std::max(best, ground(s, z));
+        const auto it = m_cells.find(key(x, y));
+        if (it == m_cells.end())
+        {
+          continue;
+        }
+        for (const auto index : it->second)
+        {
+          const auto& solid = m_solids[index];
+          if (
+            solid.bounds.min.z() < z && std::min(solid.bounds.max.z(), z) > best
+            && solid.bounds.max.x() >= min.x() && solid.bounds.min.x() <= max.x()
+            && solid.bounds.max.y() >= min.y() && solid.bounds.min.y() <= max.y())
+          {
+            best = std::max(best, highestTop(solid, min, max, z, polygon, clipped));
+          }
+        }
       }
     }
     return best;
@@ -910,6 +927,74 @@ private:
       }
     }
     return {lo, hi};
+  }
+
+  /**
+   * The highest point over the rectangle of the solid cut off at z, or -inf. Each of its
+   * upward faces, the cut included, is the rectangle clipped to where the face is. The two
+   * lists are the caller's, to be used again.
+   */
+  static double highestTop(
+    const Solid& solid,
+    const vm::vec2d& min,
+    const vm::vec2d& max,
+    const double z,
+    std::vector<vm::vec2d>& polygon,
+    std::vector<vm::vec2d>& clipped)
+  {
+    const auto cut = vm::plane3d{z, vm::vec3d{0, 0, 1}};
+    const auto planeAt = [&](const size_t i) -> const vm::plane3d& {
+      return i < solid.planes.size() ? solid.planes[i] : cut;
+    };
+    auto best = -Inf;
+    for (size_t i = 0; i <= solid.planes.size(); ++i)
+    {
+      const auto& top = planeAt(i);
+      if (top.normal.z() < 1e-9)
+      {
+        continue;
+      }
+      // the face's height at (x, y): h + hx x + hy y
+      const auto h = top.distance / top.normal.z();
+      const auto hx = -top.normal.x() / top.normal.z();
+      const auto hy = -top.normal.y() / top.normal.z();
+      polygon.assign({min, {max.x(), min.y()}, max, {min.x(), max.y()}});
+      for (size_t j = 0; j <= solid.planes.size() && !polygon.empty(); ++j)
+      {
+        if (j == i)
+        {
+          continue;
+        }
+        // how far the face's point over q lies outside the plane
+        const auto& plane = planeAt(j);
+        const auto outside = [&](const vm::vec2d& q) {
+          const auto& n = plane.normal;
+          return n.x() * q.x() + n.y() * q.y() + n.z() * (h + hx * q.x() + hy * q.y())
+                 - plane.distance - 1e-6;
+        };
+        clipped.clear();
+        for (size_t k = 0; k < polygon.size(); ++k)
+        {
+          const auto& q0 = polygon[k];
+          const auto& q1 = polygon[(k + 1) % polygon.size()];
+          const auto d0 = outside(q0), d1 = outside(q1);
+          if (d0 <= 0.0)
+          {
+            clipped.push_back(q0);
+          }
+          if ((d0 <= 0.0) != (d1 <= 0.0))
+          {
+            clipped.push_back(q0 + (q1 - q0) * (d0 / (d0 - d1)));
+          }
+        }
+        std::swap(polygon, clipped);
+      }
+      for (const auto& q : polygon)
+      {
+        best = std::max(best, h + hx * q.x() + hy * q.y());
+      }
+    }
+    return best;
   }
 
   static int64_t cell(const double v) { return int64_t(std::floor(v / CellSize)); }
@@ -1178,17 +1263,7 @@ void checkGround(
   // height there
   const auto c = centroid(info.xy);
   const auto z = info.plane.zAt(c);
-  auto ground = -Inf;
-  for (const auto fx : {0.0, 0.5, 1.0})
-  {
-    for (const auto fy : {0.0, 0.5, 1.0})
-    {
-      const auto s = vm::vec2d{
-        c.x() + double(box.min.x()) + fx * double(box.max.x() - box.min.x()),
-        c.y() + double(box.min.y()) + fy * double(box.max.y() - box.min.y())};
-      ground = std::max(ground, solids.ground(s, z + 1.0));
-    }
-  }
+  const auto ground = solids.standGround(c, z + 1.0, box);
   if (!(std::abs(ground - z) <= 1.5))
   {
     plan.warnings.push_back(AasPlanNote{
