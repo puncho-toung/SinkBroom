@@ -136,7 +136,7 @@ AasPolygonMesh aasPolygonMesh(const std::vector<std::vector<vm::vec3f>>& polygon
 /**
  * Draws one AAS overlay (Phase 2C K5) in every map view: the floors filled in their
  * areas' colours, in vertex buffers per 4,096 x 4,096 cell of the overlay culled against
- * the camera's frustum, as TerrainRenderer culls its tiles; the special reaches near the
+ * the camera's frustum; the special reaches near the
  * 3D camera as arrows; the problems as markers; the area under the crosshair outlined. A
  * colour or filter change rebuilds the floor buffers from the overlay (no CPU copy is
  * kept); a cell is built when it is first seen. Owned by the document while the AAS panel

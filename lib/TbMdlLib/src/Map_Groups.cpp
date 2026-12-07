@@ -34,7 +34,6 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/SetLinkIdsCommand.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/Transaction.h"
 #include "mdl/UpdateLinkedGroupsCommand.h"
 #include "mdl/UpdateLinkedGroupsHelper.h"
@@ -281,15 +280,7 @@ GroupNode* groupSelectedNodes(Map& map, const std::string& name)
     return nullptr;
   }
 
-  auto nodes = collectGroupableNodes(map.selection().nodes, map.worldNode());
-  // a tile lives in a layer only, so a group leaves the selection's tiles out (review F4)
-  if (const auto tiles = std::erase_if(
-        nodes, [](const auto* node) { return asTerrainNode(node) != nullptr; }))
-  {
-    map.logger().warn() << "Group left out " << tiles
-                        << (tiles == 1 ? " terrain tile" : " terrain tiles")
-                        << ": a tile lives in a layer only";
-  }
+  const auto nodes = collectGroupableNodes(map.selection().nodes, map.worldNode());
   if (nodes.empty())
   {
     return nullptr;

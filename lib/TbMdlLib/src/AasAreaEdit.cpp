@@ -44,8 +44,6 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/PatchNode.h"
-#include "mdl/Terrain.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/Transaction.h"
 #include "mdl/WorldNode.h"
 
@@ -717,8 +715,6 @@ struct Solid
 {
   vm::bbox3d bounds;
   std::vector<vm::plane3d> planes;
-  // Phase 2C H4 fix 1: a terrain span's prism (the ground check skips terrain)
-  bool terrain = false;
 };
 
 /** The brushes the compiler reads as AAS solid for the type, in an x-y grid. */
@@ -729,10 +725,7 @@ public:
 
   SolidGrid(const Map& map, const std::string& type, const vm::bbox2d& region)
   {
-    const auto add = [&](
-                       const vm::bbox3d& bounds,
-                       std::vector<vm::plane3d> planes,
-                       const bool terrain = false) {
+    const auto add = [&](const vm::bbox3d& bounds, std::vector<vm::plane3d> planes) {
       if (
         bounds.max.x() < region.min.x() || bounds.min.x() > region.max.x()
         || bounds.max.y() < region.min.y() || bounds.min.y() > region.max.y())
@@ -741,7 +734,7 @@ public:
       }
       const auto index = uint32_t(m_solids.size());
       m_highest = std::max(m_highest, bounds.max.z());
-      m_solids.push_back(Solid{bounds, std::move(planes), terrain});
+      m_solids.push_back(Solid{bounds, std::move(planes)});
       for (auto x = cell(bounds.min.x()); x <= cell(bounds.max.x()); ++x)
       {
         for (auto y = cell(bounds.min.y()); y <= cell(bounds.max.y()); ++y)
@@ -768,78 +761,6 @@ public:
       }
       add(brush.bounds(), std::move(planes));
     };
-    // Phase 2C H4 fix 1 (Fable M-F1, M-F3): the compiler folds a terrain tile into world
-    // brushes, one prism a span of a column's triangle (TC7: its top and bottom caps and three
-    // vertical sides); read as such, so that the ground and the ceilings answer over terrain
-    const auto addTerrain = [&](const Terrain& terrain) {
-      const auto& tileBounds = terrain.bounds();
-      if (
-        tileBounds.max.x() < region.min.x() || tileBounds.min.x() > region.max.x()
-        || tileBounds.max.y() < region.min.y() || tileBounds.min.y() > region.max.y())
-      {
-        return;
-      }
-      const auto* origin = terrain.origin();
-      const auto& spans = terrain.spans();
-      const auto& samples = terrain.samples();
-      const auto point = [&](const uint16_t index) {
-        const auto& sample = samples[index];
-        return vm::vec3d{
-          double(origin[0]) + double(sample.x),
-          double(origin[1]) + double(sample.y),
-          double(origin[2]) + double(sample.z)};
-      };
-      for (const auto& column : terrain.columns())
-      {
-        for (size_t tri = 0; tri < 2; ++tri)
-        {
-          for (size_t k = 0; k < column.count[tri]; ++k)
-          {
-            const auto spanIndex = size_t(column.first[tri]) + k;
-            if (spanIndex >= spans.size())
-            {
-              continue;
-            }
-            const auto& span = spans[spanIndex];
-            if (std::any_of(std::begin(span.sample), std::end(span.sample), [&](const auto s) {
-                  return size_t(s) >= samples.size();
-                }))
-            {
-              continue;
-            }
-            // the triangle's vertices counter-clockwise from above: bottom 0-2, top 3-5
-            auto p = std::array<vm::vec3d, 6>{};
-            auto bounds = vm::bbox3d{point(span.sample[0]), point(span.sample[0])};
-            for (size_t v = 0; v < 6; ++v)
-            {
-              p[v] = point(span.sample[v]);
-              bounds = vm::merge(bounds, p[v]);
-            }
-            const auto bottomN = vm::cross(p[1] - p[0], p[2] - p[0]);
-            const auto topN = vm::cross(p[4] - p[3], p[5] - p[3]);
-            if (bottomN.z() <= 1e-9 || topN.z() <= 1e-9)
-            {
-              continue;
-            }
-            auto planes = std::vector<vm::plane3d>{};
-            planes.reserve(5);
-            planes.emplace_back(p[3], vm::normalize(topN));
-            planes.emplace_back(p[0], -vm::normalize(bottomN));
-            for (size_t v = 0; v < 3; ++v)
-            {
-              const auto e = vm::vec2d{p[(v + 1) % 3].x() - p[v].x(), p[(v + 1) % 3].y() - p[v].y()};
-              const auto len = vm::length(e);
-              if (len <= 0.0)
-              {
-                continue;
-              }
-              planes.emplace_back(p[v], vm::vec3d{e.y() / len, -e.x() / len, 0.0});
-            }
-            add(bounds, std::move(planes), true);
-          }
-        }
-      }
-    };
     map.worldNode().accept(kdl::overload(
       [](auto&& thisLambda, const WorldNode& node) { node.visitChildren(thisLambda); },
       [](auto&& thisLambda, const LayerNode& node) {
@@ -850,11 +771,6 @@ public:
       },
       [](auto&& thisLambda, const GroupNode& node) { node.visitChildren(thisLambda); },
       [&](const EntityNode& node) {
-        if (const auto* terrainNode = asTerrainNode(&node))
-        {
-          addTerrain(terrainNode->terrain());
-          return;
-        }
         const auto& entity = node.entity();
         if (entity.classname() == AasTypeSolidClassname && listsType(entity, type))
         {
@@ -924,20 +840,6 @@ public:
 
   /** Phase 2C H4 fix 1: the highest top of the solids in the region, or -inf. */
   double highest() const { return m_highest; }
-
-  /** Whether a terrain tile's prism stands on the point (the ground check skips it). */
-  bool overTerrain(const vm::vec2d& p) const
-  {
-    auto found = false;
-    visit(p, [&](const Solid& solid) {
-      if (!found && solid.terrain)
-      {
-        const auto [lo, hi] = span(solid, p);
-        found = lo <= hi;
-      }
-    });
-    return found;
-  }
 
   /**
    * Phase 2C H4 fix 1: the ground the type's box stands on with its bottom centre over the
@@ -1284,11 +1186,6 @@ void checkGround(
       const auto s = vm::vec2d{
         c.x() + double(box.min.x()) + fx * double(box.max.x() - box.min.x()),
         c.y() + double(box.min.y()) + fy * double(box.max.y() - box.min.y())};
-      if (solids.overTerrain(s))
-      {
-        // a terrain tile's surface is not read here
-        return;
-      }
       ground = std::max(ground, solids.ground(s, z + 1.0));
     }
   }
@@ -1908,7 +1805,7 @@ std::vector<AasFloodSeed> aasFloodSeeds(const Map& map, const std::string& type)
     [&](const EntityNode& node) {
       // FloodFromEntities passes over an entity without an origin key
       const auto& entity = node.entity();
-      if (asTerrainNode(&node) || !entity.property(EntityPropertyKeys::Origin))
+      if (!entity.property(EntityPropertyKeys::Origin))
       {
         return;
       }

@@ -29,8 +29,6 @@
 #include "mdl/EditorContext.h"
 #include "mdl/EntityModelManager.h"
 #include "mdl/EntityNode.h"
-#include "mdl/Map_Terrain.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/GameInfo.h"
 #include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
@@ -52,7 +50,6 @@
 #include "kd/overload.h"
 #include "kd/path_utils.h"
 
-#include <algorithm>
 #include <vector>
 
 namespace tb::render
@@ -205,16 +202,7 @@ MapRenderer::MapRenderer(mdl::Map& map)
   , m_entityDecalRenderer{createEntityDecalRenderer(m_map)}
   , m_entityLinkRenderer{std::make_unique<EntityLinkRenderer>(m_map)}
   , m_groupLinkRenderer{std::make_unique<GroupLinkRenderer>(m_map)}
-  , m_terrainIndex{std::make_unique<mdl::TerrainTileIndex>()}
-  , m_terrainMeshes{std::make_shared<TerrainMeshes>()}
 {
-  m_terrainMeshes->setNeighbours([this](const mdl::Terrain& terrain) {
-    return m_terrainIndex->neighbours(m_map.worldNode(), terrain);
-  });
-  m_defaultRenderer->setTerrainMeshes(m_terrainMeshes);
-  m_selectionRenderer->setTerrainMeshes(m_terrainMeshes);
-  m_lockedRenderer->setTerrainMeshes(m_terrainMeshes);
-
   connectObservers();
   setupRenderers();
   updateAllNodes();
@@ -585,10 +573,6 @@ void MapRenderer::removeNode(mdl::Node& node)
 
     m_entityDecalRenderer->removeNode(node);
   }
-  if (const auto* terrainNode = mdl::asTerrainNode(&node))
-  {
-    m_terrainMeshes->remove(*terrainNode);
-  }
 }
 
 void MapRenderer::removeNodeRecursive(mdl::Node& node)
@@ -699,28 +683,8 @@ void MapRenderer::connectObservers()
     prefs.preferenceDidChangeNotifier.connect(this, &MapRenderer::preferenceDidChange);
 }
 
-namespace
-{
-/** Whether the nodes hold a terrain tile (tiles live in layers only; Fable w2 F5). */
-bool holdsTerrain(const std::vector<mdl::Node*>& nodes)
-{
-  return std::ranges::any_of(nodes, [](const mdl::Node* node) {
-    return mdl::asTerrainNode(node)
-           || (dynamic_cast<const mdl::LayerNode*>(node)
-               && std::ranges::any_of(node->children(), [](const mdl::Node* child) {
-                    return mdl::asTerrainNode(child) != nullptr;
-                  }));
-  });
-}
-} // namespace
-
 void MapRenderer::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
 {
-  if (holdsTerrain(nodes))
-  {
-    m_terrainIndex->invalidate();
-    m_terrainMeshes->invalidate();
-  }
   for (auto* node : nodes)
   {
     // The nodes passed in don't include recursive children, so we need to visit them
@@ -733,11 +697,6 @@ void MapRenderer::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
 
 void MapRenderer::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
 {
-  if (holdsTerrain(nodes))
-  {
-    m_terrainIndex->invalidate();
-    m_terrainMeshes->invalidate();
-  }
   for (auto* node : nodes)
   {
     // The nodes passed in don't include recursive children, so we need to visit them
@@ -750,13 +709,6 @@ void MapRenderer::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
 
 void MapRenderer::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 {
-  // a moved tile changes its tileId; a stroke keeps it, but invalidating is cheap; the meshes
-  // compare their keys again at the next paint
-  if (std::ranges::any_of(nodes, [](const auto* node) { return mdl::asTerrainNode(node); }))
-  {
-    m_terrainIndex->invalidate();
-    m_terrainMeshes->invalidate();
-  }
   for (auto* node : mdl::collectNodesAndAncestors(nodes))
   {
     // We update the ancestors along with the nodes, i.e. the world node. So, don't update

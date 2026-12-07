@@ -503,6 +503,12 @@ To use the brush tool, you first have to activate it by choosing #menu(Menu/Edit
 
 It is not possible to modify or remove points after they have been placed, except discarding all of them by hitting the #action(Controls/Map view/Cancel) key.
 
+### Creating Terrain {#creating_terrain}
+
+The _Terrain_ panel of the [sidebar](#sidebar) makes ground out of ordinary brushes. Choose a landform and adjust its shape; the picture at the top of the panel shows the result from above. *Area* says where the terrain goes: enter its position and size, or select an object, such as a box drawn with the shape tool, and click *Use Selection Bounds*. Click *Create Brushes* to add the terrain to the map. The new brushes are selected, and you can move, edit and texture them like any other brushes. To change the terrain afterwards, undo, adjust the settings and create it again. Two areas with the same shape settings that share an edge fit together.
+
+Like every new brush, the terrain gets the current material of the material browser. To use one material for the ground and another for cliffs, click a material in the material browser and then *Use Current* next to *Ground* or *Cliffs*. The cliff material goes on ground that is too steep to walk on, on the sides and on the underside.
+
 ### Creating Patches (Quake 3 only) {#creating_patches}
 
 Patches are created from brush faces. Create a brush and select one or more of its faces, then select #menu(Menu/Edit/Convert Selection to Patches). TrenchBroom will create one patch for each selected face, and the brush (or brushes) will be removed from the map. You can then use the control point tool to refine the patch.

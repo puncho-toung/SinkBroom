@@ -1961,9 +1961,8 @@ QString AasPanel::edgeText()
     break;
   }
   if (
-    (match->status == mdl::AasSourceMatchStatus::Matched
-     || match->status == mdl::AasSourceMatchStatus::MatchedEntity)
-    && m_overlayTime && *m_overlayTime < m_lastEdit)
+    match->status == mdl::AasSourceMatchStatus::Matched && m_overlayTime
+    && *m_overlayTime < m_lastEdit)
   {
     lines << tr("The map was edited after this compile; this brush still agrees with the "
                 "compiler's record.");

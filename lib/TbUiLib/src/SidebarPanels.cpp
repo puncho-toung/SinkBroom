@@ -28,6 +28,7 @@
 #include "ui/MapInspector.h"
 #include "ui/PrefabPanel.h"
 #include "ui/SidebarPanel.h"
+#include "ui/TerrainPanel.h"
 
 #ifdef TB_ENABLE_LIT_PREVIEW
 #include "ui/LitPreviewPanel.h"
@@ -50,6 +51,7 @@ std::vector<std::unique_ptr<SidebarPanel>> createSidebarPanels(
   panels.push_back(std::make_unique<LightEditorPanel>(context));
   panels.push_back(std::make_unique<PrefabPanel>(context));
   panels.push_back(std::make_unique<AasPanel>(context));
+  panels.push_back(std::make_unique<TerrainPanel>(context));
 #ifdef TB_ENABLE_LIT_PREVIEW
   panels.push_back(std::make_unique<LitPreviewPanel>(context));
 #endif

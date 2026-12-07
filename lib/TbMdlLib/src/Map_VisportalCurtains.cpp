@@ -42,7 +42,6 @@
 #include "mdl/PatchNode.h"
 #include "mdl/Selection.h"
 #include "mdl/Transaction.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/WorldNode.h"
 
 #include "kd/overload.h"
@@ -586,7 +585,7 @@ std::string entitiesInPosts(const Map& map, const std::vector<Brush>& posts)
   auto count = size_t(0);
   auto names = std::vector<std::string>{};
   const auto check = [&](const EntityNode& node) {
-    if (!node.entity().pointEntity() || asTerrainNode(&node) || selected.contains(&node))
+    if (!node.entity().pointEntity() || selected.contains(&node))
     {
       return;
     }
@@ -1009,8 +1008,7 @@ Result<CurtainPolyline> curtainPolylineFromSelection(const Map& map)
   auto nodes = std::vector<const EntityNode*>{};
   for (const auto* node : map.selection().entities)
   {
-    // a terrain tile is an entity without children too, but not a point
-    if (node->entity().pointEntity() && !asTerrainNode(node))
+    if (node->entity().pointEntity())
     {
       nodes.push_back(node);
     }

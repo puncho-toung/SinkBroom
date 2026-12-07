@@ -26,7 +26,6 @@
 #include "mdl/Map_World.h"
 #include "mdl/Node.h"
 #include "mdl/NodeQueries.h"
-#include "mdl/TerrainStrokeCommand.h"
 
 #include "kd/ranges/to.h"
 
@@ -145,12 +144,6 @@ bool SwapNodeContentsCommand::doPerformUndo(Map& map)
 
 bool SwapNodeContentsCommand::doCollateWith(UndoableCommand& command)
 {
-  // Phase 2C, SC3.3: no plain swap collates with a terrain stroke (a move then a stroke within
-  // the collation interval stay two undo steps)
-  if (dynamic_cast<TerrainStrokeCommand*>(&command))
-  {
-    return false;
-  }
   if (auto* other = dynamic_cast<SwapNodeContentsCommand*>(&command))
   {
     auto myNodes = m_nodes | std::views::keys | kdl::ranges::to<std::vector>();

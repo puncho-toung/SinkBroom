@@ -167,7 +167,7 @@ struct AasCutPrimitive
   };
   Type type = Type::Brush;
   int32_t entity = -1;    // -1: an entity the map file does not hold (a layer patch's)
-  int32_t primitive = -1; // -1: the entity itself (a terrain tile)
+  int32_t primitive = -1; // -1: the entity itself (a func_terrain)
   int32_t sides = 0;      // the brush's sides as written (a terrain: the made brush's)
   vm::bbox3f bounds;
   // the mean of its distinct corners (a patch: of its control points; aasPointCentroid),

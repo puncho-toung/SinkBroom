@@ -228,8 +228,8 @@ private:
   // the last change of the map that was not an H4 write, nor an undo or redo of one: a
   // write is refused when it comes after the compile of the loaded overlay
   QDateTime m_lastMapEdit;
-  // Phase 2C H4 fix 1: only a change of the AAS's geometry counts (brushes, terrain
-  // tiles, brush entities, the layers and groups holding them; never a point entity or
+  // Phase 2C H4 fix 1: only a change of the AAS's geometry counts (brushes,
+  // brush entities, the layers and groups holding them; never a point entity or
   // worldspawn's keys): the nodes the running transaction touched, told when it ends; why
   // the map is newer than an older overlay; whether the geometry changed since the last
   // load or save (recorded for the next session once)

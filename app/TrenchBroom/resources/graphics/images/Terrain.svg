@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<svg xmlns="http://www.w3.org/2000/svg" version="1.1" width="24" height="24" viewBox="0 0 24 24">
+  <!-- a block of ground cut out of the map: a gridded top with peaks of voronoi noise, over two cut sides -->
+  <path style="fill:#7f7f7f;fill-opacity:0.25;stroke:#3f3f3f;stroke-width:1;stroke-linejoin:round" d="M 1.5,11 4.5,8 7,3.5 9.5,6.5 12,6 15.5,2.5 18,7.5 22.5,11 19,12.5 16,11.5 12,16 8.5,12.5 5,13.5 Z" />
+  <path style="fill:none;stroke:#3f3f3f;stroke-width:0.7;stroke-linejoin:round" d="M 4.5,8 8.5,9.5 12,10.5 16,11.5 M 7,3.5 8.5,9.5 8.5,12.5 M 5,13.5 8.5,9.5 12,6 M 15.5,2.5 14.5,8 12,10.5 12,16 M 18,7.5 14.5,8 M 19,12.5 14.5,8" />
+  <path style="fill:#7f7f7f;fill-opacity:0.4;stroke:#3f3f3f;stroke-width:1;stroke-linejoin:round" d="M 1.5,11 5,13.5 8.5,12.5 12,16 V 22.5 L 1.5,17.5 Z" />
+  <path style="fill:#3f3f3f;fill-opacity:0.6;stroke:#3f3f3f;stroke-width:1;stroke-linejoin:round" d="M 12,16 16,11.5 19,12.5 22.5,11 V 17.5 L 12,22.5 Z" />
+</svg>

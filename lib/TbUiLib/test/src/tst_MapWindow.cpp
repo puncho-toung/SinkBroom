@@ -119,9 +119,9 @@ const auto ToolSidebarExpandedKey = QString{"Windows/MapWindow_ToolSidebar/Expan
 
 // the docks of the built-in panels; the lit preview's exists with its build switch only
 #ifdef TB_ENABLE_LIT_PREVIEW
-constexpr auto SidebarDockCount = qsizetype{8};
+constexpr auto SidebarDockCount = qsizetype{10};
 #else
-constexpr auto SidebarDockCount = qsizetype{7};
+constexpr auto SidebarDockCount = qsizetype{9};
 #endif
 
 const auto DockLayoutVersionKey = QString{"Windows/MapWindow/DockLayoutVersion"};
@@ -214,6 +214,8 @@ struct SidebarDocks
   QDockWidget* issues;
   QDockWidget* lightEditor;
   QDockWidget* prefabs;
+  QDockWidget* aas;
+  QDockWidget* terrain;
 #ifdef TB_ENABLE_LIT_PREVIEW
   QDockWidget* litPreview;
 #endif
@@ -227,6 +229,7 @@ struct SidebarDocks
   std::vector<QAction*> sortedToggleActions() const
   {
     return {
+      aas->toggleViewAction(),
       console->toggleViewAction(),
       entity->toggleViewAction(),
       face->toggleViewAction(),
@@ -237,6 +240,7 @@ struct SidebarDocks
 #endif
       map->toggleViewAction(),
       prefabs->toggleViewAction(),
+      terrain->toggleViewAction(),
     };
   }
 };
@@ -251,6 +255,8 @@ SidebarDocks findSidebarDocks(const MapWindow& window)
     window.findChild<QDockWidget*>("MapWindow_Sidebar_Issues"),
     window.findChild<QDockWidget*>("MapWindow_Sidebar_LightEditor"),
     window.findChild<QDockWidget*>("MapWindow_Sidebar_Prefabs"),
+    window.findChild<QDockWidget*>("MapWindow_Sidebar_AAS"),
+    window.findChild<QDockWidget*>("MapWindow_Sidebar_Terrain"),
 #ifdef TB_ENABLE_LIT_PREVIEW
     window.findChild<QDockWidget*>("MapWindow_Sidebar_LitPreview"),
 #endif
@@ -262,6 +268,8 @@ SidebarDocks findSidebarDocks(const MapWindow& window)
   REQUIRE(docks.issues != nullptr);
   REQUIRE(docks.lightEditor != nullptr);
   REQUIRE(docks.prefabs != nullptr);
+  REQUIRE(docks.aas != nullptr);
+  REQUIRE(docks.terrain != nullptr);
 #ifdef TB_ENABLE_LIT_PREVIEW
   REQUIRE(docks.litPreview != nullptr);
 #endif
@@ -552,7 +560,8 @@ TEST_CASE("MapWindow")
     CHECK(toolSidebar->entries() == toggleActions);
     for (const auto* action : toggleActions)
     {
-      CHECK(!action->icon().isNull());
+      // the AAS panel has a text button
+      CHECK(action->icon().isNull() == (action == docks.aas->toggleViewAction()));
     }
 
     const auto actions = toolSidebar->actions();

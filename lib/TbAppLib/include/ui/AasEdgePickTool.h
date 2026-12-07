@@ -59,8 +59,8 @@ public:
   ~AasEdgePickTool() override;
 
   /**
-   * Phase 2C H4: how far along the ray of the pick result the first opaque brush, patch
-   * or terrain face lies (float max: none); a see-through brush (clip, trigger) hides
+   * Phase 2C H4: how far along the ray of the pick result the first opaque brush or
+   * patch face lies (float max: none); a see-through brush (clip, trigger) hides
    * nothing. The edge pick and the area pick ignore the floors behind it in the 3D view.
    */
   static float firstOpaqueHit(const mdl::PickResult& pickResult);

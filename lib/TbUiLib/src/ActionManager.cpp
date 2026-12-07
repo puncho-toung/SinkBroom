@@ -45,8 +45,6 @@
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h" // IWYU pragma: keep
 #include "ui/MapWindow.h"
-#include "ui/TerrainGeneratorDialog.h"
-#include "ui/TerrainSculptTool.h"
 #include "ui/StandardShortcut.h"
 #include "ui/VisportalCurtainsDialog.h"
 
@@ -238,32 +236,6 @@ void ActionManager::createViewActions()
     KeySequence{"]"},
     [](auto& context) { context.mapView().increaseSweepScale(); },
     [](const auto& context) { return context.hasDocument(); },
-  });
-  // LF3: the terrain path's keys, only while the terrain tool is in its path mode (its
-  // tool context is NoTool, where no other view action takes Return or Backspace)
-  const auto terrainPathMode = [](const auto& context) {
-    return context.hasDocument()
-           && context.mapWindow().toolBox().terrainSculptToolActive()
-           && context.mapWindow().toolBox().terrainSculptTool().mode()
-                == TerrainSculptTool::Mode::Path;
-  };
-  addAction(Action{
-    std::filesystem::path{"Controls/Map view/Apply terrain path"},
-    "Apply Terrain Path",
-    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::NoTool,
-    KeySequence{"Return"},
-    [](auto& context) { context.mapWindow().toolBox().terrainSculptTool().applyPath(); },
-    terrainPathMode,
-  });
-  addAction(Action{
-    std::filesystem::path{"Controls/Map view/Remove last terrain path point"},
-    "Remove Last Terrain Path Point",
-    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::NoTool,
-    KeySequence{"Backspace"},
-    [](auto& context) {
-      context.mapWindow().toolBox().terrainSculptTool().removeLastPathPoint();
-    },
-    terrainPathMode,
   });
 
   /* ========== Translation ========== */
@@ -1571,26 +1543,6 @@ void ActionManager::createToolsMenu()
       return context.hasDocument() && context.mapWindow().toolBox().sweepToolActive();
     },
     std::filesystem::path{"SweepTool.svg"},
-  }));
-  toolsMenu.addItem(addAction(Action{
-    "Menu/Edit/Tools/Terrain Sculpt Tool",
-    "Terrain Sculpt Tool",
-    ActionContext::Any,
-    KeySequence{},
-    [](auto& context) { context.mapWindow().toolBox().toggleTerrainSculptTool(); },
-    [](const auto& context) { return context.hasDocument(); },
-    [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().terrainSculptToolActive();
-    },
-    std::filesystem::path{"VertexTool.svg"},
-  }));
-  toolsMenu.addItem(addAction(Action{
-    "Menu/Edit/Tools/Generate Terrain...",
-    "Generate Terrain...",
-    ActionContext::Any,
-    KeySequence{},
-    [](auto& context) { showTerrainGeneratorDialog(&context.mapWindow(), context.map()); },
-    [](const auto& context) { return context.hasDocument(); },
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Create Visportal Curtains...",

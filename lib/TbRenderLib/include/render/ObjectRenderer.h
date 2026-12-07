@@ -25,9 +25,7 @@
 #include "render/EntityRenderer.h"
 #include "render/GroupRenderer.h"
 #include "render/PatchRenderer.h"
-#include "render/TerrainRenderer.h"
 
-#include <memory>
 #include <vector>
 
 namespace tb
@@ -63,7 +61,6 @@ private:
   EntityRenderer m_entityRenderer;
   BrushRenderer m_brushRenderer;
   PatchRenderer m_patchRenderer;
-  TerrainRenderer m_terrainRenderer;
 
 public:
   template <typename BrushFilterT>
@@ -76,7 +73,6 @@ public:
     , m_entityRenderer{logger, entityModelManager, editorContext}
     , m_brushRenderer{brushFilter}
     , m_patchRenderer{editorContext}
-    , m_terrainRenderer{editorContext}
   {
   }
 
@@ -89,9 +85,6 @@ public: // object management
   void invalidate();
   void clear();
   void reloadModels();
-
-  /** The terrain preview's meshes, shared by the map's object renderers (Phase 2C). */
-  void setTerrainMeshes(std::shared_ptr<TerrainMeshes> meshes);
 
 public: // configuration
   void setShowOverlays(bool showOverlays);

@@ -38,7 +38,6 @@ target_sources(TbRenderLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TextAnchor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TextRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Transformation.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TriangleRenderer.cpp
 
   PUBLIC FILE_SET headers TYPE HEADERS

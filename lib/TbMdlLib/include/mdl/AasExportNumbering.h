@@ -121,8 +121,8 @@ enum class AasSourceMatchStatus
 {
   NoPrimitive,   // the cut names no map primitive (grid, air, bounds ...)
   Matched,       // the brush or patch is there, at its number or found by its shape
-  MatchedEntity, // the cut names an entity alone (a terrain tile), and it is there
-  NoEntity,      // no terrain tile holds the folded brush now
+  MatchedEntity, // the cut names an entity alone (a func_terrain), and it is there
+  NoEntity,      // no func_terrain has that number now
   NoBrush,       // no brush or patch of the recorded shape is in the map now
   Ambiguous,     // several brushes or patches have the recorded shape
   SideChanged,   // the brush has no side with the recorded plane
@@ -148,8 +148,7 @@ struct AasSourceMatch
  * shape index (null: no search): one of that shape is the one (its number moved), several
  * are refused, none is gone. Then the side's plane where the cut records the side as
  * written (side, midsplit, gravity): at the recorded index, else at any index of the
- * same brush. A terrain record names the func_terrain whose tile holds the folded brush:
- * at the recorded number first, else the one tile that holds the brush's centre.
+ * same brush. A terrain record names the func_terrain at the recorded number.
  */
 AasSourceMatch matchAasCutSource(
   const AasExportNumbering& numbering,

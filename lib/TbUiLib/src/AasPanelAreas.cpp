@@ -42,7 +42,6 @@
 #include "mdl/EntityNode.h"
 #include "mdl/Map.h"
 #include "mdl/PatchNode.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/WorldNode.h"
 #include "render/AasOverlayRenderer.h"
 #include "ui/AasAreaPickTool.h"
@@ -132,8 +131,8 @@ QString commandTitle(const AasAreaCommand command, const std::string& type)
            : commandName(command, type);
 }
 
-// Phase 2C H4 fix 1: whether a change of the node can change the AAS's floors: a brush, a
-// patch or a terrain tile; a brush entity (its classname and keys decide how the compiler
+// Phase 2C H4 fix 1: whether a change of the node can change the AAS's floors: a brush or
+// a patch; a brush entity (its classname and keys decide how the compiler
 // reads its brushes); a layer or group that holds any of them (left out of the export,
 // added, removed). Never a point entity (a light, a monster, a path corner) or
 // worldspawn's keys: they move no floor (H3's contract: nothing here stores an export or
@@ -142,7 +141,7 @@ bool aasGeometryNode(const mdl::Node& node)
 {
   if (
     dynamic_cast<const mdl::BrushNode*>(&node)
-    || dynamic_cast<const mdl::PatchNode*>(&node) || mdl::asTerrainNode(&node))
+    || dynamic_cast<const mdl::PatchNode*>(&node))
   {
     return true;
   }
@@ -203,11 +202,11 @@ QDateTime overlaySourceTime(const std::filesystem::path& overlay)
 }
 
 // Phase 2C H4 fix 2: whether a change of the node may move an entity the compiler floods a type
-// from (mdl::aasFloodSeeds): a point entity, or a layer or group holding one; never worldspawn,
-// a terrain tile or a brush entity (a change of those is one of the geometry: planned anyway)
+// from (mdl::aasFloodSeeds): a point entity, or a layer or group holding one; never worldspawn
+// or a brush entity (a change of those is one of the geometry: planned anyway)
 bool pointEntityNode(const mdl::Node& node)
 {
-  if (dynamic_cast<const mdl::WorldNode*>(&node) || mdl::asTerrainNode(&node))
+  if (dynamic_cast<const mdl::WorldNode*>(&node))
   {
     return false;
   }
@@ -783,7 +782,7 @@ void AasPanel::mapTransactionDone(
   }
   // Phase 2C H4: H4's write, its undo and its redo change nothing the overlay should know
   // of; H4 fix 1: of every other modification, only one of the AAS's geometry (brushes,
-  // terrain, brush entities and what holds them) makes the overlay older than the map;
+  // brush entities and what holds them) makes the overlay older than the map;
   // an undo of one is a change too (the map no longer is what the overlay was compiled
   // from, or it is again: in doubt, refuse)
   if (std::exchange(m_aasGeometryChanged, false) && isModification)
@@ -792,7 +791,7 @@ void AasPanel::mapTransactionDone(
     {
       m_lastMapEdit = QDateTime::currentDateTime();
       m_lastMapEditReason = tr(
-        "Brushes or terrain changed after the compile that wrote this overlay (H4's "
+        "Brushes changed after the compile that wrote this overlay (H4's "
         "own writes aside)");
     }
     // the record follows the map: while it differs from its file (H4's writes too), a
@@ -889,10 +888,10 @@ void AasPanel::loadMapEditTime()
   m_lastMapEditReason =
     record[2] == "0"
       ? tr(
-          "Brushes or terrain changed after the compile that wrote this overlay (H4's "
+          "Brushes changed after the compile that wrote this overlay (H4's "
           "own writes aside)")
       : tr(
-          "An editor session changed brushes or terrain of this map after its last "
+          "An editor session changed brushes of this map after its last "
           "save and ended without saving them");
 }
 

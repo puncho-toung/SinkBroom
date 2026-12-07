@@ -41,7 +41,6 @@ class LayerNode;
 class Node;
 class NodeSerializer;
 class WorldNode;
-struct TerrainRowCache;
 
 class NodeWriter
 {
@@ -50,7 +49,6 @@ private:
 
   const WorldNode& m_world;
   std::unique_ptr<NodeSerializer> m_serializer;
-  const TerrainRowCache* m_terrainRows = nullptr; // while writeMap runs
 
 public:
   NodeWriter(const WorldNode& world, std::ostream& stream);

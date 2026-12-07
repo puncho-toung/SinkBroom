@@ -29,7 +29,6 @@
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/TagAttribute.h"
-#include "mdl/TerrainNode.h"
 #include "render/AasOverlayRenderer.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
@@ -55,15 +54,13 @@ public:
 } // namespace
 
 /**
- * How far along the pick ray the first opaque brush, patch or terrain face lies: the
+ * How far along the pick ray the first opaque brush or patch face lies: the
  * edges behind it are hidden in the 3D view. A see-through brush (clip, trigger) hides
  * nothing. (Phase 2C H4: shared with the area pick, for any ray's pick result.)
  */
 float AasEdgePickTool::firstOpaqueHit(const mdl::PickResult& pickResult)
 {
-  const auto types =
-    mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType
-    | mdl::TerrainNode::TerrainHitType;
+  const auto types = mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType;
   // the nearest, whatever order the view sorts its hits in
   auto nearest = std::numeric_limits<float>::max();
   for (const auto& hit : pickResult.all())

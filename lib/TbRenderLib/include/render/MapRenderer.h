@@ -44,7 +44,6 @@ class LayerNode;
 class Map;
 class Node;
 struct SelectionChange;
-class TerrainTileIndex;
 } // namespace mdl
 
 namespace render
@@ -54,7 +53,6 @@ class EntityLinkRenderer;
 class GroupLinkRenderer;
 class ObjectRenderer;
 class RenderBatch;
-class TerrainMeshes;
 class RenderContext;
 
 class MapRenderer
@@ -78,11 +76,6 @@ private:
   };
 
   std::unordered_map<mdl::Node*, int> m_trackedNodes;
-
-  // Phase 2C: the tiles by tileId, for the terrain preview's neighbours, and the preview's
-  // meshes, which the three object renderers share (a tile keeps its mesh across them)
-  std::unique_ptr<mdl::TerrainTileIndex> m_terrainIndex;
-  std::shared_ptr<TerrainMeshes> m_terrainMeshes;
 
   NotifierConnection m_notifierConnection;
 

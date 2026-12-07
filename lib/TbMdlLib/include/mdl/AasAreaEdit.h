@@ -350,7 +350,7 @@ struct AasEditOptions
 /**
  * Delete: brushes that remove the selected areas of the overlay's type at the next compile,
  * from just under the floor to the ceiling or sky above it (a lower brush would leave a floor
- * on its top; under a terrain tile, its underside), their sides drawn in from the floors'
+ * on its top), their sides drawn in from the floors'
  * edges by the box's reach where another area lies across and left on the edge where a wall
  * does. Phase 2C H4 fix 1: one prism a group of adjacent selected floors whose convex hull
  * takes no floor that is not selected (a flat bottom under the group's lowest ground); one

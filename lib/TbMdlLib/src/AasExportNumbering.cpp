@@ -30,7 +30,6 @@
 #include "mdl/Layer.h"
 #include "mdl/LayerNode.h"
 #include "mdl/PatchNode.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/WorldNode.h"
 
 #include "kd/overload.h"
@@ -188,21 +187,6 @@ Node* atNumber(const AasExportNumbering& numbering, const AasCutPrimitive& recor
   return record.primitive >= 0 && size_t(record.primitive) < primitives.size()
            ? primitives[size_t(record.primitive)]
            : nullptr;
-}
-
-/** A terrain tile holds the brush its fold made: the bounds within 0.25 u, the centre. */
-bool holdsFoldBrush(const Node& node, const AasCutPrimitive& record)
-{
-  if (!dynamic_cast<const TerrainNode*>(&node))
-  {
-    return false;
-  }
-  const auto& bounds = node.logicalBounds();
-  const auto recorded = vm::bbox3d{record.bounds};
-  const auto grown = vm::bbox3d{
-    bounds.min - vm::vec3d::fill(BoundsTolerance),
-    bounds.max + vm::vec3d::fill(BoundsTolerance)};
-  return grown.contains(recorded) && bounds.contains(recorded.center());
 }
 
 } // namespace
@@ -370,44 +354,23 @@ AasSourceMatch matchAasCutSource(
 
   if (primitive->type == AasCutPrimitive::Type::Terrain)
   {
-    // the func_terrain whose tile holds the folded brush: at its number, else the one tile
-    // whose bounds hold the brush's centre (tiles do not overlap)
-    auto found = std::optional<size_t>{};
-    if (
-      primitive->entity >= 0 && size_t(primitive->entity) < entities.size()
-      && holdsFoldBrush(*entities[size_t(primitive->entity)].node, *primitive))
+    // a brush that the compiler made from an old map's func_terrain: the editor holds that
+    // entity as plain text, so it is found by its number alone
+    auto* node = primitive->entity >= 0 && size_t(primitive->entity) < entities.size()
+                   ? entities[size_t(primitive->entity)].node
+                   : nullptr;
+    const auto* entityNode = dynamic_cast<const EntityNode*>(node);
+    if (entityNode && entityNode->entity().classname() == "func_terrain")
     {
-      found = size_t(primitive->entity);
+      match.status = AasSourceMatchStatus::MatchedEntity;
+      match.entity = node;
+      match.entityNumber = primitive->entity;
     }
     else
     {
-      auto count = size_t(0);
-      for (size_t e = 0; e < entities.size(); ++e)
-      {
-        if (holdsFoldBrush(*entities[e].node, *primitive))
-        {
-          found = e;
-          ++count;
-        }
-      }
-      if (count > 1)
-      {
-        match.status = AasSourceMatchStatus::Ambiguous;
-        match.reason = std::to_string(count) + " terrain tiles hold the folded brush";
-        return match;
-      }
-      match.foundByShape = found.has_value();
-    }
-    if (!found)
-    {
       match.status = AasSourceMatchStatus::NoEntity;
-      match.reason = "no terrain tile holds the brush the compile folded from "
-                     + numberText(*primitive);
-      return match;
+      match.reason = "no func_terrain at " + numberText(*primitive);
     }
-    match.status = AasSourceMatchStatus::MatchedEntity;
-    match.entity = entities[*found].node;
-    match.entityNumber = int32_t(*found);
     return match;
   }
 

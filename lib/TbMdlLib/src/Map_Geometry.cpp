@@ -44,8 +44,6 @@
 #include "mdl/Node.h"
 #include "mdl/NodeHandles.h"
 #include "mdl/PatchNode.h"
-#include "mdl/TerrainNode.h"
-#include "mdl/Map_Terrain.h"
 #include "mdl/Polyhedron3.h"
 #include "mdl/SetLinkIdsCommand.h"
 #include "mdl/SwapNodeContentsCommand.h"
@@ -200,12 +198,6 @@ bool transformSelection(
     }
   }
 
-  // terrain tiles move by whole tiles only and never onto another tile (SC3.1)
-  if (!checkTerrainTransform(map, nodesToTransform, transformation))
-  {
-    return false;
-  }
-
   using TransformResult = Result<std::pair<Node*, NodeContents>>;
 
   const auto alignmentLock = map.editorContext().alignmentLock();
@@ -230,14 +222,6 @@ bool transformSelection(
             return std::make_pair(&groupNode, NodeContents{std::move(group)});
           },
           [&](EntityNode& entityNode) -> TransformResult {
-            if (const auto* terrainNode = asTerrainNode(&entityNode))
-            {
-              return transformTerrainEntity(*terrainNode, transformation)
-                     | kdl::transform([&](auto entity) {
-                         return std::pair<Node*, NodeContents>{
-                           &entityNode, NodeContents{std::move(entity)}};
-                       });
-            }
             auto entity = entityNode.entity();
             entity.transform(transformation, updateAngleProperty, rotationPolicy);
             return std::make_pair(&entityNode, NodeContents{std::move(entity)});

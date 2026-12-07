@@ -203,10 +203,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TagManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TagMatcher.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TagVisitor.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/Terrain.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainNode.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainStrokeCommand.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainValidators.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Transaction.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UndoableCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UpdateBrushFaceAttributes.cpp
@@ -243,13 +240,11 @@ target_link_libraries(TbMdlLib
     TbVersionLib
   PUBLIC
     fmt::fmt-header-only
-    ExactLib
     KdLib
     TbBaseLib
     TbElLib
     TbFsLib
     TbGlLib
-    TbTerrainLib
   )
 
 add_subdirectory(test)

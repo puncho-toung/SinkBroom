@@ -35,7 +35,6 @@
 #include "mdl/Map_NodeLocking.h"
 #include "mdl/Map_NodeVisibility.h"
 #include "mdl/Map_Selection.h"
-#include "mdl/Map_Terrain.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/Node.h"
 #include "mdl/NodeQueries.h"
@@ -315,20 +314,6 @@ std::vector<Node*> addNodes(
     return parent == &map.worldNode() || parent->isDescendantOf(map.worldNode());
   }));
 
-  // one tile per (TX, TY), in a layer only (SC3.1): refuse before anything is added. The
-  // nodes are ours either way, as the command's would be on a failure (review F4)
-  if (!checkTerrainAdd(map, nodes))
-  {
-    for (const auto& [parent, children] : nodes)
-    {
-      for (auto* child : children)
-      {
-        delete child;
-      }
-    }
-    return {};
-  }
-
   auto transaction = Transaction{map, "Add Objects"};
   if (!map.executeAndStore(AddRemoveNodesCommand::add(nodes)))
   {
@@ -360,15 +345,8 @@ void duplicateSelectedNodes(Map& map)
   // nodesToAdd is ordered by pointer, so this keeps the order in which they were cloned
   auto clonedRoots = std::vector<Node*>{};
 
-  // a tile's copy would stand on the tile's own (TX, TY): duplicate the rest (review F4)
-  auto skippedTiles = size_t(0);
   for (auto* original : map.selection().nodes)
   {
-    if (asTerrainNode(original))
-    {
-      ++skippedTiles;
-      continue;
-    }
     auto& suggestedParent = parentForNodes(map, {original});
     auto* clone = original->cloneRecursively(map.worldBounds());
 
@@ -402,18 +380,6 @@ void duplicateSelectedNodes(Map& map)
     }
 
     nodesToSelect.push_back(clone);
-  }
-
-  if (skippedTiles > 0)
-  {
-    map.logger().warn() << "Duplicate left out " << skippedTiles
-                        << (skippedTiles == 1 ? " terrain tile" : " terrain tiles")
-                        << ": a copy would stand on the tile's own position (move a tile by "
-                           "whole tiles instead)";
-  }
-  if (nodesToAdd.empty())
-  {
-    return;
   }
 
   resetLinkIdsOfNonGroupedNodes(nodesToAdd);
@@ -657,12 +623,6 @@ bool updateNodeContents(
 {
 
   if (!checkLinkedGroupsToUpdate(changedLinkedGroups))
-  {
-    return false;
-  }
-
-  // a tile's entity stays writable as rows the codec decodes, whichever edit swaps it (review F2)
-  if (!checkTerrainContents(map, nodesToSwap))
   {
     return false;
   }

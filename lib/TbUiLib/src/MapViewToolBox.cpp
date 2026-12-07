@@ -46,8 +46,6 @@
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/SweepToolPage.h"
-#include "ui/TerrainSculptTool.h"
-#include "ui/TerrainSculptToolPage.h"
 #include "ui/VertexTool.h"
 
 #include "kd/contracts.h"
@@ -149,16 +147,6 @@ const SweepTool& MapViewToolBox::sweepTool() const
 SweepTool& MapViewToolBox::sweepTool()
 {
   return KDL_CONST_OVERLOAD(sweepTool());
-}
-
-const TerrainSculptTool& MapViewToolBox::terrainSculptTool() const
-{
-  return *m_terrainSculptTool;
-}
-
-TerrainSculptTool& MapViewToolBox::terrainSculptTool()
-{
-  return KDL_CONST_OVERLOAD(terrainSculptTool());
 }
 
 const ScaleTool& MapViewToolBox::scaleTool() const
@@ -357,16 +345,6 @@ bool MapViewToolBox::sweepToolActive() const
   return m_sweepTool->active();
 }
 
-void MapViewToolBox::toggleTerrainSculptTool()
-{
-  toggleTool(terrainSculptTool());
-}
-
-bool MapViewToolBox::terrainSculptToolActive() const
-{
-  return m_terrainSculptTool->active();
-}
-
 void MapViewToolBox::moveSweepCenter(const vm::vec3d& delta)
 {
   contract_pre(sweepToolActive());
@@ -561,7 +539,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_extrudeTool = std::make_unique<ExtrudeTool>(m_document);
   m_rotateTool = std::make_unique<RotateTool>(m_document);
   m_sweepTool = std::make_unique<SweepTool>(m_document);
-  m_terrainSculptTool = std::make_unique<TerrainSculptTool>(m_document);
   m_scaleTool = std::make_unique<ScaleTool>(m_document);
   m_shearTool = std::make_unique<ShearTool>(m_document);
   m_vertexTool = std::make_unique<VertexTool>(m_document);
@@ -575,7 +552,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     assembleBrushTool(),
     rotateTool(),
     sweepTool(),
-    terrainSculptTool(),
     scaleTool(),
     shearTool(),
     controlPointTool(),
@@ -630,7 +606,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addTool(moveObjectsTool());
   addTool(rotateTool());
   addTool(sweepTool());
-  addTool(terrainSculptTool());
   addTool(scaleTool());
   addTool(shearTool());
   addTool(extrudeTool());
@@ -655,9 +630,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
 
   m_sweepToolPage = new SweepToolPage{sweepTool(), parent};
   bookCtrl->addWidget(m_sweepToolPage);
-
-  m_terrainSculptToolPage = new TerrainSculptToolPage{terrainSculptTool(), parent};
-  bookCtrl->addWidget(m_terrainSculptToolPage);
 
   m_scaleToolPage = new ScaleToolPage{m_document, scaleTool(), parent};
   bookCtrl->addWidget(m_scaleToolPage);
@@ -750,10 +722,6 @@ void MapViewToolBox::updateToolPage()
   else if (sweepToolActive())
   {
     m_bookCtrl->setCurrentWidget(m_sweepToolPage);
-  }
-  else if (terrainSculptToolActive())
-  {
-    m_bookCtrl->setCurrentWidget(m_terrainSculptToolPage);
   }
   else if (scaleToolActive())
   {

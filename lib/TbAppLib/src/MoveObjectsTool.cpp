@@ -19,20 +19,16 @@
 
 #include "ui/MoveObjectsTool.h"
 
-#include "base/Logger.h"
 #include "mdl/Grid.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Nodes.h"
-#include "mdl/Map_Terrain.h"
-#include "mdl/TerrainNode.h"
 #include "mdl/TransactionScope.h"
 #include "ui/InputState.h"
 #include "ui/MapDocument.h"
 
 #include "vm/bbox.h"
 
-#include <algorithm>
 #include <cassert>
 
 namespace tb::ui
@@ -49,12 +45,6 @@ const mdl::Grid& MoveObjectsTool::grid() const
   return m_document.map().grid();
 }
 
-bool MoveObjectsTool::movesTerrainTiles() const
-{
-  // a pending duplicate leaves every tile out (Fable w2 F3)
-  return !m_duplicateObjects && mdl::selectionHasTerrainTiles(m_document.map());
-}
-
 bool MoveObjectsTool::startMove(const InputState& inputState)
 {
   auto& map = m_document.map();
@@ -68,15 +58,6 @@ bool MoveObjectsTool::startMove(const InputState& inputState)
     duplicateObjects(inputState) ? "Duplicate Objects" : "Move Objects",
     mdl::TransactionScope::LongRunning);
   m_duplicateObjects = duplicateObjects(inputState);
-  if (
-    !m_duplicateObjects && mdl::selectionHasTerrainTiles(map)
-    && std::ranges::any_of(
-      map.selection().nodes, [](const auto* node) { return !mdl::asTerrainNode(node); }))
-  {
-    // Phase 2C (Fable w2 F3): said once a drag
-    map.logger().info()
-      << "The selection holds terrain tiles: it moves by whole tiles (1024 units) in X and Y";
-  }
   return true;
 }
 
@@ -101,11 +82,6 @@ MoveObjectsTool::MoveResult MoveObjectsTool::move(
   {
     m_duplicateObjects = false;
     duplicateSelectedNodes(map);
-    // Phase 2C (Fable w2 F2): a tile is never duplicated; never drag the original instead
-    if (!mdl::terrainDuplicateMayMove(map))
-    {
-      return MoveResult::Cancel;
-    }
   }
 
   return translateSelection(map, delta) ? MoveResult::Continue : MoveResult::Deny;

@@ -48,7 +48,6 @@ class MoveObjectsTool;
 class ExtrudeTool;
 class RotateTool;
 class SweepTool;
-class TerrainSculptTool;
 class ScaleTool;
 class ShearTool;
 class VertexTool;
@@ -72,7 +71,6 @@ private:
   std::unique_ptr<ExtrudeTool> m_extrudeTool;
   std::unique_ptr<RotateTool> m_rotateTool;
   std::unique_ptr<SweepTool> m_sweepTool;
-  std::unique_ptr<TerrainSculptTool> m_terrainSculptTool;
   std::unique_ptr<ScaleTool> m_scaleTool;
   std::unique_ptr<ShearTool> m_shearTool;
   std::unique_ptr<VertexTool> m_vertexTool;
@@ -84,7 +82,6 @@ private:
   QWidget* m_emptyToolPage = nullptr;
   QWidget* m_rotateToolPage = nullptr;
   QWidget* m_sweepToolPage = nullptr;
-  QWidget* m_terrainSculptToolPage = nullptr;
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
   QWidget* m_drawShapeToolPage = nullptr;
@@ -122,9 +119,6 @@ public: // tools
 
   const SweepTool& sweepTool() const;
   SweepTool& sweepTool();
-
-  const TerrainSculptTool& terrainSculptTool() const;
-  TerrainSculptTool& terrainSculptTool();
 
   const ScaleTool& scaleTool() const;
   ScaleTool& scaleTool();
@@ -169,9 +163,6 @@ public: // tools
   bool canToggleSweepTool() const;
   void toggleSweepTool();
   bool sweepToolActive() const;
-
-  void toggleTerrainSculptTool();
-  bool terrainSculptToolActive() const;
   void moveSweepCenter(const vm::vec3d& delta);
   void rotateSweepCap(const vm::vec3d& axis, double angle);
   void scaleSweepCap(double distance);

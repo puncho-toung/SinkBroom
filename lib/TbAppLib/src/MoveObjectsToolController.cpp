@@ -21,7 +21,6 @@
 
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
-#include "mdl/Map_Terrain.h"
 #include "mdl/ModelUtils.h"
 #include "render/RenderContext.h"
 #include "ui/GestureTracker.h"
@@ -80,20 +79,7 @@ public:
   DragHandleSnapper makeDragHandleSnapper(
     const InputState&, const SnapMode) const override
   {
-    // Phase 2C (review F9): a selection with a terrain tile moves by whole tiles in X and Y,
-    // decided at every step, as a Ctrl-drag's duplicate leaves the tiles out (Fable w2 F3)
-    return [&tool = m_tool, relative = makeRelativeHandleSnapper(m_tool.grid())](
-             const InputState& inputState,
-             const DragState& dragState,
-             const vm::vec3d& proposedHandlePosition) -> std::optional<vm::vec3d> {
-      if (tool.movesTerrainTiles())
-      {
-        return dragState.initialHandlePosition
-               + mdl::snapTerrainMove(
-                 tool.grid(), proposedHandlePosition - dragState.initialHandlePosition);
-      }
-      return relative(inputState, dragState, proposedHandlePosition);
-    };
+    return makeRelativeHandleSnapper(m_tool.grid());
   }
 };
 
