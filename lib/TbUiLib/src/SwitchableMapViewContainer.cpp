@@ -73,6 +73,11 @@ bool SwitchableMapViewContainer::active() const
   return m_activationTracker->active();
 }
 
+void SwitchableMapViewContainer::activateAndFocus()
+{
+  m_activationTracker->activateAndFocus();
+}
+
 void SwitchableMapViewContainer::switchToMapView(const MapViewLayout viewId)
 {
   m_activationTracker->clear();

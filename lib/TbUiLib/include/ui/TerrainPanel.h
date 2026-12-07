@@ -23,6 +23,7 @@
 #include <QString>
 
 #include "base/NotifierConnection.h"
+#include "mdl/Map_Terrain.h"
 #include "mdl/TerrainGenerator.h"
 #include "ui/SidebarPanel.h"
 
@@ -87,7 +88,7 @@ private:
   mdl::TerrainSettings m_settings;
   // what each landform was left with
   std::map<mdl::TerrainKind, mdl::TerrainSettings> m_leftSettings;
-  // unset: the map's current material, and the same as the ground
+  // unset: the map's current material, and the same as the ground; see materials
   std::optional<std::string> m_groundMaterial;
   std::optional<std::string> m_cliffMaterial;
 
@@ -124,6 +125,10 @@ public:
   std::filesystem::path iconPath() const override;
   void panelShown() override;
 
+signals:
+  /** The terrain was added to the map and is selected. */
+  void brushesCreated();
+
 private:
   void createGui();
   QWidget* createNumber(
@@ -150,7 +155,7 @@ private:
   void updateMaterials();
   void updateSelectionBoundsButton();
   void useSelectionBounds();
-  std::string groundMaterial() const;
+  mdl::TerrainMaterials materials() const;
 
   static Result computeResult(
     const mdl::TerrainSettings& settings, const std::atomic<bool>* cancel);

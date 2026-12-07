@@ -64,6 +64,23 @@ void MapViewActivationTracker::clear()
   m_active = false;
 }
 
+void MapViewActivationTracker::activateAndFocus()
+{
+  auto* target = static_cast<MapViewBase*>(nullptr);
+  for (auto* mapView : m_mapViews)
+  {
+    if (mapView->isVisible() && (!target || mapView->isCurrent()))
+    {
+      target = mapView;
+    }
+  }
+  if (target)
+  {
+    target->setFocus();
+    activate();
+  }
+}
+
 void MapViewActivationTracker::windowActivationChanged(const bool active)
 {
   if (!active)

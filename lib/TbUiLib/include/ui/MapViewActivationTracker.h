@@ -80,6 +80,13 @@ public:
   void clear();
 
   /**
+   * Activates the map views without a click on one of them and gives the focus to the one
+   * that had it last, for a command outside of them whose result is to be used in them at
+   * once.
+   */
+  void activateAndFocus();
+
+  /**
    * Indicates that the activation state of the map window has changed.
    *
    * @param active true if the map window has become active, and false otherwise

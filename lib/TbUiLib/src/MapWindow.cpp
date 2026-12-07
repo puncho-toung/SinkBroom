@@ -128,6 +128,7 @@
 #include "ui/SidebarPanels.h"
 #include "ui/SignalDelayer.h"
 #include "ui/SwitchableMapViewContainer.h"
+#include "ui/TerrainPanel.h"
 #include "ui/ToolSidebar.h"
 #include "ui/VertexTool.h"
 #include "ui/ViewUtils.h"
@@ -691,6 +692,11 @@ void MapWindow::createGui()
   {
     m_sidebarManager->registerPanel(std::move(panel));
   }
+  connect(
+    qobject_cast<TerrainPanel*>(m_sidebarManager->panel(TerrainPanel::PanelId)),
+    &TerrainPanel::brushesCreated,
+    this,
+    &MapWindow::terrainCreated);
 #ifdef TB_ENABLE_LIT_PREVIEW
   // the view container notified its first camera before the panels existed
   m_mapView->cameraDidChangeNotifier(m_mapView->perspectiveCamera());
@@ -2644,6 +2650,20 @@ void MapWindow::reset2dCameras()
   {
     m_mapView->reset2dCameras(mapView2d->camera(), true);
   }
+}
+
+void MapWindow::terrainCreated()
+{
+  // from inside the new ground there is nothing to see
+  const auto position = vm::vec3d{m_mapView->perspectiveCamera().position()};
+  if (std::ranges::any_of(m_document->map().selection().brushes, [&](const auto* node) {
+        return node->brush().containsPoint(position);
+      }))
+  {
+    focusCameraOnSelection();
+  }
+  // the next drag moves the new brushes
+  m_mapView->activateAndFocus();
 }
 
 void MapWindow::focusCameraOnSelection()

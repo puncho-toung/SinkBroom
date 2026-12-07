@@ -41,9 +41,9 @@
 #include <QVBoxLayout>
 
 #include "base/Logger.h"
+#include "gl/MaterialManager.h"
 #include "mdl/BrushFace.h"
 #include "mdl/Map.h"
-#include "mdl/Map_Terrain.h"
 #include "mdl/Selection.h"
 #include "ui/ElidedLabel.h"
 #include "ui/MapDocument.h"
@@ -74,6 +74,11 @@ constexpr auto MaxPosition = 131072;
 constexpr auto MaxExtent = 2 * MaxPosition;
 // with less of the walkable ground in one piece, the summary says so
 constexpr auto MinWalkablePercent = 95;
+
+// the materials while none is current, if the game has them: brushes without a material can
+// hardly be seen
+constexpr auto DefaultGroundMaterial = "polyhaven/terrain/rock/coast_sand_05";
+constexpr auto DefaultCliffMaterial = "polyhaven/terrain/rock/rocky_trail";
 
 bool hasLevels(const Settings& s)
 {
@@ -622,6 +627,8 @@ void TerrainPanel::connectObservers()
   });
   m_notifierConnection += m_document.currentMaterialNameDidChangeNotifier.connect(
     [this]() { updateMaterials(); });
+  m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect(
+    [this]() { updateMaterials(); });
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     [this](const auto&) { updateSelectionBoundsButton(); });
 }
@@ -681,14 +688,17 @@ void TerrainPanel::updateMaterials()
              : QString::fromStdString(material.substr(material.find_last_of('/') + 1));
   };
 
-  const auto ground = groundMaterial();
+  const auto [ground, cliff] = materials();
   m_groundLabel->setText(
-    m_groundMaterial ? shortName(ground) : tr("%1 (current)").arg(shortName(ground)));
+    !m_groundMaterial && ground == m_document.map().currentMaterialName()
+      ? tr("%1 (current)").arg(shortName(ground))
+      : shortName(ground));
   m_groundLabel->setToolTip(QString::fromStdString(ground));
   m_groundResetButton->setVisible(m_groundMaterial.has_value());
 
-  m_cliffLabel->setText(m_cliffMaterial ? shortName(*m_cliffMaterial) : tr("Same as ground"));
-  m_cliffLabel->setToolTip(QString::fromStdString(m_cliffMaterial.value_or(ground)));
+  m_cliffLabel->setText(
+    m_cliffMaterial || cliff != ground ? shortName(cliff) : tr("Same as ground"));
+  m_cliffLabel->setToolTip(QString::fromStdString(cliff));
   m_cliffResetButton->setVisible(m_cliffMaterial.has_value());
 }
 
@@ -719,9 +729,18 @@ void TerrainPanel::useSelectionBounds()
   settingsChanged();
 }
 
-std::string TerrainPanel::groundMaterial() const
+mdl::TerrainMaterials TerrainPanel::materials() const
 {
-  return m_groundMaterial.value_or(m_document.map().currentMaterialName());
+  const auto& map = m_document.map();
+  if (
+    !m_groundMaterial && map.currentMaterialName() == mdl::BrushFace::NoMaterialName
+    && map.materialManager().material(DefaultGroundMaterial)
+    && map.materialManager().material(DefaultCliffMaterial))
+  {
+    return {DefaultGroundMaterial, m_cliffMaterial.value_or(DefaultCliffMaterial)};
+  }
+  const auto ground = m_groundMaterial.value_or(map.currentMaterialName());
+  return {ground, m_cliffMaterial.value_or(ground)};
 }
 
 TerrainPanel::Result TerrainPanel::computeResult(
@@ -844,14 +863,12 @@ void TerrainPanel::createBrushes()
   }
 
   auto& map = m_document.map();
-  const auto ground = groundMaterial();
-  const auto materials = mdl::TerrainMaterials{ground, m_cliffMaterial.value_or(ground)};
-
   // the new brushes are to be moved like any selection, not edited by a tool still active
   m_toolBox.deactivateAllTools();
 
   QApplication::setOverrideCursor(Qt::WaitCursor);
-  mdl::createTerrainBrushes(map, *m_generation, materials)
+  mdl::createTerrainBrushes(map, *m_generation, materials())
+    | kdl::transform([&]() { emit brushesCreated(); })
     | kdl::transform_error([&](const auto& e) {
         map.logger().error() << "Could not create the terrain: " << e.msg;
       });

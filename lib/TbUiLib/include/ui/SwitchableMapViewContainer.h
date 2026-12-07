@@ -80,6 +80,7 @@ public:
   void windowActivationStateChanged(bool active);
 
   bool active() const;
+  void activateAndFocus();
   void switchToMapView(MapViewLayout viewId);
 
   const MapViewToolBox& toolBox() const;

@@ -470,6 +470,7 @@ public:
 
   void reset2dCameras();
 
+  void terrainCreated();
   void focusCameraOnSelection();
   bool canFocusCamera() const;
 
