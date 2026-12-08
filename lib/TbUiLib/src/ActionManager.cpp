@@ -45,6 +45,7 @@
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h" // IWYU pragma: keep
 #include "ui/MapWindow.h"
+#include "ui/MarqueeSelectTool.h"
 #include "ui/StandardShortcut.h"
 #include "ui/VisportalCurtainsDialog.h"
 
@@ -1672,11 +1673,24 @@ void ActionManager::createToolsMenu()
     [](auto& context) { context.mapView().deactivateCurrentTool(); },
     [](const auto& context) { return context.hasDocument(); },
     [](const auto& context) {
-      // the light volume tool is not modal for the actions (D31), but it is a tool
-      return context.hasDocument() && !context.mapWindow().toolBox().anyModalToolActive()
-             && !context.mapWindow().toolBox().lightVolumeToolActive();
+      return context.hasDocument() && !context.mapWindow().toolBox().hasActiveModalTool()
+             && context.mapWindow().toolBox().defaultToolMode() == DefaultToolMode::Select;
     },
-    std::filesystem::path{"NoTool.svg"},
+    std::filesystem::path{"SelectTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Marquee Select Enclose",
+    "Marquee Select: Enclose",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) {
+      context.mapWindow().toolBox().marqueeSelectTool().toggleEnclose();
+    },
+    [](const auto& context) { return context.hasDocument(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().marqueeSelectTool().enclose();
+    },
   }));
 }
 

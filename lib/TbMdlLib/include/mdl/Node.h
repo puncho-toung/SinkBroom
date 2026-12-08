@@ -21,6 +21,7 @@
 
 #include "mdl/IssueType.h"
 #include "mdl/LockState.h"
+#include "mdl/MapFormat.h"
 #include "mdl/NodeVisitor.h"
 #include "mdl/Tag.h"
 #include "mdl/VisibilityState.h"
@@ -33,6 +34,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -74,6 +76,17 @@ private:
 
   mutable size_t m_lineNumber = 0;
   mutable size_t m_lineCount = 0;
+
+public:
+  struct SerializedNodeText
+  {
+    MapFormat format = MapFormat::Unknown;
+    std::shared_ptr<const std::string> text;
+    size_t lineCount = 0u;
+  };
+
+private:
+  mutable std::optional<SerializedNodeText> m_serializedCache;
 
   mutable std::vector<std::unique_ptr<Issue>> m_issues;
   mutable bool m_issuesValid = false;
@@ -372,6 +385,12 @@ public: // file position
   size_t lineCount() const;
   void setFilePosition(size_t lineNumber, size_t lineCount) const;
   bool containsLine(size_t lineNumber) const;
+
+public: // ES A1 serialized text cache
+  const std::optional<SerializedNodeText>& serializedCache() const;
+  void setSerializedCache(
+    MapFormat format, std::shared_ptr<const std::string> text, size_t lineCount) const;
+  void invalidateSerializedCache() const;
 
 public: // issue management
   std::vector<const Issue*> issues(const std::vector<const Validator*>& validators);

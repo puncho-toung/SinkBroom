@@ -148,6 +148,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SavePrefabDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SearchBox.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/KeyboardShortcutUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SidebarManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SidebarPanel.cpp
@@ -343,6 +344,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SavePrefabDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SearchBox.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SelectToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/KeyboardShortcutUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SidebarManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SidebarPanel.h

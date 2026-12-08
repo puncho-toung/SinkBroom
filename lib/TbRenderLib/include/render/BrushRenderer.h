@@ -24,16 +24,24 @@
 #include "gl/MiniGl.h"
 #include "mdl/BrushGeometry.h"
 #include "render/AllocationTracker.h"
+#include "render/BrushCellUtils.h"
 #include "render/EdgeRenderer.h"
 #include "render/FaceRenderer.h"
 
+#include "vm/bbox.h"
 #include "vm/vec.h"
 
 #include <memory>
+#include <optional>
 #include <tuple>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+namespace kdl
+{
+class task_manager;
+}
 
 namespace tb
 {
@@ -139,14 +147,6 @@ public:
     RenderSettings markFaces(const mdl::BrushNode& brushNode) const override;
   };
 
-private:
-  std::unique_ptr<Filter> m_filter;
-
-  /**
-   * A (brush, material) group of transparent face indices, plus a world-space position
-   * used to sort this group against every other transparent group by distance to the
-   * camera. See FaceRenderer's sorted-draw mode.
-   */
   struct TransparentFaceIndicesKey
   {
     const gl::Material* material;
@@ -166,34 +166,47 @@ private:
     // Only materials with real per-pixel blending (water, glass): drawn sorted.
     std::vector<TransparentFaceIndicesKey> transparentFaceIndicesKeys;
   };
-  /**
-   * Tracks all brushes that are stored in the VBO, with the information necessary to
-   * remove them from the VBO later.
-   */
-  std::unordered_map<const mdl::BrushNode*, BrushInfo> m_brushInfo;
-
-  /**
-   * If a brush is in the VBO, it's always valid.
-   * If a brush is valid, it might not be in the VBO if it was hidden by the Filter.
-   *
-   * Do not attempt to use a sorted vector here, it turns out to be slower.
-   */
-  std::unordered_set<const mdl::BrushNode*> m_allBrushes;
-  std::unordered_set<const mdl::BrushNode*> m_invalidBrushes;
-
-  std::shared_ptr<BrushVertexArray> m_vertexArray;
-  std::shared_ptr<BrushIndexArray> m_edgeIndices;
 
   using MaterialToBrushIndicesMap =
     std::unordered_map<const gl::Material*, std::shared_ptr<BrushIndexArray>>;
-  std::shared_ptr<MaterialToBrushIndicesMap> m_transparentFaces;
-  std::shared_ptr<MaterialToBrushIndicesMap> m_fadeFaces;
-  std::shared_ptr<MaterialToBrushIndicesMap> m_opaqueFaces;
 
-  FaceRenderer m_opaqueFaceRenderer;
-  FaceRenderer m_fadeFaceRenderer;
-  FaceRenderer m_transparentFaceRenderer;
-  IndexedEdgeRenderer m_edgeRenderer;
+  struct Cell
+  {
+    BrushCellCoord coord;
+    std::optional<vm::bbox3f> bounds;
+    bool boundsDirty = true;
+
+    std::unordered_map<const mdl::BrushNode*, BrushInfo> brushInfo;
+    std::unordered_set<const mdl::BrushNode*> allBrushes;
+    std::unordered_set<const mdl::BrushNode*> invalidBrushes;
+
+    std::shared_ptr<BrushVertexArray> vertexArray;
+    std::shared_ptr<BrushIndexArray> edgeIndices;
+    std::shared_ptr<MaterialToBrushIndicesMap> transparentFaces;
+    std::shared_ptr<MaterialToBrushIndicesMap> fadeFaces;
+    std::shared_ptr<MaterialToBrushIndicesMap> opaqueFaces;
+
+    std::vector<TransparentDrawItem> transparentItems;
+    std::unordered_set<const gl::Material*> usedMaterials;
+
+    FaceRenderer opaqueFaceRenderer;
+    FaceRenderer fadeFaceRenderer;
+    IndexedEdgeRenderer edgeRenderer;
+
+    explicit Cell(BrushCellCoord c);
+  };
+
+private:
+  std::unique_ptr<Filter> m_filter;
+  kdl::task_manager* m_taskManager = nullptr;
+
+  std::unordered_map<BrushCellCoord, std::unique_ptr<Cell>, BrushCellCoordHash> m_cells;
+  std::unordered_map<const mdl::BrushNode*, BrushCellCoord> m_brushToCell;
+  std::unordered_set<BrushCellCoord, BrushCellCoordHash> m_dirtyCells;
+  std::unordered_map<
+    const gl::Material*,
+    std::unordered_set<BrushCellCoord, BrushCellCoordHash>>
+    m_materialToCells;
 
   Color m_faceColor;
   bool m_showEdges = false;
@@ -218,6 +231,8 @@ public:
 
   BrushRenderer();
 
+  void setTaskManager(kdl::task_manager* taskManager);
+
   /**
    * Remove all brushes.
    */
@@ -229,19 +244,14 @@ public:
    * - the Filter will be re-evaluated for each brush, possibly changing whether the brush
    * is included/excluded
    * - all brushes vertices will be re-fetched from the Brush object.
-   *
-   * Until a brush is invalidated, we don't re-evaluate the Filter, and don't check the
-   * Brush object for modification.
-   *
-   * Additionally, calling `invalidate()` guarantees the m_brushInfo, m_transparentFaces,
-   * m_fadeFaces and m_opaqueFaces maps will be empty, so the BrushRenderer will not have
-   * any lingering Material* pointers.
    */
   void invalidate();
   void invalidateMaterials(const std::vector<const gl::Material*>& materials);
   void invalidateBrush(const mdl::BrushNode& brush);
-  void invalidateMaterial(const gl::Material& material);
   bool valid() const;
+
+  size_t cellCount() const;
+  size_t brushCount() const;
 
   /**
    * Sets the color to render faces with no material with.
@@ -316,10 +326,9 @@ public: // rendering
   void renderTransparent(RenderContext& renderContext, RenderBatch& renderBatch);
 
 private:
-  void renderOpaqueFaces(RenderBatch& renderBatch);
-  void renderFadeFaces(RenderBatch& renderBatch);
-  void renderTransparentFaces(RenderBatch& renderBatch);
-  void renderEdges(RenderBatch& renderBatch);
+  void renderOpaqueFaces(Cell& cell, RenderBatch& renderBatch);
+  void renderFadeFaces(Cell& cell, RenderBatch& renderBatch);
+  void renderEdges(Cell& cell, RenderBatch& renderBatch);
 
 public:
   /**
@@ -332,14 +341,13 @@ private:
     const mdl::BrushNode& brushNode,
     const mdl::BrushFace& face,
     const gl::Material* material) const;
-  void validateBrush(const mdl::BrushNode& brushNode);
-
-  /**
-   * Flattens every live transparent (brush, material) group across m_brushInfo into a
-   * single list for FaceRenderer's sorted-draw mode. Only needs recomputing when brush
-   * geometry changes (i.e. here, after validate()), not every frame.
-   */
-  std::shared_ptr<std::vector<TransparentDrawItem>> collectTransparentDrawItems() const;
+  void validateCell(Cell& cell) const;
+  void validateBrushInCell(Cell& cell, const mdl::BrushNode& brushNode) const;
+  void rebuildCellRenderers(Cell& cell);
+  void removeCellMaterialLinks(const Cell& cell);
+  void addCellMaterialLinks(const Cell& cell);
+  Cell& getOrCreateCell(BrushCellCoord coord);
+  void eraseCellIfEmpty(const BrushCellCoord& coord);
 
 public:
   /**
@@ -353,13 +361,7 @@ public:
   void removeBrush(const mdl::BrushNode& brushNode);
 
 private:
-  /**
-   * If the given brush is not currently in the VBO, it's silently ignored.
-   * Otherwise, it's removed from the VBO (having its indices zeroed out, causing it to no
-   * longer draw). The brush's "valid" state is not touched inside here, but the
-   * m_brushInfo is updated.
-   */
-  void removeBrushFromVbo(const mdl::BrushNode& brush);
+  void removeBrushFromCellVbo(Cell& cell, const mdl::BrushNode& brush);
 
   deleteCopyAndMove(BrushRenderer);
 };

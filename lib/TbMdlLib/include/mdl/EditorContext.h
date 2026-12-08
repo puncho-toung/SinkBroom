@@ -43,6 +43,7 @@ class EditorContext
 private:
   TagType::Type m_hiddenTags = 0;
   kdl::dynamic_bitset m_hiddenEntityDefinitions;
+  size_t m_hiddenEntityDefinitionCount = 0u;
 
   bool m_showPointEntities = true;
   bool m_showBrushes = true;
@@ -126,6 +127,8 @@ public:
 
   bool canChangeSelection() const;
   bool inOpenGroup(const Object& object) const;
+
+  bool hasGlobalVisibilityFilter() const;
 
 private:
   EditorContext(const EditorContext&);

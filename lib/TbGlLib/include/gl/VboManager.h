@@ -19,6 +19,8 @@
 
 #pragma once
 
+#include "gl/MiniGl.h"
+
 #include <cstddef>
 #include <memory>
 #include <vector>
@@ -48,6 +50,7 @@ private:
   size_t m_currentVboSize = 0;
 
   std::vector<std::unique_ptr<Vbo>> m_vbosToDestroy;
+  std::vector<GLuint> m_texturesToDestroy;
 
 public:
   VboManager();
@@ -60,6 +63,7 @@ public:
   std::unique_ptr<Vbo> allocateVbo(
     Gl& gl, VboType type, size_t capacity, VboUsage usage = VboUsage::StaticDraw);
   void destroyVbo(std::unique_ptr<Vbo> vbo);
+  void destroyTexture(GLuint textureId);
 
   size_t peakVboCount() const;
   size_t currentVboCount() const;

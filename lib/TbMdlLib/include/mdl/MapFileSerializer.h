@@ -19,12 +19,16 @@
 
 #pragma once
 
+#include "base/Result.h"
 #include "mdl/MapFormat.h"
 #include "mdl/NodeSerializer.h"
 
+#include <deque>
+#include <filesystem>
 #include <iosfwd>
 #include <memory>
-#include <unordered_map>
+#include <string>
+#include <string_view>
 #include <vector>
 
 
@@ -40,13 +44,35 @@ class EntityProperty;
 class Node;
 class PatchNode;
 
+class SerializedMapSnapshot
+{
+private:
+  static constexpr size_t ArenaChunkCapacity = 1048576u;
+  std::vector<std::shared_ptr<const std::string>> m_ownedBlocks;
+  std::deque<std::string> m_arenas;
+  std::vector<std::string_view> m_slices;
+  size_t m_totalBytes = 0u;
+
+public:
+  void appendTransient(std::string_view text);
+  void appendOwned(std::shared_ptr<const std::string> text);
+
+  size_t totalBytes() const { return m_totalBytes; }
+  bool empty() const { return m_totalBytes == 0u; }
+
+  std::string toString() const;
+  Result<void> writeToFile(const std::filesystem::path& path) const;
+};
+
 class MapFileSerializer : public NodeSerializer
 {
 private:
   using LineStack = std::vector<size_t>;
   LineStack m_startLineStack;
   size_t m_line;
-  std::ostream& m_stream;
+  MapFormat m_format;
+  std::ostream* m_stream = nullptr;
+  SerializedMapSnapshot* m_snapshot = nullptr;
 
 protected:
   struct PrecomputedString
@@ -55,14 +81,14 @@ protected:
     size_t lineCount;
   };
 
-private:
-  std::unordered_map<const Node*, PrecomputedString> m_nodeToPrecomputedString;
-
 public:
   static std::unique_ptr<NodeSerializer> create(MapFormat format, std::ostream& stream);
+  static std::unique_ptr<NodeSerializer> createSnapshot(
+    MapFormat format, SerializedMapSnapshot& snapshot);
 
 protected:
-  explicit MapFileSerializer(std::ostream& stream);
+  MapFileSerializer(MapFormat format, std::ostream& stream);
+  MapFileSerializer(MapFormat format, SerializedMapSnapshot& snapshot);
 
 private:
   void doBeginFile(
@@ -72,12 +98,16 @@ private:
   void doBeginEntity(const Node& node) override;
   void doEndEntity(const Node& node) override;
   void doEntityProperty(const EntityProperty& attribute) override;
+  void doEntityPropertiesBlock(
+    const Node& node, const std::vector<EntityProperty>& properties) override;
   void doBrush(const BrushNode& brushNode) override;
   void doBrushFace(const BrushFace& face) override;
 
   void doPatch(const PatchNode& patchNode) override;
 
 private:
+  void emitTransient(std::string_view text);
+  void emitOwned(const std::shared_ptr<const std::string>& text);
   void setFilePosition(const Node& node);
   size_t startLine();
 

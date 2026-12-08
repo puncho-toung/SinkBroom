@@ -242,7 +242,11 @@ void CommandProcessor::rollbackTransaction()
     }
     transaction.commands.clear();
 
-    transactionUndoneNotifier(name, isCurrentDocumentStateObservable(), isModification);
+    const bool wasTopLevelDeferred =
+      m_transactionStack.size() == 1
+      && m_transactionStack.back().scope == TransactionScope::Deferred;
+    const bool observable = wasTopLevelDeferred || isCurrentDocumentStateObservable();
+    transactionUndoneNotifier(name, observable, isModification);
   }
 }
 
@@ -253,6 +257,13 @@ bool CommandProcessor::isTransactionActive() const
 
 bool CommandProcessor::isCurrentDocumentStateObservable() const
 {
+  for (const auto& tx : m_transactionStack)
+  {
+    if (tx.scope == TransactionScope::Deferred)
+    {
+      return false;
+    }
+  }
   return m_transactionStack.size() < 2
          || m_transactionStack[m_transactionStack.size() - 2].scope
               == TransactionScope::LongRunning;

@@ -517,6 +517,21 @@ void GlQt::texImage2D(
     target, level, internalFormat, width, height, border, format, type, data);
 }
 
+void GlQt::texSubImage2D(
+  const GLenum target,
+  const GLint level,
+  const GLint xoffset,
+  const GLint yoffset,
+  const GLsizei width,
+  const GLsizei height,
+  const GLenum format,
+  const GLenum type,
+  const GLvoid* data)
+{
+  m_gl.glTexSubImage2D(
+    target, level, xoffset, yoffset, width, height, format, type, data);
+}
+
 void GlQt::compressedTexImage2D(
   const GLenum target,
   const GLint level,

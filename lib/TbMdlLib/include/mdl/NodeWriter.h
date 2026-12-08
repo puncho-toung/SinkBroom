@@ -40,6 +40,7 @@ class EntityNode;
 class LayerNode;
 class Node;
 class NodeSerializer;
+class SerializedMapSnapshot;
 class WorldNode;
 
 class NodeWriter
@@ -52,6 +53,7 @@ private:
 
 public:
   NodeWriter(const WorldNode& world, std::ostream& stream);
+  NodeWriter(const WorldNode& world, SerializedMapSnapshot& snapshot);
   NodeWriter(const WorldNode& world, std::unique_ptr<NodeSerializer> serializer);
   ~NodeWriter();
 
@@ -60,6 +62,8 @@ public:
   void setStripEntityPattern(std::optional<std::string> stripEntityPattern);
   void setEntityToAdd(std::optional<Entity> entityToAdd);
   void writeMap(kdl::task_manager& taskManager);
+  void writeMapToSnapshot(
+    SerializedMapSnapshot& snapshot, kdl::task_manager& taskManager);
 
 private:
   void writeDefaultLayer();

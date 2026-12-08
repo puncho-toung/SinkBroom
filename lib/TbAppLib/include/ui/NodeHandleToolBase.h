@@ -21,6 +21,7 @@
 
 #include "base/NotifierConnection.h"
 #include "base/PreferenceManager.h"
+#include "gl/Camera.h"
 #include "mdl/Command.h"
 #include "mdl/CommandProcessor.h"
 #include "mdl/Hit.h"
@@ -36,7 +37,9 @@
 #include "mdl/TransactionScope.h"
 #include "mdl/UndoableCommand.h"
 #include "prefs/Preferences.h"
+#include "render/FrustumCuller.h"
 #include "render/RenderBatch.h"
+#include "render/RenderContext.h"
 #include "render/RenderService.h"
 #include "ui/InputState.h"
 #include "ui/Lasso.h"
@@ -360,18 +363,54 @@ public: // rendering
     render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
   {
     auto renderService = render::RenderService{renderContext, renderBatch};
+    constexpr size_t CullThreshold = 2048u;
+    constexpr size_t MaxVisibleUnselectedHandles = 16384u;
+
+    const auto totalCount = handleManager().template handleCount<HandleType>();
+    if (totalCount <= CullThreshold)
+    {
+      if (!handleManager().template allHandlesSelected<HandleType>())
+      {
+        const auto handlePositions = HandleType::getPositions(
+          handleManager().template unselectedHandles<HandleType>());
+        renderHandles(handlePositions, renderService, pref(Preferences::HandleColor));
+      }
+      if (handleManager().template anyHandleSelected<HandleType>())
+      {
+        const auto handlePositions =
+          HandleType::getPositions(handleManager().template selectedHandles<HandleType>());
+        renderHandles(
+          handlePositions, renderService, pref(Preferences::SelectedHandleColor));
+      }
+      return;
+    }
+
+    const auto culler = render::FrustumCuller::fromCamera(renderContext.camera());
+    const auto refPos = vm::vec3d{renderContext.camera().position()};
+    const auto cellInFrustum = [&](const vm::bbox3d& bounds) {
+      return culler.intersects(vm::bbox3f{bounds});
+    };
+
     if (!handleManager().template allHandlesSelected<HandleType>())
     {
-      const auto handlePositions = HandleType::getPositions(
-        handleManager().template unselectedHandles<HandleType>());
-      renderHandles(handlePositions, renderService, pref(Preferences::HandleColor));
+      const auto visibleUnselected = handleManager().template visibleUnselectedHandles<HandleType>(
+        cellInFrustum, refPos, MaxVisibleUnselectedHandles);
+      if (!visibleUnselected.empty())
+      {
+        const auto handlePositions = HandleType::getPositions(visibleUnselected);
+        renderHandles(handlePositions, renderService, pref(Preferences::HandleColor));
+      }
     }
     if (handleManager().template anyHandleSelected<HandleType>())
     {
-      const auto handlePositions =
-        HandleType::getPositions(handleManager().template selectedHandles<HandleType>());
-      renderHandles(
-        handlePositions, renderService, pref(Preferences::SelectedHandleColor));
+      const auto visibleSelected =
+        handleManager().template visibleSelectedHandles<HandleType>(cellInFrustum);
+      if (!visibleSelected.empty())
+      {
+        const auto handlePositions = HandleType::getPositions(visibleSelected);
+        renderHandles(
+          handlePositions, renderService, pref(Preferences::SelectedHandleColor));
+      }
     }
   }
 

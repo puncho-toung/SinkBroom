@@ -210,6 +210,11 @@ inline auto GroupBrushesCreatedByShapeTool =
 // picture and commits the real brushes once on release. Below it, drags stay live.
 inline auto PictureDragThreshold =
   Preference<int>{"Editor/Picture drag threshold", 20000};
+// ES-SEL: marquee drag-select encloses objects only when enabled; default selects touched.
+inline auto MarqueeSelectEnclose =
+  Preference<bool>{"Editor/Marquee select enclose", false};
+// ES5 D15: maximum number of autosave backups kept per map.
+inline auto AutosaveMaxBackups = Preference<int>{"Editor/Autosave max backups", 50};
 
 inline auto RendererFontPath = Preference<std::filesystem::path>{
   "render/Font name", "fonts/SourceSansPro-Regular.otf"};
@@ -335,6 +340,11 @@ inline auto AasOverlayReachRadius =
   Preference<float>{"render/AAS overlay reach radius", 2048.0f};
 inline auto AasOverlayEdgeColor =
   Preference<Color>{"render/Colors/AAS overlay edge", RgbaF{0.0f, 0.0f, 0.0f, 0.5f}};
+
+// ES2 D2: once more than this many brushes are selected, selected brush edges fade at
+// distance with the same per-brush screen-size rule as unselected edges.
+inline auto EdgeFadeSelectedThreshold =
+  Preference<int>{"render/Edge fade selected threshold", 4096};
 
 std::vector<Preference<Color>*> colorPreferences();
 

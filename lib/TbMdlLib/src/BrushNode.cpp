@@ -32,6 +32,7 @@
 #include "mdl/ModelUtils.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
+#include "mdl/TagManager.h"
 #include "mdl/TagVisitor.h"
 #include "mdl/Validator.h"
 #include "mdl/WorldNode.h"
@@ -56,6 +57,11 @@ BrushNode::BrushNode(Brush brush)
   , m_brush(std::move(brush))
 {
   clearSelectedFaces();
+  m_needsMaterialResolve = std::ranges::any_of(
+    m_brush.faces(), [](const auto& f) { return !f.materialResolved(); });
+  m_needsTagUpdate = m_needsMaterialResolve
+                     || std::ranges::any_of(
+                       m_brush.faces(), [](const auto& f) { return !f.tagsInitialized(); });
 }
 
 BrushNode::~BrushNode() = default;
@@ -100,10 +106,88 @@ Brush BrushNode::setBrush(Brush brush)
   const auto nodeChange = NotifyNodeChange{*this};
   const auto boundsChange = NotifyPhysicalBoundsChange{*this};
 
+  // Preserve resolved materials and matching smart tags across geometry-only swaps where
+  // NodeContents stripped AssetReferences from the stored brush copy.
+  const auto oldFaceCount = m_brush.faceCount();
+  for (size_t i = 0u; i < brush.faceCount(); ++i)
+  {
+    auto& newFace = brush.face(i);
+    if (!newFace.materialResolved())
+    {
+      if (
+        i < oldFaceCount && m_brush.face(i).materialResolved()
+        && m_brush.face(i).materialName() == newFace.materialName())
+      {
+        const auto& oldFace = m_brush.face(i);
+        newFace.restoreMaterial(const_cast<gl::Material*>(oldFace.material()));
+        if (
+          !newFace.tagsInitialized() && !newFace.hasAnyTag() && oldFace.tagsInitialized()
+          && newFace.surfaceAttributes() == oldFace.surfaceAttributes())
+        {
+          newFace.copyTagsFrom(oldFace);
+        }
+      }
+      else
+      {
+        for (const auto& oldFace : m_brush.faces())
+        {
+          if (oldFace.materialResolved() && oldFace.materialName() == newFace.materialName())
+          {
+            newFace.restoreMaterial(const_cast<gl::Material*>(oldFace.material()));
+            if (
+              !newFace.tagsInitialized() && !newFace.hasAnyTag() && oldFace.tagsInitialized()
+              && newFace.surfaceAttributes() == oldFace.surfaceAttributes())
+            {
+              newFace.copyTagsFrom(oldFace);
+            }
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  m_lastFaceCountChanged = (brush.faceCount() != oldFaceCount);
+  m_materialUsageChanged = m_lastFaceCountChanged;
+  if (!m_materialUsageChanged)
+  {
+    bool orderDiffers = false;
+    for (size_t i = 0u; i < oldFaceCount; ++i)
+    {
+      if (brush.face(i).material() != m_brush.face(i).material())
+      {
+        orderDiffers = true;
+        break;
+      }
+    }
+    if (orderDiffers)
+    {
+      auto oldMats = std::vector<const gl::Material*>{};
+      auto newMats = std::vector<const gl::Material*>{};
+      oldMats.reserve(oldFaceCount);
+      newMats.reserve(oldFaceCount);
+      for (size_t i = 0u; i < oldFaceCount; ++i)
+      {
+        oldMats.push_back(m_brush.face(i).material());
+        newMats.push_back(brush.face(i).material());
+      }
+      std::ranges::sort(oldMats);
+      std::ranges::sort(newMats);
+      m_materialUsageChanged = (oldMats != newMats);
+    }
+  }
+
   using std::swap;
   swap(m_brush, brush);
 
+  m_needsMaterialResolve = std::ranges::any_of(
+    m_brush.faces(), [](const auto& f) { return !f.materialResolved(); });
+  m_needsTagUpdate = m_needsMaterialResolve
+                     || std::ranges::any_of(
+                       m_brush.faces(), [](const auto& f) { return !f.tagsInitialized(); });
+
   updateSelectedFaceCount();
+  invalidateSerializedCache();
   invalidateIssues();
   invalidateVertexCache();
 
@@ -117,9 +201,12 @@ void BrushNode::swapBrushTranslation(CompactBrushState& state)
 
   m_brush.swapTranslationRecord(state);
 
+  m_lastFaceCountChanged = false;
+
   // unlike setBrush, no updateSelectedFaceCount(): swapTranslationRecord swaps only the face
   // points/plane/UV (BrushFace::swapState leaves m_selected untouched), so the selected-face
   // count a pure translation cannot change is already correct.
+  invalidateSerializedCache();
   invalidateIssues();
   invalidateVertexCache();
 }
@@ -144,14 +231,75 @@ void BrushNode::deselectFace(const size_t faceIndex)
 void BrushNode::updateFaceTags(const size_t faceIndex, TagManager& tagManager)
 {
   m_brush.face(faceIndex).updateTags(tagManager);
+  m_needsTagUpdate = std::ranges::any_of(
+    m_brush.faces(), [](const auto& f) { return !f.tagsInitialized(); });
 }
 
 void BrushNode::setFaceMaterial(const size_t faceIndex, gl::Material* material)
 {
   m_brush.face(faceIndex).setMaterial(material);
+  if (!m_brush.face(faceIndex).tagsInitialized())
+  {
+    m_needsTagUpdate = true;
+  }
 
+  invalidateSerializedCache();
   invalidateIssues();
   invalidateVertexCache();
+}
+
+void BrushNode::unsetFaceMaterial(const size_t faceIndex)
+{
+  m_brush.face(faceIndex).unsetMaterial();
+  m_brush.face(faceIndex).clearTags();
+  m_needsMaterialResolve = true;
+  m_needsTagUpdate = true;
+
+  invalidateSerializedCache();
+  invalidateIssues();
+  invalidateVertexCache();
+}
+
+bool BrushNode::needsMaterialResolve() const
+{
+  return m_needsMaterialResolve;
+}
+
+bool BrushNode::needsTagUpdate() const
+{
+  return m_needsTagUpdate;
+}
+
+bool BrushNode::lastFaceCountChanged() const
+{
+  return m_lastFaceCountChanged;
+}
+
+bool BrushNode::consumeMaterialUsageChanged()
+{
+  return std::exchange(m_materialUsageChanged, false);
+}
+
+void BrushNode::clearNeedsMaterialResolve()
+{
+  m_needsMaterialResolve = false;
+}
+
+void BrushNode::clearNeedsTagUpdate()
+{
+  m_needsTagUpdate = false;
+}
+
+void BrushNode::updateNeededFaceTags(TagManager& tagManager)
+{
+  for (auto& face : m_brush.faces())
+  {
+    if (!face.tagsInitialized())
+    {
+      face.updateTags(tagManager);
+    }
+  }
+  m_needsTagUpdate = false;
 }
 
 static bool containsPatch(const Brush& brush, const PatchGrid& grid)
@@ -424,11 +572,12 @@ BrushRendererBrushCache& BrushNode::brushRendererBrushCache() const
 
 void BrushNode::initializeTags(TagManager& tagManager)
 {
-  Taggable::initializeTags(tagManager);
+  tagManager.updateTags(*this, true);
   for (auto& face : m_brush.faces())
   {
     face.initializeTags(tagManager);
   }
+  m_needsTagUpdate = false;
 }
 
 void BrushNode::clearTags()
@@ -438,6 +587,7 @@ void BrushNode::clearTags()
     face.clearTags();
   }
   Taggable::clearTags();
+  m_needsTagUpdate = true;
 }
 
 void BrushNode::updateTags(TagManager& tagManager)
@@ -446,7 +596,8 @@ void BrushNode::updateTags(TagManager& tagManager)
   {
     face.updateTags(tagManager);
   }
-  Taggable::updateTags(tagManager);
+  tagManager.updateTags(*this, false);
+  m_needsTagUpdate = false;
 }
 
 bool BrushNode::allFacesHaveAnyTagInMask(TagType::Type tagMask) const

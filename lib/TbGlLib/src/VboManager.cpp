@@ -86,6 +86,14 @@ void VboManager::destroyVbo(std::unique_ptr<Vbo> vbo)
   m_vbosToDestroy.push_back(std::move(vbo));
 }
 
+void VboManager::destroyTexture(const GLuint textureId)
+{
+  if (textureId != 0)
+  {
+    m_texturesToDestroy.push_back(textureId);
+  }
+}
+
 size_t VboManager::peakVboCount() const
 {
   return m_peakVboCount;
@@ -108,6 +116,13 @@ void VboManager::destroyPendingVbos(Gl& gl)
     vbo->free(gl);
   }
   m_vbosToDestroy.clear();
+
+  if (!m_texturesToDestroy.empty())
+  {
+    gl.deleteTextures(
+      static_cast<GLsizei>(m_texturesToDestroy.size()), m_texturesToDestroy.data());
+    m_texturesToDestroy.clear();
+  }
 }
 
 } // namespace tb::gl

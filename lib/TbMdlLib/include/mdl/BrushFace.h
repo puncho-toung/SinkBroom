@@ -102,6 +102,8 @@ private:
   mutable size_t m_lineNumber = 0;
   mutable size_t m_lineCount = 0;
   bool m_selected = false;
+  bool m_materialResolved = false;
+  bool m_tagsInitialized = false;
 
   // brush renderer
   mutable bool m_markedToRenderFace = false;
@@ -257,6 +259,11 @@ public:
   vm::vec2f modOffset(const vm::vec2f& offset) const;
 
   bool setMaterial(gl::Material* material);
+  void restoreMaterial(gl::Material* material);
+  void unsetMaterial();
+  bool materialResolved() const;
+  bool tagsInitialized() const;
+  void copyTagsFrom(const BrushFace& other);
 
   vm::vec3d uAxis() const;
   vm::vec3d vAxis() const;
@@ -333,6 +340,11 @@ public: // brush renderer
    */
   void setMarked(bool marked) const;
   bool isMarked() const;
+
+public: // implement Taggable overrides (routed through TagManager cache)
+  void initializeTags(TagManager& tagManager) override;
+  void updateTags(TagManager& tagManager) override;
+  void clearTags() override;
 
 private: // implement Taggable interface
   void doAcceptTagVisitor(TagVisitor& visitor) override;

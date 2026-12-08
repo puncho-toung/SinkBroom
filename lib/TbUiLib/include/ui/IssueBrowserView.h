@@ -19,16 +19,20 @@
 
 #pragma once
 
-#include <QAbstractItemModel>
+#include <QAbstractTableModel>
+#include <QString>
 #include <QWidget>
 
 #include "mdl/IssueType.h"
 
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 class QLabel;
 class QStackedLayout;
 class QTableView;
+class QTimer;
 
 namespace tb
 {
@@ -36,6 +40,7 @@ namespace mdl
 {
 class Issue;
 class IssueQuickFix;
+class Node;
 } // namespace mdl
 
 namespace ui
@@ -43,6 +48,17 @@ namespace ui
 class IssueBrowserModel;
 class MapDocument;
 class SignalDelayer;
+
+struct IssueBrowserRow
+{
+  const mdl::Issue* issue = nullptr;
+  const mdl::Node* node = nullptr;
+  size_t seqId = 0u;
+  size_t lineNumber = 0u;
+  QString description;
+  mdl::IssueType type = 0;
+  bool hidden = false;
+};
 
 class IssueBrowserView : public QWidget
 {
@@ -54,6 +70,9 @@ private:
   bool m_showHiddenIssues = false;
 
   bool m_valid = false;
+  bool m_hasValidatedOnce = false;
+  bool m_fullRescan = true;
+  bool m_validating = false;
 
   QStackedLayout* m_stackedLayout = nullptr;
   QTableView* m_tableView = nullptr;
@@ -61,6 +80,13 @@ private:
   IssueBrowserModel* m_tableModel = nullptr;
 
   SignalDelayer* m_validateSignalDelayer = nullptr;
+  QTimer* m_chunkTimer = nullptr;
+
+  std::unordered_map<mdl::Node*, std::vector<const mdl::Issue*>> m_nodeIssues;
+  std::unordered_map<mdl::Node*, std::vector<const mdl::Issue*>> m_stagingNodeIssues;
+  std::unordered_set<mdl::Node*> m_dirtyNodes;
+  std::vector<mdl::Node*> m_workQueue;
+  std::vector<mdl::Node*> m_scanStack;
 
 public:
   explicit IssueBrowserView(MapDocument& document, QWidget* parent = nullptr);
@@ -75,8 +101,19 @@ public:
   void reload();
   void deselectAll();
 
+  void nodesWereAdded(const std::vector<mdl::Node*>& nodes);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesWillChange(const std::vector<mdl::Node*>& nodes);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+
 private:
-  void updateIssues();
+  void collectSubtreeNodes(
+    const std::vector<mdl::Node*>& roots, std::unordered_set<mdl::Node*>& out) const;
+  void collectAncestorNodes(
+    const std::vector<mdl::Node*>& roots, std::unordered_set<mdl::Node*>& out) const;
+  void detachAncestorIssues(const std::unordered_set<mdl::Node*>& ancestors);
+  void refreshDisplayedRows();
+  void processValidationChunk();
 
   std::vector<const mdl::Issue*> collectIssues(const QList<QModelIndex>& indices) const;
   std::vector<const mdl::IssueQuickFix*> collectQuickFixes(
@@ -102,20 +139,22 @@ public slots:
 };
 
 /**
- * Trivial QAbstractTableModel subclass, when the issues list changes,
- * it just refreshes the entire list with beginResetModel()/endResetModel().
+ * Table model storing snapshot issue display rows so stale greyed rows remain safe to
+ * paint during incremental/chunked background validation (ES D14).
  */
 class IssueBrowserModel : public QAbstractTableModel
 {
   Q_OBJECT
 private:
-  std::vector<const mdl::Issue*> m_issues;
+  std::vector<IssueBrowserRow> m_rows;
 
 public:
   explicit IssueBrowserModel(QObject* parent);
 
-  void setIssues(std::vector<const mdl::Issue*> issues);
-  const std::vector<const mdl::Issue*>& issues();
+  void setRows(std::vector<IssueBrowserRow> rows);
+  void removeIssuesForNodes(const std::unordered_set<const mdl::Node*>& removedNodes);
+  void detachIssuesForNodes(const std::unordered_set<const mdl::Node*>& modifiedNodes);
+  const std::vector<IssueBrowserRow>& rows() const;
 
 public: // QAbstractTableModel overrides
   int rowCount(const QModelIndex& parent) const override;

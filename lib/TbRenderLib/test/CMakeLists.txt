@@ -11,6 +11,7 @@ target_sources(TbRenderLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Circle.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Compass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityLinkRenderer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FrustumCuller.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GridRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GroupLinkRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LightVolumeMesh.cpp
@@ -21,6 +22,7 @@ target_sources(TbRenderLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_RenderContext.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SelectionBoundsRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SpikeGuideRenderer.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_StateBrushRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_TextAnchor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Transformation.cpp
 )

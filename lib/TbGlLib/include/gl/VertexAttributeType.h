@@ -241,6 +241,12 @@ using P3 = GLVertexAttributePosition<GL_FLOAT, 3>;
 using N = GLVertexAttributeNormal<GL_FLOAT, 3>;
 using Uv02 = GLVertexAttributeUvCoord0<GL_FLOAT, 2>;
 using C4 = GLVertexAttributeColor<GL_FLOAT, 4>;
+
+struct BrushMetaAttributeName
+{
+  static inline const std::string name{"a_brushMeta"};
+};
+using BrushMeta4 = GLVertexAttributeUser<BrushMetaAttributeName, GL_FLOAT, 4, false>;
 } // namespace VertexAttributeTypes
 
 } // namespace tb::gl

@@ -47,6 +47,7 @@
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
 #include "ui/MapViewToolBox.h"
+#include "ui/MarqueeSelectTool.h"
 #include "ui/MoveObjectsTool.h"
 #include "ui/RotateTool.h" // IWYU pragma: keep
 #include "ui/ScaleTool.h"
@@ -192,20 +193,30 @@ TEST_CASE("MapViewToolBox")
       CHECK_FALSE(toolBox.lightVolumeToolActive());
     }
 
-    SECTION("suppresses the extrude and draw shape tools, not the move tool")
+    SECTION("suppresses the extrude and default tools, not the move tool")
     {
       REQUIRE(toolBox.moveObjectsTool().active());
       REQUIRE(toolBox.extrudeTool().active());
-      REQUIRE(toolBox.drawShapeTool().active());
+      REQUIRE(toolBox.marqueeSelectTool().active());
+      REQUIRE_FALSE(toolBox.drawShapeTool().active());
 
       toolBox.toggleTool(lightVolumeTool);
       CHECK(toolBox.moveObjectsTool().active());
       CHECK_FALSE(toolBox.extrudeTool().active());
+      CHECK_FALSE(toolBox.marqueeSelectTool().active());
       CHECK_FALSE(toolBox.drawShapeTool().active());
 
       toolBox.toggleTool(lightVolumeTool);
       CHECK(toolBox.moveObjectsTool().active());
       CHECK(toolBox.extrudeTool().active());
+      CHECK(toolBox.marqueeSelectTool().active());
+      CHECK_FALSE(toolBox.drawShapeTool().active());
+
+      toolBox.setDefaultToolMode(DefaultToolMode::DrawShape);
+      REQUIRE(toolBox.drawShapeTool().active());
+      toolBox.toggleTool(lightVolumeTool);
+      CHECK_FALSE(toolBox.drawShapeTool().active());
+      toolBox.toggleTool(lightVolumeTool);
       CHECK(toolBox.drawShapeTool().active());
     }
 
@@ -258,7 +269,7 @@ TEST_CASE("MapViewToolBox")
       QApplication::processEvents();
       CHECK_FALSE(lightVolumeTool.active());
       CHECK(toolBox.extrudeTool().active());
-      CHECK(toolBox.drawShapeTool().active());
+      CHECK(toolBox.marqueeSelectTool().active());
 
       // drawing again in the meantime keeps it on
       toolBox.toggleTool(lightVolumeTool);
@@ -355,16 +366,56 @@ TEST_CASE("MapViewToolBox")
 
   SECTION("updateToolPage")
   {
-    // the draw shape tool's page is shown when no modal tool is active
-    const auto* drawShapePage = toolPageLayout->currentWidget();
-    REQUIRE(drawShapePage != nullptr);
+    // the resting default tool's page (Select at start) is shown when no modal tool is active
+    const auto* selectPage = toolPageLayout->currentWidget();
+    REQUIRE(selectPage != nullptr);
+    REQUIRE(toolBox.defaultToolMode() == DefaultToolMode::Select);
 
     toolBox.toggleTool(lightVolumeTool);
     CHECK(toolPageLayout->currentIndex() == 0);
+    CHECK(toolPageLayout->currentWidget() != selectPage);
+
+    toolBox.toggleTool(lightVolumeTool);
+    CHECK(toolPageLayout->currentWidget() == selectPage);
+
+    toolBox.toggleDefaultToolMode();
+    const auto* drawShapePage = toolPageLayout->currentWidget();
+    CHECK(drawShapePage != selectPage);
+
+    toolBox.toggleTool(lightVolumeTool);
     CHECK(toolPageLayout->currentWidget() != drawShapePage);
 
     toolBox.toggleTool(lightVolumeTool);
     CHECK(toolPageLayout->currentWidget() == drawShapePage);
+  }
+
+  SECTION("defaultToolMode")
+  {
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.drawShapeTool().active());
+
+    toolBox.toggleDefaultToolMode();
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.drawShapeTool().active());
+
+    toolBox.toggleTool(toolBox.rotateTool());
+    CHECK(toolBox.rotateToolActive());
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.drawShapeTool().active());
+    CHECK(toolBox.hasActiveModalTool());
+
+    REQUIRE(toolBox.deactivateCurrentTool());
+    CHECK_FALSE(toolBox.hasActiveModalTool());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
+    CHECK(toolBox.drawShapeTool().active());
+
+    // Simulate document load: resets back to Select default mode
+    document.documentWasLoadedNotifier();
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.drawShapeTool().active());
   }
 }
 

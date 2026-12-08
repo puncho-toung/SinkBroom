@@ -36,6 +36,9 @@
 #include "kd/compact_trie.h"
 #include "kd/vector_utils.h"
 
+#include <unordered_map>
+#include <utility>
+
 namespace tb::mdl
 {
 namespace
@@ -114,6 +117,71 @@ void NodeIndex::removeNode(Node& node)
     [&](EntityNode& entityNode) { withEntityNode(entityNode, removeFromIndex); },
     [&](BrushNode& brushNode) { withBrushNode(brushNode, removeFromIndex); },
     [&](PatchNode& patchNode) { withPatchNode(patchNode, removeFromIndex); }));
+}
+
+namespace
+{
+
+template <typename Fn>
+void collectBatchKeys(
+  const std::vector<Node*>& nodes,
+  const bool recurse,
+  std::unordered_map<std::string_view, std::vector<std::pair<Node*, std::size_t>>>& grouped,
+  const Fn&)
+{
+  const auto visitList = [&](auto&& self, const std::vector<Node*>& list) -> void {
+    for (auto* node : list)
+    {
+      const auto recordKey = [&](const std::string_view key) {
+        auto& vec = grouped[key];
+        if (!vec.empty() && vec.back().first == node)
+        {
+          ++vec.back().second;
+        }
+        else
+        {
+          vec.emplace_back(node, 1u);
+        }
+      };
+
+      node->accept(kdl::overload(
+        [&](WorldNode& worldNode) { withEntityNode(worldNode, recordKey); },
+        [](LayerNode&) {},
+        [&](GroupNode& groupNode) { withGroupNode(groupNode, recordKey); },
+        [&](EntityNode& entityNode) { withEntityNode(entityNode, recordKey); },
+        [&](BrushNode& brushNode) { withBrushNode(brushNode, recordKey); },
+        [&](PatchNode& patchNode) { withPatchNode(patchNode, recordKey); }));
+
+      if (recurse)
+      {
+        self(self, node->children());
+      }
+    }
+  };
+
+  visitList(visitList, nodes);
+}
+
+} // namespace
+
+void NodeIndex::addNodes(const std::vector<Node*>& nodes, const bool recurse)
+{
+  std::unordered_map<std::string_view, std::vector<std::pair<Node*, std::size_t>>> grouped;
+  collectBatchKeys(nodes, recurse, grouped, 0);
+  for (const auto& [key, entries] : grouped)
+  {
+    m_index->insert_batch(key, entries);
+  }
+}
+
+void NodeIndex::removeNodes(const std::vector<Node*>& nodes, const bool recurse)
+{
+  std::unordered_map<std::string_view, std::vector<std::pair<Node*, std::size_t>>> grouped;
+  collectBatchKeys(nodes, recurse, grouped, 0);
+  for (const auto& [key, entries] : grouped)
+  {
+    m_index->remove_batch(key, entries);
+  }
 }
 
 void NodeIndex::clear()

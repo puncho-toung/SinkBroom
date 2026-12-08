@@ -142,6 +142,9 @@ public:
 
   virtual gl::Camera& camera() = 0;
 
+protected:
+  bool shouldUpdatePickResultOnRender() const override;
+
 private:
   void bindEvents();
   void connectObservers();
@@ -152,6 +155,7 @@ private:
   void documentDidChange();
   void selectionDidChange(const mdl::SelectionChange&);
   void nodesWereAdded(const std::vector<mdl::Node*>& nodes);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesWereRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
 

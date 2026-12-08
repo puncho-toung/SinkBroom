@@ -63,6 +63,10 @@ private:
   mutable std::unique_ptr<BrushRendererBrushCache> m_brushRendererBrushCache;
   Brush m_brush; // must be destroyed before the brush renderer cache
   size_t m_selectedFaceCount = 0u;
+  bool m_needsMaterialResolve = true;
+  bool m_needsTagUpdate = true;
+  bool m_materialUsageChanged = false;
+  bool m_lastFaceCountChanged = false;
 
 public:
   explicit BrushNode(Brush brush);
@@ -89,6 +93,15 @@ public:
   void updateFaceTags(size_t faceIndex, TagManager& tagManager);
 
   void setFaceMaterial(size_t faceIndex, gl::Material* material);
+  void unsetFaceMaterial(size_t faceIndex);
+
+  bool needsMaterialResolve() const;
+  bool needsTagUpdate() const;
+  bool lastFaceCountChanged() const;
+  bool consumeMaterialUsageChanged();
+  void clearNeedsMaterialResolve();
+  void clearNeedsTagUpdate();
+  void updateNeededFaceTags(TagManager& tagManager);
 
   bool contains(const Node& node) const;
   bool intersects(const Node& node) const;

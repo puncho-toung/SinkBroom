@@ -27,9 +27,12 @@
 #include <QtGlobal>
 
 #include "gl/Material.h"
+#include "gl/MaterialManager.h"
 #include "gl/Texture.h"
+#include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
+#include "mdl/BrushNode.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Grid.h"
@@ -764,81 +767,221 @@ void FaceAttribsEditor::updateControls()
   const auto blockContentFlagsEditor = QSignalBlocker{m_contentFlagsEditor};
   const auto blockColorEditor = QSignalBlocker{m_colorEditor};
 
-  setSurfaceFlagsEditorVisible(hasSurfaceFlags());
-  if (hasSurfaceFlags())
+  const bool showSurfaceFlags = hasSurfaceFlags();
+  setSurfaceFlagsEditorVisible(showSurfaceFlags);
+  int knownSurfaceFlagsMask = 0;
+  if (showSurfaceFlags)
   {
     const auto [values, labels, tooltips] = getSurfaceFlags();
+    for (const int v : values)
+    {
+      knownSurfaceFlagsMask |= v;
+    }
     m_surfaceFlagsEditor->setFlags(values, labels, tooltips);
   }
 
-  setContentFlagsEditorVisible(hasContentFlags());
-  if (hasContentFlags())
+  const bool showContentFlags = hasContentFlags();
+  setContentFlagsEditorVisible(showContentFlags);
+  int knownContentFlagsMask = 0;
+  if (showContentFlags)
   {
     const auto [values, labels, tooltips] = getContentFlags();
+    for (const int v : values)
+    {
+      knownContentFlagsMask |= v;
+    }
     m_contentFlagsEditor->setFlags(values, labels, tooltips);
   }
 
-  setColorAttribEditorVisible(hasColorAttribs());
+  const bool showColorAttribs = hasColorAttribs();
+  setColorAttribEditorVisible(showColorAttribs);
 
-  const auto faceHandles = m_document.map().selection().allBrushFaces();
-  if (!faceHandles.empty())
-  {
-    auto materialMulti = false;
-    auto xOffsetMulti = false;
-    auto yOffsetMulti = false;
-    auto rotationMulti = false;
-    auto xScaleMulti = false;
-    auto yScaleMulti = false;
-    auto surfaceValueMulti = false;
-    auto colorValueMulti = false;
+  const auto& selection = m_document.map().selection();
 
-    const auto& firstFace = faceHandles[0].face();
-    const auto& materialName = firstFace.materialName();
-    const auto& firstUvAttributes = firstFace.uvAttributes();
-    const auto& firstSurfaceAttributes = firstFace.surfaceAttributes();
-    const auto xOffset = firstUvAttributes.offset.x();
-    const auto yOffset = firstUvAttributes.offset.y();
-    const auto rotation = firstUvAttributes.rotation;
-    const auto xScale = firstUvAttributes.scale.x();
-    const auto yScale = firstUvAttributes.scale.y();
-    auto setSurfaceFlags = firstFace.resolvedSurfaceFlags();
-    auto setSurfaceContents = firstFace.resolvedSurfaceContents();
-    auto mixedSurfaceFlags = 0;
-    auto mixedSurfaceContents = 0;
-    const auto surfaceValue = firstFace.resolvedSurfaceValue();
-    const auto colorValue = firstSurfaceAttributes.color;
-    auto hasSurfaceValue = firstSurfaceAttributes.value.has_value();
-    auto hasSurfaceFlags = firstSurfaceAttributes.flags.has_value();
-    auto hasSurfaceContents = firstSurfaceAttributes.contents.has_value();
-    auto hasColorValue = firstSurfaceAttributes.color.has_value();
+  bool hasAnyFaces = false;
+  const gl::Material* singleMaterial = nullptr;
+  auto materialMulti = false;
+  auto xOffsetMulti = false;
+  auto yOffsetMulti = false;
+  auto rotationMulti = false;
+  auto xScaleMulti = false;
+  auto yScaleMulti = false;
+  auto surfaceValueMulti = false;
+  auto colorValueMulti = false;
 
-    for (size_t i = 1; i < faceHandles.size(); i++)
+  std::string materialName;
+  float xOffset = 0.0f;
+  float yOffset = 0.0f;
+  float rotation = 0.0f;
+  float xScale = 1.0f;
+  float yScale = 1.0f;
+  int setSurfaceFlags = 0;
+  int setSurfaceContents = 0;
+  int mixedSurfaceFlags = 0;
+  int mixedSurfaceContents = 0;
+  float surfaceValue = 0.0f;
+  std::optional<Color> colorValue;
+  auto hasSurfaceValue = false;
+  auto hasSurfaceFlagsAttr = false;
+  auto hasSurfaceContentsAttr = false;
+  auto hasColorValue = false;
+
+  const auto visitFace = [&](const mdl::BrushFace& face) -> bool {
+    if (!hasAnyFaces)
     {
-      const auto& face = faceHandles[i].face();
-      materialMulti |= (materialName != face.materialName());
-      const auto& uvAttributes = face.uvAttributes();
-      const auto& surfaceAttributes = face.surfaceAttributes();
-      xOffsetMulti |= (xOffset != uvAttributes.offset.x());
-      yOffsetMulti |= (yOffset != uvAttributes.offset.y());
-      rotationMulti |= (rotation != uvAttributes.rotation);
-      xScaleMulti |= (xScale != uvAttributes.scale.x());
-      yScaleMulti |= (yScale != uvAttributes.scale.y());
-      surfaceValueMulti |= (surfaceValue != face.resolvedSurfaceValue());
-      colorValueMulti |= (colorValue != surfaceAttributes.color);
-      hasSurfaceValue |= surfaceAttributes.value.has_value();
-      hasSurfaceFlags |= surfaceAttributes.flags.has_value();
-      hasSurfaceContents |= surfaceAttributes.contents.has_value();
-      hasColorValue |= surfaceAttributes.color.has_value();
-
-      combineFlags(
-        sizeof(int) * 8, face.resolvedSurfaceFlags(), setSurfaceFlags, mixedSurfaceFlags);
-      combineFlags(
-        sizeof(int) * 8,
-        face.resolvedSurfaceContents(),
-        setSurfaceContents,
-        mixedSurfaceContents);
+      hasAnyFaces = true;
+      singleMaterial = face.material();
+      materialName = face.materialName();
+      const auto& firstUvAttributes = face.uvAttributes();
+      const auto& firstSurfaceAttributes = face.surfaceAttributes();
+      xOffset = firstUvAttributes.offset.x();
+      yOffset = firstUvAttributes.offset.y();
+      rotation = firstUvAttributes.rotation;
+      xScale = firstUvAttributes.scale.x();
+      yScale = firstUvAttributes.scale.y();
+      setSurfaceFlags = face.resolvedSurfaceFlags();
+      setSurfaceContents = face.resolvedSurfaceContents();
+      surfaceValue = face.resolvedSurfaceValue();
+      colorValue = firstSurfaceAttributes.color;
+      hasSurfaceValue = firstSurfaceAttributes.value.has_value();
+      hasSurfaceFlagsAttr = firstSurfaceAttributes.flags.has_value();
+      hasSurfaceContentsAttr = firstSurfaceAttributes.contents.has_value();
+      hasColorValue = firstSurfaceAttributes.color.has_value();
+      return true;
     }
 
+    materialMulti |= (materialName != face.materialName());
+    const auto& uvAttributes = face.uvAttributes();
+    const auto& surfaceAttributes = face.surfaceAttributes();
+    xOffsetMulti |= (xOffset != uvAttributes.offset.x());
+    yOffsetMulti |= (yOffset != uvAttributes.offset.y());
+    rotationMulti |= (rotation != uvAttributes.rotation);
+    xScaleMulti |= (xScale != uvAttributes.scale.x());
+    yScaleMulti |= (yScale != uvAttributes.scale.y());
+    surfaceValueMulti |= (surfaceValue != face.resolvedSurfaceValue());
+    colorValueMulti |= (colorValue != surfaceAttributes.color);
+    hasSurfaceValue |= surfaceAttributes.value.has_value();
+    hasSurfaceFlagsAttr |= surfaceAttributes.flags.has_value();
+    hasSurfaceContentsAttr |= surfaceAttributes.contents.has_value();
+    hasColorValue |= surfaceAttributes.color.has_value();
+
+    combineFlags(
+      sizeof(int) * 8, face.resolvedSurfaceFlags(), setSurfaceFlags, mixedSurfaceFlags);
+    combineFlags(
+      sizeof(int) * 8,
+      face.resolvedSurfaceContents(),
+      setSurfaceContents,
+      mixedSurfaceContents);
+
+    // Early out once every visible field is already known to be multi/saturated.
+    if (
+      materialMulti && xOffsetMulti && yOffsetMulti && rotationMulti && xScaleMulti
+      && yScaleMulti && (!showSurfaceFlags || (surfaceValueMulti && hasSurfaceValue))
+      && (!showColorAttribs || (colorValueMulti && hasColorValue))
+      && (mixedSurfaceFlags & knownSurfaceFlagsMask) == knownSurfaceFlagsMask
+      && (mixedSurfaceContents & knownContentFlagsMask) == knownContentFlagsMask
+      && (!showSurfaceFlags || knownSurfaceFlagsMask == 0 || hasSurfaceFlagsAttr)
+      && (!showContentFlags || knownContentFlagsMask == 0 || hasSurfaceContentsAttr))
+    {
+      return false;
+    }
+    return true;
+  };
+
+  constexpr size_t FaceSummaryThreshold = 1024u;
+  if (
+    !selection.hasBrushFaces() && m_document.map().worldNode().groupCount() < 2
+    && selection.allBrushes().size() > FaceSummaryThreshold)
+  {
+    const auto& summary = selection.faceAttribsSummary();
+    if (!summary.empty())
+    {
+      hasAnyFaces = true;
+      materialMulti = summary.materialNameCounts.size() > 1u;
+      if (!materialMulti && !summary.materialNameCounts.empty())
+      {
+        materialName = summary.materialNameCounts.begin()->first;
+        singleMaterial = m_document.map().materialManager().material(materialName);
+      }
+
+      xOffsetMulti = summary.xOffsetCounts.size() > 1u;
+      if (!xOffsetMulti && !summary.xOffsetCounts.empty())
+      {
+        xOffset = mdl::FaceAttribsSummary::bitsToFloat(summary.xOffsetCounts.begin()->first);
+      }
+      yOffsetMulti = summary.yOffsetCounts.size() > 1u;
+      if (!yOffsetMulti && !summary.yOffsetCounts.empty())
+      {
+        yOffset = mdl::FaceAttribsSummary::bitsToFloat(summary.yOffsetCounts.begin()->first);
+      }
+      rotationMulti = summary.rotationCounts.size() > 1u;
+      if (!rotationMulti && !summary.rotationCounts.empty())
+      {
+        rotation = mdl::FaceAttribsSummary::bitsToFloat(summary.rotationCounts.begin()->first);
+      }
+      xScaleMulti = summary.xScaleCounts.size() > 1u;
+      if (!xScaleMulti && !summary.xScaleCounts.empty())
+      {
+        xScale = mdl::FaceAttribsSummary::bitsToFloat(summary.xScaleCounts.begin()->first);
+      }
+      yScaleMulti = summary.yScaleCounts.size() > 1u;
+      if (!yScaleMulti && !summary.yScaleCounts.empty())
+      {
+        yScale = mdl::FaceAttribsSummary::bitsToFloat(summary.yScaleCounts.begin()->first);
+      }
+      surfaceValueMulti = summary.surfaceValueCounts.size() > 1u;
+      if (!surfaceValueMulti && !summary.surfaceValueCounts.empty())
+      {
+        surfaceValue =
+          mdl::FaceAttribsSummary::bitsToFloat(summary.surfaceValueCounts.begin()->first);
+      }
+      colorValueMulti = summary.optionalColorCounts.size() > 1u;
+      if (!colorValueMulti && !summary.optionalColorCounts.empty())
+      {
+        colorValue = summary.optionalColorCounts.begin()->second.second;
+      }
+
+      std::tie(setSurfaceFlags, mixedSurfaceFlags) = summary.surfaceFlagsState();
+      std::tie(setSurfaceContents, mixedSurfaceContents) = summary.surfaceContentsState();
+      hasSurfaceValue = summary.hasSurfaceValueCount > 0u;
+      hasSurfaceFlagsAttr = summary.hasSurfaceFlagsAttrCount > 0u;
+      hasSurfaceContentsAttr = summary.hasSurfaceContentsAttrCount > 0u;
+      hasColorValue = summary.hasColorValueCount > 0u;
+    }
+  }
+  else if (!selection.hasBrushFaces() && m_document.map().worldNode().groupCount() < 2)
+  {
+    for (const auto* brushNode : selection.allBrushes())
+    {
+      bool keepGoing = true;
+      for (const auto& face : brushNode->brush().faces())
+      {
+        if (!visitFace(face))
+        {
+          keepGoing = false;
+          break;
+        }
+      }
+      if (!keepGoing)
+      {
+        break;
+      }
+    }
+  }
+  else
+  {
+    const auto& faceHandles = selection.allBrushFaces();
+    for (const auto& faceHandle : faceHandles)
+    {
+      if (!visitFace(faceHandle.face()))
+      {
+        break;
+      }
+    }
+  }
+
+  if (hasAnyFaces)
+  {
     m_alignButton->setEnabled(true);
     m_justifyUpButton->setEnabled(true);
     m_justifyDownButton->setEnabled(true);
@@ -876,7 +1019,7 @@ void FaceAttribsEditor::updateControls()
       }
       else
       {
-        if (const auto* texture = getTexture(firstFace.material()))
+        if (const auto* texture = getTexture(singleMaterial))
         {
           m_materialName->setText(QString::fromStdString(materialName));
           m_textureSize->setText(
@@ -920,8 +1063,8 @@ void FaceAttribsEditor::updateControls()
     m_contentFlagsEditor->setFlagValue(setSurfaceContents, mixedSurfaceContents);
 
     m_surfaceValueUnsetButton->setEnabled(hasSurfaceValue);
-    m_surfaceFlagsUnsetButton->setEnabled(hasSurfaceFlags);
-    m_contentFlagsUnsetButton->setEnabled(hasSurfaceContents);
+    m_surfaceFlagsUnsetButton->setEnabled(hasSurfaceFlagsAttr);
+    m_contentFlagsUnsetButton->setEnabled(hasSurfaceContentsAttr);
     m_colorUnsetButton->setEnabled(hasColorValue);
   }
   else

@@ -52,6 +52,7 @@
 
 #include <algorithm>
 #include <ranges>
+#include <unordered_map>
 
 namespace tb::mdl
 {
@@ -108,12 +109,24 @@ auto extractNodesToPaste(const std::vector<Node*>& nodes, Node& parent)
       }));
   }
 
+  auto parentOrder = std::vector<Node*>{};
+  auto childrenByParent = std::unordered_map<Node*, std::vector<Node*>>{};
   for (auto* node : nodesToDetach)
   {
     if (auto* nodeParent = node->parent())
     {
-      nodeParent->removeChild(node);
+      const auto [it, inserted] = childrenByParent.try_emplace(nodeParent);
+      if (inserted)
+      {
+        parentOrder.push_back(nodeParent);
+      }
+      it->second.push_back(node);
     }
+  }
+  for (auto* nodeParent : parentOrder)
+  {
+    const auto& children = childrenByParent[nodeParent];
+    nodeParent->removeChildren(children.begin(), children.end());
   }
   kdl::vec_clear_and_delete(nodesToDelete);
 
@@ -122,6 +135,12 @@ auto extractNodesToPaste(const std::vector<Node*>& nodes, Node& parent)
 
 std::vector<IdType> allPersistentGroupIds(const Node& root)
 {
+  if (const auto* worldNode = dynamic_cast<const WorldNode*>(&root);
+      worldNode && worldNode->groupCount() == 0u)
+  {
+    return {};
+  }
+
   auto result = std::vector<IdType>{};
   root.accept(kdl::overload(
     [](auto&& thisLambda, const WorldNode& worldNode) {
@@ -227,20 +246,66 @@ void copyAndSetLinkIds(
   }
 }
 
+bool hasAnyGroup(const kdl::flat_map<Node*, std::vector<Node*>>& nodesToAdd)
+{
+  auto found = false;
+  for (const auto& [newParent, nodesToAddToParent] : nodesToAdd)
+  {
+    for (const auto* node : nodesToAddToParent)
+    {
+      node->accept(kdl::overload(
+        [&](auto&& thisLambda, const WorldNode& worldNode) {
+          if (!found)
+          {
+            worldNode.visitChildren(thisLambda);
+          }
+        },
+        [&](auto&& thisLambda, const LayerNode& layerNode) {
+          if (!found)
+          {
+            layerNode.visitChildren(thisLambda);
+          }
+        },
+        [&](const GroupNode&) { found = true; },
+        [](const EntityNode&) {},
+        [](const BrushNode&) {},
+        [](const PatchNode&) {}));
+      if (found)
+      {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 } // namespace
 
 kdl::flat_map<Node*, std::vector<Node*>> prepareNodesForAdding(
   Map& map, const std::vector<Node*>& nodes)
 {
   auto nodesToAdd = extractNodesToPaste(nodes, parentForNodes(map));
-  fixRedundantPersistentIds(nodesToAdd, allPersistentGroupIds(map.worldNode()));
-  fixRecursiveLinkedGroups(nodesToAdd, map.logger());
-  copyAndSetLinkIds(nodesToAdd, map.worldNode(), map.logger());
+  if (hasAnyGroup(nodesToAdd))
+  {
+    fixRedundantPersistentIds(nodesToAdd, allPersistentGroupIds(map.worldNode()));
+    fixRecursiveLinkedGroups(nodesToAdd, map.logger());
+    copyAndSetLinkIds(nodesToAdd, map.worldNode(), map.logger());
+  }
   return nodesToAdd;
 }
 
 namespace
 {
+
+bool pasteBrushFaces(Map& map, const std::vector<BrushFace>& faces)
+{
+  contract_pre(!faces.empty());
+
+  const auto update = copyAllExceptContentFlags(faces.back());
+  return setBrushFaceAttributes(map, update);
+}
+
+} // namespace
 
 bool pasteNodes(Map& map, const std::vector<Node*>& nodes)
 {
@@ -270,16 +335,6 @@ bool pasteNodes(Map& map, const std::vector<Node*>& nodes)
 
   return true;
 }
-
-bool pasteBrushFaces(Map& map, const std::vector<BrushFace>& faces)
-{
-  contract_pre(!faces.empty());
-
-  const auto update = copyAllExceptContentFlags(faces.back());
-  return setBrushFaceAttributes(map, update);
-}
-
-} // namespace
 
 std::string serializeSelectedNodes(Map& map)
 {

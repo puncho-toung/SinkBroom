@@ -28,6 +28,7 @@
 #include "mdl/LayerNode.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/PickResult.h"
+#include "mdl/TagManager.h"
 #include "mdl/TagVisitor.h"
 #include "mdl/WorldNode.h"
 
@@ -351,12 +352,14 @@ BezierPatch PatchNode::setPatch(BezierPatch patch)
 
   auto previousPatch = std::exchange(m_patch, std::move(patch));
   m_grid = makePatchGrid(m_patch, DefaultSubdivisionsPerSurface);
+  invalidateSerializedCache();
   return previousPatch;
 }
 
 void PatchNode::setMaterial(gl::Material* material)
 {
   m_patch.setMaterial(material);
+  invalidateSerializedCache();
 }
 
 const PatchGrid& PatchNode::grid() const
@@ -488,6 +491,16 @@ LayerNode* PatchNode::doGetContainingLayer()
 GroupNode* PatchNode::doGetContainingGroup()
 {
   return findContainingGroup(this);
+}
+
+void PatchNode::initializeTags(TagManager& tagManager)
+{
+  tagManager.updateTags(*this, true);
+}
+
+void PatchNode::updateTags(TagManager& tagManager)
+{
+  tagManager.updateTags(*this, false);
 }
 
 void PatchNode::doAcceptTagVisitor(TagVisitor& visitor)

@@ -23,6 +23,7 @@
 #include <QGuiApplication>
 
 #include "base/Macros.h"
+#include "mdl/PickResult.h"
 #include "ui/ToolBox.h"
 #include "ui/ToolChain.h"
 #include "ui/ToolController.h"
@@ -71,17 +72,38 @@ const vm::ray3d& ToolBoxConnector::pickRay() const
 
 const mdl::PickResult& ToolBoxConnector::pickResult() const
 {
+  ensurePickResultUpToDate();
   return m_inputState.pickResult();
+}
+
+void ToolBoxConnector::invalidatePickResult()
+{
+  m_pickResultDirty = true;
+  m_inputState.setPickResult(mdl::PickResult::byDistance());
+}
+
+void ToolBoxConnector::ensurePickResultUpToDate() const
+{
+  if (m_pickResultDirty && m_toolBox != nullptr)
+  {
+    const_cast<ToolBoxConnector*>(this)->updatePickResult();
+  }
 }
 
 void ToolBoxConnector::updatePickResult()
 {
   contract_pre(m_toolBox != nullptr);
 
+  m_pickResultDirty = false;
   m_inputState.setPickRequest(pickRequest(m_inputState.mouseX(), m_inputState.mouseY()));
   auto pickResult = pick(m_inputState.pickRay());
   m_toolBox->pick(*m_toolChain, m_inputState, pickResult);
   m_inputState.setPickResult(std::move(pickResult));
+}
+
+bool ToolBoxConnector::shouldUpdatePickResultOnRender() const
+{
+  return true;
 }
 
 void ToolBoxConnector::setToolBox(ToolBox& toolBox)
@@ -145,6 +167,10 @@ void ToolBoxConnector::setRenderOptions(render::RenderContext& renderContext)
 {
   contract_pre(m_toolBox != nullptr);
 
+  if (m_pickResultDirty && shouldUpdatePickResultOnRender())
+  {
+    updatePickResult();
+  }
   m_inputState.setAnyToolDragging(m_toolBox->dragging());
   m_toolBox->setRenderOptions(*m_toolChain, m_inputState, renderContext);
 }
@@ -154,6 +180,10 @@ void ToolBoxConnector::renderTools(
 {
   contract_pre(m_toolBox != nullptr);
 
+  if (m_pickResultDirty && shouldUpdatePickResultOnRender())
+  {
+    updatePickResult();
+  }
   m_inputState.setAnyToolDragging(m_toolBox->dragging());
   m_toolBox->renderTools(*m_toolChain, m_inputState, renderContext, renderBatch);
 }
@@ -312,6 +342,7 @@ void ToolBoxConnector::processEvent(const CancelEvent&)
 
 void ToolBoxConnector::processMouseButtonDown(const MouseEvent& event)
 {
+  ensurePickResultUpToDate();
   updateModifierKeys();
   m_inputState.mouseDown(mouseButton(event));
   m_toolBox->mouseDown(*m_toolChain, m_inputState);
@@ -322,6 +353,7 @@ void ToolBoxConnector::processMouseButtonDown(const MouseEvent& event)
 
 void ToolBoxConnector::processMouseButtonUp(const MouseEvent& event)
 {
+  ensurePickResultUpToDate();
   updateModifierKeys();
   m_toolBox->mouseUp(*m_toolChain, m_inputState);
   m_inputState.mouseUp(mouseButton(event));
@@ -332,6 +364,7 @@ void ToolBoxConnector::processMouseButtonUp(const MouseEvent& event)
 
 void ToolBoxConnector::processMouseClick(const MouseEvent& event)
 {
+  ensurePickResultUpToDate();
   const auto handled = m_toolBox->mouseClick(*m_toolChain, m_inputState);
   if (event.button == MouseEvent::Button::Right && !handled)
   {
@@ -345,6 +378,7 @@ void ToolBoxConnector::processMouseClick(const MouseEvent& event)
 
 void ToolBoxConnector::processMouseDoubleClick(const MouseEvent& event)
 {
+  ensurePickResultUpToDate();
   updateModifierKeys();
   m_inputState.mouseDown(mouseButton(event));
   m_toolBox->mouseDoubleClick(*m_toolChain, m_inputState);

@@ -38,7 +38,7 @@ NodeContents::NodeContents(
       [](Brush& brush) {
         for (auto& face : brush.faces())
         {
-          face.setMaterial(nullptr);
+          face.unsetMaterial();
         }
       },
       [](BezierPatch&) {}),

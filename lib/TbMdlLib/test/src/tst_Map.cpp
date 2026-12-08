@@ -54,6 +54,7 @@
 
 #include "kd/vector_utils.h"
 
+#include "vm/mat_ext.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <fmt/format.h>
@@ -736,6 +737,76 @@ TEST_CASE("Map")
       CHECK(outerBrushNodeCopy->linkId() != outerBrushNode->linkId());
     }
   }
+}
+
+TEST_CASE("Map.canRedoCommandAndDragPreview")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create();
+
+  CHECK(!map.canUndoCommand());
+  CHECK(!map.canRedoCommand());
+
+  auto* entityNode = new EntityNode{Entity{}};
+  addNodes(map, {{&parentForNodes(map), {entityNode}}});
+  CHECK(map.canUndoCommand());
+  CHECK(!map.canRedoCommand());
+
+  map.undoCommand();
+  CHECK(!map.canUndoCommand());
+  CHECK(map.canRedoCommand());
+
+  map.redoCommand();
+  CHECK(map.canUndoCommand());
+  CHECK(!map.canRedoCommand());
+
+  // Re-add a brush and test drag preview lifecycle
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+  auto* brushNode = new BrushNode{builder.createCube(64.0, "m") | kdl::value()};
+  addNodes(map, {{&parentForNodes(map), {brushNode}}});
+  selectNodes(map, {brushNode});
+
+  const auto startBounds = map.selectionBounds();
+  REQUIRE(startBounds.has_value());
+
+  // Updating without beginDragPreview must be a safe no-op
+  size_t previewNotifierCount = 0u;
+  auto conn = NotifierConnection{};
+  conn += map.dragPreviewDidChangeNotifier.connect([&] { ++previewNotifierCount; });
+
+  map.updateDragPreview(vm::translation_matrix(vm::vec3d{100, 0, 0}));
+  CHECK(!map.dragPreviewTransform().has_value());
+  CHECK(map.selectionBounds() == startBounds);
+  CHECK(previewNotifierCount == 0u);
+
+  map.beginDragPreview();
+  REQUIRE(map.dragPreviewTransform().has_value());
+  CHECK(previewNotifierCount == 1u);
+
+  map.updateDragPreview(vm::translation_matrix(vm::vec3d{64, 32, 0}));
+  CHECK(map.selectionBounds() == startBounds->translate(vm::vec3d{64, 32, 0}));
+  CHECK(previewNotifierCount == 1u);
+
+  map.endDragPreview();
+  CHECK(!map.dragPreviewTransform().has_value());
+  CHECK(map.selectionBounds() == startBounds);
+  CHECK(previewNotifierCount == 2u);
+
+  // Incremental selectionBounds update on additive selection & reset on deselect
+  auto* farBrush = new BrushNode{builder.createCube(64.0, "m") | kdl::value()};
+  transformNode(
+    *farBrush, vm::translation_matrix(vm::vec3d{512, 0, 0}), map.worldBounds());
+  addNodes(map, {{&parentForNodes(map), {farBrush}}});
+  selectNodes(map, {farBrush});
+  CHECK(
+    map.selectionBounds()
+    == vm::merge(brushNode->logicalBounds(), farBrush->logicalBounds()));
+
+  deselectNodes(map, {farBrush});
+  CHECK(map.selectionBounds() == brushNode->logicalBounds());
+
+  deselectAll(map);
+  CHECK(!map.selectionBounds().has_value());
 }
 
 } // namespace tb::mdl

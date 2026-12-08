@@ -4,6 +4,7 @@ EMBED_UTF8_MANIFEST(TbMdlLibTest)
 target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AssetLoadingBenchmark.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AssetUtils.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AsyncSaveAndCache.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Autosaver.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BezierPatch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Brush.cpp
@@ -11,6 +12,8 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushEntityModelValidator.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushFace.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushNode.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushStrokeCommand.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushVertexIndex.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CommandProcessor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompareHits.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationConfig.cpp
@@ -113,6 +116,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ObjSerializer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Octree.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Palette.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParallelMapLoad.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseCompilationConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseGameConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseGameEngineConfig.cpp

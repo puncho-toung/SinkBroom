@@ -136,6 +136,34 @@ Result<std::unique_ptr<MapDocument>> MapDocument::loadDocument(
          | kdl::transform([&]() { return std::move(document); });
 }
 
+std::unique_ptr<MapDocument> MapDocument::createPlaceholder(
+  const mdl::EnvironmentConfig& environmentConfig,
+  const mdl::GameInfo& gameInfo,
+  const mdl::MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  kdl::task_manager& taskManager,
+  gl::ResourceManager& resourceManager)
+{
+  auto document = std::make_unique<MapDocument>(taskManager, resourceManager);
+  auto map = mdl::Map::createPlaceholder(
+    environmentConfig,
+    gameInfo,
+    pref(gameInfo.gamePathPreference),
+    mapFormat,
+    worldBounds,
+    taskManager,
+    resourceManager,
+    document->logger());
+  document->setMap(std::move(map));
+  return document;
+}
+
+void MapDocument::installLoadedMap(std::unique_ptr<mdl::Map> map)
+{
+  setMap(std::move(map));
+  documentWasLoadedNotifier();
+}
+
 MapDocument::~MapDocument()
 {
   if (isPointFileLoaded())
@@ -202,14 +230,24 @@ Result<void> MapDocument::reload()
 
 void MapDocument::triggerAutosave()
 {
-  m_autosaver->triggerAutosave();
+  m_autosaver->triggerAutosaveAsync();
 }
 
 void MapDocument::setMap(std::unique_ptr<mdl::Map> map)
 {
+  if (m_map)
+  {
+    (void)m_map->waitForPendingSaves();
+  }
+  m_mapNotifierConnection.disconnect();
+  m_autosaver.reset();
+  m_mapRenderer.reset();
   m_map = std::move(map);
   m_mapRenderer = std::make_unique<render::MapRenderer>(*m_map);
-  m_autosaver = std::make_unique<mdl::Autosaver>(*m_map);
+  m_autosaver = std::make_unique<mdl::Autosaver>(
+    *m_map,
+    std::chrono::milliseconds(10 * 60 * 1000),
+    static_cast<size_t>(std::max(1, pref(Preferences::AutosaveMaxBackups))));
 
   updateMapFromPreferences();
   connectMapObservers();
@@ -220,6 +258,12 @@ void MapDocument::updateMapFromPreferences()
   m_map->setGamePath(pref(m_map->gameInfo().gamePathPreference));
   // the library reads no preferences; the prefab panel rescans it when this changes
   m_map->prefabLibrary().setUserRoot(pref(m_map->gameInfo().prefabPathPreference));
+
+  if (m_autosaver)
+  {
+    m_autosaver->setMaxBackups(
+      static_cast<size_t>(std::max(1, pref(Preferences::AutosaveMaxBackups))));
+  }
 
   m_map->editorContext().setShowPointEntities(pref(Preferences::ShowPointEntities));
   m_map->editorContext().setShowBrushes(pref(Preferences::ShowBrushes));
@@ -473,65 +517,70 @@ void MapDocument::connectMapObservers()
 {
   contract_assert(m_map != nullptr);
 
-  m_notifierConnection += m_map->mapWasSavedNotifier.connect(documentWasSavedNotifier);
-  m_notifierConnection +=
-    m_map->modificationStateDidChangeNotifier.connect(modificationStateDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection.disconnect();
+  m_mapNotifierConnection += m_map->mapWasSavedNotifier.connect(documentWasSavedNotifier);
+  m_mapNotifierConnection +=
+    m_map->mapSaveFailedNotifier.connect(documentSaveFailedNotifier);
+  m_mapNotifierConnection += m_map->modificationStateDidChangeNotifier.connect(
+    modificationStateDidChangeNotifier);
+  m_mapNotifierConnection +=
     m_map->editorContextDidChangeNotifier.connect(editorContextDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->currentLayerDidChangeNotifier.connect(currentLayerDidChangeNotifier);
-  m_notifierConnection += m_map->currentMaterialNameDidChangeNotifier.connect(
+  m_mapNotifierConnection += m_map->currentMaterialNameDidChangeNotifier.connect(
     currentMaterialNameDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->selectionWillChangeNotifier.connect(selectionWillChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->selectionDidChangeNotifier.connect(selectionDidChangeNotifier);
-  m_notifierConnection += m_map->nodesWereAddedNotifier.connect(nodesWereAddedNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
+    m_map->dragPreviewDidChangeNotifier.connect(dragPreviewDidChangeNotifier);
+  m_mapNotifierConnection += m_map->nodesWereAddedNotifier.connect(nodesWereAddedNotifier);
+  m_mapNotifierConnection +=
     m_map->nodesWillBeRemovedNotifier.connect(nodesWillBeRemovedNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->nodesWereRemovedNotifier.connect(nodesWereRemovedNotifier);
-  m_notifierConnection += m_map->nodesWillChangeNotifier.connect(nodesWillChangeNotifier);
-  m_notifierConnection += m_map->nodesDidChangeNotifier.connect(nodesDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection += m_map->nodesWillChangeNotifier.connect(nodesWillChangeNotifier);
+  m_mapNotifierConnection += m_map->nodesDidChangeNotifier.connect(nodesDidChangeNotifier);
+  m_mapNotifierConnection +=
     m_map->nodeVisibilityDidChangeNotifier.connect(nodeVisibilityDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->nodeLockingDidChangeNotifier.connect(nodeLockingDidChangeNotifier);
-  m_notifierConnection += m_map->groupWasOpenedNotifier.connect(groupWasOpenedNotifier);
-  m_notifierConnection += m_map->groupWasClosedNotifier.connect(groupWasClosedNotifier);
-  m_notifierConnection += m_map->materialCollectionsWillChangeNotifier.connect(
+  m_mapNotifierConnection += m_map->groupWasOpenedNotifier.connect(groupWasOpenedNotifier);
+  m_mapNotifierConnection += m_map->groupWasClosedNotifier.connect(groupWasClosedNotifier);
+  m_mapNotifierConnection += m_map->materialCollectionsWillChangeNotifier.connect(
     materialCollectionsWillChangeNotifier);
-  m_notifierConnection += m_map->materialCollectionsDidChangeNotifier.connect(
+  m_mapNotifierConnection += m_map->materialCollectionsDidChangeNotifier.connect(
     materialCollectionsDidChangeNotifier);
-  m_notifierConnection += m_map->materialUsageCountsDidChangeNotifier.connect(
+  m_mapNotifierConnection += m_map->materialUsageCountsDidChangeNotifier.connect(
     materialUsageCountsDidChangeNotifier);
-  m_notifierConnection += m_map->entityDefinitionsWillChangeNotifier.connect(
+  m_mapNotifierConnection += m_map->entityDefinitionsWillChangeNotifier.connect(
     entityDefinitionsWillChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     m_map->entityDefinitionsDidChangeNotifier.connect(entityDefinitionsDidChangeNotifier);
-  m_notifierConnection += m_map->modsWillChangeNotifier.connect(modsWillChangeNotifier);
-  m_notifierConnection += m_map->modsDidChangeNotifier.connect(modsDidChangeNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection += m_map->modsWillChangeNotifier.connect(modsWillChangeNotifier);
+  m_mapNotifierConnection += m_map->modsDidChangeNotifier.connect(modsDidChangeNotifier);
+  m_mapNotifierConnection +=
     m_map->triggerVisualEffectNotifier.connect(triggerVisualEffectNotifier);
 
   auto& grid = m_map->grid();
-  m_notifierConnection += grid.gridDidChangeNotifier.connect(gridDidChangeNotifier);
+  m_mapNotifierConnection += grid.gridDidChangeNotifier.connect(gridDidChangeNotifier);
 
   auto& commandProcessor = m_map->commandProcessor();
-  m_notifierConnection += commandProcessor.commandDoNotifier.connect(commandDoNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection += commandProcessor.commandDoNotifier.connect(commandDoNotifier);
+  m_mapNotifierConnection +=
     commandProcessor.commandDoneNotifier.connect(commandDoneNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.commandDoFailedNotifier.connect(commandDoFailedNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.commandUndoNotifier.connect(commandUndoNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.commandUndoneNotifier.connect(commandUndoneNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.commandUndoFailedNotifier.connect(commandUndoFailedNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.transactionDoneNotifier.connect(transactionDoneNotifier);
-  m_notifierConnection +=
+  m_mapNotifierConnection +=
     commandProcessor.transactionUndoneNotifier.connect(transactionUndoneNotifier);
 }
 
@@ -561,6 +610,47 @@ void MapDocument::documentWasLoaded()
 void MapDocument::preferenceDidChange(const std::filesystem::path&)
 {
   updateMapFromPreferences();
+}
+
+void MapDocument::setBusy(const bool busy)
+{
+  if (busy)
+  {
+    if (m_busyDepth++ == 0u)
+    {
+      busyStateDidChangeNotifier(true);
+    }
+  }
+  else if (m_busyDepth > 0u)
+  {
+    if (--m_busyDepth == 0u)
+    {
+      busyStateDidChangeNotifier(false);
+    }
+  }
+}
+
+void MapDocument::beginNudgeCommand()
+{
+  if (m_nudgeDepth++ == 0u)
+  {
+    m_nudgeStartTime = std::chrono::steady_clock::now();
+  }
+}
+
+void MapDocument::endNudgeCommand()
+{
+  if (m_nudgeDepth > 0u && --m_nudgeDepth == 0u)
+  {
+    const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
+      std::chrono::steady_clock::now() - m_nudgeStartTime);
+    nudgeCommandDidFinishNotifier(elapsed);
+  }
+}
+
+bool MapDocument::isNudgeCommandRunning() const
+{
+  return m_nudgeDepth > 0u;
 }
 
 } // namespace tb::ui

@@ -489,6 +489,27 @@ TEST_CASE("WorldNode")
       delete clone;
     }
   }
+
+  SECTION("groupCount tracks groups even when nodeTree updates are disabled")
+  {
+    auto worldNode = WorldNode{{}, Entity{{{"classname", "worldspawn"}}}, mapFormat};
+    CHECK(worldNode.groupCount() == 0u);
+
+    worldNode.disableNodeTreeUpdates();
+    auto* g1 = new GroupNode{Group{"g1"}};
+    auto* g2 = new GroupNode{Group{"g2"}};
+    g1->addChild(g2);
+    worldNode.defaultLayer()->addChild(g1);
+    CHECK(worldNode.groupCount() == 2u);
+
+    worldNode.enableNodeTreeUpdates();
+    worldNode.rebuildNodeTree();
+    CHECK(worldNode.groupCount() == 2u);
+
+    worldNode.defaultLayer()->removeChild(g1);
+    CHECK(worldNode.groupCount() == 0u);
+    delete g1;
+  }
 }
 
 } // namespace tb::mdl

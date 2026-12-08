@@ -113,13 +113,19 @@ QWidget* IssueBrowser::createControlBar()
 void IssueBrowser::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] {
-    updateFilterFlags();
     m_view->reload();
+    updateFilterFlags();
   });
   m_notifierConnection +=
     m_document.documentWasSavedNotifier.connect([&] { m_view->update(); });
-  m_notifierConnection +=
-    m_document.documentDidChangeNotifier.connect([&] { m_view->reload(); });
+  m_notifierConnection += m_document.nodesWereAddedNotifier.connect(
+    [&](const auto& nodes) { m_view->nodesWereAdded(nodes); });
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    [&](const auto& nodes) { m_view->nodesWillBeRemoved(nodes); });
+  m_notifierConnection += m_document.nodesWillChangeNotifier.connect(
+    [&](const auto& nodes) { m_view->nodesWillChange(nodes); });
+  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
+    [&](const auto& nodes) { m_view->nodesDidChange(nodes); });
   m_notifierConnection +=
     m_document.materialCollectionsDidChangeNotifier.connect([&] { m_view->reload(); });
   m_notifierConnection +=

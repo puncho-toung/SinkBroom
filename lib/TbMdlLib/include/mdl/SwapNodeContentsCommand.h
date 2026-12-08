@@ -24,6 +24,7 @@
 #include "mdl/NodeContents.h"
 #include "mdl/UpdateLinkedGroupsCommandBase.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -32,6 +33,19 @@ namespace tb::mdl
 class Node;
 class BrushNode;
 
+/**
+ * ES U / D16: compact transform swap record for non-lossless moves, rotations, scales,
+ * shears and flips. On initial Do, swaps `initialNewBrush` into `brushNode` and drops it
+ * so zero BrushGeometry stays on the undo stack; on Undo/Redo, re-clips from the compact
+ * face state in parallel via map.taskManager().
+ */
+struct CompactTransformSwap
+{
+  BrushNode* brushNode = nullptr;
+  CompactBrushState state;
+  std::optional<Brush> initialNewBrush;
+};
+
 class SwapNodeContentsCommand : public UpdateLinkedGroupsCommandBase
 {
 protected:
@@ -39,12 +53,16 @@ protected:
   // ES S3: brushes whose large move stores a compact translation record swapped in place,
   // instead of a whole-brush copy in m_nodes. Same command, swapped in the same batch.
   std::vector<std::pair<BrushNode*, CompactBrushState>> m_compactNodes;
+  // ES U / D16: general compact transform records (rotate/scale/shear/flip/non-lossless
+  // move) that swap face state and re-clip in parallel on undo/redo.
+  std::vector<CompactTransformSwap> m_compactTransformNodes;
 
 public:
   SwapNodeContentsCommand(
     std::string name,
     std::vector<std::pair<Node*, NodeContents>> nodes,
-    std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes = {});
+    std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes = {},
+    std::vector<CompactTransformSwap> compactTransformNodes = {});
   ~SwapNodeContentsCommand() override;
 
   bool doPerformDo(Map& map) override;

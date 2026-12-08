@@ -1107,4 +1107,68 @@ TEST_CASE("Node")
   }
 }
 
+TEST_CASE("Node.removeChildrenBatch")
+{
+  SECTION("preserves order of kept children, handles empty, full, and large batches")
+  {
+    auto root = TestNode{};
+    auto children = std::vector<TestNode*>{};
+    for (int i = 0; i < 1200; ++i)
+    {
+      auto* child = new TestNode{};
+      children.push_back(child);
+      root.addChild(child);
+    }
+
+    // empty removal is a no-op
+    auto emptyBatch = std::vector<Node*>{};
+    root.removeChildren(emptyBatch.begin(), emptyBatch.end());
+    CHECK(root.childCount() == 1200u);
+
+    // remove every even-indexed child (600 removals)
+    auto toRemove = std::vector<Node*>{};
+    auto expectedKept = std::vector<Node*>{};
+    for (size_t i = 0; i < children.size(); ++i)
+    {
+      if (i % 2u == 0u)
+      {
+        toRemove.push_back(children[i]);
+      }
+      else
+      {
+        expectedKept.push_back(children[i]);
+      }
+    }
+
+    root.removeChildren(toRemove.begin(), toRemove.end());
+    CHECK(root.childCount() == 600u);
+    CHECK(root.children() == expectedKept);
+    kdl::vec_clear_and_delete(toRemove);
+
+    // remove all remaining children at once
+    auto remaining = root.children();
+    root.removeChildren(remaining.begin(), remaining.end());
+    CHECK(root.childCount() == 0u);
+    kdl::vec_clear_and_delete(remaining);
+  }
+
+  SECTION("EntityNode hasChildren updates after removeChildren")
+  {
+    auto parent = EntityNode{Entity{}};
+    auto* child1 = new BrushNode{
+      BrushBuilder{MapFormat::Standard, vm::bbox3d{4096.0}}.createCube(32.0, "a")
+      | kdl::value()};
+    auto* child2 = new BrushNode{
+      BrushBuilder{MapFormat::Standard, vm::bbox3d{4096.0}}.createCube(32.0, "b")
+      | kdl::value()};
+    parent.addChildren({child1, child2});
+    CHECK(parent.hasChildren());
+
+    auto batch = std::vector<Node*>{child1, child2};
+    parent.removeChildren(batch.begin(), batch.end());
+    CHECK(!parent.hasChildren());
+    kdl::vec_clear_and_delete(batch);
+  }
+}
+
 } // namespace tb::mdl

@@ -125,6 +125,7 @@ private: // implement methods inherited from Node
   void doAccept(ConstNodeVisitor& visitor) const override;
 
 private: // implement methods inherited from Object
+  void onLinkIdChanged(const std::string& oldLinkId, const std::string& newLinkId) override;
   Node* doGetContainer() override;
   LayerNode* doGetContainingLayer() override;
   GroupNode* doGetContainingGroup() override;

@@ -269,7 +269,7 @@ void EntityModelRenderer::renderPass(RenderContext& renderContext, const bool tr
       const auto multMatrix =
         MultiplyModelMatrix{renderContext.transformation(), transformation};
 
-      shader.set("ModelMatrix", transformation);
+      shader.set("ModelMatrix", renderContext.transformation().modelMatrix());
 
       auto renderFunc = gl::AlphaTestedMaterialRenderFunc{
         shader, renderContext.minFilterMode(), renderContext.magFilterMode()};

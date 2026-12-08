@@ -18,11 +18,25 @@
  */
 
 #include <QCheckBox>
+#include <QCoreApplication>
+#include <QTableView>
+#include <QTest>
 
 #include "SidebarTestUtils.h"
+#include "mdl/BrushBuilder.h"
+#include "mdl/BrushNode.h"
+#include "mdl/Entity.h"
+#include "mdl/EntityNode.h"
+#include "mdl/Map.h"
+#include "mdl/MapFixture.h"
+#include "mdl/Map_Geometry.h"
+#include "mdl/Map_Nodes.h"
+#include "mdl/Map_Selection.h"
+#include "mdl/WorldNode.h"
 #include "ui/CatchConfig.h"
 #include "ui/FlagsPopupEditor.h"
 #include "ui/IssueBrowser.h"
+#include "ui/MapDocument.h"
 
 #include <algorithm>
 
@@ -78,6 +92,55 @@ TEST_CASE("IssueBrowser")
       return checkBox->text() == "Show hidden issues";
     }));
     CHECK(panel.findChild<FlagsPopupEditor*>() != nullptr);
+  }
+
+  SECTION("editing a child brush beneath an entity with issues and reloading does not dangle")
+  {
+    auto& document = fixture.document();
+    auto& map = document.map();
+    const auto builder = mdl::BrushBuilder{
+      map.worldNode().mapFormat(),
+      map.worldBounds(),
+      map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes,
+      map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
+
+    // Brush entity with unknown/invalid classname generates an entity-level issue
+    auto* brushEntity =
+      new mdl::EntityNode{mdl::Entity{{{"classname", "nonexistent_entity_class"}}}};
+    auto bRes = builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "brick");
+    REQUIRE(bRes.is_success());
+    auto* childBrush = new mdl::BrushNode{std::move(bRes).value()};
+    brushEntity->addChild(childBrush);
+
+    auto* tableView = panel.findChild<QTableView*>();
+    REQUIRE(tableView != nullptr);
+    REQUIRE(tableView->model() != nullptr);
+
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushEntity}}}).empty());
+    REQUIRE(QTest::qWaitFor([&]() { return tableView->model()->rowCount() > 0; }, 3000));
+
+    // Mutate child brush beneath brushEntity (triggers ancestor invalidateIssues on brushEntity)
+    mdl::selectNodes(map, {childBrush});
+    REQUIRE(mdl::translateSelection(map, {16.0, 0.0, 0.0}));
+    QCoreApplication::processEvents();
+
+    // Toggling filter forces refreshDisplayedRows() immediately while ancestors were invalidated
+    auto* checkBox = panel.findChild<QCheckBox*>();
+    REQUIRE(checkBox != nullptr);
+    checkBox->setChecked(true);
+    QCoreApplication::processEvents();
+
+    // Wait for incremental re-validation to complete without dangling issues
+    REQUIRE(QTest::qWaitFor([&]() { return tableView->model()->rowCount() > 0; }, 3000));
+
+    // Reload document cleanly (exercises documentWasLoadedNotifier order & reload())
+    REQUIRE(document.create(
+      document.map().environmentConfig(),
+      mdl::DefaultGameInfo,
+      mdl::MapFormat::Standard,
+      vm::bbox3d{8192.0}));
+    QCoreApplication::processEvents();
+    CHECK(tableView->model()->rowCount() == 0);
   }
 }
 

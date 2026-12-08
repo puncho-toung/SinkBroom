@@ -41,6 +41,7 @@ void EditorContext::reset()
 {
   m_hiddenTags = 0;
   m_hiddenEntityDefinitions.reset();
+  m_hiddenEntityDefinitionCount = 0u;
   m_blockSelection = false;
   m_currentGroup = nullptr;
   m_currentLayer = nullptr;
@@ -77,6 +78,15 @@ void EditorContext::setEntityDefinitionHidden(
   if (entityDefinitionHidden(definition) != hidden)
   {
     m_hiddenEntityDefinitions[definition.index] = hidden;
+    if (hidden)
+    {
+      ++m_hiddenEntityDefinitionCount;
+    }
+    else
+    {
+      contract_assert(m_hiddenEntityDefinitionCount > 0u);
+      --m_hiddenEntityDefinitionCount;
+    }
     editorContextDidChangeNotifier();
   }
 }
@@ -377,6 +387,12 @@ bool EditorContext::canChangeSelection() const
 bool EditorContext::inOpenGroup(const Object& object) const
 {
   return object.containingGroupOpened();
+}
+
+bool EditorContext::hasGlobalVisibilityFilter() const
+{
+  return m_hiddenTags != 0 || !m_showPointEntities || !m_showBrushes || !m_showPatches
+         || m_hiddenEntityDefinitionCount > 0u;
 }
 
 } // namespace tb::mdl

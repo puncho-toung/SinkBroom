@@ -162,6 +162,11 @@ void TestGl::texImage2D(
 {
 }
 
+void TestGl::texSubImage2D(
+  GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid*)
+{
+}
+
 void TestGl::compressedTexImage2D(
   GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const GLvoid*)
 {

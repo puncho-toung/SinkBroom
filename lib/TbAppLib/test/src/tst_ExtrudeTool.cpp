@@ -1156,6 +1156,58 @@ TEST_CASE("ExtrudeTool")
       CHECK(brushNode->logicalBounds() == vm::bbox3d{{-16, -16, -16}, {16, 16, 24}});
     }
   }
+
+  SECTION("Spatial query path (>256 selected brushes) matches face, opposing and edge picks")
+  {
+    using namespace mdl::HitFilters;
+
+    auto& document = fixture.create();
+    auto& map = document.map();
+    auto tool = ExtrudeTool{document};
+    auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* frontBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-16, -16, -16}, {16, 16, 16}}, "material")
+      | kdl::value()};
+    auto* backBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-16, 16, -16}, {16, 48, 16}}, "material")
+      | kdl::value()};
+
+    std::vector<mdl::Node*> toAdd{frontBrush, backBrush};
+    toAdd.reserve(310u);
+    for (int i = 0; i < 300; ++i)
+    {
+      const double x = static_cast<double>(200 + (i % 30) * 64);
+      const double y = static_cast<double>((i / 30) * 64);
+      toAdd.push_back(new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, y, 0}, {x + 32, y + 32, 32}}, "material")
+        | kdl::value()});
+    }
+
+    addNodes(map, {{map.editorContext().currentLayer(), toAdd}});
+    selectNodes(map, toAdd);
+    REQUIRE(map.selection().nodes.size() > 256u);
+
+    // Horizon edge pick overrides adjacent face and links frontBrush + backBrush
+    const auto seamRay = vm::ray3d{{0, -556, 586}, vm::normalize(vm::vec3d{0, 1, -1})};
+    const auto seamResult = performPick(map, tool, seamRay);
+    const auto seamHit = seamResult.first(type(ExtrudeTool::ExtrudeHitType));
+    REQUIRE(seamHit.isMatch());
+    CHECK(
+      seamHit.target<ExtrudeHitData>().face
+      == mdl::BrushFaceHandle{
+        frontBrush, *frontBrush->brush().findFace(vm::vec3d{0, 1, 0})});
+    CHECK_THAT(
+      tool.proposedDragHandles()
+        | std::views::transform([](const auto& h) { return h.faceHandle.node(); }),
+      UnorderedRangeEquals(std::vector<mdl::BrushNode*>{frontBrush, backBrush}));
+
+    // Direct miss in empty space finds nearest horizon edge via NodeTree::visit_nearest_to_ray
+    tool.updateProposedDragHandles(mdl::PickResult::byDistance());
+    const auto nearEmptyRay = vm::ray3d{{0, 64, 64}, vm::normalize(vm::vec3d{0, -1, -1})};
+    const auto nearEmptyResult = performPick(map, tool, nearEmptyRay);
+    CHECK(nearEmptyResult.first(type(ExtrudeTool::ExtrudeHitType)).isMatch());
+  }
 }
 
 } // namespace tb::ui

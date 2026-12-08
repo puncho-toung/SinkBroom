@@ -66,9 +66,9 @@ Result<std::vector<std::filesystem::path>> collectBackups(
 }
 
 Result<std::vector<std::filesystem::path>> thinBackups(
-  Logger& logger,
   const std::vector<std::filesystem::path>& backups,
-  const size_t maxBackups)
+  const size_t maxBackups,
+  std::vector<std::string>* debugLogs)
 {
   if (backups.size() < maxBackups)
   {
@@ -80,9 +80,10 @@ Result<std::vector<std::filesystem::path>> thinBackups(
   return toDelete | std::views::transform([&](auto filename) {
            return fs::Disk::deleteFile(filename)
                   | kdl::transform([&](const auto deleted) {
-                      if (deleted)
+                      if (deleted && debugLogs)
                       {
-                        logger.debug() << "Deleted autosave backup " << filename;
+                        debugLogs->push_back(
+                          fmt::format("Deleted autosave backup {}", filename.string()));
                       }
                     });
          })
@@ -135,57 +136,112 @@ fs::PathMatcher makeBackupPathMatcher(std::filesystem::path mapBasename_)
     };
 }
 
+Result<std::filesystem::path> prepareAutosaveBackupPath(
+  const std::filesystem::path& mapPath,
+  const size_t maxBackups,
+  std::vector<std::string>* debugLogs)
+{
+  const auto effectiveMaxBackups = std::max<size_t>(1u, maxBackups);
+  const auto mapBasename = mapPath.stem();
+
+  return ensureAutosaveDirectory(mapPath) | kdl::and_then([&](const auto& autosavePath) {
+           return collectBackups(autosavePath, mapBasename)
+                  | kdl::and_then([&](auto backups) {
+                      return thinBackups(backups, effectiveMaxBackups, debugLogs);
+                    })
+                  | kdl::and_then([&](auto remainingBackups) {
+                      return cleanBackups(remainingBackups, mapBasename, autosavePath)
+                             | kdl::and_then([&]() -> Result<std::filesystem::path> {
+                                 contract_assert(
+                                   remainingBackups.size() < effectiveMaxBackups);
+
+                                 const auto backupNo = remainingBackups.size() + 1;
+                                 return autosavePath
+                                        / makeBackupName(mapBasename, backupNo);
+                               });
+                    });
+         });
+}
+
 Autosaver::Autosaver(
   Map& map, const std::chrono::milliseconds saveInterval, const size_t maxBackups)
   : m_map{map}
   , m_saveInterval{saveInterval}
-  , m_maxBackups{maxBackups}
+  , m_maxBackups{std::max<size_t>(1u, maxBackups)}
   , m_lastSaveTime{Clock::now()}
   , m_lastModificationCount{m_map.modificationCount()}
 {
 }
 
+void Autosaver::setMaxBackups(const size_t maxBackups)
+{
+  m_maxBackups = std::max<size_t>(1u, maxBackups);
+}
+
+size_t Autosaver::maxBackups() const
+{
+  return m_maxBackups;
+}
+
+bool Autosaver::shouldAutosave() const
+{
+  return m_map.modified() && m_map.modificationCount() != m_lastModificationCount
+         && Clock::now() - m_lastSaveTime >= m_saveInterval && m_map.persistent()
+         && !m_map.commandProcessor().isTransactionActive();
+}
+
 void Autosaver::triggerAutosave()
 {
-  if (
-    m_map.modified() && m_map.modificationCount() != m_lastModificationCount
-    && Clock::now() - m_lastSaveTime >= m_saveInterval && m_map.persistent()
-    && !m_map.commandProcessor().isTransactionActive())
+  if (shouldAutosave())
   {
     autosave();
   }
 }
 
+void Autosaver::triggerAutosaveAsync()
+{
+  if (shouldAutosave() && !m_map.hasPendingSave())
+  {
+    const auto& mapPath = m_map.path();
+    contract_assert(fs::Disk::pathInfo(mapPath) == fs::PathInfo::File);
+
+    const auto now = Clock::now();
+    const auto modCount = m_map.modificationCount();
+
+    m_map.autosaveToAsync(mapPath, m_maxBackups)
+      | kdl::transform([&]() {
+          m_lastSaveTime = now;
+          m_lastModificationCount = modCount;
+        })
+      | kdl::transform_error([&](auto e) {
+          m_map.logger().error() << "Aborting autosave: " << e.msg;
+        });
+  }
+}
+
 void Autosaver::autosave()
 {
+  m_map.waitForPendingSavesOnly();
   const auto& mapPath = m_map.path();
   contract_assert(fs::Disk::pathInfo(mapPath) == fs::PathInfo::File);
 
-  const auto mapFilename = mapPath.filename();
-  const auto mapBasename = mapPath.stem();
-
-  ensureAutosaveDirectory(mapPath) | kdl::and_then([&](const auto& autosavePath) {
-    return collectBackups(autosavePath, mapBasename) | kdl::and_then([&](auto backups) {
-             return thinBackups(m_map.logger(), backups, m_maxBackups);
-           })
-           | kdl::and_then([&](auto remainingBackups) {
-               return cleanBackups(remainingBackups, mapBasename, autosavePath)
-                      | kdl::and_then([&]() -> Result<std::filesystem::path> {
-                          contract_assert(remainingBackups.size() < m_maxBackups);
-
-                          const auto backupNo = remainingBackups.size() + 1;
-                          return autosavePath / makeBackupName(mapBasename, backupNo);
-                        });
-             });
-  }) | kdl::and_then([&](const auto& backupFilePath) {
-    m_lastSaveTime = Clock::now();
-    m_lastModificationCount = m_map.modificationCount();
-    return m_map.saveTo(backupFilePath) | kdl::transform([&]() {
-             m_map.logger().info() << "Created autosave backup at " << backupFilePath;
-           });
-  }) | kdl::transform_error([&](auto e) {
-    m_map.logger().error() << "Aborting autosave: " << e.msg;
-  });
+  auto debugLogs = std::vector<std::string>{};
+  prepareAutosaveBackupPath(mapPath, m_maxBackups, &debugLogs)
+    | kdl::and_then([&](const auto& backupFilePath) {
+        for (const auto& msg : debugLogs)
+        {
+          m_map.logger().debug() << msg;
+        }
+        m_lastSaveTime = Clock::now();
+        m_lastModificationCount = m_map.modificationCount();
+        return m_map.saveTo(backupFilePath) | kdl::transform([&]() {
+                 m_map.logger().info()
+                   << "Created autosave backup at " << backupFilePath;
+               });
+      })
+    | kdl::transform_error([&](auto e) {
+        m_map.logger().error() << "Aborting autosave: " << e.msg;
+      });
 }
 
 } // namespace tb::mdl

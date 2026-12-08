@@ -733,6 +733,11 @@ bool Node::setVisibilityState(const VisibilityState visibility)
   if (visibility != m_visibilityState)
   {
     m_visibilityState = visibility;
+    invalidateSerializedCache();
+    if (m_parent)
+    {
+      m_parent->invalidateSerializedCache();
+    }
     return true;
   }
   return false;
@@ -776,6 +781,11 @@ bool Node::setLockState(const LockState lockState)
   if (lockState != m_lockState)
   {
     m_lockState = lockState;
+    invalidateSerializedCache();
+    if (m_parent)
+    {
+      m_parent->invalidateSerializedCache();
+    }
     return true;
   }
   return false;
@@ -821,6 +831,24 @@ void Node::setFilePosition(const size_t lineNumber, const size_t lineCount) cons
 bool Node::containsLine(const size_t lineNumber) const
 {
   return lineNumber >= m_lineNumber && lineNumber < m_lineNumber + m_lineCount;
+}
+
+const std::optional<Node::SerializedNodeText>& Node::serializedCache() const
+{
+  return m_serializedCache;
+}
+
+void Node::setSerializedCache(
+  const MapFormat format,
+  std::shared_ptr<const std::string> text,
+  const size_t lineCount) const
+{
+  m_serializedCache = SerializedNodeText{format, std::move(text), lineCount};
+}
+
+void Node::invalidateSerializedCache() const
+{
+  m_serializedCache.reset();
 }
 
 std::vector<const Issue*> Node::issues(const std::vector<const Validator*>& validators)

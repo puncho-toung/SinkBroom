@@ -29,10 +29,12 @@
 #include <QImage>
 #include <QImageReader>
 #include <QInputDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QProgressBar>
 #include <QPushButton>
 #include <QSaveFile>
 #include <QSettings>
@@ -49,11 +51,13 @@
 #include <QtGlobal>
 
 #include "base/PreferenceManager.h"
+#include "base/SimpleParserStatus.h"
 #include "gl/GlManager.h"
 #include "gl/PerspectiveCamera.h"
 #include "gl/ResourceManager.h"
 #include "mdl/Autosaver.h"
 #include "mdl/BrushFace.h"
+#include "mdl/BrushFaceReader.h"
 #include "mdl/BrushNode.h"
 #include "mdl/EditorContext.h"
 #include "mdl/Entity.h"
@@ -80,6 +84,7 @@
 #include "mdl/ModelUtils.h"
 #include "mdl/Node.h"
 #include "mdl/NodeContents.h"
+#include "mdl/NodeReader.h"
 #include "mdl/PasteType.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PrefabFile.h"
@@ -105,6 +110,7 @@
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
 #include "ui/FaceTool.h"
+#include "ui/ImageUtils.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LaunchGameEngineDialog.h"
 #include "ui/MapDocument.h"
@@ -114,6 +120,7 @@
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindowManager.h"
+#include "ui/MarqueeSelectTool.h"
 #include "ui/ObjExportDialog.h"
 #include "ui/PrefabPanel.h"
 #include "ui/QPathUtils.h"
@@ -148,6 +155,7 @@
 #include "kd/ranges/to.h"
 #include "kd/string_format.h"
 #include "kd/string_utils.h"
+#include "kd/vector_utils.h"
 
 #include "vm/vec.h"
 #include "vm/vec_io.h"
@@ -156,6 +164,7 @@
 #include <fmt/std.h>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <iterator>
 #include <optional>
@@ -163,6 +172,7 @@
 #include <stdexcept>
 #include <string>
 #include <system_error>
+#include <thread>
 #include <unordered_set>
 #include <utility>
 #include <variant>
@@ -316,6 +326,18 @@ const mdl::Node* singleBodyNode(mdl::WorldNode& worldNode)
   return bodyNodes.size() == 1 ? bodyNodes.front() : nullptr;
 }
 
+class PasteBufferedLogger : public Logger
+{
+public:
+  std::vector<std::pair<LogLevel, std::string>> messages;
+
+private:
+  void doLog(const LogLevel level, const std::string_view message) override
+  {
+    messages.emplace_back(level, std::string{message});
+  }
+};
+
 } // namespace
 
 using namespace std::chrono_literals;
@@ -370,6 +392,7 @@ MapWindow::MapWindow(
 
   connectObservers();
   bindEvents();
+  bindMapSaveCallback();
 
   restoreWidgetGeometry(this);
   restoreWindowState();
@@ -419,7 +442,16 @@ MapWindow::~MapWindow()
     delete dock;
   }
 
+  // Clear async save callback and join any worker threads before tearing down widgets
+  m_document->map().setOnSaveCompletedCallback({});
+  cancelAsyncLoad(false);
+  cancelAsyncPaste();
   m_notifierConnection.disconnect();
+  while (m_busyCursorDepth > 0u)
+  {
+    --m_busyCursorDepth;
+    QApplication::restoreOverrideCursor();
+  }
   removeRecentDocumentsMenu();
 
   // The order of deletion here is important because both the document and the children
@@ -442,6 +474,7 @@ MapWindow::~MapWindow()
   {
     m_document->triggerAutosave();
   }
+  (void)m_document->map().waitForPendingSaves();
   m_document.reset();
 
   // FIXME: m_contextManager is deleted via smart pointer; it may release openGL resources
@@ -516,6 +549,15 @@ QAction* MapWindow::findAction(const std::filesystem::path& path)
 
 void MapWindow::updateTitle()
 {
+  if (m_asyncLoadPath)
+  {
+    setWindowModified(false);
+    setWindowTitle(
+      tr("Loading %1... - TrenchBroom").arg(pathAsQString(m_asyncLoadPath->filename())));
+    setWindowFilePath(pathAsQPath(*m_asyncLoadPath));
+    return;
+  }
+
   const auto& map = m_document->map();
   setWindowModified(map.modified());
   setWindowTitle(
@@ -571,6 +613,27 @@ void MapWindow::updateShortcuts()
 
 void MapWindow::updateActionState()
 {
+  const bool loading = isLoadingDocument();
+  if (m_gridChoice)
+  {
+    m_gridChoice->setEnabled(!loading);
+  }
+  if (m_toolBar)
+  {
+    m_toolBar->setEnabled(!loading);
+  }
+  if (m_toolSidebar)
+  {
+    m_toolSidebar->setEnabled(!loading);
+  }
+  if (m_sidebarManager)
+  {
+    for (auto* dock : m_sidebarManager->docks())
+    {
+      dock->setEnabled(!loading);
+    }
+  }
+
   auto context = ActionExecutionContext{m_appController, this, currentMapViewBase()};
   for (auto [tAction, qAction] : m_actionMap)
   {
@@ -579,12 +642,18 @@ void MapWindow::updateActionState()
       // These are handled specially for performance reasons.
       continue;
     }
+    if (loading)
+    {
+      qAction->setEnabled(false);
+      continue;
+    }
     qAction->setEnabled(tAction->enabled(context));
     if (qAction->isCheckable())
     {
       qAction->setChecked(tAction->checked(context));
     }
   }
+  updateDefaultToolAction();
 }
 
 void MapWindow::updateActionStateDelayed()
@@ -594,6 +663,21 @@ void MapWindow::updateActionStateDelayed()
 
 void MapWindow::updateUndoRedoActions()
 {
+  if (isLoadingDocument())
+  {
+    if (m_undoAction)
+    {
+      m_undoAction->setText("Undo");
+      m_undoAction->setEnabled(false);
+    }
+    if (m_redoAction)
+    {
+      m_redoAction->setText("Redo");
+      m_redoAction->setEnabled(false);
+    }
+    return;
+  }
+
   const auto& map = m_document->map();
   if (m_undoAction)
   {
@@ -864,6 +948,11 @@ void MapWindow::createToolBar()
       tbAction.execute(context);
     });
 
+  m_selectToolIcon = loadSVGIcon("SelectTool.svg");
+  m_drawShapeToolIcon = loadSVGIcon("NoTool.svg");
+  m_defaultToolAction = findAction("Controls/Map view/Deactivate current tool");
+  updateDefaultToolAction();
+
   m_gridChoice = new QComboBox{};
   m_gridChoice->setObjectName("MapWindow_GridChoice");
   for (int i = mdl::Grid::MinSize; i <= mdl::Grid::MaxSize; ++i)
@@ -905,11 +994,398 @@ void MapWindow::updateToolBarWidgets()
   m_gridChoice->setCurrentIndex(sizeIndex);
 }
 
+void MapWindow::updateDefaultToolAction()
+{
+  if (!m_defaultToolAction || !m_mapView)
+  {
+    return;
+  }
+
+  const bool isSelect =
+    m_mapView->toolBox().defaultToolMode() == DefaultToolMode::Select;
+  m_defaultToolAction->setIcon(isSelect ? m_selectToolIcon : m_drawShapeToolIcon);
+  m_defaultToolAction->setToolTip(
+    isSelect ? tr("Select Tool (Esc switches to Draw Shape; turns off other tools)")
+             : tr("Draw Shape Mode (Esc switches to Select Tool; turns off other tools)"));
+}
+
 void MapWindow::createStatusBar()
 {
   m_statusBarLabel = new QLabel{};
   statusBar()->addWidget(m_statusBarLabel, 1);
+
+  m_progressContainer = new QWidget{};
+  m_progressContainer->setObjectName("MapWindow_ProgressContainer");
+  auto* progressLayout = new QHBoxLayout{};
+  progressLayout->setContentsMargins(0, 0, 0, 0);
+  progressLayout->setSpacing(6);
+
+  m_progressLabel = new QLabel{};
+  m_progressBar = new QProgressBar{};
+  m_progressBar->setFixedWidth(160);
+  m_progressBar->setTextVisible(false);
+
+  m_progressCancelButton = new QPushButton{tr("Cancel")};
+  m_progressCancelButton->setObjectName("MapWindow_ProgressCancelButton");
+  connect(
+    m_progressCancelButton, &QPushButton::clicked, this, &MapWindow::cancelActiveProgress);
+
+  progressLayout->addWidget(m_progressLabel);
+  progressLayout->addWidget(m_progressBar);
+  progressLayout->addWidget(m_progressCancelButton);
+  m_progressContainer->setLayout(progressLayout);
+  m_progressContainer->hide();
+
+  statusBar()->addPermanentWidget(m_progressContainer);
   statusBar()->addWidget(m_appController.updater().createUpdateIndicator());
+}
+
+uint64_t MapWindow::beginProgress(
+  const QString& label, const bool determinate, std::function<void()> onCancel)
+{
+  m_busyOwnsProgress = false;
+  const auto token = ++m_progressToken;
+  m_progressLabel->setText(label);
+  if (determinate)
+  {
+    m_progressBar->setRange(0, 100);
+    m_progressBar->setValue(0);
+  }
+  else
+  {
+    m_progressBar->setRange(0, 0);
+  }
+  m_progressCancelCallback = std::move(onCancel);
+  m_progressCancelButton->setVisible(static_cast<bool>(m_progressCancelCallback));
+  m_progressContainer->show();
+  return token;
+}
+
+void MapWindow::updateProgress(const int percent, const QString& label)
+{
+  if (!m_progressBar)
+  {
+    return;
+  }
+  if (!label.isEmpty())
+  {
+    m_progressLabel->setText(label);
+  }
+  if (m_progressBar->maximum() > 0)
+  {
+    m_progressBar->setValue(std::clamp(percent, 0, 100));
+  }
+}
+
+void MapWindow::updateProgress(
+  const uint64_t token, const int percent, const QString& label)
+{
+  if (token != m_progressToken)
+  {
+    return;
+  }
+  updateProgress(percent, label);
+}
+
+void MapWindow::endProgress()
+{
+  m_progressCancelCallback = {};
+  m_busyOwnsProgress = false;
+  if (m_progressContainer)
+  {
+    m_progressContainer->hide();
+  }
+}
+
+void MapWindow::endProgress(const uint64_t token)
+{
+  if (token == m_progressToken)
+  {
+    endProgress();
+  }
+}
+
+bool MapWindow::isProgressVisible() const
+{
+  return m_progressContainer && !m_progressContainer->isHidden();
+}
+
+void MapWindow::cancelActiveProgress()
+{
+  if (auto cb = m_progressCancelCallback)
+  {
+    cb();
+  }
+}
+
+void MapWindow::beginAsyncLoad(
+  const mdl::GameInfo& gameInfo,
+  const mdl::MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  std::filesystem::path path,
+  const bool closeOnCancelOrError)
+{
+  if (!closeOnCancelOrError)
+  {
+    if (const auto saveRes = m_document->map().waitForPendingSaves(); !saveRes)
+    {
+      QMessageBox::critical(
+        this,
+        "TrenchBroom",
+        QString::fromStdString(fmt::format(
+          "Cannot open {}: pending save failed ({})",
+          path,
+          std::get<Error>(saveRes.error()).msg)),
+        QMessageBox::Ok);
+      return;
+    }
+  }
+
+  cancelAsyncLoad(false);
+  cancelAsyncPaste();
+
+  m_asyncLoadPath = path;
+  m_asyncLoadCloseOnFail = closeOnCancelOrError;
+  const auto gen = ++m_asyncLoadGeneration;
+  auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+  m_asyncLoadCancel = cancelFlag;
+
+  if (m_mapView)
+  {
+    m_mapView->hide();
+  }
+  updateTitle();
+  updateActionState();
+  updateUndoRedoActions();
+
+  const auto progressToken = beginProgress(
+    tr("Opening %1...").arg(pathAsQString(path.filename())),
+    true,
+    [self = QPointer<MapWindow>{this}]() {
+      if (self)
+      {
+        self->cancelAsyncLoad(true);
+      }
+    });
+  m_asyncLoadProgressToken = progressToken;
+
+  const auto& envConfig = m_appController.environmentConfig();
+  const auto gamePath = pref(gameInfo.gamePathPreference);
+  auto& taskManager = m_appController.taskManager();
+  auto self = QPointer<MapWindow>{this};
+
+  m_asyncLoadThread = std::thread([self,
+                                   gen,
+                                   progressToken,
+                                   &envConfig,
+                                   &gameInfo,
+                                   gamePath,
+                                   mapFormat,
+                                   worldBounds,
+                                   path = std::move(path),
+                                   &taskManager,
+                                   cancelFlag]() mutable {
+    auto lastPct = std::atomic<int>{-1};
+    const auto progress = mdl::MapReadProgress{
+      cancelFlag.get(),
+      [self, gen, progressToken, &lastPct](const int pct) {
+        int prev = lastPct.load(std::memory_order_relaxed);
+        while (pct > prev && !lastPct.compare_exchange_weak(prev, pct, std::memory_order_relaxed))
+        {
+        }
+        if (pct > prev && self)
+        {
+          QMetaObject::invokeMethod(
+            self,
+            [self, gen, progressToken, pct]() {
+              if (self && gen == self->m_asyncLoadGeneration && self->isLoadingDocument())
+              {
+                self->updateProgress(progressToken, pct);
+              }
+            },
+            Qt::QueuedConnection);
+        }
+      }};
+
+    Result<mdl::PreparedMapLoad> preparedResult = Error{"Failed to load map"};
+    try
+    {
+      preparedResult = mdl::Map::prepareLoadMap(
+        envConfig,
+        gameInfo,
+        std::move(gamePath),
+        mapFormat,
+        worldBounds,
+        std::move(path),
+        taskManager,
+        progress);
+    }
+    catch (const std::exception& e)
+    {
+      preparedResult = Error{e.what()};
+    }
+    catch (...)
+    {
+      preparedResult = Error{"Unknown exception while loading map"};
+    }
+
+    if (self)
+    {
+      auto sharedResult =
+        std::make_shared<Result<mdl::PreparedMapLoad>>(std::move(preparedResult));
+      QMetaObject::invokeMethod(
+        self,
+        [self, gen, progressToken, cancelFlag, sharedResult]() {
+          if (!self || gen != self->m_asyncLoadGeneration)
+          {
+            return;
+          }
+          if (self->m_asyncLoadThread.joinable())
+          {
+            self->m_asyncLoadThread.join();
+          }
+
+          const bool closeOnFail = self->m_asyncLoadCloseOnFail;
+          self->m_asyncLoadPath.reset();
+          self->m_asyncLoadCloseOnFail = false;
+          self->m_asyncLoadCancel.reset();
+          self->endProgress(progressToken);
+
+          if (self->m_mapView)
+          {
+            self->m_mapView->show();
+          }
+          self->updateActionState();
+          self->updateUndoRedoActions();
+
+          if (cancelFlag->load(std::memory_order_relaxed))
+          {
+            if (closeOnFail)
+            {
+              if (self->m_appController.mapWindowManager().mapWindows().size() <= 1u)
+              {
+                self->m_appController.showWelcomeWindow();
+              }
+              self->close();
+            }
+            else
+            {
+              self->updateTitle();
+            }
+            return;
+          }
+
+          if (!sharedResult->is_success())
+          {
+            QMessageBox::critical(
+              self,
+              "TrenchBroom",
+              QString::fromStdString(std::get<Error>(sharedResult->error()).msg),
+              QMessageBox::Ok);
+            if (closeOnFail)
+            {
+              if (self->m_appController.mapWindowManager().mapWindows().size() <= 1u)
+              {
+                self->m_appController.showWelcomeWindow();
+              }
+              self->close();
+            }
+            else
+            {
+              self->updateTitle();
+            }
+            return;
+          }
+
+          auto map = mdl::Map::finishLoadMap(
+            std::move(*sharedResult).value(),
+            self->m_appController.taskManager(),
+            self->m_appController.glManager().resourceManager(),
+            self->m_document->logger());
+          self->m_document->installLoadedMap(std::move(map));
+        },
+        Qt::QueuedConnection);
+    }
+  });
+}
+
+bool MapWindow::isLoadingDocument() const
+{
+  return m_asyncLoadPath.has_value();
+}
+
+const std::optional<std::filesystem::path>& MapWindow::loadingPath() const
+{
+  return m_asyncLoadPath;
+}
+
+void MapWindow::cancelAsyncLoad(const bool closeIfOwned)
+{
+  if (!m_asyncLoadPath && !m_asyncLoadThread.joinable())
+  {
+    return;
+  }
+
+  const bool shouldClose = closeIfOwned && m_asyncLoadCloseOnFail;
+  ++m_asyncLoadGeneration;
+  if (m_asyncLoadCancel)
+  {
+    m_asyncLoadCancel->store(true, std::memory_order_relaxed);
+  }
+  if (m_asyncLoadThread.joinable())
+  {
+    m_asyncLoadThread.join();
+  }
+  m_asyncLoadPath.reset();
+  m_asyncLoadCloseOnFail = false;
+  m_asyncLoadCancel.reset();
+  endProgress(m_asyncLoadProgressToken);
+  if (m_mapView)
+  {
+    m_mapView->show();
+  }
+  updateTitle();
+  updateActionState();
+  updateUndoRedoActions();
+
+  if (shouldClose)
+  {
+    if (m_appController.mapWindowManager().mapWindows().size() <= 1u)
+    {
+      m_appController.showWelcomeWindow();
+    }
+    close();
+  }
+}
+
+void MapWindow::cancelAsyncPaste()
+{
+  if (!m_asyncPasteCancel && !m_asyncPasteThread.joinable())
+  {
+    return;
+  }
+
+  ++m_asyncPasteGeneration;
+  if (m_asyncPasteCancel)
+  {
+    m_asyncPasteCancel->store(true, std::memory_order_relaxed);
+  }
+  if (m_asyncPasteThread.joinable())
+  {
+    m_asyncPasteThread.join();
+  }
+  m_asyncPasteCancel.reset();
+  endProgress(m_asyncPasteProgressToken);
+}
+
+bool MapWindow::isPastingDocument() const
+{
+  return static_cast<bool>(m_asyncPasteCancel);
+}
+
+bool MapWindow::isDroppingAutoRepeatKeys() const
+{
+  return m_dropAutoRepeatKeys;
 }
 
 namespace
@@ -947,7 +1423,12 @@ std::string numberWithSuffix(
   return std::to_string(count) + " " + kdl::str_plural(count, singular, plural);
 }
 
-QString describeSelection(const mdl::Map& map)
+QString describeSelection(
+  const mdl::Map& map,
+  const size_t hiddenGroups,
+  const size_t hiddenEntities,
+  const size_t hiddenBrushes,
+  const size_t hiddenPatches)
 {
   const auto& editorContext = map.editorContext();
 
@@ -992,7 +1473,7 @@ QString describeSelection(const mdl::Map& map)
   // selected brushes
   if (selection.hasBrushes())
   {
-    const auto* commonEntityNode = commonEntityForNodeList(selection.brushes);
+    const auto* commonEntityNode = selection.commonBrushEntity();
 
     // if all selected brushes are from the same entity, print the entity name
     auto token = numberWithSuffix(selection.brushes.size(), "brush", "brushes");
@@ -1004,7 +1485,7 @@ QString describeSelection(const mdl::Map& map)
   // selected patches
   if (selection.hasPatches())
   {
-    const auto* commonEntityNode = commonEntityForNodeList(selection.patches);
+    const auto* commonEntityNode = selection.commonPatchEntity();
 
     // if all selected patches are from the same entity, print the entity name
     auto token = numberWithSuffix(selection.patches.size(), "patch", "patches");
@@ -1038,8 +1519,7 @@ QString describeSelection(const mdl::Map& map)
   }
 
   // get the layers of the selected nodes
-  const auto selectedObjectLayers =
-    mdl::collectContainingLayersUserSorted(selection.nodes);
+  const auto selectedObjectLayers = selection.containingLayersUserSorted();
   auto layersDescription = QString{};
   if (selectedObjectLayers.size() == 1)
   {
@@ -1060,46 +1540,6 @@ QString describeSelection(const mdl::Map& map)
                                  kdl::str_join(tokens, ", ", ", and ", " and ")))
                                .arg(layersDescription);
   }
-
-  // count hidden objects
-  size_t hiddenGroups = 0u;
-  size_t hiddenEntities = 0u;
-  size_t hiddenBrushes = 0u;
-  size_t hiddenPatches = 0u;
-
-  map.worldNode().accept(kdl::overload(
-    [](auto&& thisLambda, const mdl::WorldNode& worldNode) {
-      worldNode.visitChildren(thisLambda);
-    },
-    [](auto&& thisLambda, const mdl::LayerNode& layerNode) {
-      layerNode.visitChildren(thisLambda);
-    },
-    [&](auto&& thisLambda, const mdl::GroupNode& groupNode) {
-      if (!editorContext.visible(groupNode))
-      {
-        ++hiddenGroups;
-      }
-      groupNode.visitChildren(thisLambda);
-    },
-    [&](auto&& thisLambda, const mdl::EntityNode& entityNode) {
-      if (!editorContext.visible(entityNode))
-      {
-        ++hiddenEntities;
-      }
-      entityNode.visitChildren(thisLambda);
-    },
-    [&](const mdl::BrushNode& brushNode) {
-      if (!editorContext.visible(brushNode))
-      {
-        ++hiddenBrushes;
-      }
-    },
-    [&](const mdl::PatchNode& patchNode) {
-      if (!editorContext.visible(patchNode))
-      {
-        ++hiddenPatches;
-      }
-    }));
 
   // print hidden objects
   if (hiddenGroups > 0 || hiddenEntities > 0 || hiddenBrushes > 0)
@@ -1128,6 +1568,11 @@ QString describeSelection(const mdl::Map& map)
                                  hiddenDescriptors, ", ", ", and ", " and ")));
   }
 
+  if (map.dragPreviewTransform().has_value())
+  {
+    pipeSeparatedSections << QObject::tr("Picture preview (release to apply)");
+  }
+
   return QString::fromLatin1("   ")
          + pipeSeparatedSections.join(QLatin1String("   |   "));
 }
@@ -1136,7 +1581,53 @@ QString describeSelection(const mdl::Map& map)
 
 void MapWindow::updateStatusBar()
 {
-  m_statusBarLabel->setText(QString{describeSelection(m_document->map())});
+  const auto& map = m_document->map();
+  if (!m_cachedHiddenCounts)
+  {
+    const auto& editorContext = map.editorContext();
+    auto counts = HiddenObjectCounts{};
+    map.worldNode().accept(kdl::overload(
+      [](auto&& thisLambda, const mdl::WorldNode& worldNode) {
+        worldNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, const mdl::LayerNode& layerNode) {
+        layerNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::GroupNode& groupNode) {
+        if (!editorContext.visible(groupNode))
+        {
+          ++counts.groups;
+        }
+        groupNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::EntityNode& entityNode) {
+        if (!editorContext.visible(entityNode))
+        {
+          ++counts.entities;
+        }
+        entityNode.visitChildren(thisLambda);
+      },
+      [&](const mdl::BrushNode& brushNode) {
+        if (!editorContext.visible(brushNode))
+        {
+          ++counts.brushes;
+        }
+      },
+      [&](const mdl::PatchNode& patchNode) {
+        if (!editorContext.visible(patchNode))
+        {
+          ++counts.patches;
+        }
+      }));
+    m_cachedHiddenCounts = counts;
+  }
+
+  m_statusBarLabel->setText(QString{describeSelection(
+    map,
+    m_cachedHiddenCounts->groups,
+    m_cachedHiddenCounts->entities,
+    m_cachedHiddenCounts->brushes,
+    m_cachedHiddenCounts->patches)});
 }
 
 void MapWindow::updateStatusBarDelayed()
@@ -1158,6 +1649,10 @@ void MapWindow::connectObservers()
     m_document->documentWasLoadedNotifier.connect(this, &MapWindow::documentWasLoaded);
   m_notifierConnection +=
     m_document->documentWasSavedNotifier.connect(this, &MapWindow::documentWasSaved);
+  m_notifierConnection +=
+    m_document->documentSaveFailedNotifier.connect(this, &MapWindow::documentSaveFailed);
+  m_notifierConnection += m_document->nudgeCommandDidFinishNotifier.connect(
+    this, &MapWindow::nudgeCommandDidFinish);
 
   m_notifierConnection +=
     m_document->pointFileWasLoadedNotifier.connect(this, &MapWindow::pointFileDidChange);
@@ -1172,6 +1667,18 @@ void MapWindow::connectObservers()
     this, &MapWindow::mapModificationStateDidChange);
   m_notifierConnection +=
     m_document->selectionDidChangeNotifier.connect(this, &MapWindow::selectionDidChange);
+  m_notifierConnection += m_document->dragPreviewDidChangeNotifier.connect(
+    this, &MapWindow::dragPreviewDidChange);
+  m_notifierConnection +=
+    m_document->busyStateDidChangeNotifier.connect(this, &MapWindow::busyStateDidChange);
+  m_notifierConnection +=
+    m_document->nodesWereAddedNotifier.connect(this, &MapWindow::nodesWereAdded);
+  m_notifierConnection += m_document->nodesWillBeRemovedNotifier.connect(
+    this, &MapWindow::nodesWillBeRemoved);
+  m_notifierConnection +=
+    m_document->nodesWereRemovedNotifier.connect(this, &MapWindow::nodesWereRemoved);
+  m_notifierConnection +=
+    m_document->nodesDidChangeNotifier.connect(this, &MapWindow::nodesDidChange);
   m_notifierConnection += m_document->currentLayerDidChangeNotifier.connect(
     this, &MapWindow::currentLayerDidChange);
   m_notifierConnection +=
@@ -1210,10 +1717,38 @@ void MapWindow::connectObservers()
     this, &MapWindow::toolDeactivated);
   m_notifierConnection += m_mapView->toolBox().toolHandleSelectionChangedNotifier.connect(
     this, &MapWindow::toolHandleSelectionChanged);
+  m_notifierConnection += m_mapView->toolBox().defaultToolModeDidChangeNotifier.connect(
+    [this](const DefaultToolMode) {
+      updateDefaultToolAction();
+      updateActionStateDelayed();
+    });
+  m_notifierConnection +=
+    m_mapView->toolBox().marqueeSelectTool().encloseModeDidChangeNotifier.connect(
+      [this](const bool) { updateActionStateDelayed(); });
+}
+
+void MapWindow::bindMapSaveCallback()
+{
+  m_document->map().setOnSaveCompletedCallback([self = QPointer<MapWindow>{this}]() {
+    if (self)
+    {
+      QMetaObject::invokeMethod(self, "processCompletedSaves", Qt::QueuedConnection);
+    }
+  });
+}
+
+void MapWindow::processCompletedSaves()
+{
+  if (m_document)
+  {
+    m_document->map().processCompletedSaves();
+  }
 }
 
 void MapWindow::documentWasLoaded()
 {
+  bindMapSaveCallback();
+  m_cachedHiddenCounts = std::nullopt;
   updateTitle();
   updateActionState();
   updateUndoRedoActions();
@@ -1235,6 +1770,33 @@ void MapWindow::documentWasSaved()
     // since its last paint, so it is not done while the save notifies its observers
     m_pendingPrefabSavePath = m_document->map().path();
     QTimer::singleShot(0, this, [this]() { finishPrefabSave(); });
+  }
+}
+
+void MapWindow::documentSaveFailed(const std::filesystem::path& path, const Error& error)
+{
+  updateTitle();
+  QMetaObject::invokeMethod(
+    this,
+    [self = QPointer<MapWindow>{this}, path, msg = error.msg]() {
+      if (self)
+      {
+        QMessageBox::critical(
+          self,
+          "",
+          QString::fromStdString(fmt::format("Error while saving {}: {}", path, msg)),
+          QMessageBox::Ok);
+      }
+    },
+    Qt::QueuedConnection);
+}
+
+void MapWindow::nudgeCommandDidFinish(const std::chrono::milliseconds elapsed)
+{
+  if (elapsed >= std::chrono::milliseconds{30})
+  {
+    m_dropAutoRepeatKeys = true;
+    QTimer::singleShot(0, this, [this]() { m_dropAutoRepeatKeys = false; });
   }
 }
 
@@ -1311,8 +1873,151 @@ void MapWindow::toolHandleSelectionChanged(Tool&)
 
 void MapWindow::selectionDidChange(const mdl::SelectionChange&)
 {
+  if (m_document->map().editorContext().hasGlobalVisibilityFilter())
+  {
+    m_cachedHiddenCounts = std::nullopt;
+  }
   updateActionStateDelayed();
   updateStatusBarDelayed();
+}
+
+void MapWindow::dragPreviewDidChange()
+{
+  updateStatusBar();
+}
+
+void MapWindow::busyStateDidChange(const bool busy)
+{
+  if (busy)
+  {
+    ++m_busyCursorDepth;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    if (!isProgressVisible())
+    {
+      beginProgress(tr("Working..."), false);
+      m_busyOwnsProgress = true;
+      if (statusBar())
+      {
+        statusBar()->repaint();
+      }
+    }
+  }
+  else if (m_busyCursorDepth > 0u)
+  {
+    --m_busyCursorDepth;
+    QApplication::restoreOverrideCursor();
+    if (m_busyCursorDepth == 0u && m_busyOwnsProgress)
+    {
+      endProgress();
+    }
+  }
+}
+
+void MapWindow::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
+{
+  if (!m_cachedHiddenCounts)
+  {
+    return;
+  }
+  const auto& editorContext = m_document->map().editorContext();
+  mdl::Node::visitAll(
+    nodes,
+    kdl::overload(
+      [](auto&& thisLambda, const mdl::WorldNode& worldNode) {
+        worldNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, const mdl::LayerNode& layerNode) {
+        layerNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::GroupNode& groupNode) {
+        if (!editorContext.visible(groupNode))
+        {
+          ++m_cachedHiddenCounts->groups;
+        }
+        groupNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::EntityNode& entityNode) {
+        if (!editorContext.visible(entityNode))
+        {
+          ++m_cachedHiddenCounts->entities;
+        }
+        entityNode.visitChildren(thisLambda);
+      },
+      [&](const mdl::BrushNode& brushNode) {
+        if (!editorContext.visible(brushNode))
+        {
+          ++m_cachedHiddenCounts->brushes;
+        }
+      },
+      [&](const mdl::PatchNode& patchNode) {
+        if (!editorContext.visible(patchNode))
+        {
+          ++m_cachedHiddenCounts->patches;
+        }
+      }));
+}
+
+void MapWindow::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)
+{
+  if (!m_cachedHiddenCounts)
+  {
+    return;
+  }
+  const auto dec = [](size_t& count) {
+    if (count > 0u)
+    {
+      --count;
+    }
+  };
+  const auto& editorContext = m_document->map().editorContext();
+  mdl::Node::visitAll(
+    nodes,
+    kdl::overload(
+      [](auto&& thisLambda, const mdl::WorldNode& worldNode) {
+        worldNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, const mdl::LayerNode& layerNode) {
+        layerNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::GroupNode& groupNode) {
+        if (!editorContext.visible(groupNode))
+        {
+          dec(m_cachedHiddenCounts->groups);
+        }
+        groupNode.visitChildren(thisLambda);
+      },
+      [&](auto&& thisLambda, const mdl::EntityNode& entityNode) {
+        if (!editorContext.visible(entityNode))
+        {
+          dec(m_cachedHiddenCounts->entities);
+        }
+        entityNode.visitChildren(thisLambda);
+      },
+      [&](const mdl::BrushNode& brushNode) {
+        if (!editorContext.visible(brushNode))
+        {
+          dec(m_cachedHiddenCounts->brushes);
+        }
+      },
+      [&](const mdl::PatchNode& patchNode) {
+        if (!editorContext.visible(patchNode))
+        {
+          dec(m_cachedHiddenCounts->patches);
+        }
+      }));
+}
+
+void MapWindow::nodesWereRemoved(const std::vector<mdl::Node*>&) {}
+
+void MapWindow::nodesDidChange(const std::vector<mdl::Node*>&)
+{
+  const auto& map = m_document->map();
+  if (
+    map.editorContext().hasGlobalVisibilityFilter()
+    && map.lastNodesChangeAffectedVisibilityFilters())
+  {
+    m_cachedHiddenCounts = std::nullopt;
+  }
 }
 
 void MapWindow::currentLayerDidChange()
@@ -1332,6 +2037,7 @@ void MapWindow::groupWasClosed()
 
 void MapWindow::nodeVisibilityDidChange(const std::vector<mdl::Node*>&)
 {
+  m_cachedHiddenCounts = std::nullopt;
   updateStatusBarDelayed();
 }
 
@@ -1339,6 +2045,7 @@ void MapWindow::editorContextDidChange()
 {
   // e.g. changing the view filters may cause the number of hidden brushes/entities to
   // change
+  m_cachedHiddenCounts = std::nullopt;
   updateStatusBarDelayed();
 }
 
@@ -1415,8 +2122,13 @@ void MapWindow::bindEvents()
     &MapWindow::updateStatusBar);
 }
 
-bool MapWindow::saveDocument()
+bool MapWindow::saveDocument(const bool waitForCompletion)
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   auto& map = m_document->map();
 
   if (map.persistent())
@@ -1428,31 +2140,49 @@ bool MapWindow::saveDocument()
       updatePrefabMetadata();
     }
 
-    const auto startTime = std::chrono::high_resolution_clock::now();
-    return map.save() | kdl::transform([&]() {
-             const auto endTime = std::chrono::high_resolution_clock::now();
+    if (m_prefabEditor || waitForCompletion)
+    {
+      const auto startTime = std::chrono::high_resolution_clock::now();
+      return map.save() | kdl::transform([&]() {
+               const auto endTime = std::chrono::high_resolution_clock::now();
 
-             logger().info() << "Saved " << map.path() << " in "
-                             << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                  endTime - startTime)
-                                  .count()
-                             << "ms";
-           })
-           | kdl::transform_error([&](const auto& e) {
-               QMessageBox::critical(
-                 this,
-                 "",
-                 QString::fromStdString(
-                   fmt::format("Error while saving {}: {}", map.path(), e.msg)),
-                 QMessageBox::Ok);
+               logger().info() << "Saved " << map.path() << " in "
+                               << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                    endTime - startTime)
+                                    .count()
+                               << "ms";
              })
+             | kdl::transform_error([&](const auto& e) {
+                 QMessageBox::critical(
+                   this,
+                   "",
+                   QString::fromStdString(
+                     fmt::format("Error while saving {}: {}", map.path(), e.msg)),
+                   QMessageBox::Ok);
+               })
+             | kdl::is_success();
+    }
+
+    return map.saveAsync() | kdl::transform_error([&](const auto& e) {
+             QMessageBox::critical(
+               this,
+               "",
+               QString::fromStdString(
+                 fmt::format("Error while saving {}: {}", map.path(), e.msg)),
+               QMessageBox::Ok);
+           })
            | kdl::is_success();
   }
-  return saveDocumentAs();
+  return saveDocumentAs(waitForCompletion);
 }
 
-bool MapWindow::saveDocumentAs()
+bool MapWindow::saveDocumentAs(const bool waitForCompletion)
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   auto& map = m_document->map();
 
   const auto defaultPath = map.persistent()
@@ -1475,29 +2205,43 @@ bool MapWindow::saveDocumentAs()
     updatePrefabMetadata();
   }
 
-  const auto startTime = std::chrono::high_resolution_clock::now();
-  return map.saveAs(path) | kdl::transform([&]() {
-           const auto endTime = std::chrono::high_resolution_clock::now();
+  if (m_prefabEditor || waitForCompletion)
+  {
+    const auto startTime = std::chrono::high_resolution_clock::now();
+    return map.saveAs(path) | kdl::transform([&]() {
+             const auto endTime = std::chrono::high_resolution_clock::now();
 
-           logger().info() << "Saved " << map.path() << " in "
-                           << std::chrono::duration_cast<std::chrono::milliseconds>(
-                                endTime - startTime)
-                                .count()
-                           << "ms";
-         })
-         | kdl::transform_error([&](const auto& e) {
-             QMessageBox::critical(
-               this,
-               "",
-               QString::fromStdString(
-                 fmt::format("Error while saving {}: {}", path, e.msg)),
-               QMessageBox::Ok);
+             logger().info() << "Saved " << map.path() << " in "
+                             << std::chrono::duration_cast<std::chrono::milliseconds>(
+                                  endTime - startTime)
+                                  .count()
+                             << "ms";
            })
+           | kdl::transform_error([&](const auto& e) {
+               QMessageBox::critical(
+                 this,
+                 "",
+                 QString::fromStdString(
+                   fmt::format("Error while saving {}: {}", path, e.msg)),
+                 QMessageBox::Ok);
+             })
+           | kdl::is_success();
+  }
+
+  return map.saveAsAsync(path) | kdl::transform_error([&](const auto& e) {
+           QMessageBox::critical(
+             this,
+             "",
+             QString::fromStdString(fmt::format("Error while saving {}: {}", path, e.msg)),
+             QMessageBox::Ok);
+         })
          | kdl::is_success();
 }
 
 void MapWindow::revertDocument()
 {
+  cancelAsyncLoad(false);
+  cancelAsyncPaste();
   auto& map = m_document->map();
   if (map.persistent() && confirmRevertDocument())
   {
@@ -1573,6 +2317,7 @@ bool MapWindow::exportDocument(const mdl::ExportOptions& options)
  */
 bool MapWindow::confirmOrDiscardChanges()
 {
+  (void)m_document->map().waitForPendingSaves();
   const auto& map = m_document->map();
   if (!map.modified())
   {
@@ -1588,7 +2333,7 @@ bool MapWindow::confirmOrDiscardChanges()
 
   if (result == QMessageBox::Yes)
   {
-    return saveDocument();
+    return saveDocument(true);
   }
   return result == QMessageBox::No;
 }
@@ -1598,6 +2343,7 @@ bool MapWindow::confirmOrDiscardChanges()
  */
 bool MapWindow::confirmRevertDocument()
 {
+  (void)m_document->map().waitForPendingSaves();
   const auto& map = m_document->map();
   if (!map.modified())
   {
@@ -1734,8 +2480,14 @@ void MapWindow::closeDocument()
 
 void MapWindow::undo()
 {
-  if (canUndo() && !m_mapView->cancelMouseDrag() && !faceInspector()->cancelMouseDrag())
+  if (m_mapView->cancelMouseDrag() || faceInspector()->cancelMouseDrag())
   {
+    return;
+  }
+  if (canUndo())
+  {
+    const auto isLarge = m_document->map().worldNode().nodeTree().size() > 16384u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     m_document->map().undoCommand();
   }
 }
@@ -1744,6 +2496,8 @@ void MapWindow::redo()
 {
   if (canRedo())
   {
+    const auto isLarge = m_document->map().worldNode().nodeTree().size() > 16384u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     m_document->map().redoCommand();
   }
 }
@@ -1755,7 +2509,8 @@ bool MapWindow::canUndo() const
 
 bool MapWindow::canRedo() const
 {
-  return m_document->map().canRedoCommand();
+  return (!m_mapView || !m_mapView->toolBox().dragging())
+         && m_document->map().canRedoCommand();
 }
 
 void MapWindow::repeatLastCommands()
@@ -1811,6 +2566,11 @@ void MapWindow::copyToClipboard()
 
 bool MapWindow::canCutSelection() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return widgetOrChildHasFocus(m_mapView) && selection.hasNodes()
@@ -1827,8 +2587,15 @@ bool MapWindow::canCopySelection() const
 
 void MapWindow::pasteAtCursorPosition()
 {
-  if (canPaste())
+  if (canPaste() && !isPastingDocument())
   {
+    const auto qtext = QApplication::clipboard()->text();
+    if (qtext.size() >= 262144)
+    {
+      startAsyncPaste(true);
+      return;
+    }
+
     auto& map = m_document->map();
     const auto referenceBounds = map.referenceBounds();
 
@@ -1867,8 +2634,15 @@ void MapWindow::pasteAtCursorPosition()
 
 void MapWindow::pasteAtOriginalPosition()
 {
-  if (canPaste())
+  if (canPaste() && !isPastingDocument())
   {
+    const auto qtext = QApplication::clipboard()->text();
+    if (qtext.size() >= 262144)
+    {
+      startAsyncPaste(false);
+      return;
+    }
+
     paste();
   }
 }
@@ -1888,13 +2662,220 @@ mdl::PasteType MapWindow::paste()
   return mdl::paste(map, mapStringFromUnicode(map.encoding(), qtext));
 }
 
+bool MapWindow::finishPastedNodes(
+  const std::vector<mdl::Node*>& nodes,
+  const bool atCursorPosition,
+  const vm::bbox3d& referenceBounds)
+{
+  auto& map = m_document->map();
+  auto transaction = mdl::Transaction{map, "Paste"};
+  if (!mdl::pasteNodes(map, nodes))
+  {
+    transaction.cancel();
+    return false;
+  }
+
+  if (atCursorPosition)
+  {
+    if (const auto bounds = map.selectionBounds())
+    {
+      const auto pasted = map.selection().nodes;
+      hideNodes(map, pasted);
+      const auto delta = m_mapView->pasteObjectsDelta(*bounds, referenceBounds);
+      showNodes(map, pasted);
+      selectNodes(map, pasted);
+      if (!translateSelection(map, delta))
+      {
+        transaction.cancel();
+        return false;
+      }
+    }
+  }
+  transaction.commit();
+  return true;
+}
+
+void MapWindow::startAsyncPaste(const bool atCursorPosition)
+{
+  if (isLoadingDocument() || isPastingDocument())
+  {
+    return;
+  }
+
+  const auto qtext = QApplication::clipboard()->text();
+  if (qtext.isEmpty())
+  {
+    logger().error() << "Clipboard is empty";
+    return;
+  }
+
+  cancelAsyncPaste();
+
+  auto& map = m_document->map();
+  auto str = mapStringFromUnicode(map.encoding(), qtext);
+  const auto mapFormat = map.worldNode().mapFormat();
+  const auto worldBounds = map.worldBounds();
+  const auto entityPropertyConfig = map.worldNode().entityPropertyConfig();
+  const auto referenceBounds = map.referenceBounds();
+  auto& taskManager = m_appController.taskManager();
+
+  const auto gen = ++m_asyncPasteGeneration;
+  auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+  m_asyncPasteCancel = cancelFlag;
+
+  const auto progressToken =
+    beginProgress(tr("Pasting..."), true, [self = QPointer<MapWindow>{this}]() {
+      if (self)
+      {
+        self->cancelAsyncPaste();
+      }
+    });
+  m_asyncPasteProgressToken = progressToken;
+
+  auto self = QPointer<MapWindow>{this};
+  m_asyncPasteThread = std::thread([self,
+                                    gen,
+                                    progressToken,
+                                    atCursorPosition,
+                                    str = std::move(str),
+                                    mapFormat,
+                                    worldBounds,
+                                    entityPropertyConfig,
+                                    referenceBounds,
+                                    &taskManager,
+                                    cancelFlag]() {
+    auto workerLogger = PasteBufferedLogger{};
+    auto parserStatus = SimpleParserStatus{workerLogger};
+    auto lastPct = std::atomic<int>{-1};
+    const auto progress = mdl::MapReadProgress{
+      cancelFlag.get(),
+      [self, gen, progressToken, &lastPct](const int pct) {
+        int prev = lastPct.load(std::memory_order_relaxed);
+        while (pct > prev && !lastPct.compare_exchange_weak(prev, pct, std::memory_order_relaxed))
+        {
+        }
+        if (pct > prev && self)
+        {
+          QMetaObject::invokeMethod(
+            self,
+            [self, gen, progressToken, pct]() {
+              if (self && gen == self->m_asyncPasteGeneration)
+              {
+                self->updateProgress(progressToken, pct);
+              }
+            },
+            Qt::QueuedConnection);
+        }
+      }};
+
+    using OwnedNodesResult = Result<std::vector<std::unique_ptr<mdl::Node>>>;
+    OwnedNodesResult ownedResult = Error{"Failed to parse clipboard contents"};
+    try
+    {
+      auto readResult = mdl::NodeReader::read(
+        str, mapFormat, worldBounds, entityPropertyConfig, parserStatus, taskManager, progress);
+      if (readResult.is_success())
+      {
+        auto rawNodes = std::move(readResult).value();
+        std::vector<std::unique_ptr<mdl::Node>> owned;
+        owned.reserve(rawNodes.size());
+        for (auto* n : rawNodes)
+        {
+          owned.emplace_back(n);
+        }
+        ownedResult = std::move(owned);
+      }
+      else
+      {
+        ownedResult = std::get<Error>(readResult.error());
+      }
+    }
+    catch (const std::exception& e)
+    {
+      ownedResult = Error{e.what()};
+    }
+    catch (...)
+    {
+      ownedResult = Error{"Unknown exception while parsing clipboard contents"};
+    }
+
+    if (self)
+    {
+      auto sharedNodes = std::make_shared<OwnedNodesResult>(std::move(ownedResult));
+      auto sharedLogs =
+        std::make_shared<std::vector<std::pair<LogLevel, std::string>>>(
+          std::move(workerLogger.messages));
+
+      QMetaObject::invokeMethod(
+        self,
+        [self,
+         gen,
+         progressToken,
+         atCursorPosition,
+         referenceBounds,
+         cancelFlag,
+         sharedNodes,
+         sharedLogs]() {
+          if (!self || gen != self->m_asyncPasteGeneration)
+          {
+            return;
+          }
+          if (self->m_asyncPasteThread.joinable())
+          {
+            self->m_asyncPasteThread.join();
+          }
+          if (cancelFlag->load(std::memory_order_relaxed))
+          {
+            return;
+          }
+
+          self->m_asyncPasteCancel.reset();
+          self->endProgress(progressToken);
+
+          for (const auto& [level, msg] : *sharedLogs)
+          {
+            self->logger().log(level, msg);
+          }
+
+          if (self->isLoadingDocument())
+          {
+            return;
+          }
+
+          if (sharedNodes->is_success())
+          {
+            auto owned = std::move(*sharedNodes).value();
+            std::vector<mdl::Node*> rawNodes;
+            rawNodes.reserve(owned.size());
+            for (auto& ptr : owned)
+            {
+              rawNodes.push_back(ptr.release());
+            }
+            const auto busy = MapDocument::ScopedBusy{
+              *self->m_document, rawNodes.size() > 4096u};
+            self->finishPastedNodes(rawNodes, atCursorPosition, referenceBounds);
+          }
+          else
+          {
+            self->logger().error()
+              << "Could not parse clipboard contents as nodes: "
+              << std::get<Error>(sharedNodes->error()).msg;
+          }
+        },
+        Qt::QueuedConnection);
+    }
+  });
+}
+
 /**
  * This is relatively expensive so only call it when the clipboard changes or e.g. the
  * user tries to paste.
  */
 bool MapWindow::canPaste() const
 {
-  if (!widgetOrChildHasFocus(m_mapView) || !m_mapView->isCurrent())
+  if (
+    !widgetOrChildHasFocus(m_mapView) || !m_mapView->isCurrent()
+    || m_mapView->toolBox().dragging())
   {
     return false;
   }
@@ -1908,12 +2889,19 @@ void MapWindow::duplicateSelection()
 {
   if (canDuplicateSelection())
   {
+    const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     duplicateSelectedNodes(m_document->map());
   }
 }
 
 bool MapWindow::canDuplicateSelection() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   return map.selection().hasNodes();
 }
@@ -1943,6 +2931,8 @@ void MapWindow::deleteSelection()
     else if (!toolBox.anyModalToolActive())
     {
       auto& map = m_document->map();
+      const auto isLarge = map.selection().allBrushes().size() > 4096u;
+      const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
       removeSelectedNodes(map);
     }
   }
@@ -1951,6 +2941,10 @@ void MapWindow::deleteSelection()
 bool MapWindow::canDeleteSelection() const
 {
   auto& toolBox = m_mapView->toolBox();
+  if (toolBox.dragging())
+  {
+    return false;
+  }
 
   if (toolBox.clipToolActive())
   {
@@ -2045,6 +3039,10 @@ void MapWindow::selectTouching()
 {
   if (canSelectByBrush())
   {
+    const auto& map = m_document->map();
+    const auto isLarge = map.selection().allBrushes().size() > 4096u
+                         || map.worldNode().nodeTree().size() > 16384u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     selectTouchingNodes(m_document->map(), true);
   }
 }
@@ -2053,6 +3051,10 @@ void MapWindow::selectInside()
 {
   if (canSelectByBrush())
   {
+    const auto& map = m_document->map();
+    const auto isLarge = map.selection().allBrushes().size() > 4096u
+                         || map.worldNode().nodeTree().size() > 16384u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     selectContainedNodes(m_document->map(), true);
   }
 }
@@ -2061,6 +3063,10 @@ void MapWindow::selectTall()
 {
   if (canSelectTall())
   {
+    const auto& map = m_document->map();
+    const auto isLarge = map.selection().allBrushes().size() > 4096u
+                         || map.worldNode().nodeTree().size() > 16384u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     m_mapView->selectTall();
   }
 }
@@ -2140,6 +3146,11 @@ bool MapWindow::canDeselect() const
 
 bool MapWindow::canChangeSelection() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   auto& map = m_document->map();
   return map.editorContext().canChangeSelection();
 }
@@ -2225,7 +3236,11 @@ void MapWindow::moveSelectedObjects()
     if (const auto offset = parse<double, 3>(str))
     {
       auto& map = m_document->map();
-      translateSelection(map, *offset);
+      const auto allowCompact =
+        map.selection().allBrushes().size()
+        > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+      const auto busy = MapDocument::ScopedBusy{*m_document, allowCompact};
+      translateSelection(map, *offset, allowCompact);
     }
     else
     {
@@ -2260,6 +3275,8 @@ void MapWindow::csgConvexMerge()
     }
     else
     {
+      const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+      const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
       mdl::csgConvexMerge(m_document->map());
     }
   }
@@ -2282,6 +3299,8 @@ void MapWindow::csgSubtract()
 {
   if (canDoCsgSubtract())
   {
+    const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     mdl::csgSubtract(m_document->map());
   }
 }
@@ -2297,6 +3316,8 @@ void MapWindow::csgHollow()
 {
   if (canDoCsgHollow())
   {
+    const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     mdl::csgHollow(m_document->map());
   }
 }
@@ -2312,6 +3333,8 @@ void MapWindow::csgIntersect()
 {
   if (canDoCsgIntersect())
   {
+    const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+    const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     mdl::csgIntersect(m_document->map());
   }
 }
@@ -2667,8 +3690,11 @@ void MapWindow::terrainCreated()
 {
   // from inside the new ground there is nothing to see
   const auto position = vm::vec3d{m_mapView->perspectiveCamera().position()};
-  if (std::ranges::any_of(m_document->map().selection().brushes, [&](const auto* node) {
-        return node->brush().containsPoint(position);
+  const auto candidates = m_document->map().worldNode().nodeTree().find_containers(position);
+  if (std::ranges::any_of(candidates, [&](const auto* node) {
+        const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(node);
+        return brushNode && brushNode->selected()
+               && brushNode->brush().containsPoint(position);
       }))
   {
     focusCameraOnSelection();
@@ -3451,6 +4477,10 @@ void MapWindow::changeEvent(QEvent*)
 
 void MapWindow::closeEvent(QCloseEvent* event)
 {
+  cancelAsyncLoad(false);
+  cancelAsyncPaste();
+  (void)m_document->map().waitForPendingSaves();
+
   if (!closeCompileDialog() || !confirmOrDiscardChanges())
   {
     event->ignore();
@@ -3482,11 +4512,28 @@ static void applyRecursively(QObject* object, const F& f)
 
 bool MapWindow::eventFilter(QObject* target, QEvent* event)
 {
-  if (
+  if (event->type() == QEvent::KeyPress)
+  {
+    m_lastInputTime = std::chrono::system_clock::now();
+    auto* keyEvent = static_cast<QKeyEvent*>(event);
+    if (m_document && m_document->isNudgeCommandRunning())
+    {
+      return true;
+    }
+    if (m_dropAutoRepeatKeys)
+    {
+      if (keyEvent->isAutoRepeat())
+      {
+        return true;
+      }
+      m_dropAutoRepeatKeys = false;
+    }
+  }
+  else if (
     event->type() == QEvent::MouseButtonPress
     || event->type() == QEvent::MouseButtonRelease
     || event->type() == QEvent::MouseButtonDblClick || event->type() == QEvent::MouseMove
-    || event->type() == QEvent::KeyPress || event->type() == QEvent::KeyRelease)
+    || event->type() == QEvent::KeyRelease)
   {
     m_lastInputTime = std::chrono::system_clock::now();
   }

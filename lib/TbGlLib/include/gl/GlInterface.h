@@ -183,6 +183,17 @@ public:
     GLenum type,
     const GLvoid* data) = 0;
 
+  virtual void texSubImage2D(
+    GLenum target,
+    GLint level,
+    GLint xoffset,
+    GLint yoffset,
+    GLsizei width,
+    GLsizei height,
+    GLenum format,
+    GLenum type,
+    const GLvoid* data) = 0;
+
   virtual void compressedTexImage2D(
     GLenum target,
     GLint level,

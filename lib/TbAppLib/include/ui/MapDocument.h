@@ -21,11 +21,13 @@
 
 #include "base/Notifier.h"
 #include "base/NotifierConnection.h"
+#include "base/Result.h"
 #include "mdl/PointTrace.h"
 
 #include "vm/bbox.h"
 #include "vm/polygon.h"
 
+#include <chrono>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -108,6 +110,7 @@ public:
 
   Notifier<> documentWasLoadedNotifier;
   Notifier<> documentWasSavedNotifier;
+  Notifier<const std::filesystem::path&, const Error&> documentSaveFailedNotifier;
   Notifier<> documentDidChangeNotifier;
 
   Notifier<> modificationStateDidChangeNotifier;
@@ -118,6 +121,9 @@ public:
 
   Notifier<> selectionWillChangeNotifier;
   Notifier<const mdl::SelectionChange&> selectionDidChangeNotifier;
+  Notifier<> dragPreviewDidChangeNotifier;
+  Notifier<bool> busyStateDidChangeNotifier;
+  Notifier<std::chrono::milliseconds> nudgeCommandDidFinishNotifier;
 
   Notifier<const std::vector<mdl::Node*>&> nodesWereAddedNotifier;
   Notifier<const std::vector<mdl::Node*>&> nodesWillBeRemovedNotifier;
@@ -196,8 +202,12 @@ private:
   bool m_aasEdgePickMode = false;
   // Phase 2C H4: while on, a left click or drag in a map view picks AAS floor areas
   bool m_aasAreaPickMode = false;
+  size_t m_busyDepth = 0u;
+  size_t m_nudgeDepth = 0u;
+  std::chrono::steady_clock::time_point m_nudgeStartTime{};
 
   NotifierConnection m_notifierConnection;
+  NotifierConnection m_mapNotifierConnection;
 
 public:
   explicit MapDocument(
@@ -222,6 +232,16 @@ public:
     std::filesystem::path path,
     kdl::task_manager& taskManager,
     gl::ResourceManager& resourceManager);
+
+  static std::unique_ptr<MapDocument> createPlaceholder(
+    const mdl::EnvironmentConfig& environmentConfig,
+    const mdl::GameInfo& gameInfo,
+    mdl::MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    kdl::task_manager& taskManager,
+    gl::ResourceManager& resourceManager);
+
+  void installLoadedMap(std::unique_ptr<mdl::Map> map);
 
   ~MapDocument();
 
@@ -256,6 +276,47 @@ public: // accessors and such
 
   Logger& logger();
   void setTargetLogger(Logger* parentLogger);
+
+  struct ScopedBusy
+  {
+    MapDocument& document;
+    bool active;
+    explicit ScopedBusy(MapDocument& doc, const bool enabled = true)
+      : document{doc}
+      , active{enabled}
+    {
+      if (active)
+      {
+        document.setBusy(true);
+      }
+    }
+    ~ScopedBusy()
+    {
+      if (active)
+      {
+        document.setBusy(false);
+      }
+    }
+    ScopedBusy(const ScopedBusy&) = delete;
+    ScopedBusy& operator=(const ScopedBusy&) = delete;
+  };
+  void setBusy(bool busy);
+
+  struct ScopedNudgeCommand
+  {
+    MapDocument& document;
+    explicit ScopedNudgeCommand(MapDocument& doc)
+      : document{doc}
+    {
+      document.beginNudgeCommand();
+    }
+    ~ScopedNudgeCommand() { document.endNudgeCommand(); }
+    ScopedNudgeCommand(const ScopedNudgeCommand&) = delete;
+    ScopedNudgeCommand& operator=(const ScopedNudgeCommand&) = delete;
+  };
+  void beginNudgeCommand();
+  void endNudgeCommand();
+  bool isNudgeCommandRunning() const;
 
 public: // point file management
   mdl::PointTrace* pointTrace();
@@ -295,7 +356,6 @@ private: // observers
   void transactionDone(const std::string& name, bool observable, bool isModification);
   void transactionUndone(const std::string& name, bool observable, bool isModification);
   void documentWasLoaded();
-  void documentWasCleared();
   void preferenceDidChange(const std::filesystem::path& preferencePath);
 };
 

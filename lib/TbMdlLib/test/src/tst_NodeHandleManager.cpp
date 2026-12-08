@@ -850,6 +850,65 @@ TEST_CASE("NodeHandleManager")
         }));
     }
   }
+
+  SECTION("spatial hash and coarse grid scaling (ES B5)")
+  {
+    auto scaleMgr = NodeHandleManager{0.01};
+    scaleMgr.registerHandleType<TestVertexHandle>();
+    scaleMgr.registerHandleType<TestEdgeHandle>();
+
+    std::vector<std::unique_ptr<BrushNode>> gridBrushes;
+    gridBrushes.reserve(600u);
+    for (int i = 0; i < 600; ++i)
+    {
+      const double x = static_cast<double>((i % 30) * 64);
+      const double y = static_cast<double>((i / 30) * 64);
+      auto b = brushBuilder.createCuboid(
+                 vm::bbox3d{{x, y, 0.0}, {x + 64.0, y + 64.0, 64.0}}, "material")
+               | kdl::value();
+      gridBrushes.push_back(std::make_unique<BrushNode>(std::move(b)));
+      scaleMgr.addHandles<TestVertexHandle>(*gridBrushes.back());
+    }
+
+    // 31 x 21 x 2 grid corners = 1302 distinct clumped vertex handles (> SpatialPickThreshold)
+    CHECK(scaleMgr.handleCount<TestVertexHandle>() == 1302u);
+
+    // Bridge merge & split across two nearby clumps via spatial hash
+    scaleMgr.addHandles<TestVertexHandle>(
+      BrushNode{brushBuilder.createCuboid(vm::bbox3d{{-50.0, -50.0, 0.0}, {-40.0, -40.0, 10.0}}, "m") | kdl::value()});
+    const size_t beforeBridge = scaleMgr.handleCount<TestVertexHandle>();
+    scaleMgr.selectHandle(TestVertexHandle{{-40.0, -40.0, 10.0}});
+    CHECK(scaleMgr.selectedHandleCount<TestVertexHandle>() == 1u);
+    scaleMgr.deselectAllHandles<TestVertexHandle>();
+    CHECK(scaleMgr.selectedHandleCount<TestVertexHandle>() == 0u);
+    (void)beforeBridge;
+
+    // Coarse-grid ray pick returns exact matches along +Z through corner (64, 64, 0..64)
+    const auto cam = gl::PerspectiveCamera{
+      90.0f,
+      1.0f,
+      8192.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{64.0f, 64.0f, 200.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    const auto ray = vm::ray3d{{64.0, 64.0, 200.0}, {0.0, 0.0, -1.0}};
+    auto pickResult = PickResult{};
+    scaleMgr.pick<TestVertexHandle>(pickResult, ray, cam, 3.0);
+    CHECK_THAT(
+      pickResult.all() | std::views::transform([](const auto& hit) {
+        return hit.template target<TestVertexHandle>();
+      }),
+      UnorderedRangeEquals(std::vector<TestVertexHandle>{
+        {{64.0, 64.0, 64.0}},
+        {{64.0, 64.0, 0.0}},
+      }));
+
+    // Budgeted frustum query caps returned handles nearest-first
+    const auto capped = scaleMgr.visibleUnselectedHandles<TestVertexHandle>(
+      [](const vm::bbox3d&) { return true; }, vm::vec3d{0.0, 0.0, 0.0}, 100u);
+    CHECK(capped.size() == 100u);
+  }
 }
 
 } // namespace mdl

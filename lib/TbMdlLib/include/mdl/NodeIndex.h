@@ -45,6 +45,8 @@ public:
 
   void addNode(Node& node);
   void removeNode(Node& node);
+  void addNodes(const std::vector<Node*>& nodes, bool recurse);
+  void removeNodes(const std::vector<Node*>& nodes, bool recurse);
 
   void clear();
 

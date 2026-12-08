@@ -91,6 +91,59 @@ const NodeTree& WorldNode::nodeTree() const
   return *m_nodeTree;
 }
 
+size_t WorldNode::groupCount() const
+{
+  return m_groupCount;
+}
+
+std::vector<GroupNode*> WorldNode::groupsWithLinkId(const std::string& linkId) const
+{
+  if (const auto it = m_groupsByLinkId.find(linkId); it != m_groupsByLinkId.end())
+  {
+    return it->second;
+  }
+  return {};
+}
+
+size_t WorldNode::linkedGroupCount(const std::string& linkId) const
+{
+  if (const auto it = m_groupsByLinkId.find(linkId); it != m_groupsByLinkId.end())
+  {
+    return it->second.size();
+  }
+  return 0u;
+}
+
+void WorldNode::updateGroupLinkId(
+  GroupNode& groupNode, const std::string& oldLinkId, const std::string& newLinkId)
+{
+  if (oldLinkId == newLinkId)
+  {
+    return;
+  }
+
+  if (const auto it = m_groupsByLinkId.find(oldLinkId); it != m_groupsByLinkId.end())
+  {
+    auto& bucket = it->second;
+    const auto gIt = std::ranges::find(bucket, &groupNode);
+    if (gIt != bucket.end())
+    {
+      *gIt = bucket.back();
+      bucket.pop_back();
+      if (bucket.empty())
+      {
+        m_groupsByLinkId.erase(it);
+      }
+    }
+  }
+
+  auto& dest = m_groupsByLinkId[newLinkId];
+  if (std::ranges::find(dest, &groupNode) == dest.end())
+  {
+    dest.push_back(&groupNode);
+  }
+}
+
 LayerNode* WorldNode::defaultLayer()
 {
   contract_pre(m_defaultLayer != nullptr);
@@ -213,11 +266,11 @@ void WorldNode::enableNodeTreeUpdates()
 
 void WorldNode::rebuildNodeTree()
 {
-  auto nodes = std::vector<Node*>{};
+  auto items = std::vector<std::pair<vm::bbox3d, Node*>>{};
   const auto addNode = [&](auto& node) {
     if (node.shouldAddToSpacialIndex())
     {
-      nodes.push_back(&node);
+      items.emplace_back(node.physicalBounds(), &node);
     }
   };
 
@@ -241,11 +294,40 @@ void WorldNode::rebuildNodeTree()
     [&](BrushNode& brushNode) { addNode(brushNode); },
     [&](PatchNode& patchNode) { addNode(patchNode); }));
 
-  m_nodeTree->clear();
-  for (auto* node : nodes)
-  {
-    contract_assert(m_nodeTree->insert(node->physicalBounds(), node));
-  }
+  m_nodeTree->build(std::move(items));
+}
+
+void WorldNode::rebuildNodeTree(kdl::task_manager& taskManager)
+{
+  auto items = std::vector<std::pair<vm::bbox3d, Node*>>{};
+  const auto addNode = [&](auto& node) {
+    if (node.shouldAddToSpacialIndex())
+    {
+      items.emplace_back(node.physicalBounds(), &node);
+    }
+  };
+
+  accept(kdl::overload(
+    [&](auto&& thisLambda, WorldNode& worldNode) {
+      addNode(worldNode);
+      worldNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, LayerNode& layerNode) {
+      addNode(layerNode);
+      layerNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, GroupNode& groupNode) {
+      addNode(groupNode);
+      groupNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, EntityNode& entityNode) {
+      addNode(entityNode);
+      entityNode.visitChildren(thisLambda);
+    },
+    [&](BrushNode& brushNode) { addNode(brushNode); },
+    [&](PatchNode& patchNode) { addNode(patchNode); }));
+
+  m_nodeTree->build(std::move(items), taskManager);
 }
 
 void WorldNode::invalidateAllIssues()
@@ -387,6 +469,12 @@ void WorldNode::doDescendantWasAdded(Node& node, const size_t /* depth */)
       }
     },
     [&](auto&& thisLambda, GroupNode& groupNode) {
+      ++m_groupCount;
+      auto& bucket = m_groupsByLinkId[groupNode.linkId()];
+      if (std::ranges::find(bucket, &groupNode) == bucket.end())
+      {
+        bucket.push_back(&groupNode);
+      }
       groupNode.visitChildren(thisLambda);
       updatePersistentId(groupNode);
     },
@@ -397,6 +485,38 @@ void WorldNode::doDescendantWasAdded(Node& node, const size_t /* depth */)
 
 void WorldNode::doDescendantWillBeRemoved(Node& node, const size_t /* depth */)
 {
+  if (m_groupCount > 0)
+  {
+    node.accept(kdl::overload(
+      [&](
+        auto&& thisLambda, WorldNode& worldNode) { worldNode.visitChildren(thisLambda); },
+      [&](
+        auto&& thisLambda, LayerNode& layerNode) { layerNode.visitChildren(thisLambda); },
+      [&](auto&& thisLambda, GroupNode& groupNode) {
+        contract_assert(m_groupCount > 0);
+        --m_groupCount;
+        if (const auto it = m_groupsByLinkId.find(groupNode.linkId());
+            it != m_groupsByLinkId.end())
+        {
+          auto& bucket = it->second;
+          const auto gIt = std::ranges::find(bucket, &groupNode);
+          if (gIt != bucket.end())
+          {
+            *gIt = bucket.back();
+            bucket.pop_back();
+            if (bucket.empty())
+            {
+              m_groupsByLinkId.erase(it);
+            }
+          }
+        }
+        groupNode.visitChildren(thisLambda);
+      },
+      [&](EntityNode&) {},
+      [&](BrushNode&) {},
+      [&](PatchNode&) {}));
+  }
+
   if (m_updateNodeTree)
   {
     node.accept(kdl::overload(

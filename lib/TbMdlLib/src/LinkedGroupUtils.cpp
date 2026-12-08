@@ -64,6 +64,13 @@ std::vector<Node*> collectNodesWithLinkId(
 std::vector<GroupNode*> collectGroupsWithLinkId(
   const std::vector<Node*>& nodes, const std::string& linkId)
 {
+  if (nodes.size() == 1u)
+  {
+    if (const auto* worldNode = dynamic_cast<const WorldNode*>(nodes.front()))
+    {
+      return worldNode->groupsWithLinkId(linkId);
+    }
+  }
   return kdl::vec_static_cast<GroupNode*>(collectNodesAndDescendants(
     nodes, [&](const GroupNode& groupNode) { return groupNode.linkId() == linkId; }));
 }
@@ -189,6 +196,11 @@ SelectionResult nodeSelectionWithLinkedGroupConstraints(
 FaceSelectionResult faceSelectionWithLinkedGroupConstraints(
   WorldNode& world, const std::vector<BrushFaceHandle>& faces)
 {
+  if (world.groupCount() < 2)
+  {
+    return {faces, {}};
+  }
+
   const auto nodes = faces
                      | std::views::transform([](auto handle) { return handle.node(); })
                      | kdl::ranges::to<std::vector<Node*>>();
@@ -837,61 +849,24 @@ std::vector<Error> copyAndSetLinkIdsBeforeAddingNodes(
       | kdl::ranges::to<std::vector>()),
     compareGroupNodesByLinkId);
 
+  if (groupsToAdd.empty() || worldNode.groupCount() == 0u)
+  {
+    return {};
+  }
+
   auto groupNodesByLinkId =
     groupsToAdd | kdl::views::chunk_by([](const auto* lhs, const auto* rhs) {
       return lhs->linkId() == rhs->linkId();
     });
 
-  // One pass over the world counts the objects that carry each of the link IDs to add,
-  // rather than one pass per ID. The first object is the one with the lowest address,
-  // which is what collectNodesWithLinkId would put first.
-  struct ExistingLinkedNodes
-  {
-    size_t count = 0;
-    Node* first = nullptr;
-  };
-
-  auto existingLinkedNodesById = std::unordered_map<std::string, ExistingLinkedNodes>{};
-  for (const auto* groupNode : groupsToAdd)
-  {
-    existingLinkedNodesById.try_emplace(groupNode->linkId());
-  }
-
-  const auto countLinkId = [&](auto& node) {
-    if (const auto it = existingLinkedNodesById.find(node.linkId());
-        it != existingLinkedNodesById.end())
-    {
-      auto& existing = it->second;
-      ++existing.count;
-      if (!existing.first || std::less<const Node*>{}(&node, existing.first))
-      {
-        existing.first = &node;
-      }
-    }
-  };
-
-  worldNode.accept(kdl::overload(
-    [](auto&& thisLambda, WorldNode& node) { node.visitChildren(thisLambda); },
-    [](auto&& thisLambda, LayerNode& node) { node.visitChildren(thisLambda); },
-    [&](auto&& thisLambda, GroupNode& node) {
-      countLinkId(node);
-      node.visitChildren(thisLambda);
-    },
-    [&](auto&& thisLambda, EntityNode& node) {
-      countLinkId(node);
-      node.visitChildren(thisLambda);
-    },
-    [&](BrushNode& node) { countLinkId(node); },
-    [&](PatchNode& node) { countLinkId(node); }));
-
   auto errors = std::vector<Error>{};
   for (const auto& linkedGroupsToAdd : groupNodesByLinkId)
   {
-    // the nodes to add are not in the world, so changing their IDs below changes no count
-    const auto& existingLinkedNodes =
-      existingLinkedNodesById.at(linkedGroupsToAdd.front()->linkId());
+    // Query the WorldNode link-id index directly in O(1) instead of walking all nodes
+    const auto existingGroups =
+      worldNode.groupsWithLinkId(linkedGroupsToAdd.front()->linkId());
 
-    if (existingLinkedNodes.count == 1)
+    if (existingGroups.size() == 1u)
     {
       // Unlink the added nodes because we don't want to create linked duplicates
       resetLinkIds({linkedGroupsToAdd.front()});
@@ -904,17 +879,17 @@ std::vector<Error> copyAndSetLinkIdsBeforeAddingNodes(
           std::vector(std::next(linkedGroupsToAdd.begin()), linkedGroupsToAdd.end()));
       }
     }
-    else if (existingLinkedNodes.count > 1)
+    else if (existingGroups.size() > 1u)
     {
-      // Keep the pasted nodes linked to their originals, but validate the structure
-      if (auto* existingLinkedGroup = dynamic_cast<GroupNode*>(existingLinkedNodes.first))
-      {
-        kdl::vec_append(
-          errors,
-          copyAndSetLinkIds(
-            *existingLinkedGroup,
-            std::vector(linkedGroupsToAdd.begin(), linkedGroupsToAdd.end())));
-      }
+      // Keep the pasted nodes linked to their originals (pick lowest address for
+      // determinism), validating structure.
+      auto* existingLinkedGroup =
+        *std::ranges::min_element(existingGroups, std::less<const GroupNode*>{});
+      kdl::vec_append(
+        errors,
+        copyAndSetLinkIds(
+          *existingLinkedGroup,
+          std::vector(linkedGroupsToAdd.begin(), linkedGroupsToAdd.end())));
     }
   }
 

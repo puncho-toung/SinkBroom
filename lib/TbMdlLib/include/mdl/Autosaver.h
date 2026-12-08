@@ -19,16 +19,24 @@
 
 #pragma once
 
+#include "base/Result.h"
 #include "fs/PathMatcher.h"
 
 #include <chrono>
 #include <filesystem>
+#include <string>
+#include <vector>
 
 namespace tb::mdl
 {
 class Map;
 
 fs::PathMatcher makeBackupPathMatcher(std::filesystem::path mapBasename);
+
+Result<std::filesystem::path> prepareAutosaveBackupPath(
+  const std::filesystem::path& mapPath,
+  size_t maxBackups,
+  std::vector<std::string>* debugLogs = nullptr);
 
 class Autosaver
 {
@@ -64,9 +72,14 @@ public:
     std::chrono::milliseconds saveInterval = std::chrono::milliseconds(10 * 60 * 1000),
     size_t maxBackups = 50);
 
+  void setMaxBackups(size_t maxBackups);
+  size_t maxBackups() const;
+
   void triggerAutosave();
+  void triggerAutosaveAsync();
 
 private:
+  bool shouldAutosave() const;
   void autosave();
 };
 

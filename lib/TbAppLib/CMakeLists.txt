@@ -43,6 +43,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapDocument.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MarqueeSelectTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MarqueeSelectToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MoveHandleDragTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MoveObjectsTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MoveObjectsToolController.cpp
@@ -119,6 +121,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapDocument.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MarqueeSelectTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MarqueeSelectToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MoveHandleDragTracker.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MoveObjectsTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MoveObjectsToolController.h

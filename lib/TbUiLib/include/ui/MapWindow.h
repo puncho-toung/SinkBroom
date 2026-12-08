@@ -20,20 +20,24 @@
 #pragma once
 
 #include <QDialog>
+#include <QIcon>
 #include <QMainWindow>
 #include <QPointer>
 #include <QString>
 #include <QVariant>
 
+#include "base/Error.h"
 #include "base/NotifierConnection.h"
 #include "mdl/ExportOptions.h"
 
+#include <atomic>
 #include <chrono>
 #include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <utility>
 #include <vector>
@@ -44,6 +48,8 @@ class QDropEvent;
 class QImage;
 class QMenuBar;
 class QLabel;
+class QProgressBar;
+class QPushButton;
 class QTimer;
 class QToolBar;
 
@@ -65,10 +71,12 @@ class LayerNode;
 class Map;
 class Node;
 
+enum class MapFormat;
 enum class PasteType;
 enum class VisualEffect;
 
 struct CompilationProfile;
+struct GameInfo;
 struct SelectionChange;
 } // namespace mdl
 
@@ -152,11 +160,42 @@ private:
 
   QComboBox* m_gridChoice = nullptr;
   QLabel* m_statusBarLabel = nullptr;
+  QWidget* m_progressContainer = nullptr;
+  QLabel* m_progressLabel = nullptr;
+  QProgressBar* m_progressBar = nullptr;
+  QPushButton* m_progressCancelButton = nullptr;
+  std::function<void()> m_progressCancelCallback;
+  bool m_busyOwnsProgress = false;
+  uint64_t m_progressToken = 0u;
+
+  std::optional<std::filesystem::path> m_asyncLoadPath;
+  bool m_asyncLoadCloseOnFail = false;
+  std::shared_ptr<std::atomic<bool>> m_asyncLoadCancel;
+  std::thread m_asyncLoadThread;
+  uint64_t m_asyncLoadGeneration = 0u;
+  uint64_t m_asyncLoadProgressToken = 0u;
+
+  std::shared_ptr<std::atomic<bool>> m_asyncPasteCancel;
+  std::thread m_asyncPasteThread;
+  uint64_t m_asyncPasteGeneration = 0u;
+  uint64_t m_asyncPasteProgressToken = 0u;
+
+  bool m_dropAutoRepeatKeys = false;
 
   QPointer<CompilationDialog> m_compilationDialog;
   QPointer<ObjExportDialog> m_objExportDialog;
 
   std::optional<std::string> m_lastCompilationProfileName;
+
+  struct HiddenObjectCounts
+  {
+    size_t groups = 0u;
+    size_t entities = 0u;
+    size_t brushes = 0u;
+    size_t patches = 0u;
+  };
+  mutable std::optional<HiddenObjectCounts> m_cachedHiddenCounts;
+  size_t m_busyCursorDepth = 0u;
 
   NotifierConnection m_notifierConnection;
 
@@ -169,6 +208,9 @@ private: // special menu entries
   QAction* m_undoAction = nullptr;
   QAction* m_redoAction = nullptr;
   QAction* m_rerunAction = nullptr;
+  QAction* m_defaultToolAction = nullptr;
+  QIcon m_selectToolIcon;
+  QIcon m_drawShapeToolIcon;
 
 private:
   SignalDelayer* m_updateTitleSignalDelayer = nullptr;
@@ -209,6 +251,30 @@ public: // getters and such
   Logger& logger() const;
   QAction* findAction(const std::filesystem::path& path);
 
+  uint64_t beginProgress(
+    const QString& label, bool determinate, std::function<void()> onCancel = {});
+  void updateProgress(int percent, const QString& label = {});
+  void updateProgress(uint64_t token, int percent, const QString& label = {});
+  void endProgress();
+  void endProgress(uint64_t token);
+  bool isProgressVisible() const;
+  void cancelActiveProgress();
+
+  void beginAsyncLoad(
+    const mdl::GameInfo& gameInfo,
+    mdl::MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    std::filesystem::path path,
+    bool closeOnCancelOrError);
+  bool isLoadingDocument() const;
+  const std::optional<std::filesystem::path>& loadingPath() const;
+  void cancelAsyncLoad(bool closeIfOwned = true);
+
+  void cancelAsyncPaste();
+  bool isPastingDocument() const;
+
+  bool isDroppingAutoRepeatKeys() const;
+
 private: // title bar contents
   void updateTitle();
   void updateTitleDelayed();
@@ -228,6 +294,7 @@ private: // tool bar
   void createToolBar();
   void createToolSidebar();
   void updateToolBarWidgets();
+  void updateDefaultToolAction();
 
 private: // status bar
   void createStatusBar();
@@ -271,10 +338,13 @@ private: // gui creation
 
 private: // notification handlers
   void connectObservers();
+  void bindMapSaveCallback();
 
   void documentWasLoaded();
   void documentWasSaved();
+  void documentSaveFailed(const std::filesystem::path& path, const Error& error);
   void mapModificationStateDidChange();
+  void nudgeCommandDidFinish(std::chrono::milliseconds elapsed);
 
   void transactionDone(const std::string& name, bool observable, bool isModification);
   void transactionUndone(const std::string& name, bool observable, bool isModification);
@@ -287,6 +357,12 @@ private: // notification handlers
   void toolDeactivated(Tool& tool);
   void toolHandleSelectionChanged(Tool& tool);
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
+  void dragPreviewDidChange();
+  void busyStateDidChange(bool busy);
+  void nodesWereAdded(const std::vector<mdl::Node*>& nodes);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesWereRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
   void currentLayerDidChange();
   void groupWasOpened();
   void groupWasClosed();
@@ -301,8 +377,8 @@ private: // menu event handlers
   void bindEvents();
 
 public:
-  bool saveDocument();
-  bool saveDocumentAs();
+  bool saveDocument(bool waitForCompletion = false);
+  bool saveDocumentAs(bool waitForCompletion = false);
   void revertDocument();
   bool exportDocumentAsObj();
   bool exportDocumentAsMap();
@@ -356,6 +432,8 @@ public:
   void pasteAtCursorPosition();
   void pasteAtOriginalPosition();
   mdl::PasteType paste();
+  void startAsyncPaste(bool atCursorPosition);
+  bool finishPastedNodes(const std::vector<mdl::Node*>& nodes, bool atCursorPosition, const vm::bbox3d& referenceBounds);
   bool canPaste() const;
 
   void duplicateSelection();
@@ -592,6 +670,9 @@ protected: // other event handlers
 
 public: // event filter (suppress autosave for user input events)
   bool eventFilter(QObject* target, QEvent* event) override;
+
+private slots:
+  void processCompletedSaves();
 
 private:
   void triggerAutosave();

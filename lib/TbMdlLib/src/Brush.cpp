@@ -49,6 +49,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
+#include <limits>
 #include <optional>
 #include <ranges>
 #include <string>
@@ -188,8 +189,36 @@ Result<Brush> Brush::create(const vm::bbox3d& worldBounds, std::vector<BrushFace
 
 Result<void> Brush::updateGeometryFromFaces(const vm::bbox3d& worldBounds)
 {
-  // First, add all faces to the brush geometry
-  BrushFace::sortFaces(m_faces);
+  return updateGeometryFromFacesWithMap(worldBounds) | kdl::transform([](auto&&) {});
+}
+
+Result<std::vector<uint16_t>> Brush::updateGeometryFromFacesWithMap(
+  const vm::bbox3d& worldBounds)
+{
+  contract_pre(m_faces.size() <= std::numeric_limits<uint16_t>::max());
+
+  // Sort an index array using the exact same comparator as BrushFace::sortFaces so we
+  // preserve both deterministic ordering and the permutation back to input order.
+  auto order = std::vector<uint16_t>(m_faces.size());
+  for (size_t i = 0u; i < m_faces.size(); ++i)
+  {
+    order[i] = static_cast<uint16_t>(i);
+  }
+  std::ranges::sort(order, [&](const uint16_t lhsIdx, const uint16_t rhsIdx) {
+    const auto& lhsBoundary = m_faces[lhsIdx].boundary();
+    const auto& rhsBoundary = m_faces[rhsIdx].boundary();
+
+    const auto cmp = vm::compare(lhsBoundary.normal, rhsBoundary.normal);
+    return cmp < 0 ? true : cmp > 0 ? false : lhsBoundary.distance < rhsBoundary.distance;
+  });
+
+  auto sortedFaces = std::vector<BrushFace>{};
+  sortedFaces.reserve(m_faces.size());
+  for (const auto idx : order)
+  {
+    sortedFaces.push_back(std::move(m_faces[idx]));
+  }
+  m_faces = std::move(sortedFaces);
 
   auto geometry = std::make_unique<BrushGeometry>(worldBounds);
 
@@ -219,11 +248,14 @@ Result<void> Brush::updateGeometryFromFaces(const vm::bbox3d& worldBounds)
   // Now collect all faces which still remain
   auto remainingFaces = std::vector<BrushFace>{};
   remainingFaces.reserve(m_faces.size());
+  auto newToOld = std::vector<uint16_t>{};
+  newToOld.reserve(m_faces.size());
 
   for (auto* faceGeometry : geometry->faces())
   {
     if (const auto faceIndex = faceGeometry->payload())
     {
+      newToOld.push_back(order[*faceIndex]);
       remainingFaces.push_back(std::move(m_faces[*faceIndex]));
       faceGeometry->setPayload(remainingFaces.size() - 1u);
     }
@@ -239,7 +271,7 @@ Result<void> Brush::updateGeometryFromFaces(const vm::bbox3d& worldBounds)
   // too expensive for contract_post
   assert(checkFaceLinks());
 
-  return kdl::void_success;
+  return newToOld;
 }
 
 const vm::bbox3d& Brush::bounds() const
@@ -1214,6 +1246,59 @@ Result<void> Brush::transform(
   return updateGeometryFromFaces(worldBounds);
 }
 
+Result<std::vector<uint16_t>> Brush::transformWithFaceMap(
+  const vm::bbox3d& worldBounds,
+  const vm::mat4x4d& transformation,
+  const bool lockMaterials)
+{
+  for (auto& face : m_faces)
+  {
+    if (!face.transform(transformation, lockMaterials))
+    {
+      return Error{"Brush has invalid face"};
+    }
+  }
+
+  return updateGeometryFromFacesWithMap(worldBounds);
+}
+
+Result<Brush> Brush::transformFrom(
+  const Brush& source,
+  const vm::bbox3d& worldBounds,
+  const vm::mat4x4d& transformation,
+  const bool lockMaterials)
+{
+  return transformFromWithFaceMap(source, worldBounds, transformation, lockMaterials)
+         | kdl::transform([](auto&& pair) { return std::move(pair.first); });
+}
+
+Result<std::pair<Brush, std::vector<uint16_t>>> Brush::transformFromWithFaceMap(
+  const Brush& source,
+  const vm::bbox3d& worldBounds,
+  const vm::mat4x4d& transformation,
+  const bool lockMaterials)
+{
+  auto faces = source.m_faces;
+  for (size_t i = 0u; i < faces.size(); ++i)
+  {
+    auto& face = faces[i];
+    face.setGeometry(source.m_faces[i].geometry());
+    const auto result = face.transform(transformation, lockMaterials);
+    face.setGeometry(nullptr);
+    if (!result)
+    {
+      return Error{"Brush has invalid face"};
+    }
+  }
+
+  auto brush = Brush{std::move(faces)};
+  return brush.updateGeometryFromFacesWithMap(worldBounds)
+         | kdl::transform([&](std::vector<uint16_t>&& newToOld) {
+             return std::pair<Brush, std::vector<uint16_t>>{
+               std::move(brush), std::move(newToOld)};
+           });
+}
+
 void Brush::swapTranslationRecord(CompactBrushState& state)
 {
   contract_pre(m_geometry != nullptr);
@@ -1235,6 +1320,58 @@ void Brush::swapTranslationRecord(CompactBrushState& state)
   }
 
   m_geometry->swapVertexPositions(state.vertexPositions);
+}
+
+Result<std::pair<Brush, CompactBrushState>> Brush::buildCompactTransformSwapBrush(
+  const vm::bbox3d& worldBounds, const CompactBrushState& state) const
+{
+  const auto faceCount = m_faces.size();
+  contract_pre(state.reclipOnSwap);
+  contract_pre(state.faces.size() == faceCount);
+  contract_pre(state.facePermutation.size() == faceCount);
+
+  auto nextSavedFaces = std::vector<CompactFaceState>{};
+  nextSavedFaces.reserve(faceCount);
+  auto invPerm = std::vector<uint16_t>(faceCount, uint16_t{0});
+  for (size_t j = 0u; j < faceCount; ++j)
+  {
+    nextSavedFaces.push_back(CompactFaceState{
+      m_faces[j].points(), m_faces[j].boundary(), m_faces[j].uvCoordSystem()});
+    const auto targetIdx = state.facePermutation[j];
+    contract_assert(targetIdx < faceCount);
+    invPerm[targetIdx] = static_cast<uint16_t>(j);
+  }
+
+  auto reorderedFaces = std::vector<BrushFace>{};
+  reorderedFaces.reserve(faceCount);
+  for (size_t k = 0u; k < faceCount; ++k)
+  {
+    auto faceCopy = m_faces[invPerm[k]];
+    auto tmp = state.faces[k];
+    faceCopy.swapState(tmp);
+    reorderedFaces.push_back(std::move(faceCopy));
+  }
+
+  auto rebuilt = Brush{std::move(reorderedFaces)};
+  return rebuilt.updateGeometryFromFacesWithMap(worldBounds)
+         | kdl::and_then([&](const std::vector<uint16_t>& postClipToTarget)
+                           -> Result<std::pair<Brush, CompactBrushState>> {
+             if (postClipToTarget.size() != faceCount)
+             {
+               return Error{"Compact transform swap changed face count"};
+             }
+
+             CompactBrushState nextState;
+             nextState.faces = std::move(nextSavedFaces);
+             nextState.facePermutation.resize(faceCount);
+             nextState.reclipOnSwap = true;
+             for (size_t k = 0u; k < faceCount; ++k)
+             {
+               nextState.facePermutation[k] = invPerm[postClipToTarget[k]];
+             }
+             return std::pair<Brush, CompactBrushState>{
+               std::move(rebuilt), std::move(nextState)};
+           });
 }
 
 bool Brush::facesInClipOrder() const

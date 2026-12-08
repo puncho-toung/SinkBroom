@@ -24,6 +24,7 @@
 #include "kd/contracts.h"
 #include "kd/struct_io.h"
 
+#include <algorithm>
 #include <ostream>
 #include <string>
 #include <utility>
@@ -151,6 +152,11 @@ TagType::Type Taggable::tagMask() const
   return m_tagMask;
 }
 
+const kdl::flat_set<TagReference>& Taggable::tags() const
+{
+  return m_tags;
+}
+
 bool Taggable::addTag(const Tag& tag)
 {
   if (!hasTag(tag))
@@ -177,6 +183,30 @@ bool Taggable::removeTag(const Tag& tag)
   }
 
   return false;
+}
+
+void Taggable::setTags(
+  const TagType::Type tagMask,
+  const kdl::flat_set<TagReference>& tags,
+  const TagAttribute::AttributeType attributeMask)
+{
+  if (
+    m_tagMask == tagMask && m_attributeMask == attributeMask
+    && std::ranges::equal(m_tags, tags, [](const auto& lhs, const auto& rhs) {
+      return &lhs.tag() == &rhs.tag();
+    }))
+  {
+    return;
+  }
+
+  m_tagMask = tagMask;
+  m_tags = tags;
+  m_attributeMask = attributeMask;
+}
+
+void Taggable::copyTagsFrom(const Taggable& other)
+{
+  setTags(other.m_tagMask, other.m_tags, other.m_attributeMask);
 }
 
 void Taggable::initializeTags(TagManager& tagManager)
@@ -274,6 +304,11 @@ SmartTag& SmartTag::operator=(const SmartTag& other)
 }
 
 SmartTag& SmartTag::operator=(SmartTag&& other) = default;
+
+const TagMatcher& SmartTag::matcher() const
+{
+  return *m_matcher;
+}
 
 bool SmartTag::matches(const Taggable& taggable) const
 {

@@ -203,6 +203,7 @@ private:
   std::optional<mdl::AasEdgePick> m_pickedEdge;
   bool m_pickMissed = false;
   bool m_edgeUpdateQueued = false;
+  bool m_edgeMapDirty = false;
   std::string m_selectNote; // why the last Select did not select (hidden, locked)
   std::optional<mdl::AasExportNumbering> m_numbering;
   // the map's brushes and patches by shape, built when a record's number does not hold;
@@ -370,7 +371,7 @@ private:
   void updateCrosshair();
   void updateRenderer();
   void updateFixLabel();
-  void updateEdge();
+  void updateEdge(bool allowRematch = true);
   /** The picked edge's recorded source checked against the map now, or nullopt. */
   std::optional<mdl::AasSourceMatch> edgeMatch();
   /** Whether the picked edge is the BSP's own cut (midsplit, grid): nothing to select. */

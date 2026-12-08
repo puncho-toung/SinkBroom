@@ -28,7 +28,9 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
+#include <QMetaObject>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
 #include <QRandomGenerator>
 #include <QScrollArea>
@@ -48,6 +50,7 @@
 #include "ui/ElidedLabel.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
+#include "ui/MapWindow.h"
 
 #include "kd/result.h"
 
@@ -210,6 +213,18 @@ TerrainPanel::TerrainPanel(const SidebarContext& context, QWidget* parent)
 
 TerrainPanel::~TerrainPanel()
 {
+  if (m_alive)
+  {
+    m_alive->store(false, std::memory_order_release);
+  }
+  if (m_createCancel)
+  {
+    m_createCancel->store(true, std::memory_order_relaxed);
+  }
+  if (m_createThread.joinable())
+  {
+    m_createThread.join();
+  }
   // each job's future waits for it in its destructor
   for (auto& job : m_jobs)
   {
@@ -618,6 +633,24 @@ void TerrainPanel::addShapeRow(
 void TerrainPanel::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
+    if (m_createCancel)
+    {
+      m_createCancel->store(true, std::memory_order_relaxed);
+    }
+    ++m_createGeneration;
+    if (m_createThread.joinable())
+    {
+      m_createThread.join();
+    }
+    m_createCancel.reset();
+    if (m_createButton)
+    {
+      m_createButton->setEnabled(true);
+    }
+    if (auto* mapWindow = qobject_cast<MapWindow*>(window()))
+    {
+      mapWindow->endProgress(m_createProgressToken);
+    }
     m_groundMaterial = std::nullopt;
     m_cliffMaterial = std::nullopt;
     updateMaterials();
@@ -857,7 +890,7 @@ void TerrainPanel::createBrushes()
     m_generation = std::move(result.generation);
     m_resultSerial = m_serial;
   }
-  if (!m_createButton->isEnabled())
+  if (!m_createButton->isEnabled() || m_createThread.joinable())
   {
     return;
   }
@@ -865,6 +898,131 @@ void TerrainPanel::createBrushes()
   auto& map = m_document.map();
   // the new brushes are to be moved like any selection, not edited by a tool still active
   m_toolBox.deactivateAllTools();
+
+  if (
+    m_generation && m_generation->brushCount > 4096u
+    && qobject_cast<MapWindow*>(window()) != nullptr)
+  {
+    auto* mapWindow = qobject_cast<MapWindow*>(window());
+    const auto generation = *m_generation;
+    const auto mats = materials();
+    const auto params = mdl::terrainBuildParamsForMap(map);
+    auto& taskManager = map.taskManager();
+
+    auto cancelFlag = std::make_shared<std::atomic<bool>>(false);
+    auto aliveFlag = m_alive;
+    m_createCancel = cancelFlag;
+    const auto gen = ++m_createGeneration;
+    m_createButton->setEnabled(false);
+
+    auto self = QPointer<TerrainPanel>{this};
+    auto windowPtr = QPointer<MapWindow>{mapWindow};
+
+    const auto progressToken = mapWindow->beginProgress(tr("Creating terrain..."), true, [self]() {
+      if (self && self->m_createCancel)
+      {
+        self->m_createCancel->store(true, std::memory_order_relaxed);
+      }
+    });
+    m_createProgressToken = progressToken;
+
+    m_createThread = std::thread([this,
+                                  self,
+                                  windowPtr,
+                                  aliveFlag,
+                                  gen,
+                                  progressToken,
+                                  params,
+                                  generation,
+                                  mats,
+                                  &taskManager,
+                                  cancelFlag]() {
+      auto lastPct = std::atomic<int>{-1};
+      const auto onProgress = [&](const int pct) {
+        int prev = lastPct.load(std::memory_order_relaxed);
+        while (pct > prev && !lastPct.compare_exchange_weak(prev, pct, std::memory_order_relaxed))
+        {
+        }
+        if (pct > prev && aliveFlag->load(std::memory_order_acquire))
+        {
+          QMetaObject::invokeMethod(
+            this,
+            [self, windowPtr, gen, progressToken, pct]() {
+              if (self && gen == self->m_createGeneration && windowPtr)
+              {
+                windowPtr->updateProgress(progressToken, pct);
+              }
+            },
+            Qt::QueuedConnection);
+        }
+      };
+
+      tb::Result<std::vector<mdl::Brush>> buildResult = Error{"Failed to build terrain"};
+      try
+      {
+        buildResult = mdl::buildTerrainBrushes(
+          params, generation, mats, taskManager, cancelFlag.get(), onProgress);
+      }
+      catch (const std::exception& e)
+      {
+        buildResult = Error{e.what()};
+      }
+      catch (...)
+      {
+        buildResult = Error{"Unknown exception while building terrain"};
+      }
+
+      if (aliveFlag->load(std::memory_order_acquire))
+      {
+        auto sharedResult =
+          std::make_shared<tb::Result<std::vector<mdl::Brush>>>(std::move(buildResult));
+        QMetaObject::invokeMethod(
+          this,
+          [self, windowPtr, gen, progressToken, cancelFlag, sharedResult]() {
+            if (!self || gen != self->m_createGeneration)
+            {
+              return;
+            }
+            if (self->m_createThread.joinable())
+            {
+              self->m_createThread.join();
+            }
+            self->m_createCancel.reset();
+            self->m_createButton->setEnabled(true);
+            if (windowPtr)
+            {
+              windowPtr->endProgress(progressToken);
+            }
+            if (
+              cancelFlag->load(std::memory_order_relaxed)
+              || (windowPtr && windowPtr->isLoadingDocument()))
+            {
+              return;
+            }
+            if (sharedResult->is_success())
+            {
+              QApplication::setOverrideCursor(Qt::WaitCursor);
+              mdl::insertTerrainBrushes(
+                self->m_document.map(), std::move(*sharedResult).value())
+                | kdl::transform([&]() { emit self->brushesCreated(); })
+                | kdl::transform_error([&](const auto& e) {
+                    self->m_document.map().logger().error()
+                      << "Could not create the terrain: " << e.msg;
+                  });
+              QApplication::restoreOverrideCursor();
+            }
+            else
+            {
+              self->m_document.map().logger().error()
+                << "Could not create the terrain: "
+                << std::get<Error>(sharedResult->error()).msg;
+            }
+          },
+          Qt::QueuedConnection);
+      }
+    });
+    return;
+  }
 
   QApplication::setOverrideCursor(Qt::WaitCursor);
   mdl::createTerrainBrushes(map, *m_generation, materials())

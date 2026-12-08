@@ -24,6 +24,7 @@
 #include "mdl/BrushGeometry.h"
 #include "mdl/CompactBrushState.h"
 #include "mdl/MapFormat.h"
+#include "mdl/TagManager.h"
 #include "mdl/TagMatcher.h"
 #include "mdl/TagVisitor.h"
 #include "mdl/UvCoordSystem.h"
@@ -107,6 +108,8 @@ BrushFace::BrushFace(const BrushFace& other)
   , m_lineNumber{other.m_lineNumber}
   , m_lineCount{other.m_lineCount}
   , m_selected{other.m_selected}
+  , m_materialResolved{other.m_materialResolved}
+  , m_tagsInitialized{other.m_tagsInitialized}
 {
 }
 
@@ -124,6 +127,8 @@ BrushFace::BrushFace(BrushFace&& other) noexcept
   , m_lineNumber{other.m_lineNumber}
   , m_lineCount{other.m_lineCount}
   , m_selected{other.m_selected}
+  , m_materialResolved{other.m_materialResolved}
+  , m_tagsInitialized{other.m_tagsInitialized}
 // NOLINTEND(bugprone-use-after-move)
 {
 }
@@ -149,6 +154,8 @@ void swap(BrushFace& lhs, BrushFace& rhs) noexcept
   swap(lhs.m_lineNumber, rhs.m_lineNumber);
   swap(lhs.m_lineCount, rhs.m_lineCount);
   swap(lhs.m_selected, rhs.m_selected);
+  swap(lhs.m_materialResolved, rhs.m_materialResolved);
+  swap(lhs.m_tagsInitialized, rhs.m_tagsInitialized);
   swap(lhs.m_markedToRenderFace, rhs.m_markedToRenderFace);
 }
 
@@ -452,6 +459,8 @@ bool BrushFace::setMaterialName(std::string materialName)
   if (materialName != m_materialName)
   {
     m_materialName = std::move(materialName);
+    m_materialResolved = false;
+    m_tagsInitialized = false;
     return true;
   }
   return false;
@@ -474,7 +483,11 @@ const SurfaceAttributes& BrushFace::surfaceAttributes() const
 
 void BrushFace::setSurfaceAttributes(const SurfaceAttributes& surfaceAttributes)
 {
-  m_surfaceAttributes = surfaceAttributes;
+  if (surfaceAttributes != m_surfaceAttributes)
+  {
+    m_surfaceAttributes = surfaceAttributes;
+    m_tagsInitialized = false;
+  }
 }
 
 bool BrushFace::copyAttributes(const BrushFace& other)
@@ -488,6 +501,7 @@ bool BrushFace::copyAttributes(const BrushFace& other)
   if (other.m_surfaceAttributes != m_surfaceAttributes)
   {
     m_surfaceAttributes = other.m_surfaceAttributes;
+    m_tagsInitialized = false;
     result = true;
   }
   return result;
@@ -583,13 +597,49 @@ vm::vec2f BrushFace::modOffset(const vm::vec2f& offset) const
 
 bool BrushFace::setMaterial(gl::Material* material)
 {
+  m_materialResolved = true;
   if (material == this->material())
   {
     return false;
   }
 
   m_materialReference = AssetReference(material);
+  m_tagsInitialized = false;
   return true;
+}
+
+void BrushFace::restoreMaterial(gl::Material* material)
+{
+  if (material != this->material())
+  {
+    m_materialReference = AssetReference(material);
+  }
+  m_materialResolved = true;
+}
+
+void BrushFace::unsetMaterial()
+{
+  if (this->material() != nullptr)
+  {
+    m_materialReference = AssetReference<gl::Material>{};
+  }
+  m_materialResolved = false;
+}
+
+bool BrushFace::materialResolved() const
+{
+  return m_materialResolved;
+}
+
+bool BrushFace::tagsInitialized() const
+{
+  return m_tagsInitialized;
+}
+
+void BrushFace::copyTagsFrom(const BrushFace& other)
+{
+  Taggable::copyTagsFrom(other);
+  m_tagsInitialized = other.m_tagsInitialized;
 }
 
 vm::vec3d BrushFace::uAxis() const
@@ -907,6 +957,24 @@ void BrushFace::setMarked(const bool marked) const
 bool BrushFace::isMarked() const
 {
   return m_markedToRenderFace;
+}
+
+void BrushFace::initializeTags(TagManager& tagManager)
+{
+  tagManager.updateTags(*this, true);
+  m_tagsInitialized = true;
+}
+
+void BrushFace::updateTags(TagManager& tagManager)
+{
+  tagManager.updateTags(*this, false);
+  m_tagsInitialized = true;
+}
+
+void BrushFace::clearTags()
+{
+  Taggable::clearTags();
+  m_tagsInitialized = false;
 }
 
 void BrushFace::doAcceptTagVisitor(TagVisitor& visitor)

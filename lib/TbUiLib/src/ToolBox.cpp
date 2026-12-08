@@ -304,10 +304,20 @@ bool ToolBox::deactivateCurrentTool()
 
 void ToolBox::deactivateAllTools()
 {
+  if (dragging())
+  {
+    cancelMouseDrag();
+  }
+
   while (!m_modalToolStack.empty())
   {
     deactivateTool(*m_modalToolStack.back());
   }
+}
+
+bool ToolBox::hasActiveModalTool() const
+{
+  return !m_modalToolStack.empty();
 }
 
 bool ToolBox::enabled() const

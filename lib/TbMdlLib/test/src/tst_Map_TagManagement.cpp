@@ -21,12 +21,14 @@
 #include "gl/MaterialManager.h"
 #include "gl/TextureResource.h"
 #include "mdl/Brush.h"
+#include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityDefinitionManager.h"
 #include "mdl/EntityNode.h"
+#include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFixture.h"
 #include "mdl/Map_Brushes.h"
@@ -39,8 +41,10 @@
 #include "mdl/TagMatcher.h"
 #include "mdl/TestFactory.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
+#include "mdl/WorldNode.h"
 
 #include "kd/flat_set.h"
+#include "kd/result.h"
 #include "kd/vector_utils.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -802,6 +806,163 @@ TEST_CASE("Map_TagManagement")
       CHECK(!tag.matches(*patchNode));
     }
   }
+}
+
+namespace
+{
+class CustomFaceNameTagMatcher : public TagMatcher
+{
+private:
+  std::string m_expected;
+
+public:
+  explicit CustomFaceNameTagMatcher(std::string expected)
+    : m_expected{std::move(expected)}
+  {
+  }
+
+  std::unique_ptr<TagMatcher> clone() const override
+  {
+    return std::make_unique<CustomFaceNameTagMatcher>(m_expected);
+  }
+
+  bool matches(const Taggable& taggable) const override
+  {
+    struct Visitor : public ConstTagVisitor
+    {
+      const std::string& expected;
+      bool matched = false;
+      explicit Visitor(const std::string& e)
+        : expected{e}
+      {
+      }
+      void visit(const BrushFace& face) override
+      {
+        matched = (face.materialName() == expected);
+      }
+    };
+    auto visitor = Visitor{m_expected};
+    taggable.accept(visitor);
+    return visitor.matched;
+  }
+
+  void appendToStream(std::ostream& str) const override { str << "Custom"; }
+};
+} // namespace
+
+TEST_CASE("TagManager.b4CacheParityInvalidationAndCustomFallback")
+{
+  auto manager = TagManager{};
+  manager.registerSmartTags({
+    SmartTag{"mat_caulk", {}, std::make_unique<MaterialNameTagMatcher>("common/caulk")},
+    SmartTag{"parm_trans", {}, std::make_unique<SurfaceParmTagMatcher>("trans")},
+    SmartTag{"cflag_2", {}, std::make_unique<ContentFlagsTagMatcher>(2)},
+    SmartTag{"sflag_4", {}, std::make_unique<SurfaceFlagsTagMatcher>(4)},
+    SmartTag{
+      "owner_detail", {}, std::make_unique<EntityClassNameTagMatcher>("func_detail", "")},
+  });
+
+  auto transMat =
+    gl::Material{"stone", gl::createTextureResource(gl::Texture{16, 16})};
+  const auto worldBounds = vm::bbox3d{4096.0};
+  auto worldNode = WorldNode{{}, {}, MapFormat::Standard};
+  const auto builder = BrushBuilder{MapFormat::Standard, worldBounds};
+
+  const auto attrs = SurfaceAttributes{.contents = 2, .flags = 4};
+
+  auto makeBrush = [&]() {
+    auto brush = builder
+                   .createCube(
+                     64.0, "common/caulk", "stone", "stone", "stone", "stone", "stone")
+                   .value();
+    brush.face(1).setMaterial(&transMat);
+    brush.face(2).setSurfaceAttributes(attrs);
+    return std::make_unique<BrushNode>(std::move(brush));
+  };
+
+  auto* b1 = makeBrush().release();
+  auto* b2 = makeBrush().release();
+  auto* entity = new EntityNode{Entity{{{"classname", "func_detail"}}}};
+  entity->addChild(b2);
+  worldNode.defaultLayer()->addChildren({b1, entity});
+
+  // First brush populates cache, second brush hits cache cleanly
+  b1->initializeTags(manager);
+  b2->initializeTags(manager);
+
+  const auto& tMat = manager.smartTag("mat_caulk");
+  const auto& tParm = manager.smartTag("parm_trans");
+  const auto& tContent = manager.smartTag("cflag_2");
+  const auto& tSurface = manager.smartTag("sflag_4");
+  const auto& tOwner = manager.smartTag("owner_detail");
+
+  CHECK(b1->brush().face(0).hasTag(tMat));
+  CHECK(b2->brush().face(0).hasTag(tMat));
+  CHECK(!b1->brush().face(1).hasTag(tParm));
+  CHECK(!b2->brush().face(1).hasTag(tParm));
+  CHECK(b1->brush().face(2).hasTag(tContent));
+  CHECK(b1->brush().face(2).hasTag(tSurface));
+  CHECK(!b1->hasTag(tOwner));
+  CHECK(b2->hasTag(tOwner));
+
+  // Verify Taggable::updateTags slow-path matches cached state identically
+  auto uncachedBrush = builder
+                         .createCube(
+                           64.0,
+                           "common/caulk",
+                           "stone",
+                           "stone",
+                           "stone",
+                           "stone",
+                           "stone")
+                         .value();
+  uncachedBrush.face(1).setMaterial(&transMat);
+  uncachedBrush.face(2).setSurfaceAttributes(attrs);
+  auto* b3 = new BrushNode{std::move(uncachedBrush)};
+  entity->addChild(b3);
+  b3->Taggable::initializeTags(manager);
+  for (size_t i = 0; i < 6; ++i)
+  {
+    auto faceCopy = b3->brush().face(i);
+    faceCopy.Taggable::initializeTags(manager);
+    CHECK(b1->brush().face(i).tagMask() == faceCopy.tagMask());
+  }
+  CHECK(b2->tagMask() == b3->tagMask());
+
+  // Mutating material surfaceParms + invalidateCache updates subsequent tag evaluations
+  transMat.setSurfaceParms({"trans"});
+  manager.invalidateCache();
+  b1->initializeTags(manager);
+  b2->initializeTags(manager);
+  CHECK(b1->brush().face(1).hasTag(tParm));
+  CHECK(b2->brush().face(1).hasTag(tParm));
+
+  // Manual tags are preserved across updateTags() and cleared by initializeTags()
+  auto manualTag = Tag{"manual_hidden", {}};
+  manualTag.setIndex(30);
+  auto manualBrush = b1->brush();
+  manualBrush.face(0).addTag(manualTag);
+  b1->setBrush(std::move(manualBrush));
+  b2->addTag(manualTag);
+  b1->updateTags(manager);
+  b2->updateTags(manager);
+  CHECK(b1->brush().face(0).hasTag(manualTag));
+  CHECK(b1->brush().face(0).hasTag(tMat));
+  CHECK(b2->hasTag(manualTag));
+  CHECK(b2->hasTag(tOwner));
+
+  b1->initializeTags(manager);
+  b2->initializeTags(manager);
+  CHECK(!b1->brush().face(0).hasTag(manualTag));
+  CHECK(!b2->hasTag(manualTag));
+
+  // Custom matcher forces uncached fallback cleanly
+  manager.registerSmartTags({
+    SmartTag{"custom", {}, std::make_unique<CustomFaceNameTagMatcher>("common/caulk")},
+  });
+  b1->initializeTags(manager);
+  CHECK(b1->brush().face(0).hasTag(manager.smartTag("custom")));
+  CHECK(!b1->brush().face(1).hasTag(manager.smartTag("custom")));
 }
 
 } // namespace tb::mdl

@@ -192,6 +192,11 @@ public:
   TagType::Type tagMask() const;
 
   /**
+   * Returns the tags currently attached to this object.
+   */
+  const kdl::flat_set<TagReference>& tags() const;
+
+  /**
    * Adds the given tag to this object.
    *
    * @param tag the tag to add
@@ -206,6 +211,16 @@ public:
    * @return true if this object had the given tag and false otherwise
    */
   bool removeTag(const Tag& tag);
+
+  /**
+   * Replaces all tags and attribute masks of this object at once without clearing and
+   * rebuilding when unchanged.
+   */
+  void setTags(
+    TagType::Type tagMask,
+    const kdl::flat_set<TagReference>& tags,
+    TagAttribute::AttributeType attributeMask);
+  void copyTagsFrom(const Taggable& other);
 
   /**
    * Clears the tags of this object and adds all matching smart tags registered with the
@@ -358,6 +373,11 @@ public:
 
   SmartTag& operator=(const SmartTag& other);
   SmartTag& operator=(SmartTag&& other);
+
+  /**
+   * Returns this smart tag's matcher.
+   */
+  const TagMatcher& matcher() const;
 
   /**
    * Indicates whether this smart tag matches the given taggable.

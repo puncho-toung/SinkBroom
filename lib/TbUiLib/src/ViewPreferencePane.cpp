@@ -24,6 +24,7 @@
 #include <QComboBox>
 #include <QLabel>
 #include <QSignalBlocker>
+#include <QSpinBox>
 #include <QtGlobal>
 
 #include "base/PreferenceManager.h"
@@ -187,6 +188,11 @@ QWidget* ViewPreferencePane::createViewPreferences()
                                      "28", "32", "36", "40", "48", "56", "64", "72"});
   m_rendererFontSizeCombo->setValidator(new QIntValidator{1, 96});
 
+  m_autosaveMaxBackups = new QSpinBox{};
+  m_autosaveMaxBackups->setRange(1, 500);
+  m_autosaveMaxBackups->setToolTip(
+    "Sets the maximum number of numbered autosave backups kept per map.");
+
   auto* layout = new FormWithSectionsLayout{};
   layout->setContentsMargins(
     LayoutConstants::DialogOuterMargin,
@@ -214,6 +220,9 @@ QWidget* ViewPreferencePane::createViewPreferences()
 
   layout->addSection("Fonts");
   layout->addRow("Renderer Font Size", m_rendererFontSizeCombo);
+
+  layout->addSection("Saving");
+  layout->addRow("Autosave max backups", m_autosaveMaxBackups);
 
   viewBox->setLayout(layout);
 
@@ -274,6 +283,11 @@ void ViewPreferencePane::bindEvents()
     &QComboBox::currentTextChanged,
     this,
     &ViewPreferencePane::rendererFontSizeChanged);
+  connect(
+    m_autosaveMaxBackups,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    &ViewPreferencePane::autosaveMaxBackupsChanged);
 }
 
 bool ViewPreferencePane::canResetToDefaults()
@@ -296,6 +310,7 @@ void ViewPreferencePane::doResetToDefaults()
   prefs.resetToDefault(Preferences::Theme);
   prefs.resetToDefault(Preferences::MaterialBrowserIconSize);
   prefs.resetToDefault(Preferences::RendererFontSize);
+  prefs.resetToDefault(Preferences::AutosaveMaxBackups);
 }
 
 void ViewPreferencePane::updateControls()
@@ -316,6 +331,7 @@ void ViewPreferencePane::updateControls()
     QSignalBlocker{m_materialBrowserIconSizeCombo};
 
   const auto rendererFontSizeBlocker = QSignalBlocker{m_rendererFontSizeCombo};
+  const auto autosaveMaxBackupsBlocker = QSignalBlocker{m_autosaveMaxBackups};
 
   auto& prefs = PreferenceManager::instance();
 
@@ -372,6 +388,8 @@ void ViewPreferencePane::updateControls()
 
   m_rendererFontSizeCombo->setCurrentText(
     QString::asprintf("%i", prefs.getPendingValue(Preferences::RendererFontSize)));
+  m_autosaveMaxBackups->setValue(
+    prefs.getPendingValue(Preferences::AutosaveMaxBackups));
 }
 
 bool ViewPreferencePane::validate()
@@ -491,6 +509,12 @@ void ViewPreferencePane::rendererFontSizeChanged(const QString& str)
     auto& prefs = PreferenceManager::instance();
     prefs.set(Preferences::RendererFontSize, value);
   }
+}
+
+void ViewPreferencePane::autosaveMaxBackupsChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::AutosaveMaxBackups, value);
 }
 
 } // namespace tb::ui

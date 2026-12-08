@@ -29,6 +29,8 @@
 
 #include "vm/bbox.h"
 
+#include <atomic>
+#include <functional>
 #include <optional>
 #include <string_view>
 #include <variant>
@@ -54,6 +56,12 @@ class LayerNode;
 enum class MapFormat;
 class Node;
 class WorldNode;
+
+struct MapReadProgress
+{
+  const std::atomic<bool>* cancelFlag = nullptr;
+  std::function<void(int percent)> onProgress;
+};
 
 /**
  * Abstract superclass containing common code for:
@@ -105,6 +113,7 @@ public: // only public so that helper methods can see these declarations
   using ObjectInfo = std::variant<EntityInfo, BrushInfo, PatchInfo>;
 
 private:
+  std::string_view m_sourceStr;
   EntityPropertyConfig m_entityPropertyConfig;
   vm::bbox3d m_worldBounds;
 
@@ -133,12 +142,18 @@ protected:
    * Attempts to parse as one or more entities.
    */
   Result<void> readEntities(
-    const vm::bbox3d& worldBounds, ParserStatus& status, kdl::task_manager& taskManager);
+    const vm::bbox3d& worldBounds,
+    ParserStatus& status,
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress = {});
   /**
    * Attempts to parse as one or more brushes without any enclosing entity.
    */
   Result<void> readBrushes(
-    const vm::bbox3d& worldBounds, ParserStatus& status, kdl::task_manager& taskManager);
+    const vm::bbox3d& worldBounds,
+    ParserStatus& status,
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress = {});
   /**
    * Attempts to parse as one or more brush faces.
    */
@@ -186,7 +201,10 @@ protected: // implement MapParser interface
     ParserStatus& status) override;
 
 private: // helper methods
-  void createNodes(ParserStatus& status, kdl::task_manager& taskManager);
+  Result<void> createNodes(
+    ParserStatus& status,
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress = {});
 
 private: // subclassing interface - these will be called in the order that nodes should be
          // inserted

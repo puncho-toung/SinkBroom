@@ -85,6 +85,16 @@ public:
     reset();
   }
 
+  void replaceState(std::string_view str, const size_t line, const size_t column)
+  {
+    m_begin = str.data();
+    m_end = str.data() + str.length();
+    m_state.cur = m_begin;
+    m_state.line = line;
+    m_state.column = column;
+    m_state.escaped = false;
+  }
+
   TokenizerStateAndSource snapshotStateAndSource() const
   {
     return {m_state, m_begin, m_end};

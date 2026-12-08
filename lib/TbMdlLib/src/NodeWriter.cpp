@@ -97,6 +97,11 @@ NodeWriter::NodeWriter(const WorldNode& world, std::ostream& stream)
 {
 }
 
+NodeWriter::NodeWriter(const WorldNode& world, SerializedMapSnapshot& snapshot)
+  : NodeWriter{world, MapFileSerializer::createSnapshot(world.mapFormat(), snapshot)}
+{
+}
+
 NodeWriter::NodeWriter(const WorldNode& world, std::unique_ptr<NodeSerializer> serializer)
   : m_world{world}
   , m_serializer{std::move(serializer)}
@@ -131,6 +136,12 @@ void NodeWriter::writeMap(kdl::task_manager& taskManager)
   writeDefaultLayer();
   writeCustomLayers();
   m_serializer->endFile();
+}
+
+void NodeWriter::writeMapToSnapshot(
+  SerializedMapSnapshot&, kdl::task_manager& taskManager)
+{
+  writeMap(taskManager);
 }
 
 void NodeWriter::writeDefaultLayer()

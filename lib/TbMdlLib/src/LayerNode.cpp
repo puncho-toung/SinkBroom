@@ -53,6 +53,11 @@ Layer LayerNode::setLayer(Layer layer)
 
   using std::swap;
   swap(m_layer, layer);
+  invalidateSerializedCache();
+  if (parent())
+  {
+    parent()->invalidateSerializedCache();
+  }
   return layer;
 }
 
@@ -83,6 +88,7 @@ const std::optional<IdType>& LayerNode::persistentId() const
 void LayerNode::setPersistentId(const IdType persistentId)
 {
   m_persistentId = persistentId;
+  invalidateSerializedCache();
 }
 
 const std::string& LayerNode::doGetName() const

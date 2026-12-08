@@ -18,8 +18,15 @@
  */
 
 #include "mdl/CatchConfig.h"
+#include "mdl/NodeTree.h"
 #include "mdl/Octree.h"
 
+#include <algorithm>
+#include <cstdint>
+#include <random>
+#include <vector>
+
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 namespace tb::mdl
@@ -722,6 +729,225 @@ TEST_CASE("octree")
 
       // the leaf that contains the data contains the point as its max corner
       CHECK(tree.find_containers({64, 64, 64}) == std::vector<int>{1});
+    }
+  }
+}
+
+TEST_CASE("DynamicAabbTree")
+{
+  SECTION("10,000-ray, bbox, and point brute-force parity across zero-planes and edits")
+  {
+    auto rng = std::mt19937_64{0x2C5EED12ULL};
+    auto coordDist = std::uniform_real_distribution<double>{-60000.0, 60000.0};
+    auto sizeDist = std::uniform_real_distribution<double>{1.0, 512.0};
+    auto dirDist = std::uniform_real_distribution<double>{-1.0, 1.0};
+
+    auto boxes = std::vector<std::pair<vm::bbox3d, int>>{};
+    boxes.reserve(2100);
+
+    // Explicitly include boxes crossing x=0, y=0, z=0 and degenerate point boxes
+    boxes.emplace_back(vm::bbox3d{{-32, -32, -32}, {32, 32, 32}}, 0);
+    boxes.emplace_back(vm::bbox3d{{100, -16, 100}, {200, 16, 200}}, 1);
+    boxes.emplace_back(vm::bbox3d{{-50, 100, -50}, {50, 200, 50}}, 2);
+    boxes.emplace_back(vm::bbox3d{{500, 500, 500}, {500, 500, 500}}, 3);
+
+    for (int id = 4; id < 2100; ++id)
+    {
+      const auto center = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      const auto half =
+        vm::vec3d{sizeDist(rng), sizeDist(rng), sizeDist(rng)} * 0.5;
+      boxes.emplace_back(vm::bbox3d{center - half, center + half}, id);
+    }
+
+    auto tree = DynamicAabbTree<double, int>{};
+    tree.build(boxes);
+
+    // Perform incremental updates and removals so both build() and AVL balancing paths run
+    for (int id = 100; id < 200; ++id)
+    {
+      CHECK(tree.remove(id));
+      boxes[size_t(id)].second = -1;
+    }
+    for (int id = 200; id < 300; ++id)
+    {
+      const auto center = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      const auto half = vm::vec3d{64.0, 64.0, 64.0};
+      const auto newBounds = vm::bbox3d{center - half, center + half};
+      tree.update(newBounds, id);
+      boxes[size_t(id)].first = newBounds;
+    }
+    for (int extra = 2100; extra < 2200; ++extra)
+    {
+      const auto center = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      const auto b =
+        vm::bbox3d{center - vm::vec3d{40, 40, 40}, center + vm::vec3d{40, 40, 40}};
+      CHECK(tree.insert(b, extra));
+      boxes.emplace_back(b, extra);
+    }
+
+    CHECK(tree.size() == 2100u);
+    CHECK(tree.height() <= 48);
+
+    // 10,000 scripted rays
+    for (int r = 0; r < 10000; ++r)
+    {
+      const auto origin = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      auto dir = vm::vec3d{dirDist(rng), dirDist(rng), dirDist(rng)};
+      if (vm::is_zero(dir, 1e-6))
+      {
+        dir = vm::vec3d{1, 0, 0};
+      }
+      const auto ray = vm::ray3d{origin, vm::normalize(dir)};
+
+      auto actual = tree.find_intersectors(ray);
+      std::ranges::sort(actual);
+
+      auto expected = std::vector<int>{};
+      for (const auto& [b, id] : boxes)
+      {
+        if (
+          id >= 0
+          && (b.contains(ray.origin) || vm::intersect_ray_bbox(ray, b).has_value()))
+        {
+          expected.push_back(id);
+        }
+      }
+      CHECK(actual == expected);
+    }
+
+    // 500 bbox queries
+    for (int q = 0; q < 500; ++q)
+    {
+      const auto center = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      const auto qBox = vm::bbox3d{
+        center - vm::vec3d{2000, 2000, 2000}, center + vm::vec3d{2000, 2000, 2000}};
+
+      auto actual = tree.find_intersectors(qBox);
+      std::ranges::sort(actual);
+
+      auto expected = std::vector<int>{};
+      for (const auto& [b, id] : boxes)
+      {
+        if (id >= 0 && qBox.intersects(b))
+        {
+          expected.push_back(id);
+        }
+      }
+      CHECK(actual == expected);
+    }
+
+    // 500 point container queries (including exact box centers)
+    for (int p = 0; p < 500; ++p)
+    {
+      const auto pt = (p < 250 && boxes[size_t(p * 4)].second >= 0)
+                        ? boxes[size_t(p * 4)].first.center()
+                        : vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      auto actual = tree.find_containers(pt);
+      std::ranges::sort(actual);
+
+      auto expected = std::vector<int>{};
+      for (const auto& [b, id] : boxes)
+      {
+        if (id >= 0 && b.contains(pt))
+        {
+          expected.push_back(id);
+        }
+      }
+      CHECK(actual == expected);
+    }
+  }
+
+  SECTION("50,000 z=0-crossing sorted grid boxes maintain bounded AVL height")
+  {
+    auto tree = DynamicAabbTree<double, int>{};
+    auto items = std::vector<std::pair<vm::bbox3d, int>>{};
+    items.reserve(50000);
+
+    int id = 0;
+    for (int y = 0; y < 250; ++y)
+    {
+      for (int x = 0; x < 200; ++x)
+      {
+        const double wx = (x - 100) * 128.0;
+        const double wy = (y - 125) * 128.0;
+        items.emplace_back(
+          vm::bbox3d{{wx, wy, -64.0}, {wx + 128.0, wy + 128.0, 64.0}}, id++);
+      }
+    }
+
+    tree.build(items);
+    CHECK(tree.size() == 50000u);
+    CHECK(tree.height() <= 32);
+
+    // Check incremental sorted insert + remove keeps balanced height
+    auto incTree = DynamicAabbTree<double, int>{};
+    for (int i = 0; i < 10000; ++i)
+    {
+      CHECK(incTree.insert(items[size_t(i)].first, items[size_t(i)].second));
+    }
+    CHECK(incTree.height() <= 24);
+
+    for (int i = 0; i < 5000; ++i)
+    {
+      CHECK(incTree.remove(i));
+    }
+    CHECK(incTree.size() == 5000u);
+    CHECK(incTree.height() <= 24);
+  }
+
+  SECTION("visit_nearest_to_ray matches brute-force minimum center distance across 500 boxes")
+  {
+    auto rng = std::mt19937_64{0xBEEF1234ULL};
+    auto coordDist = std::uniform_real_distribution<double>{-5000.0, 5000.0};
+    auto dirDist = std::uniform_real_distribution<double>{-1.0, 1.0};
+
+    auto items = std::vector<std::pair<vm::bbox3d, int>>{};
+    items.reserve(500);
+    for (int i = 0; i < 500; ++i)
+    {
+      const auto c = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      const auto b = vm::bbox3d{c - vm::vec3d{32, 32, 32}, c + vm::vec3d{32, 32, 32}};
+      items.emplace_back(b, i);
+    }
+
+    auto tree = DynamicAabbTree<double, int>{};
+    tree.build(items);
+
+    for (int r = 0; r < 100; ++r)
+    {
+      const auto origin = vm::vec3d{coordDist(rng), coordDist(rng), coordDist(rng)};
+      auto dir = vm::vec3d{dirDist(rng), dirDist(rng), dirDist(rng)};
+      if (vm::is_zero(dir, 1e-6))
+      {
+        dir = vm::vec3d{1, 0, 0};
+      }
+      const auto ray = vm::ray3d{origin, vm::normalize(dir)};
+
+      double bruteBest = std::numeric_limits<double>::infinity();
+      for (const auto& [b, id] : items)
+      {
+        const double d =
+          (b.contains(ray.origin) || vm::intersect_ray_bbox(ray, b).has_value())
+            ? 0.0
+            : std::max(0.0, vm::distance(ray, b.center()).distance - 0.5 * vm::length(b.size()));
+        bruteBest = std::min(bruteBest, d);
+      }
+
+      double treeBest = std::numeric_limits<double>::infinity();
+      tree.visit_nearest_to_ray(ray, [&](const int idx, double& bestDist) {
+        const auto& b = items[static_cast<size_t>(idx)].first;
+        const double d =
+          (b.contains(ray.origin) || vm::intersect_ray_bbox(ray, b).has_value())
+            ? 0.0
+            : std::max(0.0, vm::distance(ray, b.center()).distance - 0.5 * vm::length(b.size()));
+        if (d < treeBest)
+        {
+          treeBest = d;
+          bestDist = d;
+        }
+      });
+
+      CHECK(treeBest == Catch::Approx(bruteBest));
     }
   }
 }

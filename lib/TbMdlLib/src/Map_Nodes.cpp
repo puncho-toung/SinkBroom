@@ -23,6 +23,7 @@
 #include "base/Uuid.h"
 #include "mdl/AddRemoveNodesCommand.h"
 #include "mdl/BrushNode.h"
+#include "mdl/BrushStrokeCommand.h"
 #include "mdl/EditorContext.h"
 #include "mdl/EntityModelManager.h"
 #include "mdl/EntityNaming.h"
@@ -620,7 +621,8 @@ bool updateNodeContents(
   const std::string& commandName,
   std::vector<std::pair<Node*, NodeContents>> nodesToSwap,
   std::vector<GroupNode*> changedLinkedGroups,
-  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap)
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap,
+  std::vector<CompactTransformSwap> compactTransformSwaps)
 {
 
   if (!checkLinkedGroupsToUpdate(changedLinkedGroups))
@@ -630,7 +632,10 @@ bool updateNodeContents(
 
   auto transaction = Transaction{map};
   if (!map.executeAndStore(std::make_unique<SwapNodeContentsCommand>(
-        commandName, std::move(nodesToSwap), std::move(compactNodesToSwap))))
+        commandName,
+        std::move(nodesToSwap),
+        std::move(compactNodesToSwap),
+        std::move(compactTransformSwaps))))
   {
     transaction.cancel();
     return false;
@@ -650,6 +655,30 @@ bool updateNodeContents(
 
   return updateNodeContents(
     map, commandName, std::move(nodesToSwap), std::move(changedLinkedGroups));
+}
+
+bool applyBrushStrokeStep(
+  Map& map,
+  const std::string& commandName,
+  const uint64_t strokeId,
+  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<GroupNode*> changedLinkedGroups)
+{
+  if (!checkLinkedGroupsToUpdate(changedLinkedGroups))
+  {
+    return false;
+  }
+
+  auto transaction = Transaction{map, commandName};
+  if (!map.executeAndStore(std::make_unique<BrushStrokeCommand>(
+        commandName, strokeId, std::move(updatedBrushes))))
+  {
+    transaction.cancel();
+    return false;
+  }
+
+  setHasPendingChanges(changedLinkedGroups, true);
+  return transaction.commit();
 }
 
 } // namespace tb::mdl

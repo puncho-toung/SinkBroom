@@ -126,6 +126,10 @@ private: // implement Object interface
   LayerNode* doGetContainingLayer() override;
   GroupNode* doGetContainingGroup() override;
 
+public: // implement Taggable overrides (routed through TagManager cache)
+  void initializeTags(TagManager& tagManager) override;
+  void updateTags(TagManager& tagManager) override;
+
 private: // implement Taggable interface
   void doAcceptTagVisitor(TagVisitor& visitor) override;
   void doAcceptTagVisitor(ConstTagVisitor& visitor) const override;

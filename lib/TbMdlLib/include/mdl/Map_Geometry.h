@@ -42,17 +42,36 @@ bool transformSelection(
   const vm::mat4x4d& transformation,
   bool allowCompactUndo = false);
 
-// allowCompactUndo: a large move's release passes true so eligible brushes store a compact
-// swap record instead of a full copy (ES S3). Live drags, nudges and every other caller
-// leave it false and keep the proven full-copy path.
+// allowCompactUndo: a large transform passes true so eligible brushes store a compact
+// swap record instead of a full copy (ES S3 / U).
 bool translateSelection(Map& map, const vm::vec3d& delta, bool allowCompactUndo = false);
 bool rotateSelection(
-  Map& map, const vm::vec3d& center, const vm::vec3d& axis, double angle);
-bool scaleSelection(Map& map, const vm::bbox3d& oldBBox, const vm::bbox3d& newBBox);
-bool scaleSelection(Map& map, const vm::vec3d& center, const vm::vec3d& scaleFactors);
+  Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& axis,
+  double angle,
+  bool allowCompactUndo = false);
+bool scaleSelection(
+  Map& map,
+  const vm::bbox3d& oldBBox,
+  const vm::bbox3d& newBBox,
+  bool allowCompactUndo = false);
+bool scaleSelection(
+  Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& scaleFactors,
+  bool allowCompactUndo = false);
 bool shearSelection(
-  Map& map, const vm::bbox3d& box, const vm::vec3d& sideToShear, const vm::vec3d& delta);
-bool flipSelection(Map& map, const vm::vec3d& center, vm::axis::type axis);
+  Map& map,
+  const vm::bbox3d& box,
+  const vm::vec3d& sideToShear,
+  const vm::vec3d& delta,
+  bool allowCompactUndo = false);
+bool flipSelection(
+  Map& map,
+  const vm::vec3d& center,
+  vm::axis::type axis,
+  bool allowCompactUndo = false);
 
 struct TransformVerticesResult
 {
@@ -159,5 +178,14 @@ bool csgHollow(Map& map);
 
 bool extrudeBrushes(
   Map& map, const std::vector<vm::polygon3d>& faces, const vm::vec3d& delta);
+
+/**
+ * ES S3 D7: Picture-only drag is permitted only when more than `threshold` brushes are
+ * selected, no brush faces or vertex handles are selected, the selection holds only
+ * brushes and plain (unlinked) groups, and editing does not occur inside an open linked
+ * group. Selections holding point entities, patches, brush entities, or linked groups
+ * stay live.
+ */
+bool canUsePictureDrag(const Map& map, size_t threshold);
 
 } // namespace tb::mdl

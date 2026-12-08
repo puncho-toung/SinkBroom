@@ -80,6 +80,22 @@ inline const ShaderConfig EdgeShader = ShaderConfig{
   {"MapBounds.fragsh", "Edge.fragsh"},
 };
 
+inline const ShaderConfig BrushFaceShader = ShaderConfig{
+  "Brush Face",
+  {"BrushFace.vertsh"},
+  {"AlphaFunc.fragsh",
+   "GridCommon.fragsh",
+   "Grid.fragsh",
+   "MapBounds.fragsh",
+   "BrushFace.fragsh"},
+};
+
+inline const ShaderConfig BrushEdgeShader = ShaderConfig{
+  "Brush Edge",
+  {"BrushEdge.vertsh"},
+  {"MapBounds.fragsh", "BrushEdge.fragsh"},
+};
+
 inline const ShaderConfig ColoredTextShader = ShaderConfig{
   "Colored Text",
   {"ColoredText.vertsh"},

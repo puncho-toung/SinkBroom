@@ -17,6 +17,7 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QApplication>
 #include <QLabel>
 #include <QSettings>
 #include <QStackedWidget>
@@ -25,9 +26,16 @@
 #include "gl/Material.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "mdl/BrushBuilder.h"
+#include "mdl/BrushNode.h"
 #include "mdl/GameConfigFixture.h"
+#include "mdl/Map.h"
 #include "mdl/MapFormat.h"
+#include "mdl/Map_Nodes.h"
+#include "mdl/Map_Selection.h"
+#include "mdl/WorldNode.h"
 #include "ui/CatchConfig.h"
+#include "ui/FaceAttribsEditor.h"
 #include "ui/FaceInspector.h"
 #include "ui/MapDocument.h"
 #include "ui/MaterialBrowser.h"
@@ -261,6 +269,33 @@ TEST_CASE("FaceInspector")
 
     auto restoredPanel = FaceInspector{context.appController, context.document};
     CHECK(currentPage(restoredPanel) == UtilityPage);
+  }
+
+  SECTION("FaceAttribsEditor uses incremental FaceAttribsSummary above 1024 brushes")
+  {
+    createDocument(context, doom3GameWithoutMaterials(), mdl::MapFormat::Doom3_Valve);
+    auto& map = context.document.map();
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    std::vector<mdl::Node*> brushes;
+    brushes.reserve(1100u);
+    for (size_t i = 0u; i < 1100u; ++i)
+    {
+      const double x = static_cast<double>((i % 40u) * 64u);
+      const double y = static_cast<double>((i / 40u) * 64u);
+      brushes.push_back(new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, y, 0}, {x + 32, y + 32, 32}}, "common/caulk")
+        | kdl::value()});
+    }
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), brushes}});
+    mdl::selectNodes(map, brushes);
+
+    // Flush Qt delayed updateControls timer/signal
+    QApplication::processEvents();
+    const auto* editor = panel.findChild<FaceAttribsEditor*>();
+    REQUIRE(editor != nullptr);
+    CHECK(map.selection().hasValidFaceAttribsSummary());
+    CHECK(map.selection().faceAttribsSummary().totalFaces == 1100u * 6u);
   }
 }
 

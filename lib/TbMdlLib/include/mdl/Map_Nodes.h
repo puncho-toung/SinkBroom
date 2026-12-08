@@ -19,11 +19,14 @@
 
 #pragma once
 
+#include "mdl/Brush.h"
 #include "mdl/CompactBrushState.h"
 #include "mdl/NodeContents.h"
+#include "mdl/SwapNodeContentsCommand.h"
 
 #include "kd/flat_map.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace tb::mdl
@@ -90,10 +93,22 @@ bool updateNodeContents(
   const std::string& commandName,
   std::vector<std::pair<Node*, NodeContents>> nodesToSwap,
   std::vector<GroupNode*> changedLinkedGroups,
-  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap = {});
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap = {},
+  std::vector<CompactTransformSwap> compactTransformSwaps = {});
 bool updateNodeContents(
   Map& map,
   const std::string& commandName,
   std::vector<std::pair<Node*, NodeContents>> nodesToSwap);
+
+/**
+ * Applies a single stroke step for sculpt/paint tools (ES B6), coalescing touched
+ * brushes sharing `strokeId` into one compact-undo entry keeping only pre-stroke faces.
+ */
+bool applyBrushStrokeStep(
+  Map& map,
+  const std::string& commandName,
+  uint64_t strokeId,
+  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<GroupNode*> changedLinkedGroups);
 
 } // namespace tb::mdl

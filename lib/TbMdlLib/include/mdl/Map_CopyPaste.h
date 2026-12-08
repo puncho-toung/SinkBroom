@@ -34,6 +34,7 @@ enum class PasteType;
 std::string serializeSelectedNodes(Map& map);
 std::string serializeSelectedBrushFaces(Map& map);
 
+bool pasteNodes(Map& map, const std::vector<Node*>& nodes);
 PasteType paste(Map& map, const std::string& str);
 
 /**

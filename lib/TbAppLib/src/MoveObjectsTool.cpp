@@ -27,6 +27,7 @@
 #include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
 
+#include "base/Logger.h"
 #include "base/PreferenceManager.h"
 #include "prefs/Preferences.h"
 #include "ui/InputState.h"
@@ -72,10 +73,10 @@ bool MoveObjectsTool::startMove(const InputState& inputState)
   // Stay live when vertex handles are selected: a release then moves only those vertices
   // (Map_Geometry transformSelection), so a whole-brush picture would misrepresent the drag
   // and snap back. Duplicate drags also stay live (originals and copies both change here).
-  m_pictureMode = !m_duplicateObjects
-                  && !map.nodeHandles().anyHandleSelected<mdl::VertexHandle>()
-                  && map.selection().allBrushes().size()
-                       > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  m_pictureMode =
+    !m_duplicateObjects
+    && mdl::canUsePictureDrag(
+      map, static_cast<size_t>(pref(Preferences::PictureDragThreshold)));
   if (m_pictureMode)
   {
     map.beginDragPreview();
@@ -104,6 +105,18 @@ MoveObjectsTool::MoveResult MoveObjectsTool::move(
   {
     m_duplicateObjects = false;
     duplicateSelectedNodes(map);
+
+    // D9: after duplicating a large brush selection, keep the originals in place and
+    // drag the fresh copies as a picture preview so 524k duplicates run at 60 fps.
+    if (
+      !m_pictureMode
+      && mdl::canUsePictureDrag(
+        map, static_cast<size_t>(pref(Preferences::PictureDragThreshold))))
+    {
+      m_pictureMode = true;
+      m_previewDelta = vm::vec3d{0, 0, 0};
+      map.beginDragPreview();
+    }
   }
 
   if (m_pictureMode)
@@ -125,6 +138,7 @@ void MoveObjectsTool::endMove(const InputState&)
   auto& map = m_document.map();
   if (m_pictureMode)
   {
+    const auto busy = MapDocument::ScopedBusy{m_document};
     const auto delta = m_previewDelta;
     // drop the preview first so the selection snaps back to the real geometry, then make
     // the one real move inside the still-open transaction (no frame is drawn in between).
@@ -135,10 +149,16 @@ void MoveObjectsTool::endMove(const InputState&)
     {
       // the move could not be applied (a brush would become invalid): drop the drag
       // instead of silently committing nothing.
+      map.logger().warn()
+        << "Could not move selection cleanly at release (a brush would become invalid or "
+           "leave the world); drag reverted.";
       map.cancelTransaction();
       refreshViews();
       return;
     }
+    map.commitTransaction();
+    refreshViews();
+    return;
   }
   map.commitTransaction();
   refreshViews();

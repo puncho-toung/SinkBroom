@@ -378,9 +378,17 @@ private:
           // case 0, 1: m_key is a prefix of key, find or create a child that has a common
           // prefix with the remainder of key and insert there
           const auto remainder = key.substr(mismatch);
-          auto& child =
-            *detail::sorted_insert(m_children, node_cmp{}, node{std::string{remainder}});
-          child.insert(remainder, value);
+          if (auto it = detail::sorted_find(m_children, node_cmp{}, remainder);
+              it != m_children.end())
+          {
+            it->insert(remainder, value);
+          }
+          else
+          {
+            auto& child =
+              *detail::sorted_insert(m_children, node_cmp{}, node{std::string{remainder}});
+            child.insert(remainder, value);
+          }
         }
         else
         { // mismatch < m_key.size()
@@ -398,6 +406,106 @@ private:
           split_node(mismatch);
         }
         insert_value(value);
+      }
+    }
+
+    void insert_batch(
+      const std::string_view key, const std::vector<std::pair<V, std::size_t>>& entries)
+    {
+      if (entries.empty())
+      {
+        return;
+      }
+
+      const auto mismatch = kdl::cs::str_mismatch(key, m_key);
+      contract_assert(mismatch > 0u || m_key.empty());
+
+      if (mismatch < key.size())
+      {
+        if (mismatch == m_key.size())
+        {
+          const auto remainder = key.substr(mismatch);
+          if (auto it = detail::sorted_find(m_children, node_cmp{}, remainder);
+              it != m_children.end())
+          {
+            it->insert_batch(remainder, entries);
+          }
+          else
+          {
+            auto& child =
+              *detail::sorted_insert(m_children, node_cmp{}, node{std::string{remainder}});
+            child.insert_batch(remainder, entries);
+          }
+        }
+        else
+        {
+          split_node(mismatch);
+          insert_batch(key, entries);
+        }
+      }
+      else if (mismatch == key.size())
+      {
+        if (mismatch < m_key.size())
+        {
+          split_node(mismatch);
+        }
+        m_values.reserve(m_values.size() + entries.size());
+        for (const auto& [value, count] : entries)
+        {
+          if (count > 0u)
+          {
+            m_values[value] += count;
+          }
+        }
+      }
+    }
+
+    void remove_batch(
+      const std::string_view key, const std::vector<std::pair<V, std::size_t>>& entries)
+    {
+      if (entries.empty())
+      {
+        return;
+      }
+
+      const auto mismatch = kdl::cs::str_mismatch(key, m_key);
+      if (m_key.size() <= key.length() && mismatch == m_key.length())
+      {
+        if (mismatch < key.length())
+        {
+          const auto remainder = key.substr(mismatch);
+          auto it = detail::sorted_find(m_children, node_cmp{}, remainder);
+          contract_assert(it != m_children.end());
+
+          it->remove_batch(remainder, entries);
+          if (!it->m_key.empty() && it->m_values.empty() && it->m_children.empty())
+          {
+            m_children.erase(it);
+          }
+        }
+        else
+        {
+          for (const auto& [value, count] : entries)
+          {
+            auto it = m_values.find(value);
+            if (it != m_values.end())
+            {
+              if (it->second <= count)
+              {
+                m_values.erase(it);
+              }
+              else
+              {
+                it->second -= count;
+              }
+            }
+          }
+        }
+
+        if (!m_key.empty() && m_values.empty() && m_children.size() == 1u)
+        {
+          merge_node();
+        }
       }
     }
 
@@ -884,6 +992,18 @@ public:
    * @param value the value to insert
    */
   void insert(const std::string_view key, const V& value) { m_root.insert(key, value); }
+
+  void insert_batch(
+    const std::string_view key, const std::vector<std::pair<V, std::size_t>>& entries)
+  {
+    m_root.insert_batch(key, entries);
+  }
+
+  void remove_batch(
+    const std::string_view key, const std::vector<std::pair<V, std::size_t>>& entries)
+  {
+    m_root.remove_batch(key, entries);
+  }
 
   /**
    * Removes the given value using the given key.

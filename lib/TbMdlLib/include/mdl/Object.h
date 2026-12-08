@@ -54,6 +54,10 @@ public:
   bool containedInGroup() const;
   bool containingGroupOpened() const;
 
+protected:
+  virtual void onLinkIdChanged(
+    const std::string& oldLinkId, const std::string& newLinkId);
+
 private: // subclassing interface
   virtual Node* doGetContainer() = 0;
   virtual LayerNode* doGetContainingLayer() = 0;

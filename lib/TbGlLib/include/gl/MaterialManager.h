@@ -38,7 +38,7 @@ class MaterialCollection;
 class MaterialManager
 {
 private:
-  Logger& m_logger;
+  Logger* m_logger;
 
   std::vector<MaterialCollection> m_collections;
 
@@ -48,6 +48,8 @@ private:
 public:
   explicit MaterialManager(Logger& logger);
   ~MaterialManager();
+
+  void setLogger(Logger& logger);
 
   void setMaterialCollections(std::vector<MaterialCollection> collections);
 

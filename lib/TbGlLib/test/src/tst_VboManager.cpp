@@ -104,6 +104,29 @@ TEST_CASE("VboManager")
     vboManager.destroyPendingVbos(gl);
     CHECK(deletedIds.size() == 2u);
   }
+
+  SECTION("destroyTexture queues texture ids to be deleted on destroyPendingVbos")
+  {
+    auto deletedTextures = std::vector<GLuint>{};
+    gl.onDeleteTextures = [&](const GLsizei n, const GLuint* textures) {
+      for (GLsizei i = 0; i < n; ++i)
+      {
+        deletedTextures.push_back(textures[i]);
+      }
+    };
+
+    vboManager.destroyTexture(0u);
+    vboManager.destroyTexture(11u);
+    vboManager.destroyTexture(22u);
+
+    CHECK(deletedTextures.empty());
+
+    vboManager.destroyPendingVbos(gl);
+    CHECK(deletedTextures == std::vector<GLuint>{11u, 22u});
+
+    vboManager.destroyPendingVbos(gl);
+    CHECK(deletedTextures.size() == 2u);
+  }
 }
 
 } // namespace tb::gl

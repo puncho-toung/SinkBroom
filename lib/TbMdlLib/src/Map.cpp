@@ -26,10 +26,14 @@
 #include "gl/MaterialManager.h"
 #include "gl/ResourceManager.h"
 #include "mdl/AssetUtils.h"
+#include "mdl/Autosaver.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushEntityModelValidator.h"
 #include "mdl/BrushFace.h"
+#include "mdl/BrushVertexIndex.h"
 #include "mdl/BrushNode.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushFace.h"
 #include "mdl/Command.h"
 #include "mdl/CommandProcessor.h"
 #include "mdl/DuplicateEntityNameValidator.h"
@@ -62,6 +66,7 @@
 #include "mdl/LongPropertyKeyValidator.h"
 #include "mdl/LongPropertyValueValidator.h"
 #include "mdl/Map.h"
+#include "mdl/MapFileSerializer.h"
 #include "mdl/MapFormat.h"
 #include "mdl/MapHeader.h"
 #include "mdl/MapTextEncoding.h"
@@ -117,10 +122,17 @@
 #include <fmt/std.h>
 
 #include <algorithm>
+#include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <deque>
+#include <limits>
 #include <memory>
+#include <mutex>
 #include <ranges>
+#include <sstream>
 #include <string>
+#include <thread>
 #include <vector>
 
 
@@ -354,7 +366,23 @@ auto makeClearNodeTagsVisitor()
     [](PatchNode& patchNode) { patchNode.clearTags(); });
 }
 
-auto makeSetMaterialsVisitor(gl::MaterialManager& manager)
+gl::Material* lookupCachedMaterial(
+  gl::MaterialManager& manager,
+  std::unordered_map<std::string_view, gl::Material*>& cache,
+  const std::string& name)
+{
+  if (const auto it = cache.find(name); it != cache.end())
+  {
+    return it->second;
+  }
+  auto* mat = manager.material(name);
+  cache.emplace(name, mat);
+  return mat;
+}
+
+auto makeSetMaterialsVisitor(
+  gl::MaterialManager& manager,
+  std::unordered_map<std::string_view, gl::Material*>& cache)
 {
   return kdl::overload(
     [](auto&& thisLambda, WorldNode& worldNode) { worldNode.visitChildren(thisLambda); },
@@ -363,18 +391,19 @@ auto makeSetMaterialsVisitor(gl::MaterialManager& manager)
     [](auto&& thisLambda, EntityNode& entityNode) {
       entityNode.visitChildren(thisLambda);
     },
-    [&](BrushNode& brushNode) {
+    [&manager, &cache](BrushNode& brushNode) {
       const auto& brush = brushNode.brush();
       for (size_t i = 0u; i < brush.faceCount(); ++i)
       {
         const auto& face = brush.face(i);
-        auto* material = manager.material(face.materialName());
-        brushNode.setFaceMaterial(i, material);
+        brushNode.setFaceMaterial(
+          i, lookupCachedMaterial(manager, cache, face.materialName()));
       }
+      brushNode.clearNeedsMaterialResolve();
     },
-    [&](PatchNode& patchNode) {
-      auto* material = manager.material(patchNode.patch().materialName());
-      patchNode.setMaterial(material);
+    [&manager, &cache](PatchNode& patchNode) {
+      patchNode.setMaterial(
+        lookupCachedMaterial(manager, cache, patchNode.patch().materialName()));
     });
 }
 
@@ -391,7 +420,7 @@ auto makeUnsetMaterialsVisitor()
       const auto& brush = brushNode.brush();
       for (size_t i = 0u; i < brush.faceCount(); ++i)
       {
-        brushNode.setFaceMaterial(i, nullptr);
+        brushNode.unsetFaceMaterial(i);
       }
     },
     [](PatchNode& patchNode) { patchNode.setMaterial(nullptr); });
@@ -516,9 +545,281 @@ private:
   bool doPerformUndo(Map&) override { return true; }
 };
 
+class BufferedLogger : public Logger
+{
+public:
+  std::vector<std::pair<LogLevel, std::string>> messages;
+
+private:
+  void doLog(const LogLevel level, const std::string_view message) override
+  {
+    messages.emplace_back(level, std::string{message});
+  }
+};
+
+std::optional<EntityDefinitionFileSpec> entityDefinitionFileForWorld(
+  const WorldNode& worldNode, const GameConfig& gameConfig)
+{
+  if (const auto spec = entityDefinitionFile(worldNode.entity()))
+  {
+    return spec;
+  }
+  if (const auto& paths = gameConfig.entityConfig.defFilePaths; !paths.empty())
+  {
+    return EntityDefinitionFileSpec::makeBuiltin(paths.front());
+  }
+  return std::nullopt;
+}
+
+std::vector<std::filesystem::path> externalSearchPathsFor(
+  const EnvironmentConfig& environmentConfig,
+  const std::filesystem::path& gamePath,
+  const std::filesystem::path& mapPath)
+{
+  auto result = std::vector<std::filesystem::path>{};
+  if (!mapPath.empty() && mapPath.is_absolute())
+  {
+    result.push_back(mapPath.parent_path());
+  }
+  if (!gamePath.empty())
+  {
+    result.push_back(gamePath);
+  }
+  result.push_back(environmentConfig.appFolderPath);
+  return result;
+}
+
+MapFormat resolvePlaceholderFormat(const MapFormat mapFormat, const GameConfig& config)
+{
+  if (mapFormat != MapFormat::Unknown)
+  {
+    return mapFormat;
+  }
+  if (!config.fileFormats.empty())
+  {
+    return formatFromName(config.fileFormats.front().format);
+  }
+  return MapFormat::Standard;
+}
+
+Result<std::unique_ptr<WorldNode>> loadWorldNodeWithProgress(
+  const MapFormat mapFormat,
+  const GameConfig& config,
+  const vm::bbox3d& worldBounds,
+  const std::filesystem::path& path,
+  kdl::task_manager& taskManager,
+  Logger& logger,
+  const MapReadProgress& progress)
+{
+  const auto entityPropertyConfig = makeEntityPropertyConfig(config);
+
+  auto parserStatus = SimpleParserStatus{logger};
+  return fs::Disk::openFile(path) | kdl::and_then([&](auto file) {
+           auto fileReader = file->reader().buffer();
+           if (mapFormat == MapFormat::Unknown)
+           {
+             const auto possibleFormats =
+               config.fileFormats | std::views::transform([](const auto& formatConfig) {
+                 return formatFromName(formatConfig.format);
+               })
+               | kdl::ranges::to<std::vector>();
+
+             return WorldReader::tryRead(
+               fileReader.stringView(),
+               possibleFormats,
+               worldBounds,
+               entityPropertyConfig,
+               parserStatus,
+               taskManager,
+               WorldReaderNodeTree::Build,
+               progress);
+           }
+
+           auto worldReader =
+             WorldReader{fileReader.stringView(), mapFormat, entityPropertyConfig};
+           return worldReader.read(
+             worldBounds, parserStatus, taskManager, WorldReaderNodeTree::Build, progress);
+         });
+}
+
 } // namespace
 
+PreparedMapLoad::PreparedMapLoad() = default;
+PreparedMapLoad::~PreparedMapLoad() = default;
+PreparedMapLoad::PreparedMapLoad(PreparedMapLoad&&) noexcept = default;
+PreparedMapLoad& PreparedMapLoad::operator=(PreparedMapLoad&&) noexcept = default;
+
 const std::string Map::DefaultDocumentName("unnamed.map");
+
+struct Map::AsyncSaveState
+{
+  enum class Kind
+  {
+    PrimarySave,
+    SaveTo,
+    Autosave,
+  };
+
+  struct PendingJob
+  {
+    Kind kind = Kind::PrimarySave;
+    std::filesystem::path path;
+    size_t maxBackups = 50u;
+    size_t savedModificationCount = 0u;
+    std::chrono::steady_clock::time_point startTime{};
+    SerializedMapSnapshot snapshot;
+  };
+
+  struct CompletedJob
+  {
+    Kind kind = Kind::PrimarySave;
+    std::filesystem::path path;
+    size_t savedModificationCount = 0u;
+    std::chrono::milliseconds elapsedMs{0};
+    Result<void> result = kdl::void_success;
+    std::vector<std::string> debugLogs;
+    std::string infoLog;
+    std::string errorLog;
+  };
+
+  std::mutex mutex;
+  std::condition_variable cv;
+  std::condition_variable idleCv;
+  std::thread workerThread;
+  std::atomic<std::thread::id> workerThreadId{std::thread::id{}};
+  bool stopping = false;
+  bool inFlight = false;
+  std::deque<PendingJob> pendingQueue;
+  std::deque<CompletedJob> completedQueue;
+  std::function<void()> onCompletedCallback;
+  SaveWriterFn testWriter;
+
+  ~AsyncSaveState() { stop(); }
+
+  void ensureStartedLocked()
+  {
+    if (!workerThread.joinable())
+    {
+      stopping = false;
+      workerThread = std::thread([this]() { workerLoop(); });
+    }
+  }
+
+  void stop()
+  {
+    {
+      auto lock = std::unique_lock{mutex};
+      onCompletedCallback = {};
+      if (!workerThread.joinable())
+      {
+        return;
+      }
+      stopping = true;
+    }
+    cv.notify_all();
+    workerThread.join();
+  }
+
+  void workerLoop()
+  {
+    workerThreadId.store(std::this_thread::get_id(), std::memory_order_relaxed);
+    while (true)
+    {
+      PendingJob job;
+      SaveWriterFn writer;
+      {
+        auto lock = std::unique_lock{mutex};
+        cv.wait(lock, [this]() { return stopping || !pendingQueue.empty(); });
+        if (stopping && pendingQueue.empty())
+        {
+          workerThreadId.store(std::thread::id{}, std::memory_order_relaxed);
+          return;
+        }
+        job = std::move(pendingQueue.front());
+        pendingQueue.pop_front();
+        inFlight = true;
+        writer = testWriter;
+      }
+
+      auto debugLogs = std::vector<std::string>{};
+      auto infoLog = std::string{};
+      auto errorLog = std::string{};
+      auto targetPath = job.path;
+      Result<void> writeResult = kdl::void_success;
+
+      try
+      {
+        if (job.kind == Kind::Autosave)
+        {
+          writeResult =
+            prepareAutosaveBackupPath(job.path, job.maxBackups, &debugLogs)
+            | kdl::and_then([&](const auto& backupFilePath) {
+                targetPath = backupFilePath;
+                return (writer ? writer(backupFilePath, job.snapshot)
+                               : job.snapshot.writeToFile(backupFilePath))
+                       | kdl::transform([&]() {
+                           infoLog = fmt::format(
+                             "Created autosave backup at {}", backupFilePath.string());
+                         });
+              });
+          if (!writeResult)
+          {
+            errorLog = fmt::format(
+              "Aborting autosave: {}", std::get<Error>(writeResult.error()).msg);
+          }
+        }
+        else
+        {
+          writeResult =
+            writer ? writer(targetPath, job.snapshot) : job.snapshot.writeToFile(targetPath);
+          if (!writeResult)
+          {
+            errorLog = fmt::format(
+              "Could not save document: {}", std::get<Error>(writeResult.error()).msg);
+          }
+        }
+      }
+      catch (const std::exception& e)
+      {
+        writeResult = Error{e.what()};
+        errorLog = fmt::format("Could not save document: {}", e.what());
+      }
+      catch (...)
+      {
+        writeResult = Error{"Unknown exception while saving document"};
+        errorLog = "Could not save document: Unknown exception";
+      }
+
+      const auto elapsedMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - job.startTime);
+
+      std::function<void()> callbackCopy;
+      {
+        auto lock = std::unique_lock{mutex};
+        completedQueue.push_back(CompletedJob{
+          job.kind,
+          std::move(targetPath),
+          job.savedModificationCount,
+          elapsedMs,
+          std::move(writeResult),
+          std::move(debugLogs),
+          std::move(infoLog),
+          std::move(errorLog)});
+        inFlight = false;
+        if (pendingQueue.empty())
+        {
+          idleCv.notify_all();
+        }
+        callbackCopy = onCompletedCallback;
+      }
+
+      if (callbackCopy)
+      {
+        callbackCopy();
+      }
+    }
+  }
+};
 
 Map::Map(
   const EnvironmentConfig& environmentConfig,
@@ -578,6 +879,7 @@ Map::Map(
   , m_worldNode{std::move(worldNode)}
   , m_worldBounds{worldBounds}
   , m_nodeIndex{std::make_unique<NodeIndex>()}
+  , m_brushVertexIndex{std::make_unique<BrushVertexIndex>()}
   , m_entityLinkManager{std::make_unique<EntityLinkManager>(*m_nodeIndex)}
   , m_entityNameIndex{makeEntityNameIndex(*m_worldNode)}
   , m_currentMaterialName{BrushFace::NoMaterialName}
@@ -586,6 +888,7 @@ Map::Map(
   , m_path{std::move(path)}
   , m_selection{*this}
   , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_asyncSave{std::make_unique<AsyncSaveState>()}
 {
   m_nodeHandles.registerHandleType<VertexHandle>();
   m_nodeHandles.registerHandleType<ControlPointHandle>();
@@ -608,7 +911,155 @@ Map::Map(
   initializeEntityLinks();
 }
 
-Map::~Map() = default;
+Map::Map(
+  PlaceholderTag,
+  const EnvironmentConfig& environmentConfig,
+  const GameInfo& gameInfo,
+  std::filesystem::path gamePath,
+  std::unique_ptr<WorldNode> worldNode,
+  const vm::bbox3d& worldBounds,
+  kdl::task_manager& taskManager,
+  gl::ResourceManager& resourceManager,
+  Logger& logger)
+  : m_environmentConfig{environmentConfig}
+  , m_gameInfo{gameInfo}
+  , m_gamePath{std::move(gamePath)}
+  , m_gameFileSystem{std::make_unique<GameFileSystem>()}
+  , m_taskManager{taskManager}
+  , m_resourceManager{resourceManager}
+  , m_logger{logger}
+  , m_entityDefinitionManager{std::make_unique<EntityDefinitionManager>()}
+  , m_entityModelManager{std::make_unique<EntityModelManager>(
+      m_gameInfo,
+      *m_gameFileSystem,
+      makeCreateResource<EntityModelDataResource>(m_resourceManager),
+      logger)}
+  , m_materialManager{std::make_unique<gl::MaterialManager>(logger)}
+  , m_tagManager{std::make_unique<TagManager>()}
+  , m_editorContext{std::make_unique<EditorContext>()}
+  , m_grid{std::make_unique<Grid>(4)}
+  , m_worldNode{std::move(worldNode)}
+  , m_worldBounds{worldBounds}
+  , m_nodeIndex{std::make_unique<NodeIndex>()}
+  , m_brushVertexIndex{std::make_unique<BrushVertexIndex>()}
+  , m_entityLinkManager{std::make_unique<EntityLinkManager>(*m_nodeIndex)}
+  , m_entityNameIndex{makeEntityNameIndex(*m_worldNode)}
+  , m_currentMaterialName{BrushFace::NoMaterialName}
+  , m_repeatStack{std::make_unique<RepeatStack>()}
+  , m_commandProcessor{std::make_unique<CommandProcessor>(*this)}
+  , m_path{DefaultDocumentName}
+  , m_selection{*this}
+  , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_asyncSave{std::make_unique<AsyncSaveState>()}
+{
+  m_nodeHandles.registerHandleType<VertexHandle>();
+  m_nodeHandles.registerHandleType<ControlPointHandle>();
+  m_nodeHandles.registerHandleType<EdgeHandle>();
+  m_nodeHandles.registerHandleType<FaceHandle>();
+
+  connectObservers();
+  m_prefabLibrary->connectObserversAfterMap();
+
+  editorContext().setCurrentLayer(m_worldNode->defaultLayer());
+  registerValidators();
+}
+
+Map::Map(
+  PreparedTag,
+  PreparedMapLoad prepared,
+  kdl::task_manager& taskManager,
+  gl::ResourceManager& resourceManager,
+  Logger& logger)
+  : m_environmentConfig{*prepared.environmentConfig}
+  , m_gameInfo{*prepared.gameInfo}
+  , m_gamePath{std::move(prepared.gamePath)}
+  , m_gameFileSystem{std::move(prepared.gameFileSystem)}
+  , m_taskManager{taskManager}
+  , m_resourceManager{resourceManager}
+  , m_logger{logger}
+  , m_entityDefinitionManager{std::move(prepared.entityDefinitionManager)}
+  , m_entityModelManager{std::make_unique<EntityModelManager>(
+      m_gameInfo,
+      *m_gameFileSystem,
+      makeCreateResource<EntityModelDataResource>(m_resourceManager),
+      logger)}
+  , m_materialManager{std::move(prepared.materialManager)}
+  , m_tagManager{std::move(prepared.tagManager)}
+  , m_editorContext{std::make_unique<EditorContext>()}
+  , m_grid{std::make_unique<Grid>(4)}
+  , m_worldNode{std::move(prepared.worldNode)}
+  , m_worldBounds{prepared.worldBounds}
+  , m_nodeIndex{std::move(prepared.nodeIndex)}
+  , m_brushVertexIndex{std::make_unique<BrushVertexIndex>()}
+  , m_entityLinkManager{std::move(prepared.entityLinkManager)}
+  , m_entityNameIndex{std::move(prepared.entityNameIndex)}
+  , m_currentMaterialName{BrushFace::NoMaterialName}
+  , m_repeatStack{std::make_unique<RepeatStack>()}
+  , m_commandProcessor{std::make_unique<CommandProcessor>(*this)}
+  , m_path{std::move(prepared.path)}
+  , m_selection{*this}
+  , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_asyncSave{std::make_unique<AsyncSaveState>()}
+{
+  m_nodeHandles.registerHandleType<VertexHandle>();
+  m_nodeHandles.registerHandleType<ControlPointHandle>();
+  m_nodeHandles.registerHandleType<EdgeHandle>();
+  m_nodeHandles.registerHandleType<FaceHandle>();
+
+  connectObservers();
+  m_prefabLibrary->connectObserversAfterMap();
+
+  editorContext().setCurrentLayer(m_worldNode->defaultLayer());
+
+  m_entityModelManager->setShaders(std::move(prepared.shaders));
+  setEntityModels();
+  registerValidators();
+}
+
+Map::ScopedPreserveNodeIndex::ScopedPreserveNodeIndex(Map& map, const bool active)
+  : m_map{map}
+  , m_active{active}
+{
+  if (m_active)
+  {
+    ++m_map.m_preserveNodeIndexDepth;
+  }
+}
+
+Map::ScopedPreserveNodeIndex::~ScopedPreserveNodeIndex()
+{
+  if (m_active && m_map.m_preserveNodeIndexDepth > 0u)
+  {
+    --m_map.m_preserveNodeIndexDepth;
+  }
+}
+
+BrushVertexIndex& Map::brushVertexIndex()
+{
+  m_brushVertexIndex->ensureBuilt(*m_worldNode);
+  return *m_brushVertexIndex;
+}
+
+const BrushVertexIndex& Map::brushVertexIndex() const
+{
+  m_brushVertexIndex->ensureBuilt(*m_worldNode);
+  return *m_brushVertexIndex;
+}
+
+bool Map::lastNodesChangeAffectedVisibilityFilters() const
+{
+  return m_lastNodesChangeAffectedVisibilityFilters;
+}
+
+Map::~Map()
+{
+  if (m_asyncSave)
+  {
+    setOnSaveCompletedCallback({});
+    waitForPendingSavesOnly();
+    m_asyncSave->stop();
+  }
+}
 
 Result<std::unique_ptr<Map>> Map::createMap(
   const EnvironmentConfig& environmentConfig,
@@ -668,6 +1119,319 @@ Result<std::unique_ptr<Map>> Map::loadMap(
                resourceManager,
                logger);
            });
+}
+
+std::unique_ptr<Map> Map::createPlaceholder(
+  const EnvironmentConfig& environmentConfig,
+  const GameInfo& gameInfo,
+  std::filesystem::path gamePath,
+  const MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  kdl::task_manager& taskManager,
+  gl::ResourceManager& resourceManager,
+  Logger& logger)
+{
+  const auto resolvedFormat = resolvePlaceholderFormat(mapFormat, gameInfo.gameConfig);
+  auto worldNode = std::make_unique<WorldNode>(
+    makeEntityPropertyConfig(gameInfo.gameConfig), Entity{}, resolvedFormat);
+
+  return std::unique_ptr<Map>{new Map{
+    PlaceholderTag{},
+    environmentConfig,
+    gameInfo,
+    std::move(gamePath),
+    std::move(worldNode),
+    worldBounds,
+    taskManager,
+    resourceManager,
+    logger}};
+}
+
+Result<PreparedMapLoad> Map::prepareLoadMap(
+  const EnvironmentConfig& environmentConfig,
+  const GameInfo& gameInfo,
+  std::filesystem::path gamePath,
+  const MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  std::filesystem::path path,
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
+{
+  if (!path.is_absolute())
+  {
+    return Error{"Path must be absolute"};
+  }
+
+  const auto isCancelled = [&]() {
+    return progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed);
+  };
+  const auto reportProgress = [&](const int pct) {
+    if (progress.onProgress)
+    {
+      progress.onProgress(std::clamp(pct, 0, 100));
+    }
+  };
+
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  auto workerLogger = BufferedLogger{};
+  workerLogger.info() << "Loading document from " << path;
+
+  reportProgress(2);
+
+  const auto readerProgress = MapReadProgress{
+    progress.cancelFlag,
+    progress.onProgress ? std::function<void(int)>{[&](const int readerPct) {
+      reportProgress(5 + (readerPct * 60) / 100);
+    }}
+                        : std::function<void(int)>{}};
+
+  auto worldNodeResult = loadWorldNodeWithProgress(
+    mapFormat,
+    gameInfo.gameConfig,
+    worldBounds,
+    path,
+    taskManager,
+    workerLogger,
+    readerProgress);
+  if (!worldNodeResult)
+  {
+    return std::get<Error>(worldNodeResult.error());
+  }
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  auto prepared = PreparedMapLoad{};
+  prepared.environmentConfig = &environmentConfig;
+  prepared.gameInfo = &gameInfo;
+  prepared.gamePath = std::move(gamePath);
+  prepared.worldBounds = worldBounds;
+  prepared.path = std::move(path);
+  prepared.worldNode = std::move(worldNodeResult).value();
+
+  reportProgress(68);
+  prepared.gameFileSystem = createGameFileSystem(
+    environmentConfig,
+    gameInfo,
+    prepared.gamePath,
+    searchPaths(*prepared.worldNode),
+    workerLogger);
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  reportProgress(72);
+  auto loadedShaders =
+    loadShaderFiles(
+      *prepared.gameFileSystem,
+      gameInfo.gameConfig.materialConfig,
+      taskManager,
+      workerLogger)
+    | kdl::transform([&](auto loaded) {
+        workerLogger.info() << "Found " << loaded.shaders.size() << " shaders";
+        return loaded;
+      })
+    | kdl::if_error([&](const auto& e) {
+        workerLogger.error() << "Failed to reload shaders: " << e.msg;
+      })
+    | kdl::value_or(LoadedShaders{});
+  prepared.shaders = std::make_shared<const IndexedShaders>(std::move(loadedShaders));
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  reportProgress(78);
+  prepared.entityDefinitionManager = std::make_unique<EntityDefinitionManager>();
+  if (const auto spec =
+        entityDefinitionFileForWorld(*prepared.worldNode, gameInfo.gameConfig))
+  {
+    const auto extSearchPaths =
+      externalSearchPathsFor(environmentConfig, prepared.gamePath, prepared.path);
+    const auto defPath =
+      findEntityDefinitionFile(gameInfo.gameConfig, *spec, extSearchPaths);
+    const auto& defaultColor = gameInfo.gameConfig.entityConfig.defaultColor;
+    auto defStatus = SimpleParserStatus{workerLogger};
+
+    mdl::loadEntityDefinitions(defPath, defaultColor, defStatus)
+      | kdl::transform([&](auto entityDefinitions) {
+          workerLogger.info() << fmt::format(
+            "Loaded entity definition file {}", defPath.filename());
+
+          addOrSetDefaultEntityLinkProperties(entityDefinitions);
+          addOrConvertOriginProperties(entityDefinitions);
+
+          prepared.entityDefinitionManager->setDefinitions(std::move(entityDefinitions));
+        })
+      | kdl::transform_error([&](auto e) {
+          switch (spec->type)
+          {
+          case EntityDefinitionFileSpec::Type::Builtin:
+            workerLogger.error() << "Could not load builtin entity definition file '"
+                                 << spec->path << "': " << e.msg;
+            break;
+          case EntityDefinitionFileSpec::Type::External:
+            workerLogger.error() << "Could not load external entity definition file '"
+                                 << spec->path << "': " << e.msg;
+            break;
+          }
+        });
+  }
+  prepared.worldNode->accept(
+    makeSetEntityDefinitionsVisitor(*prepared.entityDefinitionManager));
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  reportProgress(82);
+  if (const auto* wadStr = prepared.worldNode->entity().property(EntityPropertyKeys::Wad))
+  {
+    const auto wadSearchPaths = std::vector<std::filesystem::path>{
+      prepared.path.parent_path(),
+      prepared.gamePath,
+      environmentConfig.appFolderPath,
+    };
+    const auto wadPaths = splitWadProperty(*wadStr)
+                          | std::views::transform([](const auto& pathStr) {
+                              return std::filesystem::path{pathStr};
+                            })
+                          | kdl::ranges::to<std::vector>();
+    prepared.gameFileSystem->reloadWads(
+      gameInfo.gameConfig.materialConfig.root, wadSearchPaths, wadPaths, workerLogger);
+  }
+  prepared.gameFileSystem->reload() | kdl::transform_error([&](auto e) {
+    workerLogger.error() << "Could not reload game file systems: " + e.msg;
+  });
+
+  prepared.materialManager = std::make_unique<gl::MaterialManager>(workerLogger);
+  const auto stagingCreateResource = gl::CreateTextureResource{[&](auto resourceLoader) {
+    auto resource = std::make_shared<gl::TextureResource>(std::move(resourceLoader));
+    prepared.pendingTextureResources.push_back(resource);
+    return resource;
+  }};
+  loadMaterialCollections(
+    *prepared.gameFileSystem,
+    gameInfo.gameConfig.materialConfig,
+    *prepared.shaders,
+    stagingCreateResource,
+    workerLogger)
+    | kdl::transform([&](auto materialCollections) {
+        prepared.materialManager->setMaterialCollections(std::move(materialCollections));
+      })
+    | kdl::transform_error([&](auto e) {
+        workerLogger.error() << "Could not reload material collections: " + e.msg;
+      });
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  auto materialCache = std::unordered_map<std::string_view, gl::Material*>{};
+  prepared.worldNode->accept(
+    makeSetMaterialsVisitor(*prepared.materialManager, materialCache));
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  reportProgress(90);
+  prepared.tagManager = std::make_unique<TagManager>();
+  prepared.tagManager->registerSmartTags(gameInfo.gameConfig.smartTags);
+  prepared.worldNode->accept(makeInitializeNodeTagsVisitor(*prepared.tagManager));
+  if (isCancelled())
+  {
+    return Error{"Cancelled"};
+  }
+
+  reportProgress(95);
+  prepared.nodeIndex = std::make_unique<NodeIndex>();
+  prepared.nodeIndex->addNodes({prepared.worldNode.get()}, true);
+
+  prepared.entityNameIndex = makeEntityNameIndex(*prepared.worldNode);
+  if (prepared.entityNameIndex)
+  {
+    prepared.worldNode->accept(kdl::overload(
+      [&](auto&& self, WorldNode& world) {
+        prepared.entityNameIndex->addEntityNode(world);
+        world.visitChildren(self);
+      },
+      [](auto&& self, LayerNode& layer) { layer.visitChildren(self); },
+      [](auto&& self, GroupNode& group) { group.visitChildren(self); },
+      [&](EntityNode& entityNode) {
+        prepared.entityNameIndex->addEntityNode(entityNode);
+      },
+      [](BrushNode&) {},
+      [](PatchNode&) {}));
+  }
+
+  prepared.entityLinkManager = std::make_unique<EntityLinkManager>(*prepared.nodeIndex);
+  prepared.worldNode->accept(kdl::overload(
+    [&](auto&& self, WorldNode& world) {
+      prepared.entityLinkManager->addEntityNode(world);
+      world.visitChildren(self);
+    },
+    [](auto&& self, LayerNode& layer) { layer.visitChildren(self); },
+    [](auto&& self, GroupNode& group) { group.visitChildren(self); },
+    [&](EntityNode& entityNode) {
+      prepared.entityLinkManager->addEntityNode(entityNode);
+    },
+    [](BrushNode&) {},
+    [](PatchNode&) {}));
+
+  prepared.logMessages = std::move(workerLogger.messages);
+  reportProgress(100);
+  return prepared;
+}
+
+Result<PreparedMapLoad> Map::prepareLoadMap(
+  const EnvironmentConfig& environmentConfig,
+  const GameInfo& gameInfo,
+  std::filesystem::path gamePath,
+  const MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  std::filesystem::path path,
+  kdl::task_manager& taskManager)
+{
+  return prepareLoadMap(
+    environmentConfig,
+    gameInfo,
+    std::move(gamePath),
+    mapFormat,
+    worldBounds,
+    std::move(path),
+    taskManager,
+    MapReadProgress{});
+}
+
+std::unique_ptr<Map> Map::finishLoadMap(
+  PreparedMapLoad prepared,
+  kdl::task_manager& taskManager,
+  gl::ResourceManager& resourceManager,
+  Logger& logger)
+{
+  for (const auto& [level, msg] : prepared.logMessages)
+  {
+    logger.log(level, msg);
+  }
+  prepared.logMessages.clear();
+
+  for (auto& resource : prepared.pendingTextureResources)
+  {
+    resourceManager.addResource(std::move(resource));
+  }
+  prepared.pendingTextureResources.clear();
+
+  prepared.materialManager->setLogger(logger);
+
+  return std::unique_ptr<Map>{
+    new Map{PreparedTag{}, std::move(prepared), taskManager, resourceManager, logger}};
 }
 
 Logger& Map::logger()
@@ -862,6 +1626,8 @@ Result<std::unique_ptr<Map>> Map::reload()
     return Error{"Cannot reload transient document"};
   }
 
+  (void)waitForPendingSaves();
+
   return loadMap(
     environmentConfig(),
     gameInfo(),
@@ -874,6 +1640,24 @@ Result<std::unique_ptr<Map>> Map::reload()
     logger());
 }
 
+SerializedMapSnapshot Map::gatherSerializedMap() const
+{
+  const auto generator =
+    fmt::format("TrenchBroom {} (Build {})", VERSION_STR, BUILD_ID_STR);
+
+  auto headerStream = std::ostringstream{};
+  writeMapHeader(
+    headerStream, gameInfo().gameConfig.name, m_worldNode->mapFormat(), generator);
+
+  auto snapshot = SerializedMapSnapshot{};
+  snapshot.appendTransient(headerStream.str());
+
+  auto writer = NodeWriter{*m_worldNode, snapshot};
+  writer.setExporting(false);
+  writer.writeMap(m_taskManager);
+  return snapshot;
+}
+
 Result<void> Map::save()
 {
   return saveAs(m_path);
@@ -881,6 +1665,8 @@ Result<void> Map::save()
 
 Result<void> Map::saveAs(const std::filesystem::path& path)
 {
+  (void)waitForPendingSaves();
+
   return saveTo(path).transform([&]() {
     setLastSaveModificationCount();
     setPath(path);
@@ -895,31 +1681,248 @@ Result<void> Map::saveTo(const std::filesystem::path& path) const
     return Error{"Path must be absolute"};
   }
 
+  waitForPendingSavesOnly();
+
   m_logger.info() << "Saving document to " << path;
 
-  const auto generator =
-    fmt::format("TrenchBroom {} (Build {})", VERSION_STR, BUILD_ID_STR);
+  auto snapshot = gatherSerializedMap();
+  SaveWriterFn writer;
+  if (m_asyncSave)
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    writer = m_asyncSave->testWriter;
+  }
 
   // R1-pf3-6: a failed write is an error, so that saveAs keeps the old path and
   // modification count and its callers report it
-  return fs::Disk::withOutputStream(
-           path,
-           [&](auto& stream) {
-             writeMapHeader(
-               stream, gameInfo().gameConfig.name, m_worldNode->mapFormat(), generator);
-
-             auto writer = NodeWriter{*m_worldNode, stream};
-             writer.setExporting(false);
-             writer.writeMap(m_taskManager);
-           })
+  return (writer ? writer(path, snapshot) : snapshot.writeToFile(path))
          | kdl::or_else([&](auto e) {
              m_logger.error() << "Could not save document: " << e.msg;
              return Result<void>{std::move(e)};
            });
 }
 
+Result<void> Map::saveAsync()
+{
+  return saveAsAsync(m_path);
+}
+
+Result<void> Map::saveAsAsync(const std::filesystem::path& path)
+{
+  if (!path.is_absolute())
+  {
+    return Error{"Path must be absolute"};
+  }
+
+  (void)waitForPendingSaves();
+
+  m_logger.info() << "Saving document to " << path;
+
+  auto job = AsyncSaveState::PendingJob{
+    AsyncSaveState::Kind::PrimarySave,
+    path,
+    50u,
+    m_modificationCount,
+    std::chrono::steady_clock::now(),
+    gatherSerializedMap()};
+
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    m_asyncSave->ensureStartedLocked();
+    m_asyncSave->pendingQueue.push_back(std::move(job));
+  }
+  m_asyncSave->cv.notify_one();
+  return kdl::void_success;
+}
+
+Result<void> Map::saveToAsync(const std::filesystem::path& path, const bool isAutosave)
+{
+  if (!path.is_absolute())
+  {
+    return Error{"Path must be absolute"};
+  }
+
+  (void)waitForPendingSaves();
+
+  if (!isAutosave)
+  {
+    m_logger.info() << "Saving document to " << path;
+  }
+
+  auto job = AsyncSaveState::PendingJob{
+    AsyncSaveState::Kind::SaveTo,
+    path,
+    50u,
+    m_modificationCount,
+    std::chrono::steady_clock::now(),
+    gatherSerializedMap()};
+
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    m_asyncSave->ensureStartedLocked();
+    m_asyncSave->pendingQueue.push_back(std::move(job));
+  }
+  m_asyncSave->cv.notify_one();
+  return kdl::void_success;
+}
+
+Result<void> Map::autosaveToAsync(
+  const std::filesystem::path& mapPath, const size_t maxBackups)
+{
+  if (!mapPath.is_absolute())
+  {
+    return Error{"Path must be absolute"};
+  }
+
+  if (hasPendingSave())
+  {
+    return kdl::void_success;
+  }
+
+  auto job = AsyncSaveState::PendingJob{
+    AsyncSaveState::Kind::Autosave,
+    mapPath,
+    std::max<size_t>(1u, maxBackups),
+    m_modificationCount,
+    std::chrono::steady_clock::now(),
+    gatherSerializedMap()};
+
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    m_asyncSave->ensureStartedLocked();
+    m_asyncSave->pendingQueue.push_back(std::move(job));
+  }
+  m_asyncSave->cv.notify_one();
+  return kdl::void_success;
+}
+
+bool Map::hasPendingSave() const
+{
+  if (!m_asyncSave)
+  {
+    return false;
+  }
+  auto lock = std::unique_lock{m_asyncSave->mutex};
+  return m_asyncSave->inFlight || !m_asyncSave->pendingQueue.empty();
+}
+
+void Map::processCompletedSaves()
+{
+  (void)drainCompletedSaves();
+}
+
+void Map::waitForPendingSavesOnly() const
+{
+  if (!m_asyncSave)
+  {
+    return;
+  }
+  if (
+    std::this_thread::get_id()
+    == m_asyncSave->workerThreadId.load(std::memory_order_relaxed))
+  {
+    return;
+  }
+  auto lock = std::unique_lock{m_asyncSave->mutex};
+  m_asyncSave->idleCv.wait(lock, [this]() {
+    return m_asyncSave->pendingQueue.empty() && !m_asyncSave->inFlight;
+  });
+}
+
+Result<void> Map::waitForPendingSaves()
+{
+  if (!m_asyncSave)
+  {
+    return kdl::void_success;
+  }
+
+  waitForPendingSavesOnly();
+  return drainCompletedSaves();
+}
+
+Result<void> Map::drainCompletedSaves()
+{
+  if (!m_asyncSave)
+  {
+    return kdl::void_success;
+  }
+
+  auto completed = std::deque<AsyncSaveState::CompletedJob>{};
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    completed.swap(m_asyncSave->completedQueue);
+  }
+
+  Result<void> lastPrimaryOrSaveToResult = kdl::void_success;
+  for (auto& job : completed)
+  {
+    for (const auto& msg : job.debugLogs)
+    {
+      m_logger.debug() << msg;
+    }
+    if (!job.infoLog.empty())
+    {
+      m_logger.info() << job.infoLog;
+    }
+    if (!job.errorLog.empty())
+    {
+      m_logger.error() << job.errorLog;
+    }
+
+    if (job.kind == AsyncSaveState::Kind::PrimarySave)
+    {
+      if (job.result)
+      {
+        m_lastSaveModificationCount = job.savedModificationCount;
+        setPath(job.path);
+        modificationStateDidChangeNotifier();
+        mapWasSavedNotifier();
+        m_logger.info() << "Saved " << job.path << " in " << job.elapsedMs.count()
+                        << "ms";
+        lastPrimaryOrSaveToResult = kdl::void_success;
+      }
+      else
+      {
+        if (m_lastSaveModificationCount == m_modificationCount && job.path == m_path)
+        {
+          m_lastSaveModificationCount = std::numeric_limits<size_t>::max();
+        }
+        modificationStateDidChangeNotifier();
+        mapSaveFailedNotifier(job.path, std::get<Error>(job.result.error()));
+        lastPrimaryOrSaveToResult = job.result;
+      }
+    }
+    else if (job.kind == AsyncSaveState::Kind::SaveTo)
+    {
+      lastPrimaryOrSaveToResult = job.result;
+    }
+  }
+
+  return lastPrimaryOrSaveToResult;
+}
+
+void Map::setOnSaveCompletedCallback(std::function<void()> callback)
+{
+  if (m_asyncSave)
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    m_asyncSave->onCompletedCallback = std::move(callback);
+  }
+}
+
+void Map::setSaveWriterForTesting(SaveWriterFn writer)
+{
+  if (m_asyncSave)
+  {
+    auto lock = std::unique_lock{m_asyncSave->mutex};
+    m_asyncSave->testWriter = std::move(writer);
+  }
+}
+
 Result<void> Map::exportAs(const ExportOptions& options) const
 {
+  waitForPendingSavesOnly();
+
   return std::visit(
     kdl::overload(
       [&](const ObjExportOptions& objOptions) {
@@ -1056,18 +2059,28 @@ void Map::beginDragPreview()
   {
     m_dragPreviewStartBounds = *bounds;
     m_dragPreviewTransform = vm::mat4x4d::identity();
+    dragPreviewDidChangeNotifier();
   }
 }
 
 void Map::updateDragPreview(const vm::mat4x4d& transform)
 {
+  if (!m_dragPreviewTransform)
+  {
+    return;
+  }
   m_dragPreviewTransform = transform;
 }
 
 void Map::endDragPreview()
 {
+  const bool wasActive = m_dragPreviewTransform.has_value();
   m_dragPreviewTransform = std::nullopt;
   m_dragPreviewBounds = std::nullopt;
+  if (wasActive)
+  {
+    dragPreviewDidChangeNotifier();
+  }
 }
 
 const std::optional<vm::mat4x4d>& Map::dragPreviewTransform() const
@@ -1153,6 +2166,7 @@ void Map::updateFaceTagsAfterResourcesWhereProcessed(
           if (materialSet.contains(face.material()))
           {
             brushNode.updateFaceTags(i, *m_tagManager);
+            brushNode.invalidateSerializedCache();
           }
         }
       }
@@ -1420,13 +2434,15 @@ void Map::clearMaterials()
 
 void Map::setMaterials()
 {
-  m_worldNode->accept(makeSetMaterialsVisitor(*m_materialManager));
+  std::unordered_map<std::string_view, gl::Material*> materialCache;
+  m_worldNode->accept(makeSetMaterialsVisitor(*m_materialManager, materialCache));
   materialUsageCountsDidChangeNotifier();
 }
 
 void Map::setMaterials(const std::vector<Node*>& nodes)
 {
-  Node::visitAll(nodes, makeSetMaterialsVisitor(*m_materialManager));
+  std::unordered_map<std::string_view, gl::Material*> materialCache;
+  Node::visitAll(nodes, makeSetMaterialsVisitor(*m_materialManager, materialCache));
   materialUsageCountsDidChangeNotifier();
 }
 
@@ -1525,6 +2541,34 @@ void Map::initializeNodeIndex()
 
 void Map::addToNodeIndex(const std::vector<Node*>& nodes, const bool recurse)
 {
+  if (nodes.empty())
+  {
+    return;
+  }
+
+  if (recurse || nodes.size() > 16u)
+  {
+    m_nodeIndex->addNodes(nodes, recurse);
+    if (m_entityNameIndex)
+    {
+      const auto addNames = [&](auto&& self, const std::vector<Node*>& list) -> void {
+        for (auto* node : list)
+        {
+          if (auto* entityNode = dynamic_cast<EntityNodeBase*>(node))
+          {
+            m_entityNameIndex->addEntityNode(*entityNode);
+          }
+          if (recurse)
+          {
+            self(self, node->children());
+          }
+        }
+      };
+      addNames(addNames, nodes);
+    }
+    return;
+  }
+
   for (auto* node : nodes)
   {
     m_nodeIndex->addNode(*node);
@@ -1533,16 +2577,39 @@ void Map::addToNodeIndex(const std::vector<Node*>& nodes, const bool recurse)
     {
       m_entityNameIndex->addEntityNode(*entityNode);
     }
-
-    if (recurse)
-    {
-      addToNodeIndex(node->children(), true);
-    }
   }
 }
 
 void Map::removeFromNodeIndex(const std::vector<Node*>& nodes, const bool recurse)
 {
+  if (nodes.empty())
+  {
+    return;
+  }
+
+  if (recurse || nodes.size() > 16u)
+  {
+    m_nodeIndex->removeNodes(nodes, recurse);
+    if (m_entityNameIndex)
+    {
+      const auto removeNames = [&](auto&& self, const std::vector<Node*>& list) -> void {
+        for (auto* node : list)
+        {
+          if (auto* entityNode = dynamic_cast<EntityNodeBase*>(node))
+          {
+            m_entityNameIndex->removeEntityNode(*entityNode);
+          }
+          if (recurse)
+          {
+            self(self, node->children());
+          }
+        }
+      };
+      removeNames(removeNames, nodes);
+    }
+    return;
+  }
+
   for (auto* node : nodes)
   {
     m_nodeIndex->removeNode(*node);
@@ -1550,11 +2617,6 @@ void Map::removeFromNodeIndex(const std::vector<Node*>& nodes, const bool recurs
         entityNode && m_entityNameIndex)
     {
       m_entityNameIndex->removeEntityNode(*entityNode);
-    }
-
-    if (recurse)
-    {
-      removeFromNodeIndex(node->children(), true);
     }
   }
 }
@@ -1615,7 +2677,7 @@ bool Map::canUndoCommand() const
 
 bool Map::canRedoCommand() const
 {
-  return m_commandProcessor->undoCommandName() != nullptr;
+  return m_commandProcessor->redoCommandName() != nullptr;
 }
 
 const std::string* Map::undoCommandName() const
@@ -1841,6 +2903,7 @@ void Map::nodesWereAdded(const std::vector<Node*>& nodes)
   addToNodeIndex(nodes, true);
   invalidateEntityNameCollisions(nodes, true);
   addEntityLinks(nodes, true);
+  m_brushVertexIndex->onNodesAdded(nodes);
 
   m_selection.update(computeSelectionChangeForAddedNodes(nodes));
   m_cachedSelectionBounds = std::nullopt;
@@ -1848,6 +2911,7 @@ void Map::nodesWereAdded(const std::vector<Node*>& nodes)
 
 void Map::nodesWillBeRemoved(const std::vector<Node*>& nodes)
 {
+  m_brushVertexIndex->onNodesWillBeRemoved(nodes);
   removeEntityLinks(nodes, true);
   invalidateEntityNameCollisions(nodes, true);
   removeFromNodeIndex(nodes, true);
@@ -1866,33 +2930,151 @@ void Map::nodesWereRemoved(const std::vector<Node*>& nodes)
 
 void Map::nodesWillChange(const std::vector<Node*>& nodes)
 {
-  removeEntityLinks(nodes, false);
-  invalidateEntityNameCollisions(nodes, false);
-  removeFromNodeIndex(nodes, false);
+  bool hasNonBrush = false;
+  for (const auto* node : nodes)
+  {
+    if (dynamic_cast<const BrushNode*>(node) == nullptr)
+    {
+      hasNonBrush = true;
+      break;
+    }
+  }
+
+  if (hasNonBrush)
+  {
+    removeEntityLinks(nodes, false);
+    invalidateEntityNameCollisions(nodes, false);
+  }
+  if (m_preserveNodeIndexDepth == 0u)
+  {
+    removeFromNodeIndex(nodes, false);
+  }
+  m_brushVertexIndex->onNodesWillChange(nodes);
+  m_selection.willChangeNodes(nodes);
 }
 
 void Map::nodesDidChange(const std::vector<Node*>& nodes)
 {
-  setEntityDefinitions(nodes);
-  setEntityModels(nodes);
-  setMaterials(nodes);
-  updateNodeTags(collectNodesAndDescendants(nodes));
-  addToNodeIndex(nodes, false);
-  invalidateEntityNameCollisions(nodes, false);
-  addEntityLinks(nodes, false);
+  for (auto* node : nodes)
+  {
+    node->invalidateSerializedCache();
+    if (dynamic_cast<LayerNode*>(node) != nullptr)
+    {
+      m_worldNode->invalidateSerializedCache();
+    }
+  }
 
-  m_selection.invalidate();
-  m_cachedSelectionBounds = std::nullopt;
+  bool hasNonBrush = false;
+  std::vector<Node*> nodesNeedingMaterials;
+  std::vector<BrushNode*> brushesNeedingTags;
+  std::vector<Node*> nodesNeedingFullTags;
+  bool anyMaterialUsageChanged = false;
+  bool anyAffectsSelection = false;
+  bool anySelectedFaceCountChanged = false;
+  bool anyVisibilityFilterRelevantChange = false;
+
+  for (auto* node : nodes)
+  {
+    if (auto* brushNode = dynamic_cast<BrushNode*>(node))
+    {
+      if (brushNode->consumeMaterialUsageChanged())
+      {
+        anyMaterialUsageChanged = true;
+      }
+      if (brushNode->needsMaterialResolve())
+      {
+        nodesNeedingMaterials.push_back(brushNode);
+        anyVisibilityFilterRelevantChange = true;
+      }
+      if (brushNode->needsTagUpdate())
+      {
+        brushesNeedingTags.push_back(brushNode);
+        anyVisibilityFilterRelevantChange = true;
+      }
+      if (
+        brushNode->selected() || brushNode->parentSelected()
+        || brushNode->hasSelectedFaces())
+      {
+        anyAffectsSelection = true;
+        if (brushNode->lastFaceCountChanged())
+        {
+          anySelectedFaceCountChanged = true;
+        }
+      }
+    }
+    else
+    {
+      hasNonBrush = true;
+      anyVisibilityFilterRelevantChange = true;
+      nodesNeedingMaterials.push_back(node);
+      nodesNeedingFullTags.push_back(node);
+    }
+  }
+
+  m_lastNodesChangeAffectedVisibilityFilters = anyVisibilityFilterRelevantChange;
+
+  if (hasNonBrush)
+  {
+    setEntityDefinitions(nodes);
+    setEntityModels(nodes);
+  }
+  if (!nodesNeedingMaterials.empty())
+  {
+    setMaterials(nodesNeedingMaterials);
+  }
+  else if (anyMaterialUsageChanged)
+  {
+    materialUsageCountsDidChangeNotifier();
+  }
+
+  for (auto* brushNode : brushesNeedingTags)
+  {
+    brushNode->updateNeededFaceTags(*m_tagManager);
+  }
+  if (!nodesNeedingFullTags.empty())
+  {
+    updateNodeTags(collectNodesAndDescendants(nodesNeedingFullTags));
+  }
+
+  if (m_preserveNodeIndexDepth == 0u)
+  {
+    addToNodeIndex(nodes, false);
+  }
+  if (hasNonBrush)
+  {
+    invalidateEntityNameCollisions(nodes, false);
+    addEntityLinks(nodes, false);
+  }
+  m_brushVertexIndex->onNodesDidChange(nodes);
+
+  if (hasNonBrush)
+  {
+    m_selection.invalidate();
+    m_selection.invalidateFaceSummary();
+    m_cachedSelectionBounds = std::nullopt;
+  }
+  else if (anyAffectsSelection)
+  {
+    m_selection.didChangeGeometryNodes(nodes, anySelectedFaceCountChanged);
+    m_cachedSelectionBounds = std::nullopt;
+  }
 }
 
 void Map::brushFacesDidChange(const std::vector<BrushFaceHandle>& brushFaces)
 {
+  for (const auto& faceHandle : brushFaces)
+  {
+    faceHandle.node()->invalidateSerializedCache();
+  }
   updateFaceTags(brushFaces);
+  m_selection.invalidateFaceSummary();
 }
 
 void Map::resourcesWereProcessed(const std::vector<gl::ResourceId>& resourceIds)
 {
+  m_tagManager->invalidateCache();
   updateFaceTagsAfterResourcesWhereProcessed(resourceIds);
+  m_selection.invalidateFaceSummary();
 }
 
 void Map::selectionWillChange()
@@ -1907,16 +3089,42 @@ void Map::selectionDidChange(const SelectionChange& selectionChange)
 {
   m_repeatStack->clearOnNextPush();
   m_selection.update(selectionChange);
-  m_cachedSelectionBounds = std::nullopt;
+  if (!m_selection.hasNodes())
+  {
+    m_cachedSelectionBounds = std::nullopt;
+  }
+  else if (
+    m_cachedSelectionBounds && selectionChange.deselectedNodes.empty()
+    && !selectionChange.selectedNodes.empty())
+  {
+    auto merged = *m_cachedSelectionBounds;
+    Node::visitAll(
+      selectionChange.selectedNodes,
+      kdl::overload(
+        [](const WorldNode&) {},
+        [](const LayerNode&) {},
+        [&](const GroupNode& g) { merged = vm::merge(merged, g.logicalBounds()); },
+        [&](const EntityNode& e) { merged = vm::merge(merged, e.logicalBounds()); },
+        [&](const BrushNode& b) { merged = vm::merge(merged, b.logicalBounds()); },
+        [&](const PatchNode& p) { merged = vm::merge(merged, p.logicalBounds()); }));
+    m_cachedSelectionBounds = merged;
+  }
+  else if (
+    !selectionChange.deselectedNodes.empty() || !selectionChange.selectedNodes.empty())
+  {
+    m_cachedSelectionBounds = std::nullopt;
+  }
 }
 
 void Map::materialCollectionsWillChange()
 {
+  m_tagManager->invalidateCache();
   unsetMaterials();
 }
 
 void Map::materialCollectionsDidChange()
 {
+  m_tagManager->invalidateCache();
   // a material script added on disk is only found after the refresh
   refreshMaterialFileSystems();
 
@@ -1934,6 +3142,7 @@ void Map::materialCollectionsDidChange()
   loadMaterials();
   setMaterials();
   updateAllFaceTags();
+  m_selection.invalidateFaceSummary();
 }
 
 void Map::entityDefinitionsWillChange()

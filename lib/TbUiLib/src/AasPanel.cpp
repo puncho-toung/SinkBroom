@@ -906,7 +906,7 @@ void AasPanel::documentWasSaved()
 {
   // saving is no edit: the edit time stays; a new name has other overlays
   // Phase 2C H4 fix 1: the next session finds the edit time in the record of this save
-  writeMapEditRecord(false);
+  writeMapEditRecord(m_unsavedGeometry && m_document.map().modified());
   const auto& map = m_document.map();
   const auto mapPath = map.persistent() ? map.path() : std::filesystem::path{};
   if (mapPath != m_mapPath)
@@ -1738,6 +1738,7 @@ void AasPanel::pickEdge(const mdl::AasEdgePick* pick)
   {
     return;
   }
+  m_edgeMapDirty = false;
   m_pickedEdge = pick ? std::optional{*pick} : std::nullopt;
   m_pickMissed = pick == nullptr;
   m_selectNote.clear();
@@ -1757,19 +1758,19 @@ const std::optional<mdl::AasEdgePick>& AasPanel::pickedEdge() const
 
 void AasPanel::mapNodesDidChange()
 {
-  // the numbering and the shape index hold node pointers: build them again when a pick
-  // needs them, and never while a command is still adding or removing nodes (the text
-  // waits for the event loop)
+  // the numbering and the shape index hold node pointers: clear them now, and wait until a
+  // match is actually requested (pick/select) before walking all world nodes again (ES B20).
   m_numbering = std::nullopt;
   m_shapes = mdl::AasShapeIndex{};
-  if (m_pickedEdge && !m_edgeUpdateQueued)
+  m_edgeMapDirty = m_pickedEdge.has_value();
+  if (m_pickedEdge && m_overlay && isVisible() && !m_edgeUpdateQueued)
   {
     m_edgeUpdateQueued = true;
     QMetaObject::invokeMethod(
       this,
       [&]() {
         m_edgeUpdateQueued = false;
-        updateEdge();
+        updateEdge(false);
       },
       Qt::QueuedConnection);
   }
@@ -1892,6 +1893,16 @@ QString AasPanel::edgeText()
     lines << tr("The cut runs on through open space past its source.");
   }
   const auto* primitive = m_overlay->cutPrimitive(*source);
+  if (m_edgeMapDirty && !m_numbering)
+  {
+    lines << tr("The map changed since this edge was picked; click Select brush/face or "
+                "re-pick the edge to match against the current map.");
+    if (!m_selectNote.empty())
+    {
+      lines << escaped(m_selectNote);
+    }
+    return lines.join("<br>");
+  }
   const auto match = edgeMatch();
   if (!match || !primitive)
   {
@@ -1974,15 +1985,28 @@ QString AasPanel::edgeText()
   return lines.join("<br>");
 }
 
-void AasPanel::updateEdge()
+void AasPanel::updateEdge(const bool allowRematch)
 {
   if (!m_edgeLabel)
   {
     return;
   }
+  if (allowRematch)
+  {
+    m_edgeMapDirty = false;
+  }
   m_pickEdgeButton->setEnabled(m_overlay != nullptr);
   m_edgeLabel->setText(edgeText());
   m_edgeLabel->setVisible(m_overlay != nullptr);
+
+  if (m_edgeMapDirty && !allowRematch && !m_numbering)
+  {
+    const auto canSelect = m_overlay && m_pickedEdge && !pickedBspCut();
+    m_selectBrushButton->setEnabled(canSelect);
+    m_selectFaceButton->setEnabled(canSelect);
+    m_showEdgeButton->setEnabled(m_pickedEdge.has_value());
+    return;
+  }
 
   const auto match = edgeMatch();
   const auto matched = match && !pickedBspCut()
@@ -1997,6 +2021,7 @@ void AasPanel::updateEdge()
 
 bool AasPanel::selectEdgeSource(const bool face)
 {
+  m_edgeMapDirty = false;
   const auto match = edgeMatch();
   if (
     !match || pickedBspCut()

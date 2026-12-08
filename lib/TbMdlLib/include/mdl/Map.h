@@ -19,10 +19,12 @@
 
 #pragma once
 
+#include "base/Logger.h"
 #include "base/Notifier.h"
 #include "base/NotifierConnection.h"
 #include "base/Result.h"
 #include "gl/ResourceId.h"
+#include "gl/TextureResource.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/ExportOptions.h"
 #include "mdl/NodeHandleManager.h"
@@ -33,10 +35,12 @@
 #include "vm/mat.h"
 
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace kdl
@@ -64,6 +68,7 @@ enum class PasteType;
 enum class TransactionScope;
 enum class WrapStyle;
 
+class BrushVertexIndex;
 class Command;
 class CommandProcessor;
 class EditorContext;
@@ -74,6 +79,7 @@ class EntityNameIndex;
 class GameFileSystem;
 class Grid;
 class GroupNode;
+class IndexedShaders;
 class Issue;
 class LayerNode;
 class Node;
@@ -82,6 +88,7 @@ class PickResult;
 class PointTrace;
 class PrefabLibrary;
 class RepeatStack;
+class SerializedMapSnapshot;
 class SmartTag;
 class TagManager;
 class UndoableCommand;
@@ -91,8 +98,36 @@ enum class VisualEffect;
 
 struct EnvironmentConfig;
 struct GameInfo;
+struct MapReadProgress;
 struct SelectionChange;
 struct SoftMapBounds;
+
+struct PreparedMapLoad
+{
+  const EnvironmentConfig* environmentConfig = nullptr;
+  const GameInfo* gameInfo = nullptr;
+  std::filesystem::path gamePath;
+  vm::bbox3d worldBounds;
+  std::filesystem::path path;
+  std::unique_ptr<GameFileSystem> gameFileSystem;
+  std::shared_ptr<const IndexedShaders> shaders;
+  std::unique_ptr<EntityDefinitionManager> entityDefinitionManager;
+  std::unique_ptr<gl::MaterialManager> materialManager;
+  std::unique_ptr<TagManager> tagManager;
+  // Must be destroyed before entityDefinitionManager and materialManager so
+  // ~WorldNode's AssetReference decrements point at live managers.
+  std::unique_ptr<WorldNode> worldNode;
+  std::unique_ptr<NodeIndex> nodeIndex;
+  std::unique_ptr<EntityLinkManager> entityLinkManager;
+  std::unique_ptr<EntityNameIndex> entityNameIndex;
+  std::vector<std::shared_ptr<gl::TextureResource>> pendingTextureResources;
+  std::vector<std::pair<LogLevel, std::string>> logMessages;
+
+  PreparedMapLoad();
+  ~PreparedMapLoad();
+  PreparedMapLoad(PreparedMapLoad&&) noexcept;
+  PreparedMapLoad& operator=(PreparedMapLoad&&) noexcept;
+};
 
 class Map
 {
@@ -121,9 +156,13 @@ private:
   vm::bbox3d m_worldBounds;
 
   std::unique_ptr<NodeIndex> m_nodeIndex;
+  std::unique_ptr<BrushVertexIndex> m_brushVertexIndex;
   std::unique_ptr<EntityLinkManager> m_entityLinkManager;
   // only for games with entity naming rules
   std::unique_ptr<EntityNameIndex> m_entityNameIndex;
+
+  size_t m_preserveNodeIndexDepth = 0u;
+  bool m_lastNodesChangeAffectedVisibilityFilters = true;
 
   NodeHandleManager m_nodeHandles;
 
@@ -157,6 +196,7 @@ private:
 
 public: // notification
   Notifier<> mapWasSavedNotifier;
+  Notifier<const std::filesystem::path&, const Error&> mapSaveFailedNotifier;
 
   Notifier<> modificationStateDidChangeNotifier;
 
@@ -166,6 +206,7 @@ public: // notification
 
   Notifier<> selectionWillChangeNotifier;
   Notifier<const SelectionChange&> selectionDidChangeNotifier;
+  Notifier<> dragPreviewDidChangeNotifier;
 
   Notifier<const std::vector<Node*>&> nodesWereAddedNotifier;
   Notifier<const std::vector<Node*>&> nodesWillBeRemovedNotifier;
@@ -201,6 +242,34 @@ private:
   // after the map's, to assign reloaded definitions, it connects when the constructor
   // calls PrefabLibrary::connectObserversAfterMap.
   std::unique_ptr<PrefabLibrary> m_prefabLibrary;
+
+  struct AsyncSaveState;
+  mutable std::unique_ptr<AsyncSaveState> m_asyncSave;
+
+  struct PlaceholderTag
+  {
+  };
+  struct PreparedTag
+  {
+  };
+
+  Map(
+    PlaceholderTag,
+    const EnvironmentConfig& environmentConfig,
+    const GameInfo& gameInfo,
+    std::filesystem::path gamePath,
+    std::unique_ptr<WorldNode> worldNode,
+    const vm::bbox3d& worldBounds,
+    kdl::task_manager& taskManager,
+    gl::ResourceManager& resourceManager,
+    Logger& logger);
+
+  Map(
+    PreparedTag,
+    PreparedMapLoad prepared,
+    kdl::task_manager& taskManager,
+    gl::ResourceManager& resourceManager,
+    Logger& logger);
 
 public: // misc
   Map(
@@ -243,6 +312,41 @@ public: // misc
     MapFormat mapFormat,
     const vm::bbox3d& worldBounds,
     std::filesystem::path path,
+    kdl::task_manager& taskManager,
+    gl::ResourceManager& resourceManager,
+    Logger& logger);
+
+  static std::unique_ptr<Map> createPlaceholder(
+    const EnvironmentConfig& environmentConfig,
+    const GameInfo& gameInfo,
+    std::filesystem::path gamePath,
+    MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    kdl::task_manager& taskManager,
+    gl::ResourceManager& resourceManager,
+    Logger& logger);
+
+  static Result<PreparedMapLoad> prepareLoadMap(
+    const EnvironmentConfig& environmentConfig,
+    const GameInfo& gameInfo,
+    std::filesystem::path gamePath,
+    MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    std::filesystem::path path,
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress);
+
+  static Result<PreparedMapLoad> prepareLoadMap(
+    const EnvironmentConfig& environmentConfig,
+    const GameInfo& gameInfo,
+    std::filesystem::path gamePath,
+    MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    std::filesystem::path path,
+    kdl::task_manager& taskManager);
+
+  static std::unique_ptr<Map> finishLoadMap(
+    PreparedMapLoad prepared,
     kdl::task_manager& taskManager,
     gl::ResourceManager& resourceManager,
     Logger& logger);
@@ -302,8 +406,28 @@ public: // misc
                        : std::vector<NodeType*>{};
   }
 
-  const EntityLinkManager& entityLinkManager() const;
+  /**
+   * Lazy-built incremental spatial index from lattice positions to BrushNodes (ES Piece V).
+   */
+  BrushVertexIndex& brushVertexIndex();
+  const BrushVertexIndex& brushVertexIndex() const;
 
+  class ScopedPreserveNodeIndex
+  {
+  private:
+    Map& m_map;
+    bool m_active = false;
+
+  public:
+    explicit ScopedPreserveNodeIndex(Map& map, bool active = true);
+    ~ScopedPreserveNodeIndex();
+
+    deleteCopyAndMove(ScopedPreserveNodeIndex);
+  };
+
+  bool lastNodesChangeAffectedVisibilityFilters() const;
+
+  const EntityLinkManager& entityLinkManager() const;
   /**
    * Returns the entities of this map by name, or null if the game has no entity naming
    * rules.
@@ -316,12 +440,34 @@ public: // game path
   void setGamePath(std::filesystem::path gamePath);
 
 public: // persistence
+  using SaveWriterFn = std::function<Result<void>(
+    const std::filesystem::path&, const SerializedMapSnapshot&)>;
+
   Result<std::unique_ptr<Map>> reload();
+
+  SerializedMapSnapshot gatherSerializedMap() const;
 
   Result<void> save();
   Result<void> saveAs(const std::filesystem::path& path);
   Result<void> saveTo(const std::filesystem::path& path) const;
   Result<void> exportAs(const ExportOptions& options) const;
+
+  Result<void> saveAsync();
+  Result<void> saveAsAsync(const std::filesystem::path& path);
+  Result<void> saveToAsync(const std::filesystem::path& path, bool isAutosave = false);
+  Result<void> autosaveToAsync(const std::filesystem::path& mapPath, size_t maxBackups);
+
+  bool hasPendingSave() const;
+  void processCompletedSaves();
+  Result<void> waitForPendingSaves();
+  void waitForPendingSavesOnly() const;
+
+private:
+  Result<void> drainCompletedSaves();
+
+public:
+  void setOnSaveCompletedCallback(std::function<void()> callback);
+  void setSaveWriterForTesting(SaveWriterFn writer);
 
   bool persistent() const;
   std::string filename() const;

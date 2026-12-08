@@ -68,7 +68,8 @@ public:
     const vm::bbox3d& worldBounds,
     ParserStatus& status,
     kdl::task_manager& taskManager,
-    WorldReaderNodeTree nodeTree = WorldReaderNodeTree::Build);
+    WorldReaderNodeTree nodeTree = WorldReaderNodeTree::Build,
+    const MapReadProgress& progress = {});
 
   /**
    * Try to parse the given string as the given map formats, in order.
@@ -80,6 +81,7 @@ public:
    * @param status status
    * @param taskManager the task manager to use for parallel tasks
    * @param nodeTree whether the world's node tree is filled
+   * @param progress optional cancellation and progress reporting
    * @return the world node or an error if `str` can't be parsed by any of the given
    * formats
    */
@@ -90,7 +92,8 @@ public:
     const EntityPropertyConfig& entityPropertyConfig,
     ParserStatus& status,
     kdl::task_manager& taskManager,
-    WorldReaderNodeTree nodeTree = WorldReaderNodeTree::Build);
+    WorldReaderNodeTree nodeTree = WorldReaderNodeTree::Build,
+    const MapReadProgress& progress = {});
 
 private: // implement MapReader interface
   Node* onWorldNode(std::unique_ptr<WorldNode> worldNode, ParserStatus& status) override;

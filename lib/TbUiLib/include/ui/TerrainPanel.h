@@ -36,6 +36,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <thread>
 #include <vector>
 
 class QFormLayout;
@@ -98,6 +99,11 @@ private:
   uint64_t m_resultSerial = 0;
   std::optional<mdl::TerrainGeneration> m_generation;
   std::vector<Job> m_jobs; // the newest last, the others cancelled
+  std::thread m_createThread;
+  std::shared_ptr<std::atomic<bool>> m_createCancel;
+  std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
+  uint64_t m_createGeneration = 0u;
+  uint64_t m_createProgressToken = 0u;
   QTimer* m_startTimer = nullptr;
   QTimer* m_pollTimer = nullptr;
 

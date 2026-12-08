@@ -69,7 +69,8 @@ private:
   bool m_skipEol = true;
 
 public:
-  explicit QuakeMapTokenizer(std::string_view str);
+  explicit QuakeMapTokenizer(
+    std::string_view str, size_t line = 1, size_t column = 1);
 
   void setSkipEol(bool skipEol);
 
@@ -105,7 +106,11 @@ public:
    * @param targetMapFormat the format to convert the created objects to
    */
   StandardMapParser(
-    std::string_view str, MapFormat sourceMapFormat, MapFormat targetMapFormat);
+    std::string_view str,
+    MapFormat sourceMapFormat,
+    MapFormat targetMapFormat,
+    size_t line = 1,
+    size_t column = 1);
 
   ~StandardMapParser() override;
 
@@ -115,6 +120,9 @@ protected:
   Result<void> parseBrushFaces(ParserStatus& status);
 
   void reset();
+  void resetSource(std::string_view str, size_t line = 1, size_t column = 1);
+  std::vector<EntityProperty> parseEntityHeaderProperties(ParserStatus& status);
+  void parseSingleObject(ParserStatus& status);
 
 private:
   void parseEntity(ParserStatus& status);

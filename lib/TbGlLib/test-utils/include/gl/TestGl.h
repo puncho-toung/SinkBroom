@@ -150,6 +150,10 @@ public:
     GLenum, GLint, GLint, GLsizei, GLsizei, GLint, GLenum, GLenum, const GLvoid*)
     override;
 
+  void texSubImage2D(
+    GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid*)
+    override;
+
   void compressedTexImage2D(
     GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const GLvoid*) override;
 

@@ -21,6 +21,7 @@
 
 #include "base/Error.h" // IWYU pragma: keep
 #include "base/FileLocation.h"
+#include "base/Logger.h"
 #include "base/ParserStatus.h"
 #include "base/Uuid.h"
 #include "mdl/BrushFace.h"
@@ -47,9 +48,14 @@
 #include <fmt/format.h>
 #include <fmt/ostream.h>
 
+#include <algorithm>
+#include <atomic>
+#include <limits>
 #include <optional>
 #include <ostream>
+#include <ranges>
 #include <string>
+#include <thread>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -68,6 +74,636 @@ auto getFilePosition(const T& info)
   return std::tuple{startLine, lineCount};
 }
 
+constexpr size_t ParallelParseMinBytes = 65536u;
+
+struct ScannedEntitySpan
+{
+  size_t startOffset = 0u;
+  size_t headerEndOffset = 0u; // offset of first child '{' or entity's closing '}'
+  size_t startLine = 1u;
+  size_t startColumn = 1u;
+  FileLocation endLocation{};
+  size_t objectInfoIndex = 0u;
+};
+
+struct ScannedObjectSpan
+{
+  size_t startOffset = 0u;
+  size_t endOffset = 0u; // 1 past closing '}'
+  size_t startLine = 1u;
+  size_t startColumn = 1u;
+  std::optional<size_t> entityInfoIndex;
+  size_t objectInfoIndex = 0u;
+};
+
+struct StructuralScanResult
+{
+  bool valid = false;
+  bool cancelled = false;
+  std::vector<ScannedEntitySpan> entities;
+  std::vector<ScannedObjectSpan> objects;
+  size_t totalObjectInfos = 0u;
+};
+
+inline void advanceScannerChar(
+  const std::string_view src, size_t& pos, size_t& line, size_t& column)
+{
+  const char ch = src[pos];
+  if (ch == '\r')
+  {
+    if (pos + 1u < src.size() && src[pos + 1u] == '\n')
+    {
+      ++column;
+    }
+    else
+    {
+      ++line;
+      column = 1u;
+    }
+  }
+  else if (ch == '\n')
+  {
+    ++line;
+    column = 1u;
+  }
+  else
+  {
+    ++column;
+  }
+  ++pos;
+}
+
+inline void skipScannerComment(
+  const std::string_view src, size_t& pos, size_t& line, size_t& column)
+{
+  while (pos < src.size())
+  {
+    const char ch = src[pos];
+    if (ch == '\n' || ch == '\r')
+    {
+      break;
+    }
+    advanceScannerChar(src, pos, line, column);
+  }
+}
+
+StructuralScanResult scanMapStructure(
+  const std::string_view src,
+  const bool topLevelEntities,
+  const std::atomic<bool>* cancelFlag)
+{
+  StructuralScanResult result;
+  size_t pos = 0u;
+  size_t line = 1u;
+  size_t column = 1u;
+  int depth = 0;
+  bool seenChildInEntity = false;
+  size_t currentEntityIdx = 0u;
+  size_t currentEntityObjInfoIdx = 0u;
+  ScannedObjectSpan currentObject{};
+  size_t nextProgressCheck = 65536u;
+
+  const size_t n = src.size();
+  while (pos < n)
+  {
+    if (pos >= nextProgressCheck)
+    {
+      if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+      {
+        result.cancelled = true;
+        return result;
+      }
+      nextProgressCheck = pos + 65536u;
+    }
+
+    const char ch = src[pos];
+    if (ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r')
+    {
+      advanceScannerChar(src, pos, line, column);
+      continue;
+    }
+
+    if (ch == '/')
+    {
+      if (pos + 1u < n && src[pos + 1u] == '/')
+      {
+        if (pos + 3u < n && src[pos + 2u] == '/' && src[pos + 3u] == ' ')
+        {
+          return result; // invalid -> falls back to serial StandardMapParser
+        }
+        advanceScannerChar(src, pos, line, column);
+        advanceScannerChar(src, pos, line, column);
+        skipScannerComment(src, pos, line, column);
+        continue;
+      }
+      if (depth < (topLevelEntities ? 2 : 1))
+      {
+        return result;
+      }
+      advanceScannerChar(src, pos, line, column);
+      continue;
+    }
+
+    if (ch == ';')
+    {
+      advanceScannerChar(src, pos, line, column);
+      skipScannerComment(src, pos, line, column);
+      continue;
+    }
+
+    if (ch == '"')
+    {
+      if (topLevelEntities && depth == 1 && seenChildInEntity)
+      {
+        return result;
+      }
+      if (depth == 0)
+      {
+        return result;
+      }
+      advanceScannerChar(src, pos, line, column);
+      bool escaped = false;
+      bool closed = false;
+      while (pos < n)
+      {
+        const char qc = src[pos];
+        if (qc == '\n' || qc == '\r')
+        {
+          return result;
+        }
+        if (qc == '"' && !escaped)
+        {
+          advanceScannerChar(src, pos, line, column);
+          closed = true;
+          break;
+        }
+        escaped = (qc == '\\') ? !escaped : false;
+        advanceScannerChar(src, pos, line, column);
+      }
+      if (!closed)
+      {
+        return result;
+      }
+      continue;
+    }
+
+    if (ch == '{')
+    {
+      if (topLevelEntities)
+      {
+        if (depth == 0)
+        {
+          currentEntityIdx = result.entities.size();
+          currentEntityObjInfoIdx = result.totalObjectInfos++;
+          result.entities.push_back(
+            ScannedEntitySpan{pos, pos, line, column, FileLocation{}, currentEntityObjInfoIdx});
+          seenChildInEntity = false;
+          depth = 1;
+        }
+        else if (depth == 1)
+        {
+          if (!seenChildInEntity)
+          {
+            result.entities[currentEntityIdx].headerEndOffset = pos;
+            seenChildInEntity = true;
+          }
+          currentObject = ScannedObjectSpan{
+            pos, 0u, line, column, currentEntityObjInfoIdx, result.totalObjectInfos++};
+          depth = 2;
+        }
+        else if (depth == 2)
+        {
+          depth = 3;
+        }
+        else
+        {
+          return result;
+        }
+      }
+      else
+      {
+        if (depth == 0)
+        {
+          currentObject = ScannedObjectSpan{
+            pos, 0u, line, column, std::nullopt, result.totalObjectInfos++};
+          depth = 1;
+        }
+        else if (depth == 1)
+        {
+          depth = 2;
+        }
+        else
+        {
+          return result;
+        }
+      }
+      advanceScannerChar(src, pos, line, column);
+      continue;
+    }
+
+    if (ch == '}')
+    {
+      if (topLevelEntities)
+      {
+        if (depth == 1)
+        {
+          if (!seenChildInEntity)
+          {
+            result.entities[currentEntityIdx].headerEndOffset = pos;
+          }
+          result.entities[currentEntityIdx].endLocation = FileLocation{line, column};
+          depth = 0;
+        }
+        else if (depth == 2)
+        {
+          advanceScannerChar(src, pos, line, column);
+          currentObject.endOffset = pos;
+          result.objects.push_back(currentObject);
+          depth = 1;
+          continue;
+        }
+        else if (depth == 3)
+        {
+          depth = 2;
+        }
+        else
+        {
+          return result;
+        }
+      }
+      else
+      {
+        if (depth == 1)
+        {
+          advanceScannerChar(src, pos, line, column);
+          currentObject.endOffset = pos;
+          result.objects.push_back(currentObject);
+          depth = 0;
+          continue;
+        }
+        else if (depth == 2)
+        {
+          depth = 1;
+        }
+        else
+        {
+          return result;
+        }
+      }
+      advanceScannerChar(src, pos, line, column);
+      continue;
+    }
+
+    if (depth < (topLevelEntities ? 2 : 1))
+    {
+      return result;
+    }
+    advanceScannerChar(src, pos, line, column);
+  }
+
+  if (depth != 0)
+  {
+    return result;
+  }
+
+  result.valid = true;
+  return result;
+}
+
+class BufferedParserStatus : public ParserStatus
+{
+public:
+  struct Message
+  {
+    LogLevel level;
+    std::string text;
+  };
+
+  std::vector<Message> messages;
+
+  explicit BufferedParserStatus(Logger& nullLogger)
+    : ParserStatus{nullLogger, ""}
+  {
+  }
+
+private:
+  void doProgress(double) override {}
+  void doLog(const LogLevel level, const std::string& str) override
+  {
+    messages.push_back(Message{level, str});
+  }
+};
+
+class ChunkObjectParser : public StandardMapParser
+{
+private:
+  std::optional<MapReader::BrushInfo> m_currentBrush;
+  std::optional<MapReader::PatchInfo> m_currentPatch;
+  std::optional<size_t> m_entityInfoIndex;
+
+public:
+  ChunkObjectParser(const MapFormat sourceFormat, const MapFormat targetFormat)
+    : StandardMapParser{"", sourceFormat, targetFormat}
+  {
+  }
+
+  void parseSpan(
+    const std::string_view slice,
+    const ScannedObjectSpan& span,
+    ParserStatus& status,
+    std::optional<MapReader::ObjectInfo>& out)
+  {
+    m_currentBrush.reset();
+    m_currentPatch.reset();
+    m_entityInfoIndex = span.entityInfoIndex;
+
+    resetSource(slice, span.startLine, span.startColumn);
+    parseSingleObject(status);
+
+    if (m_currentBrush)
+    {
+      out.emplace(MapReader::BrushInfo{std::move(*m_currentBrush)});
+    }
+    else if (m_currentPatch)
+    {
+      out.emplace(MapReader::PatchInfo{std::move(*m_currentPatch)});
+    }
+  }
+
+private:
+  void onBeginEntity(
+    const FileLocation&, std::vector<EntityProperty>, ParserStatus&) override
+  {
+    contract_assert(false);
+  }
+
+  void onEndEntity(const FileLocation&, ParserStatus&) override { contract_assert(false); }
+
+  void onBeginBrush(const FileLocation& location, ParserStatus&) override
+  {
+    m_currentBrush.emplace(
+      MapReader::BrushInfo{{}, location, std::nullopt, m_entityInfoIndex});
+  }
+
+  void onEndBrush(const FileLocation& endLocation, ParserStatus&) override
+  {
+    contract_pre(m_currentBrush.has_value());
+    m_currentBrush->endLocation = endLocation;
+  }
+
+  void onStandardBrushFace(
+    const FileLocation& location,
+    const MapFormat targetMapFormat,
+    const vm::vec3d& point1,
+    const vm::vec3d& point2,
+    const vm::vec3d& point3,
+    std::string materialName,
+    const UvAttributes& uvAttributes,
+    const SurfaceAttributes& surfaceAttributes,
+    ParserStatus& status) override
+  {
+    BrushFace::createFromStandard(
+      point1,
+      point2,
+      point3,
+      std::move(materialName),
+      uvAttributes,
+      surfaceAttributes,
+      targetMapFormat)
+      | kdl::transform([&](auto face) {
+          face.setFilePosition(location.line, location.column.value_or(1));
+          contract_pre(m_currentBrush.has_value());
+          m_currentBrush->faces.push_back(std::move(face));
+        })
+      | kdl::transform_error(
+        [&](auto e) { status.error(location, fmt::format("Skipping face: {}", e.msg)); });
+  }
+
+  void onValveBrushFace(
+    const FileLocation& location,
+    const MapFormat targetMapFormat,
+    const vm::vec3d& point1,
+    const vm::vec3d& point2,
+    const vm::vec3d& point3,
+    std::string materialName,
+    const UvAttributes& uvAttributes,
+    const SurfaceAttributes& surfaceAttributes,
+    const vm::vec3d& uAxis,
+    const vm::vec3d& vAxis,
+    ParserStatus& status) override
+  {
+    BrushFace::createFromValve(
+      point1,
+      point2,
+      point3,
+      std::move(materialName),
+      uvAttributes,
+      surfaceAttributes,
+      uAxis,
+      vAxis,
+      targetMapFormat)
+      | kdl::transform([&](BrushFace&& face) {
+          face.setFilePosition(location.line, location.column.value_or(1));
+          contract_pre(m_currentBrush.has_value());
+          m_currentBrush->faces.push_back(std::move(face));
+        })
+      | kdl::transform_error(
+        [&](auto e) { status.error(location, fmt::format("Skipping face: {}", e.msg)); });
+  }
+
+  void onPatch(
+    const FileLocation& startLocation,
+    const FileLocation& endLocation,
+    MapFormat,
+    const size_t rowCount,
+    const size_t columnCount,
+    std::vector<vm::vec<double, 5>> controlPoints,
+    std::string materialName,
+    std::optional<PatchSubdivisions> explicitSubdivisions,
+    ParserStatus&) override
+  {
+    m_currentPatch.emplace(MapReader::PatchInfo{
+      rowCount,
+      columnCount,
+      std::move(controlPoints),
+      std::move(materialName),
+      std::move(explicitSubdivisions),
+      startLocation,
+      endLocation,
+      m_entityInfoIndex});
+  }
+};
+
+struct ChunkParseOutput
+{
+  bool cancelled = false;
+  std::optional<std::string> error;
+  std::vector<BufferedParserStatus::Message> messages;
+};
+
+void replayBufferedMessages(
+  ParserStatus& status, const std::vector<BufferedParserStatus::Message>& messages)
+{
+  for (const auto& msg : messages)
+  {
+    switch (msg.level)
+    {
+    case LogLevel::Debug:
+      status.debug(msg.text);
+      break;
+    case LogLevel::Info:
+      status.info(msg.text);
+      break;
+    case LogLevel::Warn:
+      status.warn(msg.text);
+      break;
+    case LogLevel::Error:
+      status.error(msg.text);
+      break;
+    }
+  }
+}
+
+Result<void> runParallelObjectSpans(
+  const std::string_view sourceStr,
+  const MapFormat sourceFormat,
+  const MapFormat targetFormat,
+  const std::vector<ScannedObjectSpan>& objects,
+  std::vector<std::optional<MapReader::ObjectInfo>>& parsedSlots,
+  ParserStatus& status,
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
+{
+  if (objects.empty())
+  {
+    return kdl::void_success;
+  }
+
+  const size_t maxWorkers =
+    std::max<size_t>(1u, static_cast<size_t>(std::thread::hardware_concurrency()) * 2u);
+  const size_t chunkCount =
+    std::clamp<size_t>((objects.size() + 127u) / 128u, 1u, maxWorkers);
+  const size_t chunkSize = (objects.size() + chunkCount - 1u) / chunkCount;
+
+  std::vector<std::pair<size_t, size_t>> ranges;
+  ranges.reserve(chunkCount);
+  for (size_t begin = 0u; begin < objects.size(); begin += chunkSize)
+  {
+    ranges.emplace_back(begin, std::min(begin + chunkSize, objects.size()));
+  }
+
+  std::atomic<size_t> completedChunks = 0u;
+  auto tasks = ranges | std::views::transform([&](const auto range) {
+                 return std::function{[&, range]() -> ChunkParseOutput {
+                   ChunkParseOutput output;
+                   NullLogger nullLogger;
+                   BufferedParserStatus bufferedStatus{nullLogger};
+                   ChunkObjectParser parser{sourceFormat, targetFormat};
+
+                   try
+                   {
+                     for (size_t i = range.first; i < range.second; ++i)
+                     {
+                       if (
+                         (i & 63u) == 0u && progress.cancelFlag
+                         && progress.cancelFlag->load(std::memory_order_relaxed))
+                       {
+                         output.cancelled = true;
+                         break;
+                       }
+                       const auto& span = objects[i];
+                       parser.parseSpan(
+                         sourceStr.substr(span.startOffset, span.endOffset - span.startOffset),
+                         span,
+                         bufferedStatus,
+                         parsedSlots[span.objectInfoIndex]);
+                     }
+                   }
+                   catch (const ParserException& e)
+                   {
+                     output.error = e.what();
+                   }
+
+                   output.messages = std::move(bufferedStatus.messages);
+                   const size_t done =
+                     completedChunks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                   if (progress.onProgress)
+                   {
+                     const int pct =
+                       15 + static_cast<int>((done * 20u) / ranges.size());
+                     progress.onProgress(pct);
+                   }
+                   return output;
+                 }};
+               });
+
+  auto results = taskManager.run_tasks_and_wait(std::move(tasks));
+  for (const auto& res : results)
+  {
+    if (res.cancelled)
+    {
+      return Error{"Cancelled"};
+    }
+    if (res.error)
+    {
+      return Error{*res.error};
+    }
+  }
+  for (const auto& res : results)
+  {
+    replayBufferedMessages(status, res.messages);
+  }
+  return kdl::void_success;
+}
+
+void compactObjectInfos(
+  std::vector<std::optional<MapReader::ObjectInfo>>& slots,
+  std::vector<MapReader::ObjectInfo>& out)
+{
+  auto oldToNew =
+    std::vector<size_t>(slots.size(), std::numeric_limits<size_t>::max());
+  out.reserve(slots.size());
+
+  const auto remapParent = [&](std::optional<size_t>& parentIndex) {
+    if (parentIndex && *parentIndex < oldToNew.size())
+    {
+      const size_t mapped = oldToNew[*parentIndex];
+      if (mapped != std::numeric_limits<size_t>::max())
+      {
+        *parentIndex = mapped;
+        return;
+      }
+    }
+    parentIndex.reset();
+  };
+
+  for (size_t i = 0u; i < slots.size(); ++i)
+  {
+    if (!slots[i])
+    {
+      continue;
+    }
+    oldToNew[i] = out.size();
+    std::visit(
+      kdl::overload(
+        [](MapReader::EntityInfo&) {},
+        [&](MapReader::BrushInfo& brushInfo) { remapParent(brushInfo.parentIndex); },
+        [&](MapReader::PatchInfo& patchInfo) { remapParent(patchInfo.parentIndex); }),
+      *slots[i]);
+    out.push_back(std::move(*slots[i]));
+  }
+}
+
+bool isCancelledError(
+  const Result<void>& result, const std::atomic<bool>* cancelFlag)
+{
+  if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+  {
+    return true;
+  }
+  return result.is_error() && std::get<Error>(result.error()).msg == "Cancelled";
+}
+
 } // namespace
 
 MapReader::MapReader(
@@ -76,24 +712,142 @@ MapReader::MapReader(
   const MapFormat targetMapFormat,
   EntityPropertyConfig entityPropertyConfig)
   : StandardMapParser{str, sourceMapFormat, targetMapFormat}
+  , m_sourceStr{str}
   , m_entityPropertyConfig{std::move(entityPropertyConfig)}
 {
 }
 
 Result<void> MapReader::readEntities(
-  const vm::bbox3d& worldBounds, ParserStatus& status, kdl::task_manager& taskManager)
+  const vm::bbox3d& worldBounds,
+  ParserStatus& status,
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
 {
   m_worldBounds = worldBounds;
+  if (m_sourceStr.size() >= ParallelParseMinBytes)
+  {
+    auto scan = scanMapStructure(m_sourceStr, true, progress.cancelFlag);
+    if (scan.cancelled)
+    {
+      return Error{"Cancelled"};
+    }
+    if (scan.valid)
+    {
+      if (progress.onProgress)
+      {
+        progress.onProgress(10);
+      }
+
+      std::vector<std::optional<ObjectInfo>> parsedSlots(scan.totalObjectInfos);
+      bool fallbackToSerial = false;
+      try
+      {
+        for (const auto& entitySpan : scan.entities)
+        {
+          if (
+            progress.cancelFlag
+            && progress.cancelFlag->load(std::memory_order_relaxed))
+          {
+            return Error{"Cancelled"};
+          }
+          const auto sliceLen = entitySpan.headerEndOffset - entitySpan.startOffset + 1u;
+          resetSource(
+            m_sourceStr.substr(entitySpan.startOffset, sliceLen),
+            entitySpan.startLine,
+            entitySpan.startColumn);
+          auto properties = parseEntityHeaderProperties(status);
+          parsedSlots[entitySpan.objectInfoIndex].emplace(EntityInfo{
+            std::move(properties),
+            FileLocation{entitySpan.startLine, entitySpan.startColumn},
+            entitySpan.endLocation});
+        }
+      }
+      catch (const ParserException&)
+      {
+        fallbackToSerial = true;
+      }
+
+      if (!fallbackToSerial)
+      {
+        if (progress.onProgress)
+        {
+          progress.onProgress(15);
+        }
+
+        auto parseResult = runParallelObjectSpans(
+          m_sourceStr,
+          m_sourceMapFormat,
+          m_targetMapFormat,
+          scan.objects,
+          parsedSlots,
+          status,
+          taskManager,
+          progress);
+        if (parseResult.is_success())
+        {
+          compactObjectInfos(parsedSlots, m_objectInfos);
+          return createNodes(status, taskManager, progress);
+        }
+        if (isCancelledError(parseResult, progress.cancelFlag))
+        {
+          return parseResult;
+        }
+      }
+
+      m_objectInfos.clear();
+      m_currentEntityInfo.reset();
+      resetSource(m_sourceStr, 1u, 1u);
+    }
+  }
+
   return parseEntities(status)
-         | kdl::transform([&]() { createNodes(status, taskManager); });
+         | kdl::and_then([&]() { return createNodes(status, taskManager, progress); });
 }
 
 Result<void> MapReader::readBrushes(
-  const vm::bbox3d& worldBounds, ParserStatus& status, kdl::task_manager& taskManager)
+  const vm::bbox3d& worldBounds,
+  ParserStatus& status,
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
 {
   m_worldBounds = worldBounds;
+  if (m_sourceStr.size() >= ParallelParseMinBytes)
+  {
+    auto scan = scanMapStructure(m_sourceStr, false, progress.cancelFlag);
+    if (scan.cancelled)
+    {
+      return Error{"Cancelled"};
+    }
+    if (scan.valid)
+    {
+      std::vector<std::optional<ObjectInfo>> parsedSlots(scan.totalObjectInfos);
+      auto parseResult = runParallelObjectSpans(
+        m_sourceStr,
+        m_sourceMapFormat,
+        m_targetMapFormat,
+        scan.objects,
+        parsedSlots,
+        status,
+        taskManager,
+        progress);
+      if (parseResult.is_success())
+      {
+        compactObjectInfos(parsedSlots, m_objectInfos);
+        return createNodes(status, taskManager, progress);
+      }
+      if (isCancelledError(parseResult, progress.cancelFlag))
+      {
+        return parseResult;
+      }
+
+      m_objectInfos.clear();
+      m_currentEntityInfo.reset();
+      resetSource(m_sourceStr, 1u, 1u);
+    }
+  }
+
   return parseBrushesOrPatches(status)
-         | kdl::transform([&]() { createNodes(status, taskManager); });
+         | kdl::and_then([&]() { return createNodes(status, taskManager, progress); });
 }
 
 Result<void> MapReader::readBrushFaces(
@@ -675,49 +1429,105 @@ CreateNodeResult createPatchNode(MapReader::PatchInfo patchInfo)
  * create. We need the indices to remain correct because we use them to refer to parent
  * nodes later.
  */
-std::vector<std::optional<NodeInfo>> createNodesFromObjectInfos(
+Result<std::vector<std::optional<NodeInfo>>> createNodesFromObjectInfos(
   const EntityPropertyConfig& entityPropertyConfig,
   std::vector<MapReader::ObjectInfo> objectInfos,
   const vm::bbox3d& worldBounds,
   const MapFormat mapFormat,
   ParserStatus& status,
-  kdl::task_manager& taskManager)
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
 {
-  // create nodes in parallel, moving data out of objectInfos
-  // we store optionals in the result vector to make the elements default constructible,
-  // which is a requirement for parallel transform
-  auto tasks = objectInfos | std::views::transform([&](auto& objectInfo) {
-                 return std::function{[&]() -> CreateNodeResult {
-                   return std::visit(
-                     kdl::overload(
-                       [&](MapReader::EntityInfo& entityInfo) {
-                         return createNodeFromEntityInfo(
-                           entityPropertyConfig, std::move(entityInfo), mapFormat);
-                       },
-                       [&](MapReader::BrushInfo& brushInfo) {
-                         return createBrushNode(std::move(brushInfo), worldBounds);
-                       },
-                       [&](MapReader::PatchInfo& patchInfo) {
-                         return createPatchNode(std::move(patchInfo));
-                       }),
-                     objectInfo);
+  const size_t total = objectInfos.size();
+  std::vector<std::optional<NodeInfo>> nodeInfos(total);
+  if (total == 0u)
+  {
+    return nodeInfos;
+  }
+
+  const size_t maxChunks = std::max<size_t>(
+    1u,
+    std::min<size_t>(
+      64u, static_cast<size_t>(std::thread::hardware_concurrency()) * 2u));
+  const size_t chunkCount =
+    std::clamp<size_t>((total + 63u) / 64u, 1u, maxChunks);
+  const size_t chunkSize = (total + chunkCount - 1u) / chunkCount;
+
+  std::vector<std::pair<size_t, size_t>> ranges;
+  ranges.reserve(chunkCount);
+  for (size_t begin = 0u; begin < total; begin += chunkSize)
+  {
+    ranges.emplace_back(begin, std::min(begin + chunkSize, total));
+  }
+
+  struct ChunkCreateResult
+  {
+    bool cancelled = false;
+    std::vector<NodeError> errors;
+  };
+
+  std::atomic<size_t> completedChunks = 0u;
+  auto tasks = ranges | std::views::transform([&](const auto range) {
+                 return std::function{[&, range]() -> ChunkCreateResult {
+                   ChunkCreateResult chunkRes;
+                   for (size_t i = range.first; i < range.second; ++i)
+                   {
+                     if (
+                       (i & 63u) == 0u && progress.cancelFlag
+                       && progress.cancelFlag->load(std::memory_order_relaxed))
+                     {
+                       chunkRes.cancelled = true;
+                       break;
+                     }
+
+                     auto res = std::visit(
+                       kdl::overload(
+                         [&](MapReader::EntityInfo& entityInfo) {
+                           return createNodeFromEntityInfo(
+                             entityPropertyConfig, std::move(entityInfo), mapFormat);
+                         },
+                         [&](MapReader::BrushInfo& brushInfo) {
+                           return createBrushNode(std::move(brushInfo), worldBounds);
+                         },
+                         [&](MapReader::PatchInfo& patchInfo) {
+                           return createPatchNode(std::move(patchInfo));
+                         }),
+                       objectInfos[i]);
+                     if (res.is_success())
+                     {
+                       nodeInfos[i] = std::move(res).value();
+                     }
+                     else
+                     {
+                       chunkRes.errors.push_back(std::get<NodeError>(res.error()));
+                     }
+                   }
+
+                   const size_t done =
+                     completedChunks.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                   if (progress.onProgress)
+                   {
+                     const int pct =
+                       35 + static_cast<int>((done * 15u) / ranges.size());
+                     progress.onProgress(pct);
+                   }
+                   return chunkRes;
                  }};
                });
 
   auto results = taskManager.run_tasks_and_wait(std::move(tasks));
-  return results | std::views::transform([&](auto& createNodeResult) {
-           return std::move(createNodeResult)
-                  | kdl::transform([&](NodeInfo&& nodeInfo) -> std::optional<NodeInfo> {
-                      return std::move(nodeInfo);
-                    })
-                  | kdl::transform_error(
-                    [&](const NodeError& e) -> std::optional<NodeInfo> {
-                      status.error(e.location, e.msg);
-                      return std::nullopt;
-                    })
-                  | kdl::value();
-         })
-         | kdl::ranges::to<std::vector>();
+  for (const auto& res : results)
+  {
+    for (const auto& e : res.errors)
+    {
+      status.error(e.location, e.msg);
+    }
+    if (res.cancelled)
+    {
+      return Error{"Cancelled"};
+    }
+  }
+  return nodeInfos;
 }
 
 void validateDuplicateLayersAndGroups(
@@ -946,6 +1756,7 @@ std::unordered_map<Node*, Node*> buildNodeToParentMap(
   }
   return nodeToParentMap;
 }
+
 } // namespace
 
 /**
@@ -965,16 +1776,23 @@ std::unordered_map<Node*, Node*> buildNodeToParentMap(
  * Nodes for which the parent node is not known (e.g. when parsing only brushes) are added
  * to a default parent, which is returned from the `onWorldNode` callback.
  */
-void MapReader::createNodes(ParserStatus& status, kdl::task_manager& taskManager)
+Result<void> MapReader::createNodes(
+  ParserStatus& status, kdl::task_manager& taskManager, const MapReadProgress& progress)
 {
   // create nodes from the recorded object infos
-  auto nodeInfos = createNodesFromObjectInfos(
+  auto nodeInfosResult = createNodesFromObjectInfos(
     m_entityPropertyConfig,
     std::move(m_objectInfos),
     m_worldBounds,
     m_targetMapFormat,
     status,
-    taskManager);
+    taskManager,
+    progress);
+  if (!nodeInfosResult)
+  {
+    return std::get<Error>(nodeInfosResult.error());
+  }
+  auto nodeInfos = std::move(nodeInfosResult).value();
 
   // call onWorldNode for the first world node, remember the default parent and clear out
   // all other world nodes the brushes belonging to redundant world nodes will be added to
@@ -1029,6 +1847,7 @@ void MapReader::createNodes(ParserStatus& status, kdl::task_manager& taskManager
         [&](PatchNode&) { onNode(parentNode, std::move(node), status); }));
     }
   }
+  return kdl::void_success;
 }
 
 /**

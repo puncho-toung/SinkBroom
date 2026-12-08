@@ -33,16 +33,19 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/MapFormat.h"
+#include "mdl/TagAttribute.h"
 #include "render/BrushRenderer.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
 
 #include "kd/filesystem_utils.h"
 #include "kd/result.h"
+#include "kd/task_manager.h"
 
 #include "vm/bbox.h"
 
 #include <fstream>
+#include <memory>
 #include <optional>
 #include <unordered_map>
 #include <vector>
@@ -69,12 +72,15 @@ struct PreferenceManagerInstance
 };
 
 mdl::BrushNode makeCubeBrushNode(
-  gl::Material& material, const vm::vec3d& center = vm::vec3d{0, 0, 0})
+  gl::Material& material,
+  const vm::vec3d& center = vm::vec3d{0, 0, 0},
+  const double halfExtent = 32.0)
 {
-  const auto worldBounds = vm::bbox3d{4096.0};
+  const auto worldBounds = vm::bbox3d{65536.0};
   auto builder = mdl::BrushBuilder{mdl::MapFormat::Standard, worldBounds};
   const auto bounds = vm::bbox3d{
-    center - vm::vec3d{32.0, 32.0, 32.0}, center + vm::vec3d{32.0, 32.0, 32.0}};
+    center - vm::vec3d{halfExtent, halfExtent, halfExtent},
+    center + vm::vec3d{halfExtent, halfExtent, halfExtent}};
   auto brush = builder.createCuboid(bounds, "material") | kdl::value();
   for (auto& face : brush.faces())
   {
@@ -280,6 +286,106 @@ TEST_CASE("BrushRenderer rendering")
     renderer.render(renderContext, batch);
     batch.render(renderContext);
 
+    CHECK(drawCallCount == 2);
+  }
+
+  SECTION("B8 spatial cells cull off-screen cells and shard by 2048 bounds")
+  {
+    auto renderer = BrushRenderer{};
+    // camera is looking +X from origin: visible brush at +4000, behind-camera brush at -4000
+    auto visibleBrush = makeCubeBrushNode(opaqueMaterial, vm::vec3d{4000.0, 0.0, 0.0});
+    auto offscreenBrush = makeCubeBrushNode(opaqueMaterial, vm::vec3d{-4000.0, 0.0, 0.0});
+    renderer.addBrush(visibleBrush);
+    renderer.addBrush(offscreenBrush);
+    CHECK(renderer.cellCount() == 2u);
+
+    auto batch = RenderBatch{vboManager};
+    renderer.render(renderContext, batch);
+    batch.render(renderContext);
+
+    CHECK(drawCallCount == 1);
+  }
+
+  SECTION("B8 D1 fade batches draw cell-by-cell back to front")
+  {
+    auto fadeMatNear = gl::Material{"fadeNear", createTextureResource(gl::Texture{4, 4})};
+    fadeMatNear.setAlphaFunc(gl::MaterialAlphaFunc::Compare::GreaterEqual, 0.25f);
+    auto fadeMatFar = gl::Material{"fadeFar", createTextureResource(gl::Texture{4, 4})};
+    fadeMatFar.setAlphaFunc(gl::MaterialAlphaFunc::Compare::GreaterEqual, 0.75f);
+
+    auto renderer = BrushRenderer{};
+    renderer.setForceTransparent(true);
+    renderer.setTransparencyAlpha(0.5f);
+
+    // Put brushes in distinct 2048 cells along +X
+    auto nearBrush = makeCubeBrushNode(fadeMatNear, vm::vec3d{1000.0, 0.0, 0.0});
+    auto farBrush = makeCubeBrushNode(fadeMatFar, vm::vec3d{5000.0, 0.0, 0.0});
+    renderer.addBrush(nearBrush);
+    renderer.addBrush(farBrush);
+    CHECK(renderer.cellCount() == 2u);
+
+    auto batch = RenderBatch{vboManager};
+    renderer.render(renderContext, batch);
+    batch.render(renderContext);
+
+    CHECK(drawnThresholds == std::vector<GLfloat>{0.75f, 0.25f});
+  }
+
+  SECTION("B8 parallel validation via task_manager across multiple cells succeeds")
+  {
+    auto taskManager = kdl::task_manager{4};
+    auto renderer = BrushRenderer{};
+    renderer.setTaskManager(&taskManager);
+
+    std::vector<std::unique_ptr<mdl::BrushNode>> brushes;
+    brushes.reserve(6);
+    const auto worldBounds = vm::bbox3d{65536.0};
+    auto builder = mdl::BrushBuilder{mdl::MapFormat::Standard, worldBounds};
+    for (int i = 0; i < 6; ++i)
+    {
+      const auto center = vm::vec3d{2500.0 * (i + 1), 0.0, 0.0};
+      const auto bounds = vm::bbox3d{
+        center - vm::vec3d{32.0, 32.0, 32.0},
+        center + vm::vec3d{32.0, 32.0, 32.0}};
+      auto brush = builder.createCuboid(bounds, "material") | kdl::value();
+      for (auto& face : brush.faces())
+      {
+        face.setMaterial(&opaqueMaterial);
+      }
+      brushes.push_back(std::make_unique<mdl::BrushNode>(std::move(brush)));
+    }
+    for (const auto& b : brushes)
+    {
+      renderer.addBrush(*b);
+    }
+    CHECK(renderer.cellCount() == 6u);
+
+    auto batch = RenderBatch{vboManager};
+    renderer.render(renderContext, batch);
+    batch.render(renderContext);
+
+    CHECK(renderer.valid());
+    CHECK(drawCallCount == 6);
+  }
+
+  SECTION("B12 invalidateMaterials only dirties cells using those materials")
+  {
+    auto otherMaterial =
+      gl::Material{"other", createTextureResource(gl::Texture{4, 4})};
+    auto renderer = BrushRenderer{};
+    auto b1 = makeCubeBrushNode(opaqueMaterial, vm::vec3d{100.0, 0.0, 0.0});
+    auto b2 = makeCubeBrushNode(otherMaterial, vm::vec3d{5000.0, 0.0, 0.0});
+    renderer.addBrush(b1);
+    renderer.addBrush(b2);
+    renderer.validate();
+    CHECK(renderer.valid());
+
+    renderer.invalidateMaterials({&opaqueMaterial});
+    CHECK(!renderer.valid());
+
+    auto batch = RenderBatch{vboManager};
+    renderer.render(renderContext, batch);
+    batch.render(renderContext);
     CHECK(drawCallCount == 2);
   }
 

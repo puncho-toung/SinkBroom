@@ -102,6 +102,7 @@ const Entity& EntityNodeBase::entity() const
 Entity EntityNodeBase::setEntity(Entity entity)
 {
   const auto notifyChange = NotifyPropertyChange{*this};
+  invalidateSerializedCache();
   return std::exchange(m_entity, std::move(entity));
 }
 

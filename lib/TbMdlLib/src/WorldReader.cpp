@@ -72,7 +72,8 @@ Result<std::unique_ptr<WorldNode>> WorldReader::tryRead(
   const EntityPropertyConfig& entityPropertyConfig,
   ParserStatus& status,
   kdl::task_manager& taskManager,
-  const WorldReaderNodeTree nodeTree)
+  const WorldReaderNodeTree nodeTree,
+  const MapReadProgress& progress)
 {
   auto parserErrors = std::vector<std::tuple<MapFormat, std::string>>{};
 
@@ -82,14 +83,22 @@ Result<std::unique_ptr<WorldNode>> WorldReader::tryRead(
     {
       continue;
     }
+    if (progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed))
+    {
+      return Error{"Cancelled"};
+    }
 
     auto reader = WorldReader{str, mapFormat, entityPropertyConfig};
-    if (auto result = reader.read(worldBounds, status, taskManager, nodeTree))
+    if (auto result = reader.read(worldBounds, status, taskManager, nodeTree, progress))
     {
       return result;
     }
     else
     {
+      if (progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed))
+      {
+        return Error{"Cancelled"};
+      }
       std::visit(
         [&](const auto& e) { parserErrors.emplace_back(mapFormat, e.msg); },
         result.error());
@@ -174,15 +183,20 @@ Result<std::unique_ptr<WorldNode>> WorldReader::read(
   const vm::bbox3d& worldBounds,
   ParserStatus& status,
   kdl::task_manager& taskManager,
-  const WorldReaderNodeTree nodeTree)
+  const WorldReaderNodeTree nodeTree,
+  const MapReadProgress& progress)
 {
-  return readEntities(worldBounds, status, taskManager) | kdl::transform([&]() {
+  return readEntities(worldBounds, status, taskManager, progress) | kdl::transform([&]() {
            sanitizeLayerSortIndicies(*m_worldNode, status);
            setLinkIds(*m_worldNode, status);
            if (nodeTree == WorldReaderNodeTree::Build)
            {
-             m_worldNode->rebuildNodeTree();
+             m_worldNode->rebuildNodeTree(taskManager);
              m_worldNode->enableNodeTreeUpdates();
+           }
+           if (progress.onProgress)
+           {
+             progress.onProgress(55);
            }
            return std::move(m_worldNode);
          });

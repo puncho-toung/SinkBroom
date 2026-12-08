@@ -56,6 +56,8 @@ void initializeShaders(Gl& gl, ShaderManager& shaderManager)
     FaceShader,
     PatchShader,
     EdgeShader,
+    BrushFaceShader,
+    BrushEdgeShader,
     ColoredTextShader,
     TextBackgroundShader,
     MaterialBrowserShader,

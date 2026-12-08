@@ -36,11 +36,16 @@ namespace tb::gl
 {
 
 MaterialManager::MaterialManager(Logger& logger)
-  : m_logger{logger}
+  : m_logger{&logger}
 {
 }
 
 MaterialManager::~MaterialManager() = default;
+
+void MaterialManager::setLogger(Logger& logger)
+{
+  m_logger = &logger;
+}
 
 void MaterialManager::setMaterialCollections(std::vector<MaterialCollection> collections)
 {
@@ -98,7 +103,7 @@ void MaterialManager::addMaterialCollection(MaterialCollection collection)
   const auto index = m_collections.size();
   m_collections.push_back(std::move(collection));
 
-  m_logger.debug() << "Added material collection " << m_collections[index].path();
+  m_logger->debug() << "Added material collection " << m_collections[index].path();
 }
 
 void MaterialManager::updateMaterials()

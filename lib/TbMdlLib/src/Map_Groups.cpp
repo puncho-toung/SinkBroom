@@ -617,29 +617,25 @@ std::vector<GroupNode*> extractLinkedGroups(Map& map)
 
 bool canExtractLinkedGroups(const Map& map)
 {
-  if (map.selection().nodes.empty())
+  if (map.selection().nodes.empty() || map.worldNode().groupCount() < 2u)
   {
     return false;
   }
 
-  const auto containingGroups = collectContainingGroups(map.selection().nodes);
-  if (containingGroups.size() != 1)
+  auto* containingGroup = map.selection().singleContainingGroup();
+  if (!containingGroup)
   {
     return false;
   }
 
-  auto& containingGroup = *containingGroups.front();
   if (
-    containingGroup.descendantSelectionCount()
-    == collectSelectableNodes({&containingGroup}, map.editorContext()).size())
+    containingGroup->descendantSelectionCount()
+    == collectSelectableNodes({containingGroup}, map.editorContext()).size())
   {
     return false;
   }
 
-  return collectGroupsWithLinkId(
-           {const_cast<WorldNode*>(&map.worldNode())}, containingGroup.linkId())
-           .size()
-         > 1;
+  return map.worldNode().linkedGroupCount(containingGroup->linkId()) > 1u;
 }
 
 bool canUpdateLinkedGroups(const std::vector<Node*>& nodes)

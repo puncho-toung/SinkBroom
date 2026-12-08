@@ -39,8 +39,15 @@ const std::string& Object::linkId() const
 
 void Object::setLinkId(std::string linkId)
 {
-  m_linkId = std::move(linkId);
+  if (linkId != m_linkId)
+  {
+    auto oldLinkId = std::move(m_linkId);
+    m_linkId = std::move(linkId);
+    onLinkIdChanged(oldLinkId, m_linkId);
+  }
 }
+
+void Object::onLinkIdChanged(const std::string&, const std::string&) {}
 
 void Object::cloneLinkId(Object& object) const
 {

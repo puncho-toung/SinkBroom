@@ -20,8 +20,22 @@
 #pragma once
 
 #include "base/Result.h"
+#include "mdl/Brush.h"
+#include "mdl/MapFormat.h"
+#include "mdl/SurfaceAttributes.h"
+#include "mdl/UvAttributes.h"
 
+#include "vm/bbox.h"
+
+#include <atomic>
+#include <functional>
 #include <string>
+#include <vector>
+
+namespace kdl
+{
+class task_manager;
+}
 
 namespace tb::mdl
 {
@@ -34,6 +48,26 @@ struct TerrainMaterials
   std::string ground;
   std::string cliff;
 };
+
+struct TerrainBuildParams
+{
+  MapFormat format;
+  vm::bbox3d worldBounds;
+  UvAttributes uvAttributes;
+  SurfaceAttributes surfaceAttributes;
+};
+
+TerrainBuildParams terrainBuildParamsForMap(const Map& map);
+
+Result<std::vector<Brush>> buildTerrainBrushes(
+  const TerrainBuildParams& params,
+  const TerrainGeneration& generation,
+  const TerrainMaterials& materials,
+  kdl::task_manager& taskManager,
+  const std::atomic<bool>* cancelFlag = nullptr,
+  const std::function<void(int)>& onProgress = {});
+
+Result<void> insertTerrainBrushes(Map& map, std::vector<Brush> brushes);
 
 /**
  * Makes the generated ground as ordinary brushes in the current layer or group and selects

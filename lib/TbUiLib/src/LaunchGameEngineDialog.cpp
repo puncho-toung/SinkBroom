@@ -242,6 +242,17 @@ void LaunchGameEngineDialog::editGameEngines()
 
 void LaunchGameEngineDialog::launchEngine()
 {
+  if (const auto saveRes = m_document.map().waitForPendingSaves(); !saveRes)
+  {
+    const auto message = kdl::str_to_string(
+      "Could not launch game engine: pending save failed (",
+      std::get<Error>(saveRes.error()).msg,
+      ")");
+    QMessageBox::critical(
+      nullptr, "TrenchBroom", QString::fromStdString(message), QMessageBox::Ok);
+    return;
+  }
+
   const auto* profile = m_gameEngineList->selectedProfile();
   contract_assert(profile != nullptr);
 

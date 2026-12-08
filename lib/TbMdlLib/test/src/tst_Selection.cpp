@@ -19,7 +19,10 @@
 
 #include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
+#include "mdl/Map_Brushes.h"
+#include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/Entity.h"
@@ -534,6 +537,83 @@ TEST_CASE("Selection")
       selectNodes(map, {entityNode, brushNode});
       CHECK(map.selection().allBrushFaces().size() == 6);
     }
+  }
+
+  SECTION("applyChange set deselect")
+  {
+    auto* b1 =
+      brushBuilder.createCube(32.0, "m")
+        .transform([](auto b) { return std::make_unique<BrushNode>(std::move(b)); })
+        .value()
+        .release();
+    auto* b2 =
+      brushBuilder.createCube(32.0, "m")
+        .transform([](auto b) { return std::make_unique<BrushNode>(std::move(b)); })
+        .value()
+        .release();
+    auto* b3 =
+      brushBuilder.createCube(32.0, "m")
+        .transform([](auto b) { return std::make_unique<BrushNode>(std::move(b)); })
+        .value()
+        .release();
+    auto* orphan =
+      brushBuilder.createCube(32.0, "m")
+        .transform([](auto b) { return std::make_unique<BrushNode>(std::move(b)); })
+        .value()
+        .release();
+
+    addNodes(map, {{&parentForNodes(map), {b1, b2, b3}}});
+    deselectAll(map);
+    selectNodes(map, {b1, b2, b3});
+    REQUIRE(map.selection().nodes == std::vector<Node*>{b1, b2, b3});
+
+    // deselect subset + non-selected orphan preserves order of remaining nodes
+    deselectNodes(map, {b2, orphan});
+    CHECK(map.selection().nodes == std::vector<Node*>{b1, b3});
+
+    // deselect all remaining nodes alongside already-selected face handle
+    deselectAll(map);
+    selectBrushFaces(map, {{b1, 0}, {b1, 1}});
+    deselectBrushFaces(map, {{b1, 0}});
+    CHECK(map.selection().brushFaces == std::vector<BrushFaceHandle>{{b1, 1}});
+    delete orphan;
+  }
+
+  SECTION("ES P incremental aggregates and FaceAttribsSummary")
+  {
+    deselectAll(map);
+    auto bA = brushBuilder.createCube(32.0, "mat_a") | kdl::value();
+    auto bB = brushBuilder.createCube(32.0, "mat_a") | kdl::value();
+
+    auto* nodeA = new BrushNode{std::move(bA)};
+    auto* nodeB = new BrushNode{std::move(bB)};
+    auto* grp = new GroupNode{Group{"G"}};
+    auto* childBrush = new BrushNode{brushBuilder.createCube(32.0, "mat_b") | kdl::value()};
+    grp->addChild(childBrush);
+    addNodes(map, {{&parentForNodes(map), {nodeA, nodeB, grp}}});
+
+    selectNodes(map, {nodeA, nodeB});
+    CHECK(map.selection().commonBrushEntity() == &worldNode);
+    CHECK(map.selection().containingLayersUserSorted() == std::vector<LayerNode*>{worldNode.defaultLayer()});
+    CHECK(map.selection().singleContainingGroup() == nullptr);
+
+    const auto& s1 = map.selection().faceAttribsSummary();
+    CHECK(s1.totalFaces == 12u);
+    CHECK(s1.materialNameCounts.size() == 1u);
+    CHECK(s1.materialNameCounts.at("mat_a") == 12u);
+
+    // Selecting group adds 6 faces of mat_b incrementally
+    selectNodes(map, {grp});
+    const auto& s2 = map.selection().faceAttribsSummary();
+    CHECK(s2.totalFaces == 18u);
+    CHECK(s2.materialNameCounts.size() == 2u);
+    CHECK(s2.materialNameCounts.at("mat_b") == 6u);
+
+    // Deselecting group removes mat_b cleanly
+    deselectNodes(map, {grp});
+    const auto& s3 = map.selection().faceAttribsSummary();
+    CHECK(s3.totalFaces == 12u);
+    CHECK(s3.materialNameCounts.size() == 1u);
   }
 }
 

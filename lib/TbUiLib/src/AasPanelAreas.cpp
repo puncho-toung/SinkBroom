@@ -41,6 +41,7 @@
 #include "mdl/BrushNode.h"
 #include "mdl/EntityNode.h"
 #include "mdl/Map.h"
+#include "mdl/MapFormat.h"
 #include "mdl/PatchNode.h"
 #include "mdl/WorldNode.h"
 #include "render/AasOverlayRenderer.h"
@@ -822,6 +823,12 @@ void AasPanel::mapTransactionDone(
 
 void AasPanel::mapNodesTouched(const std::vector<mdl::Node*>& nodes)
 {
+  const auto& map = m_document.map();
+  if (map.worldNode().mapFormat() != mdl::MapFormat::Doom3_Valve && !m_overlay)
+  {
+    return;
+  }
+
   // Phase 2C H4 fix 1: told to mapTransactionDone when the transaction ends
   if (!m_aasGeometryChanged)
   {
@@ -848,6 +855,12 @@ void AasPanel::loadMapEditTime()
   m_undoneWriteTimes.clear();
   m_pointEntitiesChanged = false; // H4 fix 2
   const auto& map = m_document.map();
+  if (map.worldNode().mapFormat() != mdl::MapFormat::Doom3_Valve && !m_overlay)
+  {
+    m_lastMapEdit = QDateTime{};
+    m_lastMapEditReason.clear();
+    return;
+  }
   if (!map.persistent())
   {
     m_lastMapEdit = QDateTime::currentDateTime();
@@ -903,7 +916,9 @@ void AasPanel::writeMapEditRecord(const bool unsaved)
   // the next session
   const auto& map = m_document.map();
   m_unsavedGeometry = unsaved;
-  if (!map.persistent())
+  if (
+    (map.worldNode().mapFormat() != mdl::MapFormat::Doom3_Valve && !m_overlay)
+    || !map.persistent())
   {
     return;
   }

@@ -464,13 +464,13 @@ void Camera::validateMatrices() const
   doValidateMatrices(m_projectionMatrix, m_viewMatrix);
   m_matrix = m_projectionMatrix * m_viewMatrix;
 
-  m_inverseMatrix = *vm::invert(m_matrix);
+  m_inverseMatrix = vm::invert(m_matrix).value_or(vm::mat4x4f::identity());
   m_valid = true;
 }
 
 bool Camera::isValidZoom(const float zoom) const
 {
-  return zoom >= 0.02f && zoom <= 100.0f;
+  return zoom >= 0.005f && zoom <= 100.0f;
 }
 
 } // namespace tb::gl

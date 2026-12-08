@@ -28,6 +28,7 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/BrushSnap.h"
+#include "mdl/BrushVertexIndex.h"
 #include "mdl/CompactBrushState.h"
 #include "mdl/BrushVertexCommands.h"
 #include "mdl/EditorContext.h"
@@ -125,7 +126,9 @@ bool translatesLosslessly(
   const auto pd = p + delta;
   for (size_t i = 0u; i < 3u; ++i)
   {
-    if (!bitEqual(mp[i], pd[i]) || !bitEqual(pd[i] - delta[i], p[i]))
+    if (
+      !bitEqual(mp[i], pd[i]) || !bitEqual(pd[i] - delta[i], p[i])
+      || (delta[i] != 0.0 && !bitEqual(pd[i] - p[i], delta[i])))
     {
       return false;
     }
@@ -348,22 +351,21 @@ bool transformSelection(
     }
   }
 
-  // ES S3: a large MOVE stores a compact, reversible record per eligible brush instead of
-  // a whole-brush copy (undo is a swap, not a re-transform). Any other transform, or an
-  // ineligible brush, keeps the full-copy path unchanged.
+  // ES S3 / U: a large transform stores a compact, reversible record per eligible brush
+  // instead of a whole-brush copy (undo is a swap or parallel re-clip). Any ineligible
+  // brush falls back cleanly to the full-copy path unchanged.
   using FullEntry = std::pair<Node*, NodeContents>;
   using CompactEntry = std::pair<BrushNode*, CompactBrushState>;
-  using TransformEntry = std::variant<FullEntry, CompactEntry>;
+  using TransformEntry = std::variant<FullEntry, CompactEntry, CompactTransformSwap>;
   using TransformResult = Result<TransformEntry>;
 
-  // The compact move-undo path is used only when the caller opts in (a large move's
-  // release), so live drags, nudges and linked-group propagation keep the proven full-copy
-  // path and its collation. A hidden env gate lets a test A/B the two (both must save
-  // byte-identically). Read once.
+  // The compact move-undo path is used only when the caller opts in (a large transform),
+  // so live drags and linked-group propagation keep the proven full-copy path and its
+  // collation. A hidden env gate lets a test A/B the two (both must save byte-identically).
   static const auto compactMoveDisabled = std::getenv("TB_NO_COMPACT_MOVE") != nullptr;
-  const auto moveDelta = (allowCompactUndo && !compactMoveDisabled)
-                           ? asPureTranslation(transformation)
-                           : std::optional<vm::vec3d>{};
+  const bool compactEnabled = allowCompactUndo && !compactMoveDisabled;
+  const auto moveDelta =
+    compactEnabled ? asPureTranslation(transformation) : std::optional<vm::vec3d>{};
 
   const auto alignmentLock = map.editorContext().alignmentLock();
   const auto& entityPropertyConfig = map.worldNode().entityPropertyConfig();
@@ -415,9 +417,40 @@ bool transformSelection(
               }
             }
 
-            auto brush = brushNode.brush();
-            return brush.transform(map.worldBounds(), transformation, lockAlignment)
-                   | kdl::and_then([&]() -> TransformResult {
+            if (
+              compactEnabled
+              && !(containingGroup && containingGroup->closed())
+              && brushNode.brush().facesInClipOrder()
+              && brushNode.brush().faceCount() <= std::numeric_limits<uint16_t>::max())
+            {
+              const auto& oldBrush = brushNode.brush();
+              const auto oldFaceCount = oldBrush.faceCount();
+              return Brush::transformFromWithFaceMap(
+                       oldBrush, map.worldBounds(), transformation, lockAlignment)
+                     | kdl::and_then([&](auto&& pair) -> TransformResult {
+                         auto& [brush, newToOld] = pair;
+                         if (newToOld.size() == oldFaceCount)
+                         {
+                           CompactBrushState state;
+                           state.faces.reserve(oldFaceCount);
+                           for (const auto& f : oldBrush.faces())
+                           {
+                             state.faces.push_back(CompactFaceState{
+                               f.points(), f.boundary(), f.uvCoordSystem()});
+                           }
+                           state.facePermutation = std::move(newToOld);
+                           state.reclipOnSwap = true;
+                           return TransformEntry{CompactTransformSwap{
+                             &brushNode, std::move(state), std::move(brush)}};
+                         }
+                         return TransformEntry{
+                           FullEntry{&brushNode, NodeContents{std::move(brush)}}};
+                       });
+            }
+
+            return Brush::transformFrom(
+                     brushNode.brush(), map.worldBounds(), transformation, lockAlignment)
+                   | kdl::and_then([&](Brush&& brush) -> TransformResult {
                        return TransformEntry{
                          FullEntry{&brushNode, NodeContents{std::move(brush)}}};
                      });
@@ -435,6 +468,7 @@ bool transformSelection(
     | kdl::transform([&](auto entries) {
         auto fullNodes = std::vector<FullEntry>{};
         auto compactNodes = std::vector<CompactEntry>{};
+        auto compactTransformNodes = std::vector<CompactTransformSwap>{};
         for (auto& entry : entries)
         {
           std::visit(
@@ -442,6 +476,9 @@ bool transformSelection(
               [&](FullEntry& full) { fullNodes.push_back(std::move(full)); },
               [&](CompactEntry& compact) {
                 compactNodes.push_back(std::move(compact));
+              },
+              [&](CompactTransformSwap& swap) {
+                compactTransformNodes.push_back(std::move(swap));
               }),
             entry);
         }
@@ -450,14 +487,15 @@ bool transformSelection(
           commandName,
           std::move(fullNodes),
           collectContainingGroups(map.selection().nodes),
-          std::move(compactNodes));
+          std::move(compactNodes),
+          std::move(compactTransformNodes));
       })
     | kdl::value_or(false);
 
   if (success)
   {
-    map.pushRepeatableCommand([&, commandName, transformation]() {
-      transformSelection(map, commandName, transformation);
+    map.pushRepeatableCommand([&, commandName, transformation, allowCompactUndo]() {
+      transformSelection(map, commandName, transformation, allowCompactUndo);
     });
   }
 
@@ -471,107 +509,222 @@ bool translateSelection(mdl::Map& map, const vm::vec3d& delta, const bool allowC
 }
 
 bool rotateSelection(
-  mdl::Map& map, const vm::vec3d& center, const vm::vec3d& axis, double angle)
+  mdl::Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& axis,
+  const double angle,
+  const bool allowCompactUndo)
 {
   const auto transformation = vm::translation_matrix(center)
                               * vm::rotation_matrix(axis, angle)
                               * vm::translation_matrix(-center);
-  return transformSelection(map, "Rotate Objects", transformation);
+  return transformSelection(map, "Rotate Objects", transformation, allowCompactUndo);
 }
 
-bool scaleSelection(mdl::Map& map, const vm::bbox3d& oldBBox, const vm::bbox3d& newBBox)
+bool scaleSelection(
+  mdl::Map& map,
+  const vm::bbox3d& oldBBox,
+  const vm::bbox3d& newBBox,
+  const bool allowCompactUndo)
 {
   const auto transformation = vm::scale_bbox_matrix(oldBBox, newBBox);
-  return transformSelection(map, "Scale Objects", transformation);
+  return transformSelection(map, "Scale Objects", transformation, allowCompactUndo);
 }
 
-bool scaleSelection(mdl::Map& map, const vm::vec3d& center, const vm::vec3d& scaleFactors)
+bool scaleSelection(
+  mdl::Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& scaleFactors,
+  const bool allowCompactUndo)
 {
   const auto transformation = vm::translation_matrix(center)
                               * vm::scaling_matrix(scaleFactors)
                               * vm::translation_matrix(-center);
-  return transformSelection(map, "Scale Objects", transformation);
+  return transformSelection(map, "Scale Objects", transformation, allowCompactUndo);
 }
 
 bool shearSelection(
   mdl::Map& map,
   const vm::bbox3d& box,
   const vm::vec3d& sideToShear,
-  const vm::vec3d& delta)
+  const vm::vec3d& delta,
+  const bool allowCompactUndo)
 {
   const auto transformation = vm::shear_bbox_matrix(box, sideToShear, delta);
-  return transformSelection(map, "Scale Objects", transformation);
+  return transformSelection(map, "Scale Objects", transformation, allowCompactUndo);
 }
 
-bool flipSelection(mdl::Map& map, const vm::vec3d& center, const vm::axis::type axis)
+bool flipSelection(
+  mdl::Map& map,
+  const vm::vec3d& center,
+  const vm::axis::type axis,
+  const bool allowCompactUndo)
 {
   const auto transformation = vm::translation_matrix(center)
                               * vm::mirror_matrix<double>(axis)
                               * vm::translation_matrix(-center);
-  return transformSelection(map, "Flip Objects", transformation);
+  return transformSelection(map, "Flip Objects", transformation, allowCompactUndo);
 }
 
+
+namespace
+{
+
+struct BboxBuilder
+{
+  std::optional<vm::bbox3d> m_bounds;
+
+  void add(const vm::vec3d& point)
+  {
+    m_bounds = m_bounds ? vm::merge(*m_bounds, point) : vm::bbox3d{point, point};
+  }
+
+  void add(const std::vector<vm::vec3d>& points)
+  {
+    for (const auto& point : points)
+    {
+      add(point);
+    }
+  }
+
+  std::optional<vm::bbox3d> bounds() const { return m_bounds; }
+};
+
+template <typename AddPointFn>
+std::optional<vm::bbox3d> buildHandleQueryBounds(
+  const size_t count, AddPointFn&& addPointsAt)
+{
+  if (count == 0u)
+  {
+    return std::nullopt;
+  }
+  BboxBuilder builder;
+  for (size_t i = 0u; i < count; ++i)
+  {
+    addPointsAt(i, builder);
+  }
+  return builder.bounds() ? std::optional<vm::bbox3d>{builder.bounds()->expand(1e-3)}
+                          : std::nullopt;
+}
+
+std::vector<BrushNode*> collectCandidateSelectedBrushes(
+  Map& map, const vm::bbox3d& queryBounds)
+{
+  auto result = std::vector<BrushNode*>{};
+  for (auto* brushNode : map.selection().brushes)
+  {
+    if (brushNode->logicalBounds().intersects(queryBounds))
+    {
+      result.push_back(brushNode);
+    }
+  }
+  return result;
+}
+
+std::vector<BrushNode*> collectCandidateSelectedBrushesForVertices(
+  Map& map, const std::vector<vm::vec3d>& vertexPositions)
+{
+  constexpr size_t VertexIndexSelectionThreshold = 256u;
+  constexpr size_t MaxVertexIndexQueries = 64u;
+
+  if (vertexPositions.empty())
+  {
+    return {};
+  }
+
+  if (
+    map.selection().nodes.size() > VertexIndexSelectionThreshold
+    && vertexPositions.size() <= MaxVertexIndexQueries)
+  {
+    const auto& vertexIndex = map.brushVertexIndex();
+    auto seen = std::unordered_set<BrushNode*>{};
+    auto result = std::vector<BrushNode*>{};
+    for (const auto& pos : vertexPositions)
+    {
+      for (auto* brushNode : vertexIndex.findBrushesAtVertex(pos, 0.0))
+      {
+        if (brushNode->selected() && seen.insert(brushNode).second)
+        {
+          result.push_back(brushNode);
+        }
+      }
+    }
+    return result;
+  }
+
+  const auto queryBounds =
+    buildHandleQueryBounds(vertexPositions.size(), [&](const size_t i, auto& builder) {
+      builder.add(vertexPositions[i]);
+    });
+  return queryBounds ? collectCandidateSelectedBrushes(map, *queryBounds)
+                     : std::vector<BrushNode*>{};
+}
+
+} // namespace
 
 TransformVerticesResult transformVertices(
   Map& map, const std::vector<vm::vec3d>& vertexPositions, const vm::mat4x4d& transform)
 {
+  const auto candidates = collectCandidateSelectedBrushesForVertices(map, vertexPositions);
   auto newVertexPositions = std::vector<vm::vec3d>{};
-  auto newNodes = applyToNodeContents(
-    map.selection().nodes,
-    kdl::overload(
-      [](Layer&) { return true; },
-      [](Group&) { return true; },
-      [](Entity&) { return true; },
-      [&](Brush& brush) {
-        const auto verticesToMove = vertexPositions
-                                    | std::views::filter([&](const auto& vertex) {
-                                        return brush.hasVertex(vertex);
-                                      })
-                                    | kdl::ranges::to<std::vector>();
-        if (verticesToMove.empty())
-        {
-          return true;
-        }
+  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+  newNodes.reserve(candidates.size());
 
-        if (!brush.canTransformVertices(map.worldBounds(), verticesToMove, transform))
-        {
-          return false;
-        }
-
-        return brush.transformVertices(
-                 map.worldBounds(),
-                 verticesToMove,
-                 transform,
-                 map.editorContext().uvLock())
-               | kdl::transform([&]() {
-                   auto newPositions =
-                     brush.findClosestVertexPositions(transform * verticesToMove);
-                   kdl::vec_append(newVertexPositions, std::move(newPositions));
-                 })
-               | kdl::if_error([&](auto e) {
-                   map.logger().error() << "Could not move brush vertices: " << e.msg;
-                 })
-               | kdl::is_success();
-      },
-      [](BezierPatch&) { return true; }));
-
-  if (!newNodes)
+  for (auto* brushNode : candidates)
   {
-    return TransformVerticesResult{false, false};
+    const auto verticesToMove = vertexPositions
+                                | std::views::filter([&](const auto& vertex) {
+                                    return brushNode->brush().hasVertex(vertex);
+                                  })
+                                | kdl::ranges::to<std::vector>();
+    if (verticesToMove.empty())
+    {
+      continue;
+    }
+
+    auto brush = brushNode->brush();
+    if (!brush.canTransformVertices(map.worldBounds(), verticesToMove, transform))
+    {
+      return TransformVerticesResult{false, false};
+    }
+
+    const bool ok =
+      brush.transformVertices(
+        map.worldBounds(), verticesToMove, transform, map.editorContext().uvLock())
+      | kdl::transform([&]() {
+          auto newPositions =
+            brush.findClosestVertexPositions(transform * verticesToMove);
+          kdl::vec_append(newVertexPositions, std::move(newPositions));
+        })
+      | kdl::if_error([&](auto e) {
+          map.logger().error() << "Could not move brush vertices: " << e.msg;
+        })
+      | kdl::is_success();
+    if (!ok)
+    {
+      return TransformVerticesResult{false, false};
+    }
+
+    newNodes.emplace_back(brushNode, NodeContents{std::move(brush)});
   }
 
   kdl::vec_sort_and_remove_duplicates(newVertexPositions);
   const auto hasRemainingVertices = !newVertexPositions.empty();
+
+  if (newNodes.empty())
+  {
+    return {true, hasRemainingVertices};
+  }
 
   auto commandName =
     kdl::str_plural(vertexPositions.size(), "Move Brush Vertex", "Move Brush Vertices");
   auto transaction = Transaction{map, commandName};
 
   const auto changedLinkedGroups = collectContainingGroups(
-    *newNodes | std::views::keys | kdl::ranges::to<std::vector>());
+    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
 
   auto command = std::make_unique<BrushVertexCommand>(
-    std::move(commandName), std::move(*newNodes), vertexPositions, newVertexPositions);
+    std::move(commandName), std::move(newNodes), vertexPositions, newVertexPositions);
 
   if (!map.executeAndStore(std::move(command)))
   {
@@ -592,139 +745,170 @@ TransformVerticesResult transformVertices(
 bool transformEdges(
   Map& map, const std::vector<vm::segment3d>& edgePositions, const vm::mat4x4d& transform)
 {
-  auto newEdgePositions = std::vector<vm::segment3d>{};
-  auto newNodes = applyToNodeContents(
-    map.selection().nodes,
-    kdl::overload(
-      [](Layer&) { return true; },
-      [](Group&) { return true; },
-      [](Entity&) { return true; },
-      [&](Brush& brush) {
-        const auto edgesToMove =
-          edgePositions
-          | std::views::filter([&](const auto& edge) { return brush.hasEdge(edge); })
-          | kdl::ranges::to<std::vector>();
-        if (edgesToMove.empty())
-        {
-          return true;
-        }
-
-        if (!brush.canTransformEdges(map.worldBounds(), edgesToMove, transform))
-        {
-          return false;
-        }
-
-        return brush.transformEdges(
-                 map.worldBounds(), edgesToMove, transform, map.editorContext().uvLock())
-               | kdl::transform([&]() {
-                   auto newPositions = brush.findClosestEdgePositions(
-                     edgesToMove | std::views::transform([&](const auto& edge) {
-                       return edge.transform(transform);
-                     })
-                     | kdl::ranges::to<std::vector>());
-                   kdl::vec_append(newEdgePositions, std::move(newPositions));
-                 })
-               | kdl::if_error([&](auto e) {
-                   map.logger().error() << "Could not move brush edges: " << e.msg;
-                 })
-               | kdl::is_success();
-      },
-      [](BezierPatch&) { return true; }));
-
-  if (newNodes)
+  const auto queryBounds =
+    buildHandleQueryBounds(edgePositions.size(), [&](const size_t i, auto& builder) {
+      builder.add(edgePositions[i].start());
+      builder.add(edgePositions[i].end());
+    });
+  if (!queryBounds)
   {
-    kdl::vec_sort_and_remove_duplicates(newEdgePositions);
+    return true;
+  }
 
-    const auto commandName =
-      kdl::str_plural(edgePositions.size(), "Move Brush Edge", "Move Brush Edges");
-    auto transaction = Transaction{map, commandName};
+  const auto candidates = collectCandidateSelectedBrushes(map, *queryBounds);
+  auto newEdgePositions = std::vector<vm::segment3d>{};
+  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+  newNodes.reserve(candidates.size());
 
-    const auto changedLinkedGroups = collectContainingGroups(
-      *newNodes | std::views::keys | kdl::ranges::to<std::vector>());
-
-    const auto result = map.executeAndStore(std::make_unique<BrushEdgeCommand>(
-      commandName, std::move(*newNodes), edgePositions, newEdgePositions));
-
-    if (!result)
+  for (auto* brushNode : candidates)
+  {
+    const auto edgesToMove =
+      edgePositions
+      | std::views::filter([&](const auto& edge) { return brushNode->brush().hasEdge(edge); })
+      | kdl::ranges::to<std::vector>();
+    if (edgesToMove.empty())
     {
-      transaction.cancel();
+      continue;
+    }
+
+    auto brush = brushNode->brush();
+    if (!brush.canTransformEdges(map.worldBounds(), edgesToMove, transform))
+    {
       return false;
     }
 
-    setHasPendingChanges(changedLinkedGroups, true);
-    return transaction.commit();
+    const bool ok =
+      brush.transformEdges(
+        map.worldBounds(), edgesToMove, transform, map.editorContext().uvLock())
+      | kdl::transform([&]() {
+          auto newPositions = brush.findClosestEdgePositions(
+            edgesToMove | std::views::transform([&](const auto& edge) {
+              return edge.transform(transform);
+            })
+            | kdl::ranges::to<std::vector>());
+          kdl::vec_append(newEdgePositions, std::move(newPositions));
+        })
+      | kdl::if_error([&](auto e) {
+          map.logger().error() << "Could not move brush edges: " << e.msg;
+        })
+      | kdl::is_success();
+    if (!ok)
+    {
+      return false;
+    }
+
+    newNodes.emplace_back(brushNode, NodeContents{std::move(brush)});
   }
 
-  return false;
+  if (newNodes.empty())
+  {
+    return true;
+  }
+
+  kdl::vec_sort_and_remove_duplicates(newEdgePositions);
+
+  const auto commandName =
+    kdl::str_plural(edgePositions.size(), "Move Brush Edge", "Move Brush Edges");
+  auto transaction = Transaction{map, commandName};
+
+  const auto changedLinkedGroups = collectContainingGroups(
+    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
+
+  const auto result = map.executeAndStore(std::make_unique<BrushEdgeCommand>(
+    commandName, std::move(newNodes), edgePositions, newEdgePositions));
+
+  if (!result)
+  {
+    transaction.cancel();
+    return false;
+  }
+
+  setHasPendingChanges(changedLinkedGroups, true);
+  return transaction.commit();
 }
 
 bool transformFaces(
   Map& map, const std::vector<vm::polygon3d>& facePositions, const vm::mat4x4d& transform)
 {
-  auto newFacePositions = std::vector<vm::polygon3d>{};
-  auto newNodes = applyToNodeContents(
-    map.selection().nodes,
-    kdl::overload(
-      [](Layer&) { return true; },
-      [](Group&) { return true; },
-      [](Entity&) { return true; },
-      [&](Brush& brush) {
-        const auto facesToMove =
-          facePositions
-          | std::views::filter([&](const auto& face) { return brush.hasFace(face); })
-          | kdl::ranges::to<std::vector>();
-        if (facesToMove.empty())
-        {
-          return true;
-        }
-
-        if (!brush.canTransformFaces(map.worldBounds(), facesToMove, transform))
-        {
-          return false;
-        }
-
-        return brush.transformFaces(
-                 map.worldBounds(), facesToMove, transform, map.editorContext().uvLock())
-               | kdl::transform([&]() {
-                   auto newPositions = brush.findClosestFacePositions(
-                     facesToMove | std::views::transform([&](const auto& face) {
-                       return face.transform(transform);
-                     })
-                     | kdl::ranges::to<std::vector>());
-                   kdl::vec_append(newFacePositions, std::move(newPositions));
-                 })
-               | kdl::if_error([&](auto e) {
-                   map.logger().error() << "Could not move brush faces: " << e.msg;
-                 })
-               | kdl::is_success();
-      },
-      [](BezierPatch&) { return true; }));
-
-  if (newNodes)
+  const auto queryBounds =
+    buildHandleQueryBounds(facePositions.size(), [&](const size_t i, auto& builder) {
+      builder.add(facePositions[i].vertices());
+    });
+  if (!queryBounds)
   {
-    kdl::vec_sort_and_remove_duplicates(newFacePositions);
+    return true;
+  }
 
-    const auto commandName =
-      kdl::str_plural(facePositions.size(), "Move Brush Face", "Move Brush Faces");
-    auto transaction = Transaction{map, commandName};
+  const auto candidates = collectCandidateSelectedBrushes(map, *queryBounds);
+  auto newFacePositions = std::vector<vm::polygon3d>{};
+  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+  newNodes.reserve(candidates.size());
 
-    auto changedLinkedGroups = collectContainingGroups(
-      *newNodes | std::views::keys | kdl::ranges::to<std::vector>());
-
-    const auto result = map.executeAndStore(std::make_unique<BrushFaceCommand>(
-      commandName, std::move(*newNodes), facePositions, newFacePositions));
-
-    if (!result)
+  for (auto* brushNode : candidates)
+  {
+    const auto facesToMove =
+      facePositions
+      | std::views::filter([&](const auto& face) { return brushNode->brush().hasFace(face); })
+      | kdl::ranges::to<std::vector>();
+    if (facesToMove.empty())
     {
-      transaction.cancel();
+      continue;
+    }
+
+    auto brush = brushNode->brush();
+    if (!brush.canTransformFaces(map.worldBounds(), facesToMove, transform))
+    {
       return false;
     }
 
-    setHasPendingChanges(changedLinkedGroups, true);
-    return transaction.commit();
+    const bool ok =
+      brush.transformFaces(
+        map.worldBounds(), facesToMove, transform, map.editorContext().uvLock())
+      | kdl::transform([&]() {
+          auto newPositions = brush.findClosestFacePositions(
+            facesToMove | std::views::transform([&](const auto& face) {
+              return face.transform(transform);
+            })
+            | kdl::ranges::to<std::vector>());
+          kdl::vec_append(newFacePositions, std::move(newPositions));
+        })
+      | kdl::if_error([&](auto e) {
+          map.logger().error() << "Could not move brush faces: " << e.msg;
+        })
+      | kdl::is_success();
+    if (!ok)
+    {
+      return false;
+    }
+
+    newNodes.emplace_back(brushNode, NodeContents{std::move(brush)});
   }
 
-  return false;
+  if (newNodes.empty())
+  {
+    return true;
+  }
+
+  kdl::vec_sort_and_remove_duplicates(newFacePositions);
+
+  const auto commandName =
+    kdl::str_plural(facePositions.size(), "Move Brush Face", "Move Brush Faces");
+  auto transaction = Transaction{map, commandName};
+
+  auto changedLinkedGroups = collectContainingGroups(
+    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
+
+  const auto result = map.executeAndStore(std::make_unique<BrushFaceCommand>(
+    commandName, std::move(newNodes), facePositions, newFacePositions));
+
+  if (!result)
+  {
+    transaction.cancel();
+    return false;
+  }
+
+  setHasPendingChanges(changedLinkedGroups, true);
+  return transaction.commit();
 }
 
 bool addVertex(Map& map, const vm::vec3d& vertexPosition)
@@ -779,57 +963,63 @@ bool addVertex(Map& map, const vm::vec3d& vertexPosition)
 bool removeVertices(
   Map& map, const std::string& commandName, std::vector<vm::vec3d> vertexPositions)
 {
-  auto newNodes = applyToNodeContents(
-    map.selection().nodes,
-    kdl::overload(
-      [](Layer&) { return true; },
-      [](Group&) { return true; },
-      [](Entity&) { return true; },
-      [&](Brush& brush) {
-        const auto verticesToRemove = vertexPositions
-                                      | std::views::filter([&](const auto& vertex) {
-                                          return brush.hasVertex(vertex);
-                                        })
-                                      | kdl::ranges::to<std::vector>();
-        if (verticesToRemove.empty())
-        {
-          return true;
-        }
+  const auto candidates = collectCandidateSelectedBrushesForVertices(map, vertexPositions);
+  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+  newNodes.reserve(candidates.size());
 
-        if (!brush.canRemoveVertices(map.worldBounds(), verticesToRemove))
-        {
-          return false;
-        }
-
-        return brush.removeVertices(map.worldBounds(), verticesToRemove)
-               | kdl::if_error([&](auto e) {
-                   map.logger().error() << "Could not remove brush vertices: " << e.msg;
-                 })
-               | kdl::is_success();
-      },
-      [](BezierPatch&) { return true; }));
-
-  if (newNodes)
+  for (auto* brushNode : candidates)
   {
-    auto transaction = Transaction{map, commandName};
-
-    auto changedLinkedGroups = collectContainingGroups(
-      *newNodes | std::views::keys | kdl::ranges::to<std::vector>());
-
-    const auto result = map.executeAndStore(std::make_unique<BrushVertexCommand>(
-      commandName, std::move(*newNodes), vertexPositions, std::vector<vm::vec3d>{}));
-
-    if (!result)
+    const auto verticesToRemove = vertexPositions
+                                  | std::views::filter([&](const auto& vertex) {
+                                      return brushNode->brush().hasVertex(vertex);
+                                    })
+                                  | kdl::ranges::to<std::vector>();
+    if (verticesToRemove.empty())
     {
-      transaction.cancel();
+      continue;
+    }
+
+    auto brush = brushNode->brush();
+    if (!brush.canRemoveVertices(map.worldBounds(), verticesToRemove))
+    {
       return false;
     }
 
-    setHasPendingChanges(changedLinkedGroups, true);
-    return transaction.commit();
+    const bool ok =
+      brush.removeVertices(map.worldBounds(), verticesToRemove)
+      | kdl::if_error([&](auto e) {
+          map.logger().error() << "Could not remove brush vertices: " << e.msg;
+        })
+      | kdl::is_success();
+    if (!ok)
+    {
+      return false;
+    }
+
+    newNodes.emplace_back(brushNode, NodeContents{std::move(brush)});
   }
 
-  return false;
+  if (newNodes.empty())
+  {
+    return true;
+  }
+
+  auto transaction = Transaction{map, commandName};
+
+  auto changedLinkedGroups = collectContainingGroups(
+    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
+
+  const auto result = map.executeAndStore(std::make_unique<BrushVertexCommand>(
+    commandName, std::move(newNodes), vertexPositions, std::vector<vm::vec3d>{}));
+
+  if (!result)
+  {
+    transaction.cancel();
+    return false;
+  }
+
+  setHasPendingChanges(changedLinkedGroups, true);
+  return transaction.commit();
 }
 
 bool snapVertices(Map& map, const double snapTo)
@@ -2065,6 +2255,105 @@ bool extrudeBrushes(
                | kdl::value();
       },
       [](BezierPatch&) { return true; }));
+}
+
+bool canUsePictureDrag(const Map& map, const size_t threshold)
+{
+  const auto& selection = map.selection();
+  if (
+    !selection.brushFaces.empty()
+    || map.nodeHandles().anyHandleSelected<VertexHandle>()
+    || selection.allBrushes().size() <= threshold)
+  {
+    return false;
+  }
+
+  auto groupLinkIds = std::unordered_set<std::string>{};
+  auto onlyBrushesAndGroups = true;
+
+  const auto visitSelected = kdl::overload(
+    [&](auto&&, const WorldNode&) { onlyBrushesAndGroups = false; },
+    [&](auto&&, const LayerNode&) { onlyBrushesAndGroups = false; },
+    [&](auto&& thisLambda, const GroupNode& groupNode) {
+      if (!onlyBrushesAndGroups)
+      {
+        return;
+      }
+      if (!groupNode.linkId().empty())
+      {
+        groupLinkIds.insert(groupNode.linkId());
+      }
+      groupNode.visitChildren(thisLambda);
+    },
+    [&](auto&&, const EntityNode&) { onlyBrushesAndGroups = false; },
+    [](const BrushNode&) {},
+    [&](const PatchNode&) { onlyBrushesAndGroups = false; });
+
+  for (const auto* node : selection.nodes)
+  {
+    node->accept(visitSelected);
+    if (!onlyBrushesAndGroups)
+    {
+      return false;
+    }
+  }
+
+  for (const auto* ancestorGroup = map.editorContext().currentGroup();
+       ancestorGroup != nullptr;
+       ancestorGroup = ancestorGroup->containingGroup())
+  {
+    if (!ancestorGroup->linkId().empty())
+    {
+      groupLinkIds.insert(ancestorGroup->linkId());
+    }
+  }
+
+  if (groupLinkIds.empty() || map.worldNode().groupCount() < 2)
+  {
+    return true;
+  }
+
+  auto counts = std::unordered_map<std::string_view, size_t>{};
+  counts.reserve(groupLinkIds.size());
+  for (const auto& linkId : groupLinkIds)
+  {
+    counts.emplace(linkId, 0u);
+  }
+
+  auto anyLinked = false;
+  map.worldNode().accept(kdl::overload(
+    [&](auto&& thisLambda, const WorldNode& worldNode) {
+      if (!anyLinked)
+      {
+        worldNode.visitChildren(thisLambda);
+      }
+    },
+    [&](auto&& thisLambda, const LayerNode& layerNode) {
+      if (!anyLinked)
+      {
+        layerNode.visitChildren(thisLambda);
+      }
+    },
+    [&](auto&& thisLambda, const GroupNode& groupNode) {
+      if (anyLinked)
+      {
+        return;
+      }
+      if (const auto it = counts.find(groupNode.linkId()); it != counts.end())
+      {
+        if (++it->second > 1u)
+        {
+          anyLinked = true;
+          return;
+        }
+      }
+      groupNode.visitChildren(thisLambda);
+    },
+    [](const EntityNode&) {},
+    [](const BrushNode&) {},
+    [](const PatchNode&) {}));
+
+  return !anyLinked;
 }
 
 } // namespace tb::mdl

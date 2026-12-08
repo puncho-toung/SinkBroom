@@ -36,8 +36,11 @@
 
 #include "vm/vec.h"
 
+#include <algorithm>
+#include <atomic>
 #include <functional>
 #include <iterator>
+#include <mutex>
 #include <ranges>
 #include <string>
 #include <utility>
@@ -60,14 +63,15 @@ private:
 
 public:
   TerrainBrushBuilder(
-    const Map& map, const TerrainGeneration& generation, const TerrainMaterials& materials)
+    const TerrainBuildParams& params,
+    const TerrainGeneration& generation,
+    const TerrainMaterials& materials)
     : m_generation{generation}
     , m_materials{materials}
-    , m_format{map.worldNode().mapFormat()}
-    , m_worldBounds{map.worldBounds()}
-    , m_uvAttributes{map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes}
-    , m_surfaceAttributes{
-        map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes}
+    , m_format{params.format}
+    , m_worldBounds{params.worldBounds}
+    , m_uvAttributes{params.uvAttributes}
+    , m_surfaceAttributes{params.surfaceAttributes}
   {
   }
 
@@ -153,40 +157,134 @@ private:
 
 } // namespace
 
+TerrainBuildParams terrainBuildParamsForMap(const Map& map)
+{
+  return TerrainBuildParams{
+    map.worldNode().mapFormat(),
+    map.worldBounds(),
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes,
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
+}
+
+Result<std::vector<Brush>> buildTerrainBrushes(
+  const TerrainBuildParams& params,
+  const TerrainGeneration& generation,
+  const TerrainMaterials& materials,
+  kdl::task_manager& taskManager,
+  const std::atomic<bool>* cancelFlag,
+  const std::function<void(int)>& onProgress)
+{
+  const auto totalRows = std::max<int32_t>(0, generation.rows);
+  if (totalRows == 0)
+  {
+    return std::vector<Brush>{};
+  }
+  if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+  {
+    return Error{"Cancelled"};
+  }
+
+  const auto builder = TerrainBrushBuilder{params, generation, materials};
+  const size_t chunkCount = std::min<size_t>(size_t(totalRows), 64u);
+  const size_t rowsPerChunk = (size_t(totalRows) + chunkCount - 1u) / chunkCount;
+
+  auto completedRows = std::atomic<size_t>{0u};
+  auto lastReportedPercent = std::atomic<int>{-1};
+  auto progressMutex = std::mutex{};
+
+  auto tasks = std::views::iota(size_t(0), chunkCount)
+               | std::views::transform([&](const size_t chunkIdx) {
+                   const auto startRow = int32_t(chunkIdx * rowsPerChunk);
+                   const auto endRow =
+                     std::min<int32_t>(totalRows, int32_t((chunkIdx + 1u) * rowsPerChunk));
+                   return std::function{[&, startRow, endRow]() -> Result<std::vector<Brush>> {
+                     auto chunkBrushes = std::vector<Brush>{};
+                     chunkBrushes.reserve(size_t(endRow - startRow)
+                                          * size_t(std::max<int32_t>(1, generation.columns)));
+                     for (int32_t row = startRow; row < endRow; ++row)
+                     {
+                       if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))
+                       {
+                         return Error{"Cancelled"};
+                       }
+                       auto rowRes = builder.buildRow(row);
+                       if (!rowRes)
+                       {
+                         return std::get<Error>(rowRes.error());
+                       }
+                       auto rowBrushes = std::move(rowRes).value();
+                       chunkBrushes.insert(
+                         chunkBrushes.end(),
+                         std::make_move_iterator(rowBrushes.begin()),
+                         std::make_move_iterator(rowBrushes.end()));
+
+                       const auto done =
+                         completedRows.fetch_add(1u, std::memory_order_relaxed) + 1u;
+                       if (onProgress)
+                       {
+                         const int pct =
+                           int((done * 100u) / size_t(totalRows));
+                         auto prev = lastReportedPercent.load(std::memory_order_relaxed);
+                         if (
+                           pct > prev
+                           && lastReportedPercent.compare_exchange_strong(prev, pct))
+                         {
+                           auto lock = std::unique_lock{progressMutex};
+                           onProgress(pct);
+                         }
+                       }
+                     }
+                     return chunkBrushes;
+                   }};
+                 });
+
+  return taskManager.run_tasks_and_wait(tasks) | kdl::fold
+         | kdl::transform([&](auto chunks) {
+             auto brushes = std::vector<Brush>{};
+             brushes.reserve(generation.brushCount);
+             for (auto& chunk : chunks)
+             {
+               brushes.insert(
+                 brushes.end(),
+                 std::make_move_iterator(chunk.begin()),
+                 std::make_move_iterator(chunk.end()));
+             }
+             return brushes;
+           });
+}
+
+Result<void> insertTerrainBrushes(Map& map, std::vector<Brush> brushes)
+{
+  auto nodes = std::vector<Node*>{};
+  nodes.reserve(brushes.size());
+  for (auto& brush : brushes)
+  {
+    nodes.push_back(new BrushNode{std::move(brush)});
+  }
+
+  auto transaction = Transaction{map, "Create Terrain"};
+  deselectAll(map);
+  const auto added = addNodes(map, {{&parentForNodes(map), nodes}});
+  if (added.empty())
+  {
+    transaction.cancel();
+    return Error{"The brushes could not be added to the map"};
+  }
+  selectNodes(map, added);
+  if (!transaction.commit())
+  {
+    return Error{"The brushes could not be added to the map"};
+  }
+  return kdl::void_success;
+}
+
 Result<void> createTerrainBrushes(
   Map& map, const TerrainGeneration& generation, const TerrainMaterials& materials)
 {
-  const auto builder = TerrainBrushBuilder{map, generation, materials};
-  auto tasks = std::views::iota(0, generation.rows) | std::views::transform([&](const auto row) {
-                 return std::function{[&builder, row]() { return builder.buildRow(row); }};
-               });
-
-  return map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
-         | kdl::and_then([&](auto rows) -> Result<void> {
-             auto nodes = std::vector<Node*>{};
-             nodes.reserve(generation.brushCount);
-             for (auto& row : rows)
-             {
-               for (auto& brush : row)
-               {
-                 nodes.push_back(new BrushNode{std::move(brush)});
-               }
-             }
-
-             auto transaction = Transaction{map, "Create Terrain"};
-             deselectAll(map);
-             const auto added = addNodes(map, {{&parentForNodes(map), nodes}});
-             if (added.empty())
-             {
-               transaction.cancel();
-               return Error{"The brushes could not be added to the map"};
-             }
-             selectNodes(map, added);
-             if (!transaction.commit())
-             {
-               return Error{"The brushes could not be added to the map"};
-             }
-             return kdl::void_success;
+  return buildTerrainBrushes(
+           terrainBuildParamsForMap(map), generation, materials, map.taskManager())
+         | kdl::and_then([&](auto brushes) {
+             return insertTerrainBrushes(map, std::move(brushes));
            });
 }
 

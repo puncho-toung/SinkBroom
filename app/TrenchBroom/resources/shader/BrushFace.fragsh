@@ -1,0 +1,160 @@
+#version 120
+
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+uniform float Brightness;
+uniform bool ApplyMaterial;
+uniform sampler2D Material;
+uniform bool GrayScale;
+uniform bool RenderGrid;
+uniform float GridSize;
+uniform float GridAlpha;
+uniform bool ShadeFaces;
+uniform bool ShowFog;
+
+uniform bool ShiftDragUv;
+uniform vec3 DragTranslation;
+
+varying vec4 modelCoordinates;
+varying vec3 modelNormal;
+varying vec4 faceColor;
+varying vec3 viewVector;
+varying vec4 v_tintColor;
+varying float v_applyTint;
+varying float v_alpha;
+varying float v_dragged;
+
+float grid(
+  vec3 coords, vec3 normal, float gridSize, float minGridSize, float lineWidthFactor);
+vec3 applySoftMapBoundsTint(vec3 inputFragColor, vec3 worldCoords);
+vec3 adaptiveGridColor(vec3 background);
+float texturedGridAlpha(float alpha);
+bool passesAlphaFunc(float alpha);
+
+void main()
+{
+  vec2 uv = gl_TexCoord[0].st;
+  vec2 dUvDx = dFdx(uv);
+  vec2 dUvDy = dFdy(uv);
+  vec3 e1 = dFdx(modelCoordinates.xyz);
+  vec3 e2 = dFdy(modelCoordinates.xyz);
+
+  // D5: for moves with Texture Lock off during picture-only drag, reconstruct the
+  // world-aligned UV gradient from screen-space derivatives so textures stay pinned in
+  // world space instead of sliding with the preview transform.
+  if (ShiftDragUv && v_dragged > 0.5)
+  {
+    vec3 n = normalize(modelNormal);
+    float det = dot(n, cross(e1, e2));
+    if (abs(det) > 1e-12)
+    {
+      float a = dot(DragTranslation, cross(e2, n)) / det;
+      float b = dot(DragTranslation, cross(n, e1)) / det;
+      uv += a * dUvDx + b * dUvDy;
+    }
+  }
+
+  if (ApplyMaterial)
+  {
+    gl_FragColor = texture2D(Material, uv);
+  }
+  else
+  {
+    gl_FragColor = faceColor;
+  }
+
+  // Discard fully-cutout pixels for alpha-tested (masked) materials.
+  if (!passesAlphaFunc(gl_FragColor.a))
+  {
+    discard;
+  }
+
+  gl_FragColor = vec4(vec3(Brightness / 2.0 * gl_FragColor), gl_FragColor.a);
+  gl_FragColor = vec4(clamp(2.0 * gl_FragColor.rgb, 0.0, 1.0), gl_FragColor.a);
+
+  gl_FragColor.a = gl_FragColor.a * v_alpha;
+
+  if (GrayScale)
+  {
+    float gray = dot(gl_FragColor.rgb, vec3(0.299, 0.587, 0.114));
+    gl_FragColor = vec4(gray, gray, gray, gl_FragColor.a);
+  }
+
+  if (v_applyTint > 0.5)
+  {
+    gl_FragColor =
+      vec4(gl_FragColor.rgb * v_tintColor.rgb * v_tintColor.a, gl_FragColor.a);
+    float brightnessCorrection =
+      1.0 / max(max(max(abs(v_tintColor.r), abs(v_tintColor.g)), abs(v_tintColor.b)), 1e-6);
+    gl_FragColor = clamp(brightnessCorrection * gl_FragColor, 0.0, 1.0);
+  }
+
+  if (ShadeFaces)
+  {
+    float dimStrength = 0.25;
+    float angleDim = dot(normalize(viewVector), normalize(modelNormal)) * dimStrength
+                     + (1.0 - dimStrength);
+
+    gl_FragColor.rgb *= angleDim;
+  }
+
+  if (ShowFog)
+  {
+    float distance = length(viewVector);
+
+    vec3 fogColor = vec3(0.5, 0.5, 0.5);
+    float maxFogAmount = 0.15;
+    float fogBias = 0.0;
+    float fogScale = 0.00075;
+    float fogMinDistance = 512.0;
+
+    float fogFactor = max(distance - fogMinDistance, 0.0) * fogScale;
+    gl_FragColor.rgb =
+      mix(gl_FragColor.rgb, fogColor, clamp(fogFactor + fogBias, 0.0, maxFogAmount));
+  }
+
+  if (RenderGrid && GridAlpha > 0.0)
+  {
+    vec3 coords = modelCoordinates.xyz;
+    float maxWorldSpaceChange = max(length(e1), length(e2));
+    float minGridSize = 2.0 * maxWorldSpaceChange;
+    float lineWidthFactor = min(4.0 * maxWorldSpaceChange, 1.0);
+
+    float gridValue =
+      grid(coords, modelNormal.xyz, GridSize, minGridSize, lineWidthFactor);
+
+    float cameraDistance = length(viewVector);
+    float fadeStart = 512.0;
+    float fadeEnd = 1024.0;
+    float distanceFade = 1.0 - smoothstep(fadeStart, fadeEnd, cameraDistance);
+    gridValue *= distanceFade;
+
+    vec3 decisionColor =
+      ApplyMaterial
+        ? clamp(Brightness * texture2D(Material, uv, 4.0).rgb, 0.0, 1.0)
+        : gl_FragColor.rgb;
+
+    vec3 lineColor = adaptiveGridColor(decisionColor);
+    gl_FragColor.rgb =
+      mix(gl_FragColor.rgb, lineColor, gridValue * texturedGridAlpha(GridAlpha));
+  }
+
+  gl_FragColor.rgb = applySoftMapBoundsTint(gl_FragColor.rgb, modelCoordinates.xyz);
+}

@@ -1522,6 +1522,31 @@ TEST_CASE("LinkedGroupUtils")
       CHECK(!isNewLinkId(innerGroupNode->linkId()));
     }
   }
+
+  SECTION("WorldNode group linkId index tracks mutations")
+  {
+    constexpr auto worldBounds = vm::bbox3d{8192.0};
+    auto worldNode = WorldNode{{}, {}, MapFormat::Quake3};
+
+    auto* g1 = new GroupNode{Group{"G1"}};
+    g1->setLinkId("shared_id");
+    auto* g2 = new GroupNode{Group{"G2"}};
+    g2->setLinkId("shared_id");
+
+    worldNode.defaultLayer()->addChildren({g1, g2});
+    CHECK(worldNode.linkedGroupCount("shared_id") == 2u);
+    CHECK_THAT(
+      worldNode.groupsWithLinkId("shared_id"),
+      UnorderedEquals(std::vector<GroupNode*>{g1, g2}));
+
+    g2->setLinkId("other_id");
+    CHECK(worldNode.linkedGroupCount("shared_id") == 1u);
+    CHECK(worldNode.linkedGroupCount("other_id") == 1u);
+
+    worldNode.defaultLayer()->removeChild(g1);
+    CHECK(worldNode.linkedGroupCount("shared_id") == 0u);
+    delete g1;
+  }
 }
 
 } // namespace tb::mdl

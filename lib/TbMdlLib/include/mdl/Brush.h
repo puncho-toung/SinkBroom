@@ -31,8 +31,10 @@
 #include "vm/segment.h"
 #include "vm/vec.h"
 
+#include <cstdint>
 #include <memory>
 #include <optional>
+#include <utility>
 #include <string>
 #include <vector>
 
@@ -80,6 +82,8 @@ private:
   explicit Brush(std::vector<BrushFace> faces);
 
   Result<void> updateGeometryFromFaces(const vm::bbox3d& worldBounds);
+  Result<std::vector<uint16_t>> updateGeometryFromFacesWithMap(
+    const vm::bbox3d& worldBounds);
 
 public:
   const vm::bbox3d& bounds() const;
@@ -329,12 +333,43 @@ public:
     const vm::bbox3d& worldBounds, const vm::mat4x4d& transformation, bool lockMaterials);
 
   /**
+   * ES U: transforms this brush like transform(), also returning the newFaceIdx -> oldFaceIdx
+   * permutation introduced by clip-order sorting so compact transform undo can map faces back.
+   */
+  Result<std::vector<uint16_t>> transformWithFaceMap(
+    const vm::bbox3d& worldBounds, const vm::mat4x4d& transformation, bool lockMaterials);
+
+  /**
+   * ES B5: transforms `source` by copying only its faces (skipping any Polyhedron clone)
+   * while preserving the exact pre-transform geometry-center UV invariant.
+   */
+  static Result<Brush> transformFrom(
+    const Brush& source,
+    const vm::bbox3d& worldBounds,
+    const vm::mat4x4d& transformation,
+    bool lockMaterials);
+
+  static Result<std::pair<Brush, std::vector<uint16_t>>> transformFromWithFaceMap(
+    const Brush& source,
+    const vm::bbox3d& worldBounds,
+    const vm::mat4x4d& transformation,
+    bool lockMaterials);
+
+  /**
    * ES S3: swaps the compact translation record (per-face points/boundary/UV and the
    * geometry vertex positions) with this brush in place, refreshing the cached face planes
    * and bounds. Symmetric (do/undo/redo are the same call). The brush must have geometry
    * and the record's face/vertex counts must match (guaranteed by a pure translation).
    */
   void swapTranslationRecord(CompactBrushState& state);
+
+  /**
+   * ES U: thread-safe (const) compact transform undo/redo builder. Takes current brush +
+   * target `state` without mutating either input and returns the rebuilt Brush together
+   * with the updated next-swap CompactBrushState.
+   */
+  Result<std::pair<Brush, CompactBrushState>> buildCompactTransformSwapBrush(
+    const vm::bbox3d& worldBounds, const CompactBrushState& state) const;
 
   /**
    * ES S3: true when the cached geometry faces are in clip order (geometry face i carries

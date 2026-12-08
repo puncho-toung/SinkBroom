@@ -196,6 +196,8 @@ void MapViewBase::connectObservers()
     m_document.selectionDidChangeNotifier.connect(this, &MapViewBase::selectionDidChange);
   m_notifierConnection +=
     m_document.nodesWereAddedNotifier.connect(this, &MapViewBase::nodesWereAdded);
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    this, &MapViewBase::nodesWillBeRemoved);
   m_notifierConnection +=
     m_document.nodesWereRemovedNotifier.connect(this, &MapViewBase::nodesWereRemoved);
   m_notifierConnection +=
@@ -246,7 +248,7 @@ void MapViewBase::createActionsAndUpdatePicking()
 {
   createActions();
   updateActionStates();
-  updatePickResult();
+  invalidatePickResult();
 }
 
 void MapViewBase::documentWasLoaded()
@@ -259,7 +261,7 @@ void MapViewBase::documentWasLoaded()
 
 void MapViewBase::documentDidChange()
 {
-  updatePickResult();
+  invalidatePickResult();
   updateActionStates();
   update();
 }
@@ -267,7 +269,7 @@ void MapViewBase::documentDidChange()
 void MapViewBase::selectionDidChange(const mdl::SelectionChange&)
 {
   m_lightVolumeRenderer->invalidateSelection();
-  updatePickResult();
+  invalidatePickResult();
   updateActionStates();
   update();
 }
@@ -278,6 +280,11 @@ void MapViewBase::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
   {
     m_lightVolumeRenderer->invalidate();
   }
+}
+
+void MapViewBase::nodesWillBeRemoved(const std::vector<mdl::Node*>&)
+{
+  invalidatePickResult();
 }
 
 void MapViewBase::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
@@ -296,9 +303,14 @@ void MapViewBase::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 
 void MapViewBase::toolChanged(Tool&)
 {
-  updatePickResult();
+  invalidatePickResult();
   updateActionStates();
   update();
+}
+
+bool MapViewBase::shouldUpdatePickResultOnRender() const
+{
+  return underMouse() || hasFocus() || m_toolBox.dragging();
 }
 
 void MapViewBase::materialCollectionsDidChange()
@@ -499,6 +511,13 @@ void MapViewBase::moveNodeHandles(const vm::direction direction)
 
 void MapViewBase::moveObjects(const vm::direction direction)
 {
+  if (m_toolBox.dragging())
+  {
+    return;
+  }
+
+  const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
+
   auto& map = m_document.map();
   const auto& grid = map.grid();
   const auto delta = moveDirection(direction) * double(grid.actualSize());
@@ -506,7 +525,11 @@ void MapViewBase::moveObjects(const vm::direction direction)
   // a spot light's clicked base takes the step as a shear of its far cap (D68)
   if (!m_toolBox.nudgeLightVolumeElement(delta))
   {
-    translateSelection(map, delta);
+    const auto allowCompact =
+      map.selection().allBrushes().size()
+      > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+    const auto busy = MapDocument::ScopedBusy{m_document, allowCompact};
+    translateSelection(map, delta, allowCompact);
   }
 }
 
@@ -521,6 +544,13 @@ void MapViewBase::duplicateObjects()
 
 void MapViewBase::duplicateAndMoveObjects(const vm::direction direction)
 {
+  if (m_toolBox.dragging())
+  {
+    return;
+  }
+
+  const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
+
   auto& map = m_document.map();
   auto transaction = mdl::Transaction{map};
   duplicateObjects();
@@ -530,6 +560,8 @@ void MapViewBase::duplicateAndMoveObjects(const vm::direction direction)
 
 void MapViewBase::rotate(const vm::rotation_axis axisSpec, const bool clockwise)
 {
+  const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
+
   auto& map = m_document.map();
   if (m_toolBox.sweepToolActive())
   {
@@ -547,7 +579,11 @@ void MapViewBase::rotate(const vm::rotation_axis axisSpec, const bool clockwise)
     const auto center = m_toolBox.rotateToolActive() ? m_toolBox.rotateToolCenter()
                                                      : grid.referencePoint(*bounds);
 
-    rotateSelection(map, center, axis, angle);
+    const auto allowCompact =
+      map.selection().allBrushes().size()
+      > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+    const auto busy = MapDocument::ScopedBusy{m_document, allowCompact};
+    rotateSelection(map, center, axis, angle, allowCompact);
   }
 }
 
@@ -592,6 +628,8 @@ void MapViewBase::flip(const vm::direction direction)
 {
   if (canFlip())
   {
+    const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
+
     auto& map = m_document.map();
 
     // If we snap the selection bounds' center to the grid size, then
@@ -604,7 +642,11 @@ void MapViewBase::flip(const vm::direction direction)
     const auto center = halfGrid.referencePoint(*map.selectionBounds());
     const auto axis = flipAxis(direction);
 
-    flipSelection(map, center, axis);
+    const auto allowCompact =
+      map.selection().allBrushes().size()
+      > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+    const auto busy = MapDocument::ScopedBusy{m_document, allowCompact};
+    flipSelection(map, center, axis, allowCompact);
   }
 }
 
@@ -760,12 +802,19 @@ void MapViewBase::cancel()
     {
       closeGroup(map);
     }
+    else if (!m_toolBox.dragging())
+    {
+      m_toolBox.toggleDefaultToolMode();
+    }
   }
 }
 
 void MapViewBase::deactivateCurrentTool()
 {
-  m_toolBox.deactivateCurrentTool();
+  if (!m_toolBox.deactivateCurrentTool() && !m_toolBox.dragging())
+  {
+    m_toolBox.setDefaultToolMode(DefaultToolMode::Select);
+  }
 }
 
 void MapViewBase::createPointEntity()

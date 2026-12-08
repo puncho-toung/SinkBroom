@@ -68,7 +68,8 @@ public:
     const vm::bbox3d& worldBounds,
     const EntityPropertyConfig& entityPropertyConfig,
     ParserStatus& status,
-    kdl::task_manager& taskManager);
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress = {});
 
 private:
   static Result<std::vector<Node*>> readAsFormat(
@@ -78,7 +79,8 @@ private:
     const vm::bbox3d& worldBounds,
     const EntityPropertyConfig& entityPropertyConfig,
     ParserStatus& status,
-    kdl::task_manager& taskManager);
+    kdl::task_manager& taskManager,
+    const MapReadProgress& progress);
 
 private: // implement MapReader interface
   Node* onWorldNode(std::unique_ptr<WorldNode> worldNode, ParserStatus& status) override;

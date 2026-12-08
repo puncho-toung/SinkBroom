@@ -1,0 +1,135 @@
+#version 120
+
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+// x = brush slot in StateTexture, y = reserved paint weight (R E1),
+// z = face hidden-by-tag flag (> 0.5 when hidden by EditorContext::hiddenTags), w = reserved
+attribute vec4 a_brushMeta;
+
+uniform vec4 Color;
+uniform vec3 CameraPosition;
+
+uniform sampler2D StateTexture;
+uniform float StateTexWidth;
+uniform float StateTexHeight;
+
+// 0 = all visible brushes, 1 = selected/highlighted only, 2 = non-selected (default + locked)
+uniform int PassFilter;
+uniform bool HideSelection;
+
+uniform bool DragActive;
+uniform mat4 DragMatrix;
+uniform mat3 DragNormalMatrix;
+
+uniform vec4 SelectedTintColor;
+uniform vec4 LockedTintColor;
+uniform vec4 HighlightTintColor;
+
+uniform bool OverrideAlpha;
+uniform float BaseAlpha;
+
+varying vec4 modelCoordinates;
+varying vec3 modelNormal;
+varying vec4 faceColor;
+varying vec3 viewVector;
+varying vec4 v_tintColor;
+varying float v_applyTint;
+varying float v_alpha;
+varying float v_dragged;
+
+void main(void)
+{
+  float slot = a_brushMeta.x;
+  float row = floor(slot / StateTexWidth);
+  float col = slot - row * StateTexWidth;
+  vec2 stateUv = vec2((col + 0.5) / StateTexWidth, (row + 0.5) / StateTexHeight);
+  vec4 state = texture2DLod(StateTexture, stateUv, 0.0);
+
+  bool isHidden = state.r < 0.125;
+  bool isLocked = state.r >= 0.375 && state.r < 0.625;
+  bool isSelected = state.r >= 0.625 && state.r < 0.875;
+  bool isHighlighted = state.r >= 0.875;
+  bool isAnySelected = isSelected || isHighlighted;
+  bool renderFaces = state.g > 0.5;
+  bool faceHiddenTag = a_brushMeta.z > 0.5;
+
+  bool discardVertex = isHidden || !renderFaces || (HideSelection && isSelected)
+                       || (faceHiddenTag && !isSelected)
+                       || (PassFilter == 1 && !isAnySelected)
+                       || (PassFilter == 2 && isAnySelected);
+
+  if (discardVertex)
+  {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    gl_TexCoord[0] = gl_MultiTexCoord0;
+    modelCoordinates = gl_Vertex;
+    modelNormal = gl_Normal;
+    faceColor = Color;
+    viewVector = vec3(0.0, 0.0, 1.0);
+    v_tintColor = vec4(1.0);
+    v_applyTint = 0.0;
+    v_alpha = 0.0;
+    v_dragged = 0.0;
+    return;
+  }
+
+  vec4 worldPos = gl_Vertex;
+  vec3 worldNormal = gl_Normal;
+  float dragged = 0.0;
+  if (DragActive && isSelected)
+  {
+    worldPos = DragMatrix * gl_Vertex;
+    worldNormal = normalize(DragNormalMatrix * gl_Normal);
+    dragged = 1.0;
+  }
+
+  gl_Position = gl_ProjectionMatrix * gl_ModelViewMatrix * worldPos;
+  gl_TexCoord[0] = gl_MultiTexCoord0;
+  modelCoordinates = worldPos;
+  modelNormal = worldNormal;
+  faceColor = Color;
+  viewVector = CameraPosition - worldPos.xyz;
+  v_dragged = dragged;
+
+  if (isSelected)
+  {
+    v_applyTint = 1.0;
+    v_tintColor = SelectedTintColor;
+    v_alpha = OverrideAlpha ? 1.0 : BaseAlpha;
+  }
+  else if (isHighlighted)
+  {
+    v_applyTint = 1.0;
+    v_tintColor = HighlightTintColor;
+    v_alpha = OverrideAlpha ? 1.0 : BaseAlpha;
+  }
+  else if (isLocked)
+  {
+    v_applyTint = 1.0;
+    v_tintColor = LockedTintColor;
+    v_alpha = BaseAlpha;
+  }
+  else
+  {
+    v_applyTint = 0.0;
+    v_tintColor = vec4(1.0);
+    v_alpha = BaseAlpha;
+  }
+}

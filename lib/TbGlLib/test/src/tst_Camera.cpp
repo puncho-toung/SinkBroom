@@ -50,6 +50,12 @@ TEST_CASE("Camera")
     vm::vec3f{1, 0, 0},
     vm::vec3f{0, 0, 1}};
 
+  SECTION("default farPlane covers 262144 units")
+  {
+    const auto defaultCamera = OrthographicCamera{};
+    CHECK(defaultCamera.farPlane() == 262144.0f);
+  }
+
   SECTION("orthographicProjection and perspectiveProjection")
   {
     CHECK(camera.orthographicProjection());
@@ -119,15 +125,15 @@ TEST_CASE("Camera")
     camera.setZoom(4.0f);
     CHECK(camera.zoom() == 4.0f);
 
-    // values outside [0.02, 100] are rejected
-    camera.setZoom(0.01f);
+    // values outside [0.005, 100] are rejected
+    camera.setZoom(0.004f);
     CHECK(camera.zoom() == 4.0f);
     camera.setZoom(200.0f);
     CHECK(camera.zoom() == 4.0f);
 
     // boundary values are valid
-    camera.setZoom(0.02f);
-    CHECK(camera.zoom() == 0.02f);
+    camera.setZoom(0.005f);
+    CHECK(camera.zoom() == 0.005f);
     camera.setZoom(100.0f);
     CHECK(camera.zoom() == 100.0f);
   }

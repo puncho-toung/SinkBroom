@@ -867,6 +867,25 @@ void MockGl::texImage2D(
   onTexImage2D(target, level, internalFormat, width, height, border, format, type, data);
 }
 
+void MockGl::texSubImage2D(
+  const GLenum target,
+  const GLint level,
+  const GLint xoffset,
+  const GLint yoffset,
+  const GLsizei width,
+  const GLsizei height,
+  const GLenum format,
+  const GLenum type,
+  const GLvoid* data)
+{
+  if (!onTexSubImage2D)
+  {
+    throw MockGlUnexpectedCall{"texSubImage2D"};
+  }
+  onTexSubImage2D(
+    target, level, xoffset, yoffset, width, height, format, type, data);
+}
+
 void MockGl::compressedTexImage2D(
   const GLenum target,
   const GLint level,

@@ -28,6 +28,8 @@
 #include "mdl/NodeTree.h"
 
 #include <memory>
+#include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace tb::mdl
@@ -49,6 +51,8 @@ private:
   std::unique_ptr<NodeTree> m_nodeTree;
   bool m_updateNodeTree;
 
+  size_t m_groupCount = 0;
+  std::unordered_map<std::string, std::vector<GroupNode*>> m_groupsByLinkId;
   IdType m_nextPersistentId = 1;
 
 public:
@@ -66,6 +70,11 @@ public:
   MapFormat mapFormat() const;
 
   const NodeTree& nodeTree() const;
+  size_t groupCount() const;
+  std::vector<GroupNode*> groupsWithLinkId(const std::string& linkId) const;
+  size_t linkedGroupCount(const std::string& linkId) const;
+  void updateGroupLinkId(
+    GroupNode& groupNode, const std::string& oldLinkId, const std::string& newLinkId);
 
 public: // layer management
   LayerNode* defaultLayer();
@@ -127,6 +136,7 @@ public: // node tree bulk updating
   void disableNodeTreeUpdates();
   void enableNodeTreeUpdates();
   void rebuildNodeTree();
+  void rebuildNodeTree(kdl::task_manager& taskManager);
 
 private:
   void invalidateAllIssues();

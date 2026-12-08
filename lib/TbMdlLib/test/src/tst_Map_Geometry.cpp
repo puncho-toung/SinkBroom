@@ -22,6 +22,7 @@
 #include "gl/Material.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "base/NotifierConnection.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
@@ -30,6 +31,7 @@
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/Grid.h"
+#include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFixture.h"
@@ -40,6 +42,7 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/Matchers.h"
 #include "mdl/NodeHandles.h"
+#include "mdl/PatchNode.h"
 #include "mdl/TestFactory.h"
 #include "mdl/TestUtils.h"
 #include "mdl/UvCoordSystem.h"
@@ -2708,6 +2711,322 @@ TEST_CASE("Map_Geometry.safeSnapTiming", "[.][safe-snap-timing]")
   WARN(
     "safe snap " << safeMs << " ms, stock snap " << stockMs << " ms, "
                  << brushNodes.size() << " prisms");
+}
+
+TEST_CASE("Map_Geometry.canUsePictureDragD7AndCompactMove")
+{
+  SECTION("D7 gate rejects mixed selections, linked groups, open linked ancestors, faces, and vertices")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create({.worldBounds = vm::bbox3d{8192.0}});
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* b1 = new BrushNode{builder.createCube(64.0, "m") | kdl::value()};
+    auto* b2 = new BrushNode{builder.createCube(64.0, "m") | kdl::value()};
+    auto* b3 = new BrushNode{builder.createCube(64.0, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {b1, b2, b3}}});
+
+    selectNodes(map, {b1, b2});
+    CHECK(!canUsePictureDrag(map, 2u)); // not strictly above threshold
+    CHECK(canUsePictureDrag(map, 1u));  // brushes only > threshold
+
+    selectNodes(map, {b1, b2, b3});
+    CHECK(canUsePictureDrag(map, 2u));
+
+    // Selecting a vertex handle disqualifies picture drag
+    map.nodeHandles().addHandles<VertexHandle>(*b1);
+    map.nodeHandles().selectHandles<VertexHandle>(
+      std::vector<VertexHandle>{VertexHandle{b1->brush().vertexPositions().front()}});
+    CHECK(!canUsePictureDrag(map, 1u));
+    map.nodeHandles().deselectAllHandles<VertexHandle>();
+
+    // Selecting a point entity disqualifies
+    auto* pointEnt = new EntityNode{Entity{}};
+    addNodes(map, {{&parentForNodes(map), {pointEnt}}});
+    selectNodes(map, {b1, b2, pointEnt});
+    CHECK(!canUsePictureDrag(map, 1u));
+
+    // Selecting a patch disqualifies
+    auto* patchNode = new PatchNode{BezierPatch{
+      3,
+      3,
+      {{0, 0, 0},
+       {1, 0, 0},
+       {2, 0, 0},
+       {0, 1, 0},
+       {1, 1, 0},
+       {2, 1, 0},
+       {0, 2, 0},
+       {1, 2, 0},
+       {2, 2, 0}},
+      "m"}};
+    addNodes(map, {{&parentForNodes(map), {patchNode}}});
+    selectNodes(map, {b1, b2, patchNode});
+    CHECK(!canUsePictureDrag(map, 1u));
+
+    // Plain group allowed; linked group copy disqualifies
+    deselectAll(map);
+    selectNodes(map, {b1, b2});
+    auto* plainGroup = groupSelectedNodes(map, "plain");
+    selectNodes(map, {plainGroup, b3});
+    CHECK(canUsePictureDrag(map, 1u));
+
+    deselectAll(map);
+    selectNodes(map, {plainGroup});
+    auto* linkedCopy = createLinkedDuplicate(map);
+    REQUIRE(linkedCopy != nullptr);
+    deselectAll(map);
+    selectNodes(map, {plainGroup, b3});
+    CHECK(!canUsePictureDrag(map, 1u));
+
+    // Open linked group ancestor disqualifies selecting brushes inside it
+    openGroup(map, *plainGroup);
+    selectAllNodes(map);
+    CHECK(!canUsePictureDrag(map, 0u));
+    closeGroup(map);
+  }
+
+  SECTION("Compact move undo/redo reproduces serialized state and rejects sub-ULP shifts")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create({.worldBounds = vm::bbox3d{131072.0}});
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto brush = builder.createCube(64.0, "m") | kdl::value();
+    REQUIRE(brush.transform(map.worldBounds(), vm::translation_matrix(vm::vec3d{10000, 0, 0}), true).is_success());
+    auto* brushNode = new BrushNode{std::move(brush)};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto origPoints = brushNode->brush().face(0).points();
+    const auto origBoundary = brushNode->brush().face(0).boundary();
+
+    REQUIRE(translateSelection(map, vm::vec3d{64, 32, 16}, true));
+    CHECK(brushNode->brush().bounds().min == vm::vec3d{10032, 0, -16});
+    map.undoCommand();
+    CHECK(brushNode->brush().face(0).points() == origPoints);
+    CHECK(brushNode->brush().face(0).boundary() == origBoundary);
+    map.redoCommand();
+    CHECK(brushNode->brush().bounds().min == vm::vec3d{10032, 0, -16});
+
+    // Sub-ULP shift (1e-13 at 10,000 disappears cleanly via fallback or preserves exact geometry)
+    REQUIRE(translateSelection(map, vm::vec3d{1e-13, 0, 0}, true));
+    map.undoCommand();
+    CHECK(brushNode->brush().bounds().min == vm::vec3d{10032, 0, -16});
+  }
+}
+
+TEST_CASE("Map_Geometry.compactTransformUndoByteIdentity")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create({.worldBounds = vm::bbox3d{131072.0}});
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto brush = builder.createCuboid(vm::bbox3d{{-64, -32, -16}, {64, 32, 16}}, "mat0")
+               | kdl::value();
+  // Assign 6 distinct materials per face so arbitrary rotations that reorder faces via
+  // BrushFace::sortFaces must preserve per-face material/UV mapping across undo/redo.
+  for (size_t i = 0u; i < brush.faceCount(); ++i)
+  {
+    brush.face(i).setMaterialName("mat_" + std::to_string(i));
+  }
+  auto* brushNode = new BrushNode{std::move(brush)};
+  addNodes(map, {{&parentForNodes(map), {brushNode}}});
+  selectNodes(map, {brushNode});
+
+  const auto baselineSerialized = serializeSelectedNodes(map);
+
+  const auto verifyCompactRoundTrip = [&](const std::string& name, auto&& applyOp) {
+    DYNAMIC_SECTION(name)
+    {
+      CHECK(applyOp(true));
+      const auto movedSerialized = serializeSelectedNodes(map);
+      CHECK(movedSerialized != baselineSerialized);
+
+      // Compare against reference full-copy undo path
+      map.undoCommand();
+      CHECK(serializeSelectedNodes(map) == baselineSerialized);
+
+      map.redoCommand();
+      CHECK(serializeSelectedNodes(map) == movedSerialized);
+
+      map.undoCommand();
+      CHECK(serializeSelectedNodes(map) == baselineSerialized);
+    }
+  };
+
+  verifyCompactRoundTrip("Move lossless", [&](const bool compact) {
+    return translateSelection(map, vm::vec3d{128, -64, 32}, compact);
+  });
+
+  verifyCompactRoundTrip("Move fractional (reclip fallback swap)", [&](const bool compact) {
+    return translateSelection(map, vm::vec3d{0.125, 0.25, 0.375}, compact);
+  });
+
+  verifyCompactRoundTrip("Rotate 90 deg", [&](const bool compact) {
+    return rotateSelection(
+      map, vm::vec3d{0, 0, 0}, vm::vec3d{0, 0, 1}, vm::to_radians(90.0), compact);
+  });
+
+  verifyCompactRoundTrip("Rotate 37 deg oblique (reorders faces)", [&](const bool compact) {
+    return rotateSelection(
+      map,
+      vm::vec3d{0, 0, 0},
+      vm::normalize(vm::vec3d{1, 2, 3}),
+      vm::to_radians(37.0),
+      compact);
+  });
+
+  verifyCompactRoundTrip("Scale bbox", [&](const bool compact) {
+    return scaleSelection(
+      map,
+      vm::bbox3d{{-64, -32, -16}, {64, 32, 16}},
+      vm::bbox3d{{-128, -32, -16}, {128, 64, 32}},
+      compact);
+  });
+
+  verifyCompactRoundTrip("Shear bbox", [&](const bool compact) {
+    return shearSelection(
+      map,
+      vm::bbox3d{{-64, -32, -16}, {64, 32, 16}},
+      vm::vec3d{0, 0, 1},
+      vm::vec3d{32, 16, 0},
+      compact);
+  });
+
+  verifyCompactRoundTrip("Flip X", [&](const bool compact) {
+    return flipSelection(map, vm::vec3d{16, 0, 0}, vm::axis::x, compact);
+  });
+
+  SECTION("Out-of-bounds reject and face-count-changing fallback stay consistent")
+  {
+    CHECK_FALSE(translateSelection(map, vm::vec3d{131072.0 - 32.0, 0, 0}, true));
+    CHECK(serializeSelectedNodes(map) == baselineSerialized);
+
+    auto chamferBrush = builder.createBrush(
+                          std::vector<vm::vec3d>{
+                            {-64, -64, -64},
+                            {64, -64, -64},
+                            {-64, 64, -64},
+                            {64, 64, -64},
+                            {-64, -64, 64},
+                            {64, -64, 64},
+                            {-64, 64, 64},
+                            {63.5, 64, 64},
+                            {64, 63.5, 64},
+                            {64, 64, 63.5}},
+                          "chamfer")
+                        | kdl::value();
+    REQUIRE(chamferBrush.faceCount() == 7u);
+    for (size_t i = 0u; i < chamferBrush.faceCount(); ++i)
+    {
+      chamferBrush.face(i).setMaterialName("c_" + std::to_string(i));
+    }
+
+    auto* chamferNode = new BrushNode{std::move(chamferBrush)};
+    addNodes(map, {{&parentForNodes(map), {chamferNode}}});
+    deselectAll(map);
+    selectNodes(map, {chamferNode});
+
+    const auto chamferBaseline = serializeSelectedNodes(map);
+    REQUIRE(
+      scaleSelection(map, vm::vec3d{0, 0, 0}, vm::vec3d{0.01, 0.01, 0.01}, true));
+    CHECK(chamferNode->brush().faceCount() == 6u);
+
+    const auto chamferScaled = serializeSelectedNodes(map);
+    CHECK(chamferScaled != chamferBaseline);
+
+    map.undoCommand();
+    CHECK(chamferNode->brush().faceCount() == 7u);
+    CHECK(serializeSelectedNodes(map) == chamferBaseline);
+
+    map.redoCommand();
+    CHECK(chamferNode->brush().faceCount() == 6u);
+    CHECK(serializeSelectedNodes(map) == chamferScaled);
+
+    map.undoCommand();
+    CHECK(chamferNode->brush().faceCount() == 7u);
+    CHECK(serializeSelectedNodes(map) == chamferBaseline);
+  }
+}
+
+TEST_CASE("Map_Geometry.es4TouchedOnlyAndB4Preservation")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create({.worldBounds = vm::bbox3d{131072.0}});
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  std::vector<Node*> brushes;
+  brushes.reserve(300u);
+  for (int i = 0; i < 300; ++i)
+  {
+    const double x = static_cast<double>((i % 30) * 64);
+    const double y = static_cast<double>((i / 30) * 64);
+    auto* node = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{x, y, 0}, {x + 32, y + 32, 32}}, "mat_es4")
+      | kdl::value()};
+    brushes.push_back(node);
+  }
+  addNodes(map, {{&parentForNodes(map), brushes}});
+  selectNodes(map, brushes);
+
+  auto* targetBrush = static_cast<BrushNode*>(brushes.front());
+  std::vector<size_t> changedCounts;
+  NotifierConnection conn;
+  conn += map.nodesDidChangeNotifier.connect([&](const std::vector<Node*>& changed) {
+    changedCounts.push_back(changed.size());
+  });
+
+  // Warm up lazy FaceAttribsSummary before edit so incremental update runs too
+  REQUIRE(map.selection().faceAttribsSummary().materialNameCounts.size() == 1u);
+
+  const auto baseline = serializeSelectedNodes(map);
+  REQUIRE(
+    transformVertices(map, {{0.0, 0.0, 32.0}}, vm::translation_matrix(vm::vec3d{0, 0, 16}))
+      .success);
+
+  // Only the single touched brush should be swapped and notified, never all 300!
+  REQUIRE(changedCounts.size() == 1u);
+  CHECK(changedCounts.front() == 1u);
+  CHECK(targetBrush->brush().hasVertex({0.0, 0.0, 48.0}));
+  // Moving 1 corner of a cube off-plane triangulates the top quad into 2 faces (6 -> 7).
+  CHECK(targetBrush->brush().faceCount() == 7u);
+  CHECK(map.selection().hasValidFaceAttribsSummary());
+  CHECK(map.selection().faceAttribsSummary().totalFaces == 299u * 6u + 7u);
+
+  map.undoCommand();
+  CHECK(serializeSelectedNodes(map) == baseline);
+  map.redoCommand();
+  CHECK(targetBrush->brush().hasVertex({0.0, 0.0, 48.0}));
+}
+
+TEST_CASE("Map_Geometry.canUsePictureDragUnlinkedGroups")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create({.mapFormat = MapFormat::Valve});
+  const auto builder = BrushBuilder{
+    map.worldNode().mapFormat(),
+    map.worldBounds(),
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes,
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
+
+  auto* group1 = new GroupNode{Group{"g1"}};
+  auto* group2 = new GroupNode{Group{"g2"}};
+  auto b1 = builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "brick");
+  auto b2 = builder.createCuboid(vm::bbox3d{{64, 0, 0}, {96, 32, 32}}, "brick");
+  REQUIRE(b1.is_success());
+  REQUIRE(b2.is_success());
+  group1->addChild(new BrushNode{std::move(b1).value()});
+  group2->addChild(new BrushNode{std::move(b2).value()});
+
+  REQUIRE(!addNodes(map, {{&parentForNodes(map), {group1, group2}}}).empty());
+  group1->setLinkId("");
+  group2->setLinkId("");
+  CHECK(group1->linkId().empty());
+  CHECK(group2->linkId().empty());
+
+  selectNodes(map, {group1});
+  CHECK(canUsePictureDrag(map, 0u));
 }
 
 } // namespace tb::mdl

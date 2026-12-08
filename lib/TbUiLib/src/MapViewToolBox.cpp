@@ -38,11 +38,13 @@
 #include "ui/FaceTool.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
+#include "ui/MarqueeSelectTool.h"
 #include "ui/MoveObjectsTool.h"
 #include "ui/RotateTool.h"
 #include "ui/RotateToolPage.h"
 #include "ui/ScaleTool.h"
 #include "ui/ScaleToolPage.h"
+#include "ui/SelectToolPage.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/SweepToolPage.h"
@@ -219,9 +221,47 @@ LightVolumeTool& MapViewToolBox::lightVolumeTool()
   return KDL_CONST_OVERLOAD(lightVolumeTool());
 }
 
+const MarqueeSelectTool& MapViewToolBox::marqueeSelectTool() const
+{
+  return *m_marqueeSelectTool;
+}
+
+MarqueeSelectTool& MapViewToolBox::marqueeSelectTool()
+{
+  return KDL_CONST_OVERLOAD(marqueeSelectTool());
+}
+
+bool MapViewToolBox::marqueeSelectToolActive() const
+{
+  return m_marqueeSelectTool && m_marqueeSelectTool->active();
+}
+
+DefaultToolMode MapViewToolBox::defaultToolMode() const
+{
+  return m_defaultToolMode;
+}
+
+void MapViewToolBox::setDefaultToolMode(const DefaultToolMode mode)
+{
+  if (m_defaultToolMode != mode)
+  {
+    m_defaultToolMode = mode;
+    updateDefaultTools();
+    updateToolPage();
+    defaultToolModeDidChangeNotifier(m_defaultToolMode);
+  }
+}
+
+void MapViewToolBox::toggleDefaultToolMode()
+{
+  setDefaultToolMode(
+    m_defaultToolMode == DefaultToolMode::Select ? DefaultToolMode::DrawShape
+                                                 : DefaultToolMode::Select);
+}
+
 bool MapViewToolBox::canToggleAssembleBrushTool() const
 {
-  return true;
+  return !dragging();
 }
 
 void MapViewToolBox::toggleAssembleBrushTool()
@@ -248,7 +288,7 @@ void MapViewToolBox::performAssembleBrush()
 bool MapViewToolBox::canToggleClipTool() const
 {
   const auto& map = m_document.map();
-  return clipToolActive() || map.selection().hasOnlyBrushes();
+  return !dragging() && (clipToolActive() || map.selection().hasOnlyBrushes());
 }
 
 void MapViewToolBox::toggleClipTool()
@@ -288,7 +328,7 @@ void MapViewToolBox::removeLastClipPoint()
 bool MapViewToolBox::canToggleRotateTool() const
 {
   const auto& map = m_document.map();
-  return rotateToolActive() || map.selection().hasNodes();
+  return !dragging() && (rotateToolActive() || map.selection().hasNodes());
 }
 
 void MapViewToolBox::toggleRotateTool()
@@ -329,7 +369,7 @@ void MapViewToolBox::moveRotationCenter(const vm::vec3d& delta)
 bool MapViewToolBox::canToggleSweepTool() const
 {
   const auto& map = m_document.map();
-  return sweepToolActive() || map.selection().hasBrushFaces();
+  return !dragging() && (sweepToolActive() || map.selection().hasBrushFaces());
 }
 
 void MapViewToolBox::toggleSweepTool()
@@ -378,7 +418,7 @@ void MapViewToolBox::performSweep()
 bool MapViewToolBox::canToggleScaleTool() const
 {
   const auto& map = m_document.map();
-  return scaleToolActive() || map.selection().hasNodes();
+  return !dragging() && (scaleToolActive() || map.selection().hasNodes());
 }
 
 void MapViewToolBox::toggleScaleTool()
@@ -397,7 +437,7 @@ bool MapViewToolBox::scaleToolActive() const
 bool MapViewToolBox::canToggleShearTool() const
 {
   const auto& map = m_document.map();
-  return shearToolActive() || map.selection().hasNodes();
+  return !dragging() && (shearToolActive() || map.selection().hasNodes());
 }
 
 void MapViewToolBox::toggleShearTool()
@@ -416,8 +456,9 @@ bool MapViewToolBox::shearToolActive() const
 bool MapViewToolBox::canToggleAnyVertexTool() const
 {
   const auto& map = m_document.map();
-  return vertexToolActive() || edgeToolActive() || faceToolActive()
-         || map.selection().hasOnlyBrushes();
+  return !dragging()
+         && (vertexToolActive() || edgeToolActive() || faceToolActive()
+             || map.selection().hasOnlyBrushes());
 }
 
 bool MapViewToolBox::anyVertexToolActive() const
@@ -472,7 +513,7 @@ bool MapViewToolBox::faceToolActive() const
 bool MapViewToolBox::canToggleControlPointTool() const
 {
   const auto& map = m_document.map();
-  return controlPointToolActive() || map.selection().hasOnlyPatches();
+  return !dragging() && (controlPointToolActive() || map.selection().hasOnlyPatches());
 }
 
 void MapViewToolBox::toggleControlPointTool()
@@ -546,6 +587,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_faceTool = std::make_unique<FaceTool>(m_document);
   m_controlPointTool = std::make_unique<ControlPointTool>(m_document);
   m_lightVolumeTool = std::make_unique<LightVolumeTool>(m_document);
+  m_marqueeSelectTool = std::make_unique<MarqueeSelectTool>(m_document);
 
   // the light volume tool is in both groups: the first lacks the vertex tool
   addExclusiveToolGroup(
@@ -572,36 +614,22 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   // the light volume handles work whenever the move tool does (D56)
   auto& lightVolumeHandles = lightVolumeTool().handles();
   suppressWhileActive(
-    assembleBrushTool(),
-    moveObjectsTool(),
-    extrudeTool(),
-    drawShapeTool(),
-    lightVolumeHandles);
+    assembleBrushTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
-    rotateTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
+    rotateTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(sweepTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(scaleTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(shearTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
-    sweepTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
+    vertexTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(edgeTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(faceTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
-    scaleTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
-  suppressWhileActive(
-    shearTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
-  suppressWhileActive(
-    vertexTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
-  suppressWhileActive(
-    edgeTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
-  suppressWhileActive(
-    faceTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
-  suppressWhileActive(
-    controlPointTool(),
-    moveObjectsTool(),
-    extrudeTool(),
-    drawShapeTool(),
-    lightVolumeHandles);
-  suppressWhileActive(
-    clipTool(), moveObjectsTool(), extrudeTool(), drawShapeTool(), lightVolumeHandles);
+    controlPointTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(clipTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   // the move tool and the handles stay: a drag that starts on the light's own box moves
   // the light
-  suppressWhileActive(lightVolumeTool(), extrudeTool(), drawShapeTool());
+  suppressWhileActive(lightVolumeTool(), extrudeTool());
 
   addTool(moveObjectsTool());
   addTool(rotateTool());
@@ -619,6 +647,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addTool(createPrefabTool());
   addTool(drawShapeTool());
   addTool(lightVolumeTool());
+  addTool(marqueeSelectTool());
 
   auto* parent = bookCtrl->parentWidget();
 
@@ -637,6 +666,9 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_controlPointToolPage = new ControlPointToolPage{m_document, parent};
   bookCtrl->addWidget(m_controlPointToolPage);
 
+  m_selectToolPage = new SelectToolPage{marqueeSelectTool(), parent};
+  bookCtrl->addWidget(m_selectToolPage);
+
   auto* drawShapeToolPage =
     new DrawShapeToolPage{drawShapeTool().extensionManager(), parent};
   m_notifierConnection += drawShapeToolPage->applyParametersNotifier.connect(
@@ -644,6 +676,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_drawShapeToolPage = drawShapeToolPage;
   bookCtrl->addWidget(m_drawShapeToolPage);
 
+  updateDefaultTools();
   updateToolPage();
 }
 
@@ -664,14 +697,57 @@ void MapViewToolBox::connectObservers()
     this, &MapViewToolBox::lightVolumeToolModeDidChange);
 }
 
-void MapViewToolBox::toolActivated(Tool&)
+void MapViewToolBox::updateDefaultTools()
 {
+  const bool modalSuppressed = hasActiveModalTool();
+  const bool wantSelect = !modalSuppressed && m_defaultToolMode == DefaultToolMode::Select;
+  const bool wantDrawShape =
+    !modalSuppressed && m_defaultToolMode == DefaultToolMode::DrawShape;
+
+  if (m_marqueeSelectTool)
+  {
+    if (wantSelect && !m_marqueeSelectTool->active())
+    {
+      m_marqueeSelectTool->activate();
+    }
+    else if (!wantSelect && m_marqueeSelectTool->active())
+    {
+      m_marqueeSelectTool->deactivate();
+    }
+  }
+  if (m_drawShapeTool)
+  {
+    if (wantDrawShape && !m_drawShapeTool->active())
+    {
+      m_drawShapeTool->activate();
+    }
+    else if (!wantDrawShape && m_drawShapeTool->active())
+    {
+      m_drawShapeTool->deactivate();
+    }
+  }
+  if (m_extrudeTool)
+  {
+    m_extrudeTool->setRequireProximityForHorizonPick(wantSelect);
+  }
+}
+
+void MapViewToolBox::toolActivated(Tool& tool)
+{
+  if (&tool != m_marqueeSelectTool.get() && &tool != m_drawShapeTool.get())
+  {
+    updateDefaultTools();
+  }
   updateEditorContext();
   updateToolPage();
 }
 
-void MapViewToolBox::toolDeactivated(Tool&)
+void MapViewToolBox::toolDeactivated(Tool& tool)
 {
+  if (&tool != m_marqueeSelectTool.get() && &tool != m_drawShapeTool.get())
+  {
+    updateDefaultTools();
+  }
   updateEditorContext();
   updateToolPage();
 }
@@ -685,6 +761,7 @@ void MapViewToolBox::updateEditorContext()
 void MapViewToolBox::documentWasLoaded()
 {
   deactivateAllTools();
+  setDefaultToolMode(DefaultToolMode::Select);
 }
 
 void MapViewToolBox::selectionDidChange(const mdl::SelectionChange&)
@@ -739,7 +816,9 @@ void MapViewToolBox::updateToolPage()
   }
   else
   {
-    m_bookCtrl->setCurrentWidget(m_drawShapeToolPage);
+    m_bookCtrl->setCurrentWidget(
+      m_defaultToolMode == DefaultToolMode::Select ? m_selectToolPage
+                                                   : m_drawShapeToolPage);
   }
 }
 

@@ -17,23 +17,35 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#pragma once
+
+#include "gl/Camera.h"
 #include "mdl/PickResult.h"
 
 #include "kd/const_overload.h"
 #include "kd/contracts.h"
 
+#include <vm/bbox.h>
+#include <vm/intersection.h>
 #include <vm/polygon.h>
+#include <vm/ray.h>
 #include <vm/segment.h>
 #include <vm/vec.h>
 
 #include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <limits>
 #include <map>
 #include <memory>
 #include <ranges>
+#include <tuple>
+#include <type_traits>
 #include <typeindex>
 #include <unordered_map>
-
-#pragma once
+#include <unordered_set>
+#include <utility>
+#include <vector>
 
 namespace tb::mdl
 {
@@ -43,36 +55,12 @@ class Node;
  * Manages geometry handles (vertices, edges, faces, ...) extracted from nodes, and tracks
  * which handles are currently selected.
  *
- * Each distinct handle type (e.g. vertex handle, edge handle) must be registered via
- * registerHandleType() before handles of that type can be added. Multiple handle types
- * can be registered on the same manager; they are stored and queried independently.
- *
- * ## Clumping
- *
- * Handles that are spatially close to one another are grouped into clumps. Two handles
- * belong to the same clump when their distance is less than the clump distance configured
- * at construction time (default: 0.01). Selection operates at the clump level: selecting
- * any handle in a clump selects all handles in that clump, and deselecting any handle
- * deselects the whole clump.
- *
- * Clumps are formed and dissolved dynamically as handles are added and removed:
- * - When a handle is added, every existing clump whose nearest member is within the clump
- *   distance is merged into a single new clump together with the new handle. A merged
- *   clump is selected if any of the source clumps were selected.
- * - When a handle is removed, its clump is dissolved and the remaining handles are
- *   re-inserted one by one, potentially forming several smaller clumps. If the dissolved
- *   clump was selected, each newly formed clump is also marked as selected.
- *
- * This means that adding a "bridge" handle that is close to two previously separate
- * clumps will merge them into one, and removing it later will split them apart again.
- *
- * ## Handle types
- *
- * A handle type `H` must satisfy the following static interface:
- * - `static auto H::getHandles(const Node&)`: returns a range of handles for a node.
- * - `static double H::distance(const H& a, const H& b)`: returns the distance between
- *   two handles, used to determine whether they belong to the same clump.
- * - `auto H::pick(...)`: returns an `std::optional<Hit>` for a pick ray query.
+ * Spatial hashing (ES B5):
+ * - Fine grid at `m_clumpDistance` gives O(1) neighbor clump lookup, O(log H) coincident
+ *   add, and O(1) swap-and-pop removal instead of O(H^2) linear clump scans.
+ * - Selected clumps are tracked in an O(S) hash set.
+ * - Coarse 256-unit grid cells maintain handle bounds for ray-culled picking and
+ *   frustum-culled handle rendering on large selections.
  */
 class NodeHandleManager
 {
@@ -90,10 +78,31 @@ private:
   class HandleMap : public HandleMapBase
   {
   private:
+    struct CellCoord
+    {
+      int64_t x = 0;
+      int64_t y = 0;
+      int64_t z = 0;
+
+      bool operator==(const CellCoord& other) const = default;
+    };
+
+    struct CellCoordHash
+    {
+      size_t operator()(const CellCoord& c) const noexcept
+      {
+        size_t h = static_cast<size_t>(c.x) * 73856093ULL;
+        h ^= static_cast<size_t>(c.y) * 19349663ULL;
+        h ^= static_cast<size_t>(c.z) * 83492791ULL;
+        return h;
+      }
+    };
+
     struct HandleClump
     {
       std::map<HandleType, size_t> handles;
       size_t count = 0u;
+      size_t index = 0u;
       bool selected = false;
 
       void addHandle(const HandleType& handle, size_t handleCount = 1u)
@@ -108,7 +117,7 @@ private:
         contract_assert(iHandle != handles.end());
 
         --iHandle->second;
-        if (iHandle->second == 0)
+        if (iHandle->second == 0u)
         {
           handles.erase(iHandle);
         }
@@ -117,21 +126,192 @@ private:
 
       bool select() { return !std::exchange(selected, true); }
       bool deselect() { return std::exchange(selected, false); }
-
-      bool shouldContain(const HandleType& handle, const double clumpDistance) const
-      {
-        const auto shouldClump = [&](const auto& candidate) {
-          return HandleType::distance(handle, candidate) < clumpDistance;
-        };
-
-        return std::ranges::any_of(handles | std::views::keys, shouldClump);
-      }
     };
 
+    using HandleStorage = std::map<HandleType, HandleClump*>;
+    using MapIter = typename HandleStorage::iterator;
+
+    struct CoarseCell
+    {
+      mutable vm::bbox3d bounds;
+      mutable bool boundsDirty = false;
+      std::vector<MapIter> entries;
+    };
+
+    static constexpr double CoarseCellSize = 256.0;
+    static constexpr size_t SpatialPickThreshold = 256u;
+
     std::vector<std::unique_ptr<HandleClump>> m_handleClumps;
-    std::map<HandleType, HandleClump*> m_handles;
-    size_t numSelectedHandleClumps = 0;
+    std::unordered_set<HandleClump*> m_selectedClumps;
+    HandleStorage m_handles;
+    std::unordered_map<CellCoord, std::vector<MapIter>, CellCoordHash> m_grid;
+    std::unordered_map<CellCoord, CoarseCell, CellCoordHash> m_coarseGrid;
     double m_clumpDistance;
+
+  private:
+    static vm::vec3d handleAnchor(const HandleType& handle)
+    {
+      using PosT = std::decay_t<decltype(handle.position)>;
+      if constexpr (std::is_same_v<PosT, vm::vec3d>)
+      {
+        return handle.position;
+      }
+      else
+      {
+        return handle.position.center();
+      }
+    }
+
+    static vm::bbox3d handleBounds(const HandleType& handle)
+    {
+      using PosT = std::decay_t<decltype(handle.position)>;
+      if constexpr (std::is_same_v<PosT, vm::vec3d>)
+      {
+        return vm::bbox3d{handle.position, handle.position};
+      }
+      else if constexpr (std::is_same_v<PosT, vm::segment3d>)
+      {
+        return vm::bbox3d{
+          vm::min(handle.position.start(), handle.position.end()),
+          vm::max(handle.position.start(), handle.position.end())};
+      }
+      else
+      {
+        const auto& verts = handle.position.vertices();
+        if (verts.empty())
+        {
+          return vm::bbox3d{0.0};
+        }
+        auto minPt = verts.front();
+        auto maxPt = verts.front();
+        for (size_t i = 1u; i < verts.size(); ++i)
+        {
+          minPt = vm::min(minPt, verts[i]);
+          maxPt = vm::max(maxPt, verts[i]);
+        }
+        return vm::bbox3d{minPt, maxPt};
+      }
+    }
+
+    CellCoord fineCellOf(const vm::vec3d& p) const
+    {
+      if (m_clumpDistance <= 0.0)
+      {
+        return CellCoord{0, 0, 0};
+      }
+      return CellCoord{
+        static_cast<int64_t>(std::floor(p.x() / m_clumpDistance)),
+        static_cast<int64_t>(std::floor(p.y() / m_clumpDistance)),
+        static_cast<int64_t>(std::floor(p.z() / m_clumpDistance))};
+    }
+
+    static CellCoord coarseCellOf(const vm::vec3d& p)
+    {
+      return CellCoord{
+        static_cast<int64_t>(std::floor(p.x() / CoarseCellSize)),
+        static_cast<int64_t>(std::floor(p.y() / CoarseCellSize)),
+        static_cast<int64_t>(std::floor(p.z() / CoarseCellSize))};
+    }
+
+    static const vm::bbox3d& coarseCellBounds(const CoarseCell& cell)
+    {
+      if (cell.boundsDirty && !cell.entries.empty())
+      {
+        cell.bounds = handleBounds(cell.entries.front()->first);
+        for (size_t i = 1u; i < cell.entries.size(); ++i)
+        {
+          cell.bounds = vm::merge(cell.bounds, handleBounds(cell.entries[i]->first));
+        }
+        cell.boundsDirty = false;
+      }
+      return cell.bounds;
+    }
+
+    void indexIterator(MapIter it)
+    {
+      const auto anchor = handleAnchor(it->first);
+      if (m_clumpDistance > 0.0)
+      {
+        m_grid[fineCellOf(anchor)].push_back(it);
+      }
+
+      const auto coarseCell = coarseCellOf(anchor);
+      auto& cell = m_coarseGrid[coarseCell];
+      const auto hb = handleBounds(it->first);
+      if (cell.entries.empty())
+      {
+        cell.bounds = hb;
+        cell.boundsDirty = false;
+      }
+      else if (!cell.boundsDirty)
+      {
+        cell.bounds = vm::merge(cell.bounds, hb);
+      }
+      cell.entries.push_back(it);
+    }
+
+    void unindexIterator(MapIter it)
+    {
+      const auto anchor = handleAnchor(it->first);
+      if (m_clumpDistance > 0.0)
+      {
+        const auto fineCell = fineCellOf(anchor);
+        if (const auto gridIt = m_grid.find(fineCell); gridIt != m_grid.end())
+        {
+          auto& bucket = gridIt->second;
+          const auto entryIt = std::ranges::find(bucket, it);
+          if (entryIt != bucket.end())
+          {
+            *entryIt = bucket.back();
+            bucket.pop_back();
+            if (bucket.empty())
+            {
+              m_grid.erase(gridIt);
+            }
+          }
+        }
+      }
+
+      const auto coarseCell = coarseCellOf(anchor);
+      if (const auto coarseIt = m_coarseGrid.find(coarseCell);
+          coarseIt != m_coarseGrid.end())
+      {
+        auto& cell = coarseIt->second;
+        const auto entryIt = std::ranges::find(cell.entries, it);
+        if (entryIt != cell.entries.end())
+        {
+          *entryIt = cell.entries.back();
+          cell.entries.pop_back();
+          if (cell.entries.empty())
+          {
+            m_coarseGrid.erase(coarseIt);
+          }
+          else
+          {
+            cell.boundsDirty = true;
+          }
+        }
+      }
+    }
+
+    static double pointToBBoxSqDist(const vm::bbox3d& b, const vm::vec3d& p)
+    {
+      double sq = 0.0;
+      for (size_t i = 0u; i < 3u; ++i)
+      {
+        if (p[i] < b.min[i])
+        {
+          const double d = b.min[i] - p[i];
+          sq += d * d;
+        }
+        else if (p[i] > b.max[i])
+        {
+          const double d = p[i] - b.max[i];
+          sq += d * d;
+        }
+      }
+      return sq;
+    }
 
   public:
     explicit HandleMap(const double clumpDistance)
@@ -141,14 +321,13 @@ private:
 
     size_t handleCount() const { return m_handles.size(); }
 
-    size_t selectedHandleCount() const { return numSelectedHandleClumps; }
+    size_t selectedHandleCount() const { return m_selectedClumps.size(); }
 
-    bool anyHandleSelected() const { return numSelectedHandleClumps > 0u; }
+    bool anyHandleSelected() const { return !m_selectedClumps.empty(); }
 
     bool allHandlesSelected() const
     {
-      return std::ranges::all_of(
-        m_handles, [](const auto& entry) { return entry.second->selected; });
+      return m_handleClumps.empty() || m_selectedClumps.size() == m_handleClumps.size();
     }
 
     bool containsHandle(const HandleType& handle) const
@@ -164,16 +343,117 @@ private:
 
     auto allHandles() const { return m_handles | std::views::keys; }
 
-    auto selectedHandles() const
+    std::vector<HandleType> selectedHandles() const
     {
-      const auto isSelected = [](const auto& entry) { return entry.second->selected; };
-      return m_handles | std::views::filter(isSelected) | std::views::keys;
+      auto result = std::vector<HandleType>{};
+      for (const auto* clump : m_selectedClumps)
+      {
+        for (const auto& [handle, cnt] : clump->handles)
+        {
+          (void)cnt;
+          result.push_back(handle);
+        }
+      }
+      std::ranges::sort(result);
+      return result;
     }
 
     auto unselectedHandles() const
     {
       const auto isUnselected = [](const auto& entry) { return !entry.second->selected; };
       return m_handles | std::views::filter(isUnselected) | std::views::keys;
+    }
+
+    template <typename FrustumPred>
+    std::vector<HandleType> visibleUnselectedHandles(
+      const FrustumPred& cellIntersectsFrustum,
+      const vm::vec3d& referencePoint,
+      const size_t maxCount) const
+    {
+      struct VisibleCell
+      {
+        double distSq = 0.0;
+        const CoarseCell* cell = nullptr;
+      };
+
+      std::vector<VisibleCell> visible;
+      visible.reserve(m_coarseGrid.size());
+      for (const auto& [coord, cell] : m_coarseGrid)
+      {
+        (void)coord;
+        const auto& bounds = coarseCellBounds(cell);
+        if (cellIntersectsFrustum(bounds))
+        {
+          visible.push_back(VisibleCell{pointToBBoxSqDist(bounds, referencePoint), &cell});
+        }
+      }
+
+      if (visible.size() > 1u && m_handles.size() > maxCount)
+      {
+        std::ranges::sort(visible, [](const auto& lhs, const auto& rhs) {
+          return lhs.distSq < rhs.distSq;
+        });
+      }
+
+      auto result = std::vector<HandleType>{};
+      for (const auto& item : visible)
+      {
+        for (const auto& entryIt : item.cell->entries)
+        {
+          if (!entryIt->second->selected)
+          {
+            result.push_back(entryIt->first);
+            if (result.size() >= maxCount)
+            {
+              return result;
+            }
+          }
+        }
+      }
+      return result;
+    }
+
+    template <typename FrustumPred>
+    std::vector<HandleType> visibleSelectedHandles(
+      const FrustumPred& cellIntersectsFrustum) const
+    {
+      auto result = std::vector<HandleType>{};
+      if (m_selectedClumps.empty())
+      {
+        return result;
+      }
+
+      if (m_selectedClumps.size() <= 4096u)
+      {
+        for (const auto* clump : m_selectedClumps)
+        {
+          for (const auto& [handle, cnt] : clump->handles)
+          {
+            (void)cnt;
+            if (cellIntersectsFrustum(handleBounds(handle)))
+            {
+              result.push_back(handle);
+            }
+          }
+        }
+        return result;
+      }
+
+      for (const auto& [coord, cell] : m_coarseGrid)
+      {
+        (void)coord;
+        if (cellIntersectsFrustum(coarseCellBounds(cell)))
+        {
+          for (const auto& entryIt : cell.entries)
+          {
+            if (entryIt->second->selected)
+            {
+              result.push_back(entryIt->first);
+            }
+          }
+        }
+      }
+      return result;
     }
 
     void selectHandle(const HandleType& handle)
@@ -209,25 +489,36 @@ private:
 
     void deselectAllHandles()
     {
-      for (auto& handleClump : m_handleClumps)
+      for (auto* handleClump : m_selectedClumps)
       {
         handleClump->selected = false;
       }
-      numSelectedHandleClumps = 0u;
+      m_selectedClumps.clear();
     }
 
     void clear()
     {
       m_handleClumps.clear();
+      m_selectedClumps.clear();
       m_handles.clear();
-      numSelectedHandleClumps = 0u;
+      m_grid.clear();
+      m_coarseGrid.clear();
     }
 
     template <typename... Args>
     void pick(PickResult& pickResult, Args&&... args) const
     {
+      if (m_handles.size() > SpatialPickThreshold && !m_coarseGrid.empty())
+      {
+        if (trySpatialPick(pickResult, args...))
+        {
+          return;
+        }
+      }
+
       for (const auto& [handle, handleClump] : m_handles)
       {
+        (void)handleClump;
         if (const auto hit = handle.pick(std::forward<Args>(args)...))
         {
           pickResult.addHit(*hit);
@@ -252,19 +543,126 @@ private:
     }
 
   private:
+    template <typename... Args>
+    bool trySpatialPick(PickResult& pickResult, const Args&... args) const
+    {
+      auto tuple = std::tie(args...);
+      using TupleT = std::tuple<std::decay_t<Args>...>;
+
+      if constexpr (sizeof...(Args) >= 3)
+      {
+        if constexpr (
+          std::is_same_v<std::tuple_element_t<0, TupleT>, vm::ray3d>
+          && std::is_base_of_v<gl::Camera, std::tuple_element_t<1, TupleT>>
+          && std::is_convertible_v<std::tuple_element_t<2, TupleT>, double>)
+        {
+          spatialPickWithRay(
+            pickResult,
+            std::get<0>(tuple),
+            std::get<1>(tuple),
+            static_cast<double>(std::get<2>(tuple)),
+            args...);
+          return true;
+        }
+      }
+      if constexpr (sizeof...(Args) >= 4)
+      {
+        if constexpr (
+          std::is_same_v<std::tuple_element_t<1, TupleT>, vm::ray3d>
+          && std::is_base_of_v<gl::Camera, std::tuple_element_t<2, TupleT>>
+          && std::is_convertible_v<std::tuple_element_t<3, TupleT>, double>)
+        {
+          spatialPickWithRay(
+            pickResult,
+            std::get<1>(tuple),
+            std::get<2>(tuple),
+            static_cast<double>(std::get<3>(tuple)),
+            args...);
+          return true;
+        }
+      }
+      return false;
+    }
+
+    template <typename... Args>
+    void spatialPickWithRay(
+      PickResult& pickResult,
+      const vm::ray3d& pickRay,
+      const gl::Camera& camera,
+      const double handleRadius,
+      const Args&... args) const
+    {
+      const auto camDir = vm::vec3d{camera.direction()};
+      for (const auto& [coord, cell] : m_coarseGrid)
+      {
+        (void)coord;
+        const auto& bounds = coarseCellBounds(cell);
+        const auto farCorner = vm::vec3d{
+          camDir.x() >= 0.0 ? bounds.max.x() : bounds.min.x(),
+          camDir.y() >= 0.0 ? bounds.max.y() : bounds.min.y(),
+          camDir.z() >= 0.0 ? bounds.max.z() : bounds.min.z()};
+        const double scaling = std::max(
+          0.0, static_cast<double>(camera.perspectiveScalingFactor(vm::vec3f{farCorner})));
+        const double pad = 1.0 + 2.0 * handleRadius * scaling;
+        const auto expanded = bounds.expand(pad);
+        if (!expanded.contains(pickRay.origin)
+            && !vm::intersect_ray_bbox(pickRay, expanded).has_value())
+        {
+          continue;
+        }
+
+        for (const auto& entryIt : cell.entries)
+        {
+          if (const auto hit = entryIt->first.pick(args...))
+          {
+            pickResult.addHit(*hit);
+          }
+        }
+      }
+    }
+
     auto findHandleEntry(const HandleType& handle) const
     {
-      auto iEntry = m_handles.find(handle);
-      if (iEntry != m_handles.end())
+      if (auto iEntry = m_handles.find(handle); iEntry != m_handles.end())
       {
         return iEntry;
       }
 
+      if (m_clumpDistance <= 0.0 || m_grid.empty())
+      {
+        return m_handles.end();
+      }
+
       // A handle may be reconstructed after a geometric edit with small floating-point
-      // differences, so fall back to the first handle in the same clump distance.
-      return std::ranges::find_if(m_handles, [&](const auto& entry) {
-        return HandleType::distance(handle, entry.first) < m_clumpDistance;
-      });
+      // differences; check only the 27 neighboring clump-grid cells. Return the smallest-key
+      // match to preserve std::map scan tie-break determinism.
+      const auto centerCell = fineCellOf(handleAnchor(handle));
+      auto best = m_handles.end();
+      for (int64_t dx = -1; dx <= 1; ++dx)
+      {
+        for (int64_t dy = -1; dy <= 1; ++dy)
+        {
+          for (int64_t dz = -1; dz <= 1; ++dz)
+          {
+            const auto gridIt = m_grid.find(
+              CellCoord{centerCell.x + dx, centerCell.y + dy, centerCell.z + dz});
+            if (gridIt == m_grid.end())
+            {
+              continue;
+            }
+            for (const auto& entryIt : gridIt->second)
+            {
+              if (
+                HandleType::distance(handle, entryIt->first) < m_clumpDistance
+                && (best == m_handles.end() || entryIt->first < best->first))
+              {
+                best = entryIt;
+              }
+            }
+          }
+        }
+      }
+      return best;
     }
 
     auto findHandleEntry(const HandleType& handle)
@@ -274,89 +672,152 @@ private:
 
     void addHandle(const HandleType& handle, const size_t count = 1u)
     {
-      auto newHandleClump = std::make_unique<HandleClump>();
-      newHandleClump->addHandle(handle, count);
-
-      for (auto iHandleClump = m_handleClumps.begin();
-           iHandleClump != m_handleClumps.end();)
+      // Fast path: exact match in m_handles (shared vertices across adjacent brushes)
+      if (const auto existing = m_handles.find(handle); existing != m_handles.end())
       {
-        auto& handleClump = *iHandleClump;
-        if (handleClump->shouldContain(handle, m_clumpDistance))
-        {
-          for (const auto& [clumpedHandle, clumpedHandleCount] : handleClump->handles)
-          {
-            newHandleClump->addHandle(clumpedHandle, clumpedHandleCount);
-          }
-          newHandleClump->selected = newHandleClump->selected || handleClump->selected;
+        existing->second->addHandle(handle, count);
+        return;
+      }
 
-          iHandleClump = removeHandleClump(iHandleClump).first;
-        }
-        else
+      std::vector<HandleClump*> nearbyClumps;
+      if (m_clumpDistance > 0.0 && !m_grid.empty())
+      {
+        const auto centerCell = fineCellOf(handleAnchor(handle));
+        for (int64_t dx = -1; dx <= 1; ++dx)
         {
-          ++iHandleClump;
+          for (int64_t dy = -1; dy <= 1; ++dy)
+          {
+            for (int64_t dz = -1; dz <= 1; ++dz)
+            {
+              const auto gridIt = m_grid.find(
+                CellCoord{centerCell.x + dx, centerCell.y + dy, centerCell.z + dz});
+              if (gridIt == m_grid.end())
+              {
+                continue;
+              }
+              for (const auto& entryIt : gridIt->second)
+              {
+                HandleClump* candidateClump = entryIt->second;
+                if (
+                  std::ranges::find(nearbyClumps, candidateClump) == nearbyClumps.end()
+                  && HandleType::distance(handle, entryIt->first) < m_clumpDistance)
+                {
+                  nearbyClumps.push_back(candidateClump);
+                }
+              }
+            }
+          }
         }
       }
 
-      addHandleClump(std::move(newHandleClump));
+      if (nearbyClumps.empty())
+      {
+        auto newHandleClump = std::make_unique<HandleClump>();
+        newHandleClump->addHandle(handle, count);
+        newHandleClump->index = m_handleClumps.size();
+        HandleClump* rawPtr = newHandleClump.get();
+        m_handleClumps.push_back(std::move(newHandleClump));
+
+        auto [it, inserted] = m_handles.emplace(handle, rawPtr);
+        contract_assert(inserted);
+        indexIterator(it);
+        return;
+      }
+
+      HandleClump* targetClump = nearbyClumps.front();
+      for (size_t i = 1u; i < nearbyClumps.size(); ++i)
+      {
+        HandleClump* absorbed = nearbyClumps[i];
+        if (absorbed->selected && !targetClump->selected)
+        {
+          targetClump->selected = true;
+          m_selectedClumps.insert(targetClump);
+        }
+        for (const auto& [clumpedHandle, clumpedCount] : absorbed->handles)
+        {
+          targetClump->addHandle(clumpedHandle, clumpedCount);
+          m_handles[clumpedHandle] = targetClump;
+        }
+        destroyClump(absorbed);
+      }
+
+      targetClump->addHandle(handle, count);
+      auto [it, inserted] = m_handles.emplace(handle, targetClump);
+      contract_assert(inserted);
+      indexIterator(it);
     }
 
     void removeHandle(const HandleType& handle)
     {
-      auto iHandleClump = std::ranges::find_if(
-        m_handleClumps,
-        [&](const auto& handleClump) { return handleClump->handles.contains(handle); });
-      contract_assert(iHandleClump != m_handleClumps.end());
+      const auto it = m_handles.find(handle);
+      contract_assert(it != m_handles.end());
 
-      auto handleClump = removeHandleClump(iHandleClump).second;
+      HandleClump* handleClump = it->second;
+      const auto ih = handleClump->handles.find(handle);
+      contract_assert(ih != handleClump->handles.end());
 
-      handleClump->removeHandle(handle);
-
-      // reinsert the handles to re-form the clump (might have become disjoint and form
-      // more than one clump)
-      for (const auto& [remainingHandle, count] : handleClump->handles)
+      // Fast path: duplicate handle at same coordinate just decrements multiplicity
+      if (ih->second > 1u)
       {
-        addHandle(remainingHandle, count);
+        --ih->second;
+        --handleClump->count;
+        return;
       }
 
-      if (handleClump->selected)
+      // Fast path: sole distinct handle in its clump -> swap-and-pop removal
+      if (handleClump->handles.size() == 1u)
       {
-        for (const auto& remainingHandle : handleClump->handles | std::views::keys)
+        unindexIterator(it);
+        m_handles.erase(it);
+        destroyClump(handleClump);
+        return;
+      }
+
+      // Multi-handle clump losing a distinct coordinate: re-insert remaining handles so
+      // separated clumps split accurately without stale bridges.
+      const bool wasSelected = handleClump->selected;
+      auto remainingHandles = std::move(handleClump->handles);
+      for (const auto& [h, cnt] : remainingHandles)
+      {
+        (void)cnt;
+        const auto hIt = m_handles.find(h);
+        contract_assert(hIt != m_handles.end());
+        unindexIterator(hIt);
+        m_handles.erase(hIt);
+      }
+      destroyClump(handleClump);
+
+      for (const auto& [remainingHandle, cnt] : remainingHandles)
+      {
+        if (remainingHandle != handle)
         {
-          selectHandle(remainingHandle);
+          addHandle(remainingHandle, cnt);
+        }
+      }
+      if (wasSelected)
+      {
+        for (const auto& [remainingHandle, cnt] : remainingHandles)
+        {
+          (void)cnt;
+          if (remainingHandle != handle)
+          {
+            selectHandle(remainingHandle);
+          }
         }
       }
     }
 
-    void addHandleClump(std::unique_ptr<HandleClump> handleClump)
+    void destroyClump(HandleClump* clump)
     {
-      for (const auto& [handle, count] : handleClump->handles)
+      m_selectedClumps.erase(clump);
+      const size_t idx = clump->index;
+      contract_assert(idx < m_handleClumps.size() && m_handleClumps[idx].get() == clump);
+      if (idx + 1u < m_handleClumps.size())
       {
-        m_handles.emplace(handle, handleClump.get());
+        m_handleClumps[idx] = std::move(m_handleClumps.back());
+        m_handleClumps[idx]->index = idx;
       }
-
-      if (handleClump->selected)
-      {
-        ++numSelectedHandleClumps;
-      }
-
-      m_handleClumps.push_back(std::move(handleClump));
-    }
-
-    auto removeHandleClump(auto iHandleClump)
-    {
-      auto handleClump = std::move(*iHandleClump);
-      if (handleClump->selected)
-      {
-        --numSelectedHandleClumps;
-      }
-
-      for (const auto& [handle, count] : handleClump->handles)
-      {
-        m_handles.erase(handle);
-      }
-
-      auto iNextHandleClump = m_handleClumps.erase(iHandleClump);
-      return std::pair{iNextHandleClump, std::move(handleClump)};
+      m_handleClumps.pop_back();
     }
 
     void selectHandleClump(HandleClump& handleClump)
@@ -364,7 +825,7 @@ private:
       if (handleClump.select())
       {
         contract_assert(selectedHandleCount() < handleCount());
-        ++numSelectedHandleClumps;
+        m_selectedClumps.insert(&handleClump);
       }
     }
 
@@ -372,8 +833,8 @@ private:
     {
       if (handleClump.deselect())
       {
-        contract_assert(selectedHandleCount() > 0);
-        --numSelectedHandleClumps;
+        contract_assert(selectedHandleCount() > 0u);
+        m_selectedClumps.erase(&handleClump);
       }
     }
   };
@@ -382,28 +843,11 @@ private:
   double m_clumpDistance;
 
 public:
-  /**
-   * Creates a manager with the given clump distance.
-   *
-   * Handles whose pairwise distance is less than @p clumpDistance are grouped into a
-   * single clump and selected or deselected together.
-   *
-   * @param clumpDistance the maximum distance at which two handles are considered part of
-   * the same clump
-   */
   explicit NodeHandleManager(const double clumpDistance = 0.01)
     : m_clumpDistance{clumpDistance}
   {
   }
 
-  /**
-   * Registers a handle type with this manager.
-   *
-   * Must be called once per handle type before handles of that type can be added. Calling
-   * this more than once for the same type is a contract violation.
-   *
-   * @tparam HandleType the handle type to register
-   */
   template <typename HandleType>
   void registerHandleType()
   {
@@ -415,127 +859,77 @@ public:
     contract_assert(inserted);
   }
 
-  /**
-   * Returns the number of distinct handles of the given type currently tracked.
-   *
-   * @tparam HandleType the handle type to query
-   * @return the number of handles
-   */
   template <typename HandleType>
   size_t handleCount() const
   {
     return getHandleMap<HandleType>().handleCount();
   }
 
-  /**
-   * Returns the number of currently selected clumps of the given handle type.
-   *
-   * Because selection is clump-based, this counts clumps, not individual handles. A
-   * clump containing multiple handles counts as one.
-   *
-   * @tparam HandleType the handle type to query
-   * @return the number of selected clumps
-   */
   template <typename HandleType>
   size_t selectedHandleCount() const
   {
     return getHandleMap<HandleType>().selectedHandleCount();
   }
 
-  /**
-   * Returns whether any handle clump of the given type is selected.
-   *
-   * @tparam HandleType the handle type to query
-   * @return true if at least one clump is selected
-   */
   template <typename HandleType>
   bool anyHandleSelected() const
   {
     return getHandleMap<HandleType>().anyHandleSelected();
   }
 
-  /**
-   * Returns whether all handles of the given type are selected.
-   *
-   * @tparam HandleType the handle type to query
-   * @return true if all handles are selected
-   */
   template <typename HandleType>
   bool allHandlesSelected() const
   {
     return getHandleMap<HandleType>().allHandlesSelected();
   }
 
-  /**
-   * Returns whether the given handle is tracked by this manager.
-   *
-   * @tparam HandleType the handle type to query
-   * @param handle the handle to look up
-   * @return true if and only if the handle is currently tracked
-   */
   template <typename HandleType>
   bool containsHandle(const HandleType& handle) const
   {
     return getHandleMap<HandleType>().containsHandle(handle);
   }
 
-  /**
-   * Returns whether the given handle is selected.
-   *
-   * @tparam HandleType the handle type to query
-   * @param handle the handle to look up
-   * @return true if and only if the handle exists and is selected
-   */
   template <typename HandleType>
   bool isHandleSelected(const HandleType& handle) const
   {
     return getHandleMap<HandleType>().isHandleSelected(handle);
   }
 
-  /**
-   * Returns a view over all tracked handles of the given type.
-   *
-   * @tparam HandleType the handle type to query
-   * @return a range of all handles
-   */
   template <typename HandleType>
   auto allHandles() const
   {
     return getHandleMap<HandleType>().allHandles();
   }
 
-  /**
-   * Returns a view over all selected handles of the given type.
-   *
-   * A handle is considered selected if its clump is selected.
-   *
-   * @tparam HandleType the handle type to query
-   * @return a range of selected handles
-   */
   template <typename HandleType>
-  auto selectedHandles() const
+  std::vector<HandleType> selectedHandles() const
   {
     return getHandleMap<HandleType>().selectedHandles();
   }
 
-  /**
-   * Returns a view over all unselected handles of the given type.
-   *
-   * @tparam HandleType the handle type to query
-   * @return a range of unselected handles
-   */
   template <typename HandleType>
   auto unselectedHandles() const
   {
     return getHandleMap<HandleType>().unselectedHandles();
   }
 
-  /**
-   * Adds all handles extracted from each node in the given range.
-   *
-   * @tparam R a range of `const Node*`
-   * @param nodes the nodes whose handles to add
-   */
+  template <typename HandleType, typename FrustumPred>
+  std::vector<HandleType> visibleUnselectedHandles(
+    const FrustumPred& cellIntersectsFrustum,
+    const vm::vec3d& referencePoint,
+    const size_t maxCount) const
+  {
+    return getHandleMap<HandleType>().visibleUnselectedHandles(
+      cellIntersectsFrustum, referencePoint, maxCount);
+  }
+
+  template <typename HandleType, typename FrustumPred>
+  std::vector<HandleType> visibleSelectedHandles(
+    const FrustumPred& cellIntersectsFrustum) const
+  {
+    return getHandleMap<HandleType>().visibleSelectedHandles(cellIntersectsFrustum);
+  }
+
   template <typename HandleType, std::ranges::range R>
   void addHandles(const R& nodes)
   {
@@ -545,12 +939,6 @@ public:
     }
   }
 
-  /**
-   * Removes all handles extracted from each node in the given range.
-   *
-   * @tparam R a range of `const Node*`
-   * @param nodes the nodes whose handles to remove
-   */
   template <typename HandleType, std::ranges::range R>
   void removeHandles(const R& nodes)
   {
@@ -560,77 +948,36 @@ public:
     }
   }
 
-  /**
-   * Adds all handles extracted from the given node to every registered handle type.
-   *
-   * @param node the node whose handles to add
-   */
   template <typename HandleType>
   void addHandles(const Node& node)
   {
     getHandleMap<HandleType>().addHandles(node);
   }
 
-  /**
-   * Removes all handles extracted from the given node from every registered handle type.
-   *
-   * @param node the node whose handles to remove
-   */
   template <typename HandleType>
   void removeHandles(const Node& node)
   {
     getHandleMap<HandleType>().removeHandles(node);
   }
 
-  /**
-   * Selects the clump containing the given handle.
-   *
-   * All handles in the same clump are selected together. Selecting an already-selected
-   * clump has no effect.
-   *
-   * @tparam HandleType the handle type
-   * @param handle a handle whose clump to select
-   */
   template <typename HandleType>
   void selectHandle(const HandleType& handle)
   {
     getHandleMap<HandleType>().selectHandle(handle);
   }
 
-  /**
-   * Deselects the clump containing the given handle.
-   *
-   * All handles in the same clump are deselected together. Deselecting an
-   * already-deselected clump has no effect.
-   *
-   * @tparam HandleType the handle type
-   * @param handle a handle whose clump to deselect
-   */
   template <typename HandleType>
   void deselectHandle(const HandleType& handle)
   {
     getHandleMap<HandleType>().deselectHandle(handle);
   }
 
-  /**
-   * Toggles the selection of the clump containing the given handle.
-   *
-   * @tparam HandleType the handle type
-   * @param handle a handle whose clump to toggle
-   */
   template <typename HandleType>
   void toggleHandle(const HandleType& handle)
   {
     getHandleMap<HandleType>().toggleHandle(handle);
   }
 
-  /**
-   * Selects all handles in the given range.
-   *
-   * @tparam HandleType the handle type
-   * @tparam R a range of HandleType values
-   * @param handles the handles to select
-   */
   template <typename HandleType, std::ranges::range R>
   void selectHandles(const R& handles)
   {
@@ -641,13 +988,6 @@ public:
     }
   }
 
-  /**
-   * Deselects all handles in the given range.
-   *
-   * @tparam HandleType the handle type
-   * @tparam R a range of HandleType values
-   * @param handles the handles to deselect
-   */
   template <typename HandleType, std::ranges::range R>
   void deselectHandles(const R& handles)
   {
@@ -658,13 +998,6 @@ public:
     }
   }
 
-  /**
-   * Toggles all handles in the given range.
-   *
-   * @tparam HandleType the handle type
-   * @tparam R a range of HandleType values
-   * @param handles the handles to toggle
-   */
   template <typename HandleType, std::ranges::range R>
   void toggleHandles(const R& handles)
   {
@@ -675,38 +1008,18 @@ public:
     }
   }
 
-  /**
-   * Deselects all handles of the given type.
-   *
-   * @tparam HandleType the handle type
-   */
   template <typename HandleType>
   void deselectAllHandles()
   {
     getHandleMap<HandleType>().deselectAllHandles();
   }
 
-  /**
-   * Clears all handles of the given type.
-   *
-   * @tparam HandleType the handle type
-   */
   template <typename HandleType>
   void clear()
   {
     getHandleMap<HandleType>().clear();
   }
 
-  /**
-   * Performs a pick query for handles of the given type.
-   *
-   * Forwards all additional arguments to `HandleType::pick` and adds any resulting hits
-   * to @p pickResult.
-   *
-   * @tparam HandleType the handle type to pick against
-   * @param pickResult the pick result to add hits to
-   * @param args additional arguments forwarded to the handle's pick function
-   */
   template <typename HandleType, typename... Args>
   void pick(PickResult& pickResult, Args&&... args) const
   {

@@ -20,6 +20,7 @@
 
 #include "ui/ScaleTool.h"
 
+#include "base/Logger.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
 #include "mdl/Grid.h"
@@ -1015,10 +1016,8 @@ void ScaleTool::startScaleWithHit(const mdl::Hit& hit)
 
   // stay live when vertex handles are selected (a release scales only those vertices, so a
   // whole-brush picture would misrepresent the drag and snap back).
-  m_pictureMode =
-    !m_document.map().nodeHandles().anyHandleSelected<mdl::VertexHandle>()
-    && m_document.map().selection().allBrushes().size()
-         > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  m_pictureMode = mdl::canUsePictureDrag(
+    m_document.map(), static_cast<size_t>(pref(Preferences::PictureDragThreshold)));
   m_pictureNewBox = m_bboxAtDragStart;
   if (m_pictureMode)
   {
@@ -1072,21 +1071,36 @@ void ScaleTool::commitScale()
   {
     if (m_pictureMode)
     {
+      const auto busy = MapDocument::ScopedBusy{m_document};
       // drop the preview, then run the one real scale of the drag-start box to its final
-      // size inside the still-open transaction.
+      // size inside the still-open transaction (compact undo via D16).
       map.endDragPreview();
-      if (
-        !m_pictureNewBox.is_empty()
-        && !scaleSelection(map, m_bboxAtDragStart, m_pictureNewBox))
+      if (m_pictureNewBox.is_empty() || m_pictureNewBox == m_bboxAtDragStart)
       {
-        // the scale could not be applied (a brush would become invalid): drop the drag
-        // instead of committing an empty transaction.
         map.cancelTransaction();
         m_resizing = false;
         m_pictureMode = false;
         refreshViews();
         return;
       }
+      if (!scaleSelection(map, m_bboxAtDragStart, m_pictureNewBox, true))
+      {
+        // the scale could not be applied (a brush would become invalid): drop the drag
+        // instead of committing an empty transaction.
+        map.logger().warn()
+          << "Could not scale selection cleanly at release (a brush would become invalid "
+             "or leave the world); drag reverted.";
+        map.cancelTransaction();
+        m_resizing = false;
+        m_pictureMode = false;
+        refreshViews();
+        return;
+      }
+      map.commitTransaction();
+      m_resizing = false;
+      m_pictureMode = false;
+      refreshViews();
+      return;
     }
     map.commitTransaction();
   }

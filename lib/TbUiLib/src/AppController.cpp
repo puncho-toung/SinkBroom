@@ -363,7 +363,7 @@ bool AppController::openDocument(const std::filesystem::path& path)
              const auto* gameInfo = gameManager().gameInfo(gameName);
              contract_assert(gameInfo != nullptr);
 
-             return m_mapWindowManager->loadDocument(
+             return m_mapWindowManager->loadDocumentAsync(
                       *gameInfo,
                       mapFormat,
                       MapDocument::worldBoundsForGame(gameInfo->gameConfig),

@@ -1233,6 +1233,35 @@ common/caulk
       }
     }
   }
+
+  SECTION("Batch paste and undo of 500 brushes (B3)")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create({.worldBounds = vm::bbox3d{32768.0}});
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto brushes = std::vector<Node*>{};
+    brushes.reserve(500);
+    for (int i = 0; i < 500; ++i)
+    {
+      auto brush = builder.createCube(64.0, "m") | kdl::value();
+      REQUIRE(
+        brush.transform(map.worldBounds(), vm::translation_matrix(vm::vec3d{i * 64.0, 0, 0}), true)
+          .is_success());
+      brushes.push_back(new BrushNode{std::move(brush)});
+    }
+    addNodes(map, {{&parentForNodes(map), brushes}});
+    selectNodes(map, brushes);
+    const auto copied = serializeSelectedNodes(map);
+
+    deselectAll(map);
+    REQUIRE(paste(map, copied) == PasteType::Node);
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1000u);
+    CHECK(map.selection().brushes.size() == 500u);
+
+    map.undoCommand();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 500u);
+  }
 }
 
 } // namespace tb::mdl

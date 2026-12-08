@@ -57,6 +57,7 @@
 #include "ui/LightVolumeToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
+#include "ui/MarqueeSelectToolController.h"
 #include "ui/MoveObjectsToolController.h"
 #include "ui/RotateToolController.h"
 #include "ui/ScaleToolController.h"
@@ -164,6 +165,8 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
     std::make_unique<CreateEntityToolController2D>(toolBox.createEntityTool()));
   addToolController(
     std::make_unique<CreatePrefabToolController2D>(toolBox.createPrefabTool()));
+  addToolController(
+    std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
   addToolController(
     std::make_unique<DrawShapeToolController2D>(toolBox.drawShapeTool(), m_document));

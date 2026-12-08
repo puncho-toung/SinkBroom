@@ -26,6 +26,7 @@
 #include <filesystem>
 #include <memory>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tb
@@ -48,12 +49,14 @@ struct SelectionChange;
 
 namespace render
 {
+class BrushRenderer;
 class EntityDecalRenderer;
 class EntityLinkRenderer;
 class GroupLinkRenderer;
 class ObjectRenderer;
 class RenderBatch;
 class RenderContext;
+class StateBrushRenderer;
 
 class MapRenderer
 {
@@ -63,6 +66,9 @@ private:
   std::unique_ptr<ObjectRenderer> m_defaultRenderer;
   std::unique_ptr<ObjectRenderer> m_selectionRenderer;
   std::unique_ptr<ObjectRenderer> m_lockedRenderer;
+  std::unique_ptr<StateBrushRenderer> m_brushRenderer;
+  std::unique_ptr<BrushRenderer> m_selectedFacesBrushRenderer;
+  std::unordered_set<const mdl::BrushNode*> m_partialFaceBrushes;
   std::unique_ptr<EntityDecalRenderer> m_entityDecalRenderer;
   std::unique_ptr<EntityLinkRenderer> m_entityLinkRenderer;
   std::unique_ptr<GroupLinkRenderer> m_groupLinkRenderer;
@@ -89,6 +95,14 @@ public: // color config
   void overrideSelectionColors(const Color& color, float mix);
   void restoreSelectionColors();
 
+public: // per-brush overlay and highlight hooks (R E4, ES-SEL)
+  void setBrushOverlayHidden(const mdl::BrushNode& brush, bool hidden);
+  void clearBrushOverlayHidden();
+  void setBrushHighlighted(const mdl::BrushNode& brush, bool highlighted);
+  void clearBrushHighlights();
+  void setBrushHighlightColors(const Color& edgeColor, const Color& faceTintColor);
+  const StateBrushRenderer& stateBrushRenderer() const;
+
 public: // rendering
   void render(RenderContext& renderContext, RenderBatch& renderBatch);
 
@@ -108,10 +122,18 @@ private:
   void setupDefaultRenderer(ObjectRenderer& renderer);
   void setupSelectionRenderer(ObjectRenderer& renderer);
   void setupLockedRenderer(ObjectRenderer& renderer);
+  void setupBrushRenderers();
+
+  static bool isPartialFaceSelection(const mdl::BrushNode& brushNode);
+  void updatePartialFaceSelection(mdl::BrushNode& brushNode);
+  void addOrInvalidateBrushNode(mdl::BrushNode& brushNode);
+  void updateBrushStateFast(mdl::BrushNode& brushNode);
 
   static int determineDesiredRenderers(mdl::Node& node);
   void updateAndInvalidateNode(mdl::Node& node);
   void updateAndInvalidateNodeRecursive(mdl::Node& node);
+  void updateStateAfterChangeRecursive(
+    mdl::Node& node, std::unordered_set<mdl::Node*>& dirtyParents);
   void removeNode(mdl::Node& node);
   void removeNodeRecursive(mdl::Node& node);
   void updateAllNodes();

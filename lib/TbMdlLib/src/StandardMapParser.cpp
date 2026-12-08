@@ -72,8 +72,9 @@ const std::string& QuakeMapTokenizer::NumberDelim()
   return numberDelim;
 }
 
-QuakeMapTokenizer::QuakeMapTokenizer(const std::string_view str)
-  : Tokenizer{tokenNames(), str, "\"", '\\'}
+QuakeMapTokenizer::QuakeMapTokenizer(
+  const std::string_view str, const size_t line, const size_t column)
+  : Tokenizer{tokenNames(), str, "\"", '\\', line, column}
 {
 }
 
@@ -188,8 +189,10 @@ const std::string StandardMapParser::VersionId = "Version";
 StandardMapParser::StandardMapParser(
   const std::string_view str,
   const MapFormat sourceMapFormat,
-  const MapFormat targetMapFormat)
-  : m_tokenizer{str}
+  const MapFormat targetMapFormat,
+  const size_t line,
+  const size_t column)
+  : m_tokenizer{str, line, column}
   , m_sourceMapFormat{sourceMapFormat}
   , m_targetMapFormat{targetMapFormat}
 {
@@ -277,6 +280,27 @@ Result<void> StandardMapParser::parseBrushFaces(ParserStatus& status)
 void StandardMapParser::reset()
 {
   m_tokenizer.reset();
+}
+
+void StandardMapParser::resetSource(
+  const std::string_view str, const size_t line, const size_t column)
+{
+  m_tokenizer.replaceState(str, line, column);
+}
+
+std::vector<EntityProperty> StandardMapParser::parseEntityHeaderProperties(
+  ParserStatus& status)
+{
+  m_tokenizer.nextToken(QuakeMapToken::OBrace);
+  auto properties = std::vector<EntityProperty>{};
+  auto propertyKeys = EntityPropertyKeys{};
+  parseEntityProperties(properties, propertyKeys, status);
+  return properties;
+}
+
+void StandardMapParser::parseSingleObject(ParserStatus& status)
+{
+  parseObject(status);
 }
 
 void StandardMapParser::parseEntity(ParserStatus& status)

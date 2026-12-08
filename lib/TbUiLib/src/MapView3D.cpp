@@ -58,6 +58,7 @@
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeToolController.h"
 #include "ui/FaceTool.h" // IWYU pragma: keep
+#include "ui/MarqueeSelectToolController.h"
 #include "ui/FaceToolController.h"
 #include "ui/FlyModeHelper.h"
 #include "ui/LightVolumeToolController.h"
@@ -140,6 +141,8 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<CreatePrefabToolController3D>(toolBox.createPrefabTool()));
   addToolController(std::make_unique<SetBrushFaceAttributesTool>(m_document));
+  addToolController(
+    std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
   addToolController(
     std::make_unique<DrawShapeToolController3D>(toolBox.drawShapeTool(), m_document));

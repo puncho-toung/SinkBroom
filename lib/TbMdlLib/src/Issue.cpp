@@ -30,6 +30,7 @@
 
 #include "kd/overload.h"
 
+#include <atomic>
 #include <string>
 
 namespace tb::mdl
@@ -104,8 +105,8 @@ bool Issue::hidden() const
 
 size_t Issue::nextSeqId()
 {
-  static size_t seqId = 0;
-  return seqId++;
+  static std::atomic<size_t> seqId{0};
+  return seqId.fetch_add(1u, std::memory_order_relaxed);
 }
 
 size_t Issue::doGetLineNumber() const

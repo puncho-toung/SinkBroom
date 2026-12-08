@@ -46,6 +46,7 @@
 #include "render/ObjectRenderer.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
+#include "render/StateBrushRenderer.h"
 
 #include "kd/overload.h"
 #include "kd/path_utils.h"
@@ -187,6 +188,14 @@ std::unique_ptr<ObjectRenderer> createLockRenderer(mdl::Map& map)
     LockedBrushRendererFilter{map.editorContext()});
 }
 
+std::unique_ptr<BrushRenderer> createSelectedFacesBrushRenderer(mdl::Map& map)
+{
+  auto renderer =
+    std::make_unique<BrushRenderer>(SelectedBrushRendererFilter{map.editorContext()});
+  renderer->setTaskManager(&map.taskManager());
+  return renderer;
+}
+
 std::unique_ptr<EntityDecalRenderer> createEntityDecalRenderer(mdl::Map& map)
 {
   return std::make_unique<EntityDecalRenderer>(map);
@@ -199,6 +208,9 @@ MapRenderer::MapRenderer(mdl::Map& map)
   , m_defaultRenderer{createDefaultRenderer(m_map)}
   , m_selectionRenderer{createSelectionRenderer(m_map)}
   , m_lockedRenderer{createLockRenderer(m_map)}
+  , m_brushRenderer{
+      std::make_unique<StateBrushRenderer>(m_map.editorContext(), &m_map.taskManager())}
+  , m_selectedFacesBrushRenderer{createSelectedFacesBrushRenderer(m_map)}
   , m_entityDecalRenderer{createEntityDecalRenderer(m_map)}
   , m_entityLinkRenderer{std::make_unique<EntityLinkRenderer>(m_map)}
   , m_groupLinkRenderer{std::make_unique<GroupLinkRenderer>(m_map)}
@@ -223,24 +235,71 @@ void MapRenderer::overrideSelectionColors(const Color& color, const float mix)
   m_selectionRenderer->setBrushEdgeColor(edgeColor);
   m_selectionRenderer->setOccludedEdgeColor(occludedEdgeColor);
   m_selectionRenderer->setTintColor(tintColor);
+
+  m_brushRenderer->setSelectedEdgeColor(edgeColor);
+  m_brushRenderer->setOccludedSelectedEdgeColor(occludedEdgeColor);
+  m_brushRenderer->setSelectedFaceTintColor(tintColor);
+
+  m_selectedFacesBrushRenderer->setEdgeColor(edgeColor);
+  m_selectedFacesBrushRenderer->setOccludedEdgeColor(occludedEdgeColor);
+  m_selectedFacesBrushRenderer->setTintColor(tintColor);
 }
 
 void MapRenderer::restoreSelectionColors()
 {
   setupSelectionRenderer(*m_selectionRenderer);
+  setupBrushRenderers();
+}
+
+void MapRenderer::setBrushOverlayHidden(const mdl::BrushNode& brush, const bool hidden)
+{
+  m_brushRenderer->setBrushOverlayHidden(brush, hidden);
+}
+
+void MapRenderer::clearBrushOverlayHidden()
+{
+  m_brushRenderer->clearBrushOverlayHidden();
+}
+
+void MapRenderer::setBrushHighlighted(const mdl::BrushNode& brush, const bool highlighted)
+{
+  m_brushRenderer->setBrushHighlighted(brush, highlighted);
+}
+
+void MapRenderer::clearBrushHighlights()
+{
+  m_brushRenderer->clearBrushHighlights();
+}
+
+void MapRenderer::setBrushHighlightColors(
+  const Color& edgeColor, const Color& faceTintColor)
+{
+  m_brushRenderer->setHighlightEdgeColor(edgeColor);
+  m_brushRenderer->setHighlightFaceTintColor(faceTintColor);
+}
+
+const StateBrushRenderer& MapRenderer::stateBrushRenderer() const
+{
+  return *m_brushRenderer;
 }
 
 void MapRenderer::render(RenderContext& renderContext, RenderBatch& renderBatch)
 {
   setupGL(renderBatch);
+  m_brushRenderer->setDragPreview(
+    m_map.dragPreviewTransform(), m_map.editorContext().alignmentLock());
+
   renderEntityDecals(renderContext, renderBatch);
   renderEntityLinks(renderContext, renderBatch);
   renderGroupLinks(renderContext, renderBatch);
 
+  m_brushRenderer->renderOpaqueAndStaticEdges(renderContext, renderBatch);
   renderDefaultOpaque(renderContext, renderBatch);
   renderLockedOpaque(renderContext, renderBatch);
   renderSelectionOpaque(renderContext, renderBatch);
+  m_brushRenderer->renderSelectedEdges(renderContext, renderBatch);
 
+  m_brushRenderer->renderTransparent(renderContext, renderBatch);
   renderDefaultTransparent(renderContext, renderBatch);
   renderLockedTransparent(renderContext, renderBatch);
   renderSelectionTransparent(renderContext, renderBatch);
@@ -313,6 +372,11 @@ void MapRenderer::renderSelectionOpaque(
 {
   if (!renderContext.hideSelection())
   {
+    const auto hasPartialFaces = !m_partialFaceBrushes.empty();
+    if (hasPartialFaces)
+    {
+      m_selectedFacesBrushRenderer->renderOpaque(renderContext, renderBatch);
+    }
     if (const auto& preview = m_map.dragPreviewTransform())
     {
       renderBatch.addOneShot(new PushModelMatrix{vm::mat4x4f{*preview}});
@@ -331,6 +395,11 @@ void MapRenderer::renderSelectionTransparent(
 {
   if (!renderContext.hideSelection())
   {
+    const auto hasPartialFaces = !m_partialFaceBrushes.empty();
+    if (hasPartialFaces)
+    {
+      m_selectedFacesBrushRenderer->renderTransparent(renderContext, renderBatch);
+    }
     if (const auto& preview = m_map.dragPreviewTransform())
     {
       renderBatch.addOneShot(new PushModelMatrix{vm::mat4x4f{*preview}});
@@ -384,6 +453,7 @@ void MapRenderer::setupRenderers()
   setupDefaultRenderer(*m_defaultRenderer);
   setupSelectionRenderer(*m_selectionRenderer);
   setupLockedRenderer(*m_lockedRenderer);
+  setupBrushRenderers();
 }
 
 void MapRenderer::setupDefaultRenderer(ObjectRenderer& renderer)
@@ -448,6 +518,87 @@ void MapRenderer::setupLockedRenderer(ObjectRenderer& renderer)
   renderer.setBrushEdgeColor(pref(Preferences::LockedEdgeColor));
 }
 
+void MapRenderer::setupBrushRenderers()
+{
+  m_brushRenderer->setFaceColor(pref(Preferences::FaceColor));
+  m_brushRenderer->setDefaultEdgeColor(pref(Preferences::EdgeColor));
+  m_brushRenderer->setLockedEdgeColor(pref(Preferences::LockedEdgeColor));
+  m_brushRenderer->setSelectedEdgeColor(pref(Preferences::SelectedEdgeColor));
+  m_brushRenderer->setOccludedSelectedEdgeColor(RgbaF{
+    pref(Preferences::SelectedEdgeColor).to<RgbF>(),
+    pref(Preferences::OccludedSelectedEdgeAlpha)});
+  m_brushRenderer->setSelectedFaceTintColor(pref(Preferences::SelectedFaceColor));
+  m_brushRenderer->setLockedFaceTintColor(pref(Preferences::LockedFaceColor));
+  m_brushRenderer->setTransparencyAlpha(pref(Preferences::TransparentFaceAlpha));
+
+  m_selectedFacesBrushRenderer->setShowEdges(true);
+  m_selectedFacesBrushRenderer->setShowOccludedEdges(true);
+  m_selectedFacesBrushRenderer->setOccludedEdgeColor(RgbaF{
+    pref(Preferences::SelectedEdgeColor).to<RgbF>(),
+    pref(Preferences::OccludedSelectedEdgeAlpha)});
+  m_selectedFacesBrushRenderer->setTint(true);
+  m_selectedFacesBrushRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
+  m_selectedFacesBrushRenderer->setFaceColor(pref(Preferences::FaceColor));
+  m_selectedFacesBrushRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
+}
+
+bool MapRenderer::isPartialFaceSelection(const mdl::BrushNode& brushNode)
+{
+  return !brushNode.locked() && !brushNode.selected() && !brushNode.parentSelected()
+         && brushNode.hasSelectedFaces();
+}
+
+void MapRenderer::updatePartialFaceSelection(mdl::BrushNode& brushNode)
+{
+  const bool wasPartial = m_partialFaceBrushes.contains(&brushNode);
+  const bool isPartial = isPartialFaceSelection(brushNode);
+
+  if (wasPartial && !isPartial)
+  {
+    m_partialFaceBrushes.erase(&brushNode);
+    m_selectedFacesBrushRenderer->removeBrush(brushNode);
+    m_brushRenderer->setBrushExcludeSelectedFaces(brushNode, false);
+  }
+  else if (!wasPartial && isPartial)
+  {
+    m_partialFaceBrushes.insert(&brushNode);
+    m_selectedFacesBrushRenderer->addBrush(brushNode);
+    m_brushRenderer->setBrushExcludeSelectedFaces(brushNode, true);
+  }
+  else if (wasPartial && isPartial)
+  {
+    m_selectedFacesBrushRenderer->invalidateBrush(brushNode);
+    m_brushRenderer->invalidateBrush(brushNode);
+  }
+}
+
+void MapRenderer::addOrInvalidateBrushNode(mdl::BrushNode& brushNode)
+{
+  if (!m_brushRenderer->hasBrush(brushNode))
+  {
+    m_brushRenderer->addBrush(brushNode);
+  }
+  else
+  {
+    m_brushRenderer->invalidateBrush(brushNode);
+  }
+  updatePartialFaceSelection(brushNode);
+  m_entityDecalRenderer->updateNode(brushNode);
+}
+
+void MapRenderer::updateBrushStateFast(mdl::BrushNode& brushNode)
+{
+  if (!m_brushRenderer->hasBrush(brushNode))
+  {
+    addOrInvalidateBrushNode(brushNode);
+    return;
+  }
+
+  updatePartialFaceSelection(brushNode);
+  m_brushRenderer->updateBrushState(brushNode);
+  m_entityDecalRenderer->updateNode(brushNode);
+}
+
 static bool selected(const mdl::Node& node)
 {
   return node.selected() || node.descendantSelected() || node.parentSelected();
@@ -488,19 +639,9 @@ int MapRenderer::determineDesiredRenderers(mdl::Node& node)
         result = int(Renderer::Default);
       }
     },
-    [&](mdl::BrushNode& brushNode) {
-      if (brushNode.locked())
-      {
-        result = int(Renderer::Locked);
-      }
-      else if (selected(brushNode) || brushNode.hasSelectedFaces())
-      {
-        result = int(Renderer::Selection);
-      }
-      if (!brushNode.selected() && !brushNode.parentSelected() && !brushNode.locked())
-      {
-        result |= int(Renderer::Default);
-      }
+    [](mdl::BrushNode&) {
+      // Handled by StateBrushRenderer (and m_selectedFacesBrushRenderer for partial
+      // face selection) instead of duplicating geometry across three ObjectRenderers.
     },
     [&](mdl::PatchNode& patchNode) {
       if (patchNode.locked())
@@ -527,6 +668,12 @@ int MapRenderer::determineDesiredRenderers(mdl::Node& node)
  */
 void MapRenderer::updateAndInvalidateNode(mdl::Node& node)
 {
+  if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(&node))
+  {
+    addOrInvalidateBrushNode(*brushNode);
+    return;
+  }
+
   const auto desiredRenderers = determineDesiredRenderers(node);
   int currentRenderers = 0;
 
@@ -593,8 +740,56 @@ void MapRenderer::updateAndInvalidateNodeRecursive(mdl::Node& node)
   }
 }
 
+void MapRenderer::updateStateAfterChangeRecursive(
+  mdl::Node& node, std::unordered_set<mdl::Node*>& dirtyParents)
+{
+  node.accept(kdl::overload(
+    [](auto&& thisLambda, mdl::WorldNode& worldNode) {
+      worldNode.visitChildren(thisLambda);
+    },
+    [](auto&& thisLambda, mdl::LayerNode& layerNode) {
+      layerNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, mdl::GroupNode& groupNode) {
+      updateAndInvalidateNode(groupNode);
+      groupNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, mdl::EntityNode& entityNode) {
+      updateAndInvalidateNode(entityNode);
+      entityNode.visitChildren(thisLambda);
+    },
+    [&](mdl::BrushNode& brushNode) { updateBrushStateFast(brushNode); },
+    [&](mdl::PatchNode& patchNode) { updateAndInvalidateNode(patchNode); }));
+
+  for (auto* p = node.parent(); p != nullptr; p = p->parent())
+  {
+    const bool isContainerRoot =
+      dynamic_cast<mdl::WorldNode*>(p) != nullptr
+      || dynamic_cast<mdl::LayerNode*>(p) != nullptr;
+    if (isContainerRoot)
+    {
+      break;
+    }
+    if (!dirtyParents.insert(p).second)
+    {
+      break;
+    }
+  }
+}
+
 void MapRenderer::removeNode(mdl::Node& node)
 {
+  if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(&node))
+  {
+    m_brushRenderer->removeBrush(*brushNode);
+    if (m_partialFaceBrushes.erase(brushNode) > 0u)
+    {
+      m_selectedFacesBrushRenderer->removeBrush(*brushNode);
+    }
+    m_entityDecalRenderer->removeNode(*brushNode);
+    return;
+  }
+
   if (auto it = m_trackedNodes.find(&node); it != m_trackedNodes.end())
   {
     const auto renderers = it->second;
@@ -648,6 +843,7 @@ void MapRenderer::removeNodeRecursive(mdl::Node& node)
  */
 void MapRenderer::updateAllNodes()
 {
+  m_brushRenderer->reserve(m_map.worldNode().descendantCount());
   updateAndInvalidateNodeRecursive(m_map.worldNode());
 }
 
@@ -664,10 +860,15 @@ void MapRenderer::invalidateRenderers(const Renderer renderers)
   if (int(renderers) & int(Renderer::Selection))
   {
     m_selectionRenderer->invalidate();
+    m_selectedFacesBrushRenderer->invalidate();
   }
   if (int(renderers) & int(Renderer::Locked))
   {
     m_lockedRenderer->invalidate();
+  }
+  if (int(renderers) != 0)
+  {
+    m_brushRenderer->invalidate();
   }
 }
 
@@ -732,6 +933,15 @@ void MapRenderer::connectObservers()
 
 void MapRenderer::nodesWereAdded(const std::vector<mdl::Node*>& nodes)
 {
+  size_t estimatedCount = nodes.size();
+  for (const auto* node : nodes)
+  {
+    estimatedCount += node->descendantCount();
+  }
+  if (estimatedCount > 64u)
+  {
+    m_brushRenderer->reserve(estimatedCount);
+  }
   for (auto* node : nodes)
   {
     // The nodes passed in don't include recursive children, so we need to visit them
@@ -769,18 +979,28 @@ void MapRenderer::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 
 void MapRenderer::nodeVisibilityDidChange(const std::vector<mdl::Node*>& nodes)
 {
+  std::unordered_set<mdl::Node*> dirtyParents;
   for (auto* node : nodes)
   {
-    updateAndInvalidateNodeRecursive(*node);
+    updateStateAfterChangeRecursive(*node, dirtyParents);
+  }
+  for (auto* parent : dirtyParents)
+  {
+    updateAndInvalidateNode(*parent);
   }
   invalidateEntityLinkRenderer();
 }
 
 void MapRenderer::nodeLockingDidChange(const std::vector<mdl::Node*>& nodes)
 {
+  std::unordered_set<mdl::Node*> dirtyParents;
   for (auto* node : nodes)
   {
-    updateAndInvalidateNodeRecursive(*node);
+    updateStateAfterChangeRecursive(*node, dirtyParents);
+  }
+  for (auto* parent : dirtyParents)
+  {
+    updateAndInvalidateNode(*parent);
   }
   invalidateEntityLinkRenderer();
 }
@@ -799,23 +1019,33 @@ void MapRenderer::groupWasClosed()
 
 void MapRenderer::selectionDidChange(const mdl::SelectionChange& selectionChange)
 {
+  std::unordered_set<mdl::BrushNode*> faceNodes;
   for (const auto& face : selectionChange.deselectedBrushFaces)
   {
-    updateAndInvalidateNode(*face.node());
+    faceNodes.insert(face.node());
   }
   for (const auto& face : selectionChange.selectedBrushFaces)
   {
-    updateAndInvalidateNode(*face.node());
+    faceNodes.insert(face.node());
   }
-  // These need to be recursive otherwise selecting a Group doesn't render the contents
-  // selected
+  for (auto* brushNode : faceNodes)
+  {
+    updateBrushStateFast(*brushNode);
+  }
+
+  // Recursive for groups/entities, O(1) state-texel update for brushes.
+  std::unordered_set<mdl::Node*> dirtyParents;
   for (auto* node : selectionChange.deselectedNodes)
   {
-    updateAndInvalidateNodeRecursive(*node);
+    updateStateAfterChangeRecursive(*node, dirtyParents);
   }
   for (auto* node : selectionChange.selectedNodes)
   {
-    updateAndInvalidateNodeRecursive(*node);
+    updateStateAfterChangeRecursive(*node, dirtyParents);
+  }
+  for (auto* parent : dirtyParents)
+  {
+    updateAndInvalidateNode(*parent);
   }
 
   invalidateEntityLinkRenderer();
@@ -830,6 +1060,8 @@ void MapRenderer::resourcesWereProcessed(const std::vector<gl::ResourceId>& reso
   m_defaultRenderer->invalidateMaterials(materials);
   m_selectionRenderer->invalidateMaterials(materials);
   m_lockedRenderer->invalidateMaterials(materials);
+  m_brushRenderer->invalidateMaterials(materials);
+  m_selectedFacesBrushRenderer->invalidateMaterials(materials);
   m_entityDecalRenderer->invalidateMaterials(materials);
 
   const auto& entityModelManager = m_map.entityModelManager();

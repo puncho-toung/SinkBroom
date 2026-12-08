@@ -25,19 +25,19 @@
 #include "vm/plane.h"
 #include "vm/vec.h"
 
+#include <cstdint>
 #include <vector>
 
 namespace tb::mdl
 {
 
 /**
- * ES S3: a compact per-brush record of exactly the state a pure translation changes --
- * what a save serializes (each face's points, plane and whole UV system) plus the
- * non-serialized state later edits read (the geometry's vertex positions). For a large
- * move's undo, SwapNodeContentsCommand swaps this record with the live brush in place,
- * instead of copying the whole brush (about 0.7 GB a move at 524k brushes, against 4.7 GB
- * for a full copy). MOVE-only; a brush qualifies only when the translation is bitwise
- * lossless, otherwise it falls back to a full copy in the same command.
+ * ES S3 / U: a compact per-brush record of the state a transform changes --
+ * what a save serializes (each face's points, plane and whole UV system) plus, for pure
+ * lossless translations, vertexPositions; for general transforms (rotate/scale/shear/flip/
+ * non-lossless move, with reclipOnSwap = true), the face permutation between old and new
+ * clip orders so undo/redo re-clips the stored faces in parallel instead of storing
+ * duplicated BrushGeometry / half-edge meshes on the undo stack.
  */
 struct CompactFaceState
 {
@@ -48,8 +48,10 @@ struct CompactFaceState
 
 struct CompactBrushState
 {
-  std::vector<CompactFaceState> faces;    // in brush face order
-  std::vector<vm::vec3d> vertexPositions; // in geometry vertex iteration order
+  std::vector<CompactFaceState> faces;    // in target face order
+  std::vector<vm::vec3d> vertexPositions; // in geometry vertex iteration order (translate)
+  std::vector<uint16_t> facePermutation;  // current face idx -> target face idx (reclip)
+  bool reclipOnSwap = false;
 };
 
 } // namespace tb::mdl

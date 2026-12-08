@@ -61,6 +61,7 @@ private:
   std::unique_ptr<ToolChain> m_toolChain;
 
   InputState m_inputState;
+  mutable bool m_pickResultDirty = true;
 
   vm::vec2f m_lastMousePos = {0.0f, 0.0f};
   bool m_ignoreNextDrag = false;
@@ -75,6 +76,8 @@ public:
   const vm::ray3d& pickRay() const;
   const mdl::PickResult& pickResult() const;
 
+  void invalidatePickResult();
+  void ensurePickResultUpToDate() const;
   void updatePickResult();
 
 protected:
@@ -138,6 +141,7 @@ public:
 private:
   virtual PickRequest pickRequest(float x, float y) const = 0;
   virtual mdl::PickResult pick(const vm::ray3d& pickRay) const = 0;
+  virtual bool shouldUpdatePickResultOnRender() const;
   virtual void doShowPopupMenu();
 
   deleteCopyAndMove(ToolBoxConnector);

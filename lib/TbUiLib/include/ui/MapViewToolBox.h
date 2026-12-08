@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "base/Notifier.h"
 #include "base/NotifierConnection.h"
 #include "ui/ToolBox.h"
 
@@ -55,6 +56,13 @@ class EdgeTool;
 class FaceTool;
 class ControlPointTool;
 class LightVolumeTool;
+class MarqueeSelectTool;
+
+enum class DefaultToolMode
+{
+  Select,
+  DrawShape
+};
 
 class MapViewToolBox : public ToolBox
 {
@@ -78,15 +86,21 @@ private:
   std::unique_ptr<FaceTool> m_faceTool;
   std::unique_ptr<ControlPointTool> m_controlPointTool;
   std::unique_ptr<LightVolumeTool> m_lightVolumeTool;
+  std::unique_ptr<MarqueeSelectTool> m_marqueeSelectTool;
 
   QWidget* m_emptyToolPage = nullptr;
   QWidget* m_rotateToolPage = nullptr;
   QWidget* m_sweepToolPage = nullptr;
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
+  QWidget* m_selectToolPage = nullptr;
   QWidget* m_drawShapeToolPage = nullptr;
 
+  DefaultToolMode m_defaultToolMode = DefaultToolMode::Select;
   NotifierConnection m_notifierConnection;
+
+public:
+  Notifier<DefaultToolMode> defaultToolModeDidChangeNotifier;
 
 public:
   MapViewToolBox(MapDocument& map, QStackedLayout* bookCtrl);
@@ -140,6 +154,14 @@ public: // tools
 
   const LightVolumeTool& lightVolumeTool() const;
   LightVolumeTool& lightVolumeTool();
+
+  const MarqueeSelectTool& marqueeSelectTool() const;
+  MarqueeSelectTool& marqueeSelectTool();
+  bool marqueeSelectToolActive() const;
+
+  DefaultToolMode defaultToolMode() const;
+  void setDefaultToolMode(DefaultToolMode mode);
+  void toggleDefaultToolMode();
 
   bool canToggleAssembleBrushTool() const;
   void toggleAssembleBrushTool();
@@ -217,6 +239,7 @@ public: // tools
 
 private: // Tool related methods
   void createTools(QStackedLayout* bookCtrl);
+  void updateDefaultTools();
 
 private: // notification
   void connectObservers();

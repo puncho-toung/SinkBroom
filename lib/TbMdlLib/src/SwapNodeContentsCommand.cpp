@@ -19,7 +19,9 @@
 
 #include "mdl/SwapNodeContentsCommand.h"
 
+#include "base/Logger.h"
 #include "base/Notifier.h"
+#include "mdl/Brush.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CompactBrushState.h"
 #include "mdl/GameInfo.h"
@@ -29,9 +31,15 @@
 #include "mdl/Node.h"
 #include "mdl/NodeQueries.h"
 
+#include "kd/contracts.h"
 #include "kd/ranges/to.h"
+#include "kd/result_fold.h"
+#include "kd/task_manager.h"
 
+#include <algorithm>
+#include <functional>
 #include <ranges>
+#include <string_view>
 
 namespace tb::mdl
 {
@@ -72,16 +80,123 @@ auto notifySpecialWorldProperties(
   return std::tuple{false, false, false};
 }
 
-void doSwapNodeContents(
+bool brushMaterialNamesMatch(const Brush& lhs, const Brush& rhs)
+{
+  if (lhs.faceCount() != rhs.faceCount())
+  {
+    return false;
+  }
+  const auto n = lhs.faceCount();
+  bool exactOrder = true;
+  for (size_t i = 0u; i < n; ++i)
+  {
+    if (lhs.face(i).materialName() != rhs.face(i).materialName())
+    {
+      exactOrder = false;
+      break;
+    }
+  }
+  if (exactOrder)
+  {
+    return true;
+  }
+
+  auto lhsNames = std::vector<std::string_view>{};
+  auto rhsNames = std::vector<std::string_view>{};
+  lhsNames.reserve(n);
+  rhsNames.reserve(n);
+  for (size_t i = 0u; i < n; ++i)
+  {
+    lhsNames.push_back(lhs.face(i).materialName());
+    rhsNames.push_back(rhs.face(i).materialName());
+  }
+  std::ranges::sort(lhsNames);
+  std::ranges::sort(rhsNames);
+  return lhsNames == rhsNames;
+}
+
+bool doSwapNodeContents(
   std::vector<std::pair<Node*, NodeContents>>& nodesToSwap,
   std::vector<std::pair<BrushNode*, CompactBrushState>>& compactNodesToSwap,
+  std::vector<CompactTransformSwap>& compactTransformNodes,
   Map& map)
 {
+  std::vector<std::pair<Brush, CompactBrushState>> rebuiltTransformBrushes;
+  if (!compactTransformNodes.empty())
+  {
+    const bool initialDo = compactTransformNodes.front().initialNewBrush.has_value();
+    if (!initialDo)
+    {
+      // Undo / Redo: rebuild all BrushGeometry in parallel before mutating scene nodes
+      // or swapping saved CompactBrushStates.
+      auto tasks = std::vector<std::function<Result<std::pair<Brush, CompactBrushState>>()>>{};
+      tasks.reserve(compactTransformNodes.size());
+      const auto& worldBounds = map.worldBounds();
+      for (const auto& entry : compactTransformNodes)
+      {
+        contract_pre(!entry.initialNewBrush.has_value());
+        const auto* entryPtr = &entry;
+        tasks.emplace_back([entryPtr, worldBounds]() {
+          return entryPtr->brushNode->brush().buildCompactTransformSwapBrush(
+            worldBounds, entryPtr->state);
+        });
+      }
+
+      auto built = map.taskManager().run_tasks_and_wait(std::move(tasks)) | kdl::fold;
+      if (built.is_error())
+      {
+        std::visit(
+          [&](const auto& err) {
+            map.logger().error() << "Compact transform swap failed: " << err.msg;
+          },
+          built.error());
+        return false;
+      }
+      rebuiltTransformBrushes = std::move(built.value());
+      contract_assert(rebuiltTransformBrushes.size() == compactTransformNodes.size());
+    }
+  }
+
   auto nodes = nodesToSwap | std::views::keys | kdl::ranges::to<std::vector<Node*>>();
+  nodes.reserve(nodes.size() + compactNodesToSwap.size() + compactTransformNodes.size());
   for (auto& [brushNode, state] : compactNodesToSwap)
   {
     nodes.push_back(brushNode);
   }
+  for (auto& entry : compactTransformNodes)
+  {
+    nodes.push_back(entry.brushNode);
+  }
+
+  bool preserveNodeIndex = true;
+  for (const auto& [node, contents] : nodesToSwap)
+  {
+    const auto* brushNode = dynamic_cast<const BrushNode*>(node);
+    const auto* newBrush = std::get_if<Brush>(&contents.get());
+    if (
+      !brushNode || !newBrush
+      || !brushMaterialNamesMatch(brushNode->brush(), *newBrush))
+    {
+      preserveNodeIndex = false;
+      break;
+    }
+  }
+  // If any compactTransformNodes lost/reordered faces, make sure its rebuilt brush matches too:
+  if (preserveNodeIndex && !rebuiltTransformBrushes.empty())
+  {
+    for (size_t i = 0u; i < compactTransformNodes.size(); ++i)
+    {
+      if (!brushMaterialNamesMatch(
+            compactTransformNodes[i].brushNode->brush(),
+            rebuiltTransformBrushes[i].first))
+      {
+        preserveNodeIndex = false;
+        break;
+      }
+    }
+  }
+
+  Map::ScopedPreserveNodeIndex preserveNodeIndexScope{map, preserveNodeIndex};
 
   auto notifyNodes =
     NotifyBeforeAndAfter{map.nodesWillChangeNotifier, map.nodesDidChangeNotifier, nodes};
@@ -133,6 +248,29 @@ void doSwapNodeContents(
   {
     brushNode->swapBrushTranslation(state);
   }
+
+  if (!compactTransformNodes.empty())
+  {
+    if (!rebuiltTransformBrushes.empty())
+    {
+      for (size_t i = 0u; i < compactTransformNodes.size(); ++i)
+      {
+        compactTransformNodes[i].state = std::move(rebuiltTransformBrushes[i].second);
+        (void)compactTransformNodes[i].brushNode->setBrush(
+          std::move(rebuiltTransformBrushes[i].first));
+      }
+    }
+    else
+    {
+      for (auto& entry : compactTransformNodes)
+      {
+        contract_assert(entry.initialNewBrush.has_value());
+        (void)entry.brushNode->setBrush(std::move(*entry.initialNewBrush));
+        entry.initialNewBrush.reset(); // free BrushGeometry immediately on first Do
+      }
+    }
+  }
+  return true;
 }
 
 } // namespace
@@ -140,10 +278,12 @@ void doSwapNodeContents(
 SwapNodeContentsCommand::SwapNodeContentsCommand(
   std::string name,
   std::vector<std::pair<Node*, NodeContents>> nodes,
-  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes)
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes,
+  std::vector<CompactTransformSwap> compactTransformNodes)
   : UpdateLinkedGroupsCommandBase{std::move(name), true}
   , m_nodes{std::move(nodes)}
   , m_compactNodes{std::move(compactNodes)}
+  , m_compactTransformNodes{std::move(compactTransformNodes)}
 {
 }
 
@@ -151,20 +291,22 @@ SwapNodeContentsCommand::~SwapNodeContentsCommand() = default;
 
 bool SwapNodeContentsCommand::doPerformDo(Map& map)
 {
-  doSwapNodeContents(m_nodes, m_compactNodes, map);
-  return true;
+  return doSwapNodeContents(m_nodes, m_compactNodes, m_compactTransformNodes, map);
 }
 
 bool SwapNodeContentsCommand::doPerformUndo(Map& map)
 {
-  doSwapNodeContents(m_nodes, m_compactNodes, map);
-  return true;
+  return doSwapNodeContents(m_nodes, m_compactNodes, m_compactTransformNodes, map);
 }
 
 bool SwapNodeContentsCommand::doCollateWith(UndoableCommand& command)
 {
   if (auto* other = dynamic_cast<SwapNodeContentsCommand*>(&command))
   {
+    if (!m_compactTransformNodes.empty() || !other->m_compactTransformNodes.empty())
+    {
+      return false;
+    }
     // Collate only when BOTH sections cover the same node sets. A successful collate
     // discards the other command and keeps this one's stored old state, so every node must
     // sit in the same section (full vs compact) in both, or the kept record could not swap

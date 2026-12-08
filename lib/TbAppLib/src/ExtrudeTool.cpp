@@ -59,8 +59,10 @@
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <algorithm>
+#include <limits>
 #include <map>
 #include <ranges>
+#include <unordered_set>
 #include <vector>
 
 namespace tb::ui
@@ -123,7 +125,25 @@ std::optional<EdgeInfo> getEdgeInfo(
   return {{leftFaceHandle, rightFaceHandle, leftDot, rightDot, segment, dist}};
 }
 
+constexpr size_t ExtrudeSpatialThreshold = 256u;
+
+bool boundsStraddlesPlane(
+  const vm::bbox3d& bounds, const vm::plane3d& plane, const double eps)
+{
+  const auto n = plane.normal;
+  const auto pMax = vm::vec3d{
+    n.x() >= 0.0 ? bounds.max.x() : bounds.min.x(),
+    n.y() >= 0.0 ? bounds.max.y() : bounds.min.y(),
+    n.z() >= 0.0 ? bounds.max.z() : bounds.min.z()};
+  const auto pMin = vm::vec3d{
+    n.x() >= 0.0 ? bounds.min.x() : bounds.max.x(),
+    n.y() >= 0.0 ? bounds.min.y() : bounds.max.y(),
+    n.z() >= 0.0 ? bounds.min.z() : bounds.max.z()};
+  return plane.point_distance(pMax) >= -eps && plane.point_distance(pMin) <= eps;
+}
+
 std::vector<mdl::BrushFaceHandle> collectCoincidentFaces(
+  const mdl::WorldNode& worldNode,
   const std::vector<mdl::Node*>& nodes,
   const mdl::BrushFaceHandle& faceHandle,
   const bool normalSign)
@@ -135,6 +155,58 @@ std::vector<mdl::BrushFaceHandle> collectCoincidentFaces(
     normalSign ? referenceFace.boundary() : referenceFace.boundary().flip();
   const auto referencePolygon = referenceFace.polygon();
 
+  const auto testBrush = [&](mdl::BrushNode& brushNode) {
+    const auto& brush = brushNode.brush();
+    for (size_t i = 0; i < brush.faceCount(); ++i)
+    {
+      const auto& face = brush.face(i);
+      if (!face.coplanarWith(referencePlane))
+      {
+        continue;
+      }
+
+      if (
+        !normalSign
+        && !vm::polygons_overlap(
+          referencePolygon, face.polygon(), referenceFace.boundary().normal))
+      {
+        continue;
+      }
+
+      result.emplace_back(&brushNode, i);
+    }
+  };
+
+  if (nodes.size() > ExtrudeSpatialThreshold && !worldNode.nodeTree().empty())
+  {
+    const auto& tree = worldNode.nodeTree();
+    if (!normalSign)
+    {
+      const auto searchBounds = referenceFace.bounds().expand(1.0);
+      for (auto* candidate : tree.find_intersectors(searchBounds))
+      {
+        if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(candidate);
+            brushNode != nullptr && brushNode->selected())
+        {
+          testBrush(*brushNode);
+        }
+      }
+    }
+    else
+    {
+      tree.visit_intersecting(
+        [&](const vm::bbox3d& b) { return boundsStraddlesPlane(b, referencePlane, 1e-2); },
+        [&](mdl::Node* candidate) {
+          if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(candidate);
+              brushNode != nullptr && brushNode->selected())
+          {
+            testBrush(*brushNode);
+          }
+        });
+    }
+    return result;
+  }
+
   for (auto* node : nodes)
   {
     node->accept(kdl::overload(
@@ -142,31 +214,7 @@ std::vector<mdl::BrushFaceHandle> collectCoincidentFaces(
       [](mdl::LayerNode&) {},
       [](mdl::GroupNode&) {},
       [](mdl::EntityNode&) {},
-      [&](mdl::BrushNode& brushNode) {
-        const auto& brush = brushNode.brush();
-        for (size_t i = 0; i < brush.faceCount(); ++i)
-        {
-          const auto& face = brush.face(i);
-          if (!face.coplanarWith(referencePlane))
-          {
-            continue;
-          }
-
-          // Same-normal coplanar faces may belong to the same logical surface even when
-          // they don't overlap (e.g. two brushes forming a floor, touching edge to edge).
-          // Opposing-normal faces are only a genuine touching seam if their polygons
-          // actually overlap in space -- otherwise they just happen to share a plane.
-          if (
-            !normalSign
-            && !vm::polygons_overlap(
-              referencePolygon, face.polygon(), referenceFace.boundary().normal))
-          {
-            continue;
-          }
-
-          result.emplace_back(&brushNode, i);
-        }
-      },
+      [&](mdl::BrushNode& brushNode) { testBrush(brushNode); },
       [](mdl::PatchNode&) {}));
   }
 
@@ -174,22 +222,51 @@ std::vector<mdl::BrushFaceHandle> collectCoincidentFaces(
 }
 
 std::vector<mdl::BrushFaceHandle> collectCoplanarFaces(
-  const std::vector<mdl::Node*>& nodes, const mdl::BrushFaceHandle& faceHandle)
+  const mdl::WorldNode& worldNode,
+  const std::vector<mdl::Node*>& nodes,
+  const mdl::BrushFaceHandle& faceHandle)
 {
-  return collectCoincidentFaces(nodes, faceHandle, K(normalSign));
+  return collectCoincidentFaces(worldNode, nodes, faceHandle, K(normalSign));
 }
 
-
 std::vector<mdl::BrushFaceHandle> collectOpposingFaces(
-  const std::vector<mdl::Node*>& nodes, const mdl::BrushFaceHandle& faceHandle)
+  const mdl::WorldNode& worldNode,
+  const std::vector<mdl::Node*>& nodes,
+  const mdl::BrushFaceHandle& faceHandle)
 {
-  return collectCoincidentFaces(nodes, faceHandle, !K(normalSign));
+  return collectCoincidentFaces(worldNode, nodes, faceHandle, !K(normalSign));
 }
 
 std::optional<EdgeInfo> findClosestHorizonEdge(
-  const std::vector<mdl::Node*>& nodes, const vm::ray3d& pickRay)
+  const mdl::WorldNode& worldNode,
+  const std::vector<mdl::Node*>& nodes,
+  const vm::ray3d& pickRay)
 {
   auto result = std::optional<EdgeInfo>{};
+
+  if (nodes.size() > ExtrudeSpatialThreshold && !worldNode.nodeTree().empty())
+  {
+    worldNode.nodeTree().visit_nearest_to_ray(
+      pickRay, [&](mdl::Node* candidate, double& currentBestDist) {
+        if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(candidate);
+            brushNode != nullptr && brushNode->selected())
+        {
+          for (const auto* edge : brushNode->brush().edges())
+          {
+            if (auto info = getEdgeInfo(edge, *brushNode, pickRay))
+            {
+              result = std::min(result, info);
+              if (result)
+              {
+                currentBestDist = std::min(currentBestDist, result->dist.distance);
+              }
+            }
+          }
+        }
+      });
+    return result;
+  }
+
   for (auto* node : nodes)
   {
     node->accept(kdl::overload(
@@ -214,9 +291,46 @@ std::optional<EdgeInfo> findClosestHorizonEdge(
  * which only returns the single closest one.
  */
 std::vector<EdgeInfo> findHorizonEdges(
-  const std::vector<mdl::Node*>& nodes, const vm::ray3d& pickRay)
+  const mdl::WorldNode& worldNode,
+  const std::vector<mdl::Node*>& nodes,
+  const gl::Camera& camera,
+  const vm::ray3d& pickRay)
 {
   auto result = std::vector<EdgeInfo>{};
+
+  if (nodes.size() > ExtrudeSpatialThreshold && !worldNode.nodeTree().empty())
+  {
+    const auto handleRadius = static_cast<double>(pref(Preferences::HandleRadius));
+    const auto camDir = vm::vec3d{camera.direction()};
+
+    const auto boundsPredicate = [&](const vm::bbox3d& bounds) {
+      const auto farCorner = vm::vec3d{
+        camDir.x() >= 0.0 ? bounds.max.x() : bounds.min.x(),
+        camDir.y() >= 0.0 ? bounds.max.y() : bounds.min.y(),
+        camDir.z() >= 0.0 ? bounds.max.z() : bounds.min.z()};
+      const double scaling = std::max(
+        0.0, static_cast<double>(camera.perspectiveScalingFactor(vm::vec3f{farCorner})));
+      const double pad = 1.0 + 2.0 * handleRadius * scaling;
+      const auto pb = bounds.expand(pad);
+      return pb.contains(pickRay.origin) || vm::intersect_ray_bbox(pickRay, pb).has_value();
+    };
+
+    worldNode.nodeTree().visit_intersecting(boundsPredicate, [&](mdl::Node* candidate) {
+      if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(candidate);
+          brushNode != nullptr && brushNode->selected())
+      {
+        for (const auto* edge : brushNode->brush().edges())
+        {
+          if (auto edgeInfo = getEdgeInfo(edge, *brushNode, pickRay))
+          {
+            result.push_back(std::move(*edgeInfo));
+          }
+        }
+      }
+    });
+    return result;
+  }
+
   for (auto* node : nodes)
   {
     node->accept(kdl::overload(
@@ -272,10 +386,34 @@ bool edgeHandleWinsOverFace(
  * edge belonging to a different brush is what proves the seam is real.
  */
 bool hasOverlappingEdgeInOtherBrush(
+  const mdl::WorldNode& worldNode,
   const std::vector<mdl::Node*>& nodes,
   const mdl::BrushNode* excludeBrush,
   const vm::segment3d& segment)
 {
+  const auto brushHasOverlappingEdge = [&](const mdl::BrushNode& brushNode) {
+    return std::ranges::any_of(brushNode.brush().edges(), [&](const auto* edge) {
+      return vm::segments_overlap(segment, edge->segment(), vm::Cd::almost_zero());
+    });
+  };
+
+  if (nodes.size() > ExtrudeSpatialThreshold && !worldNode.nodeTree().empty())
+  {
+    const auto segBounds =
+      vm::bbox3d{vm::min(segment.start(), segment.end()), vm::max(segment.start(), segment.end())}
+        .expand(1.0);
+    for (auto* candidate : worldNode.nodeTree().find_intersectors(segBounds))
+    {
+      if (const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(candidate);
+          brushNode != nullptr && brushNode != excludeBrush && brushNode->selected()
+          && brushHasOverlappingEdge(*brushNode))
+      {
+        return true;
+      }
+    }
+    return false;
+  }
+
   auto eligibleNodes =
     nodes | std::views::filter([&](const auto* node) { return node != excludeBrush; });
 
@@ -285,11 +423,7 @@ bool hasOverlappingEdgeInOtherBrush(
       [](const mdl::LayerNode&) { return false; },
       [](const mdl::GroupNode&) { return false; },
       [](const mdl::EntityNode&) { return false; },
-      [&](const mdl::BrushNode& brushNode) {
-        return std::ranges::any_of(brushNode.brush().edges(), [&](const auto* edge) {
-          return vm::segments_overlap(segment, edge->segment(), vm::Cd::almost_zero());
-        });
-      },
+      [&](const mdl::BrushNode& brushNode) { return brushHasOverlappingEdge(brushNode); },
       [](const mdl::PatchNode&) { return false; }));
   });
 }
@@ -305,6 +439,7 @@ bool hasOverlappingEdgeInOtherBrush(
  * closest one still has to win out over a closer, non-adjacent occluding face.
  */
 std::optional<EdgeInfo> selectOverridingEdge(
+  const mdl::WorldNode& worldNode,
   const std::vector<mdl::Node*>& nodes,
   const gl::Camera& camera,
   const vm::ray3d& pickRay,
@@ -315,7 +450,10 @@ std::optional<EdgeInfo> selectOverridingEdge(
                     return camera.pickLineSegmentHandle(
                              pickRay, edgeInfo.segment, pref(Preferences::HandleRadius))
                            && hasOverlappingEdgeInOtherBrush(
-                             nodes, edgeInfo.leftFaceHandle.node(), edgeInfo.segment);
+                             worldNode,
+                             nodes,
+                             edgeInfo.leftFaceHandle.node(),
+                             edgeInfo.segment);
                   });
 
   if (eligible.empty())
@@ -329,7 +467,9 @@ std::optional<EdgeInfo> selectOverridingEdge(
 }
 
 std::vector<ExtrudeDragHandle> getDragHandles(
-  const std::vector<mdl::Node*>& nodes, const mdl::Hit& hit)
+  const mdl::WorldNode& worldNode,
+  const std::vector<mdl::Node*>& nodes,
+  const mdl::Hit& hit)
 {
   if (!hit.isMatch())
   {
@@ -340,7 +480,8 @@ std::vector<ExtrudeDragHandle> getDragHandles(
   const auto& data = hit.target<const ExtrudeHitData&>();
 
   return kdl::views::concat(
-           collectCoplanarFaces(nodes, data.face), collectOpposingFaces(nodes, data.face))
+           collectCoplanarFaces(worldNode, nodes, data.face),
+           collectOpposingFaces(worldNode, nodes, data.face))
          | std::views::transform(
            [](const auto& faceHandle) { return ExtrudeDragHandle{faceHandle}; })
          | kdl::ranges::to<std::vector>();
@@ -650,6 +791,11 @@ bool ExtrudeTool::applies() const
   return m_document.map().selection().hasBrushes();
 }
 
+void ExtrudeTool::setRequireProximityForHorizonPick(const bool require)
+{
+  m_requireProximityForHorizonPick = require;
+}
+
 const mdl::Grid& ExtrudeTool::grid() const
 {
   return m_document.map().grid();
@@ -690,15 +836,17 @@ mdl::Hit ExtrudeTool::pick2D(
         rightFaceHandle, vm::plane3d{handlePosition, pickRay.direction}, handlePosition}};
   };
 
+  const auto& worldNode = m_document.map().worldNode();
   const auto& hit = pickResult.first(type(mdl::BrushNode::BrushHitType) && selected());
 
   if (hit.isMatch())
   {
     // The cursor is over a brush face. Only engage if a horizon edge handle is grabbed.
     const auto& nodes = m_document.map().selection().nodes;
-    const auto edgeInfos = findHorizonEdges(nodes, pickRay);
+    const auto edgeInfos = findHorizonEdges(worldNode, nodes, camera, pickRay);
     if (
-      const auto edgeInfo = selectOverridingEdge(nodes, camera, pickRay, edgeInfos, hit))
+      const auto edgeInfo =
+        selectOverridingEdge(worldNode, nodes, camera, pickRay, edgeInfos, hit))
     {
       return makeEdgeHit(*edgeInfo);
     }
@@ -706,8 +854,12 @@ mdl::Hit ExtrudeTool::pick2D(
   }
 
   const auto edgeInfo =
-    findClosestHorizonEdge(m_document.map().selection().nodes, pickRay);
-  if (!edgeInfo)
+    findClosestHorizonEdge(worldNode, m_document.map().selection().nodes, pickRay);
+  if (
+    !edgeInfo
+    || (m_requireProximityForHorizonPick
+        && !camera.pickLineSegmentHandle(
+          pickRay, edgeInfo->segment, pref(Preferences::HandleRadius))))
   {
     return mdl::Hit::NoHit;
   }
@@ -742,6 +894,7 @@ mdl::Hit ExtrudeTool::pick3D(
         handlePosition}};
   };
 
+  const auto& worldNode = m_document.map().worldNode();
   const auto& hit = pickResult.first(type(mdl::BrushNode::BrushHitType) && selected());
   const auto faceHandle = hitToFaceHandle(hit);
 
@@ -749,9 +902,10 @@ mdl::Hit ExtrudeTool::pick3D(
   {
     // The cursor is over a brush face. Prefer it unless a horizon edge handle is grabbed.
     const auto& nodes = m_document.map().selection().nodes;
-    const auto edgeInfos = findHorizonEdges(nodes, pickRay);
+    const auto edgeInfos = findHorizonEdges(worldNode, nodes, camera, pickRay);
     if (
-      const auto edgeInfo = selectOverridingEdge(nodes, camera, pickRay, edgeInfos, hit))
+      const auto edgeInfo =
+        selectOverridingEdge(worldNode, nodes, camera, pickRay, edgeInfos, hit))
     {
       return makeEdgeHit(*edgeInfo);
     }
@@ -766,8 +920,12 @@ mdl::Hit ExtrudeTool::pick3D(
   }
 
   const auto edgeInfo =
-    findClosestHorizonEdge(m_document.map().selection().nodes, pickRay);
-  if (!edgeInfo)
+    findClosestHorizonEdge(worldNode, m_document.map().selection().nodes, pickRay);
+  if (
+    !edgeInfo
+    || (m_requireProximityForHorizonPick
+        && !camera.pickLineSegmentHandle(
+          pickRay, edgeInfo->segment, pref(Preferences::HandleRadius))))
   {
     return mdl::Hit::NoHit;
   }
@@ -796,7 +954,7 @@ void ExtrudeTool::updateProposedDragHandles(const mdl::PickResult& pickResult)
   const auto& hit = pickResult.first(type(ExtrudeHitType));
   const auto& nodes = map.selection().nodes;
 
-  auto newDragHandles = getDragHandles(nodes, hit);
+  auto newDragHandles = getDragHandles(map.worldNode(), nodes, hit);
   if (newDragHandles != m_proposedDragHandles)
   {
     m_proposedDragHandles = std::move(newDragHandles);

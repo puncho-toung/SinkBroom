@@ -121,6 +121,9 @@ public:
     const std::vector<EntityProperty>& parentProperties,
     const std::vector<Node*>& children);
 
+protected:
+  void entityProperties(const std::vector<EntityProperty>& properties);
+
 private:
   void beginEntity(
     const Node& node,
@@ -129,8 +132,10 @@ private:
   void beginEntity(const Node& node);
   void endEntity(const Node& node);
 
-  void entityProperties(const std::vector<EntityProperty>& properties);
   void entityProperty(const EntityProperty& property);
+
+  virtual void doEntityPropertiesBlock(
+    const Node& node, const std::vector<EntityProperty>& properties);
 
   void brush(const BrushNode& brushNode);
   void patch(const PatchNode& patchNode);

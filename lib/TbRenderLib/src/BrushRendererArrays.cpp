@@ -214,63 +214,6 @@ void BrushIndexArray::render(
   m_indexHolder.render(gl, primType, offset, count);
 }
 
-// BrushVertexArray
-
-BrushVertexArray::BrushVertexArray() = default;
-
-std::pair<AllocationTracker::Block*, BrushVertexArray::Vertex*> BrushVertexArray::
-  getPointerToInsertVerticesAt(const size_t vertexCount)
-{
-  auto block = m_allocationTracker.allocate(vertexCount);
-  if (block != nullptr)
-  {
-    auto* dest = m_vertexHolder.getPointerToWriteElementsTo(block->pos, vertexCount);
-    return {block, dest};
-  }
-
-  // retry
-  const auto newSize = std::max(
-    2 * m_allocationTracker.capacity(), m_allocationTracker.capacity() + vertexCount);
-  m_allocationTracker.expand(newSize);
-  m_vertexHolder.resize(newSize);
-
-  // insert again
-  block = m_allocationTracker.allocate(vertexCount);
-  contract_assert(block != nullptr);
-
-  auto* dest = m_vertexHolder.getPointerToWriteElementsTo(block->pos, vertexCount);
-  return {block, dest};
-}
-
-void BrushVertexArray::deleteVerticesWithKey(AllocationTracker::Block* key)
-{
-  m_allocationTracker.free(key);
-
-  // there's no need to actually delete the vertices from the VBO.
-  // because we only ever do indexed drawing from it.
-  // Marking the space free in m_allocationTracker will allow
-  // us to re-use the space later
-}
-
-bool BrushVertexArray::prepared() const
-{
-  return m_vertexHolder.prepared();
-}
-
-void BrushVertexArray::prepare(gl::Gl& gl, gl::VboManager& vboManager)
-{
-  m_vertexHolder.prepare(gl, vboManager);
-  contract_post(m_vertexHolder.prepared());
-}
-
-bool BrushVertexArray::setup(gl::Gl& gl, gl::ShaderProgram& currentProgram)
-{
-  return m_vertexHolder.setup(gl, currentProgram);
-}
-
-void BrushVertexArray::cleanup(gl::Gl& gl, gl::ShaderProgram& currentProgram)
-{
-  m_vertexHolder.cleanup(gl, currentProgram);
-}
+// BrushVertexArray & StateBrushVertexArray are defined inline via BasicBrushVertexArray.
 
 } // namespace tb::render

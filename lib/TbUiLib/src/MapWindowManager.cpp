@@ -148,12 +148,58 @@ Result<void> MapWindowManager::loadDocument(
     return Result<void>{};
   }
 
+  if (auto waitRes = mapWindow->document().map().waitForPendingSaves(); !waitRes)
+  {
+    return waitRes;
+  }
+
   return mapWindow->document().load(
     m_appController.environmentConfig(),
     gameInfo,
     mapFormat,
     worldBounds,
     std::move(path));
+}
+
+Result<void> MapWindowManager::loadDocumentAsync(
+  const mdl::GameInfo& gameInfo,
+  const mdl::MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  std::filesystem::path path)
+{
+  if (auto* mapWindow = findMapWindow(absoluteNormalPath(path));
+      mapWindow && (shouldCreateWindowForDocument() || mapWindow != documentWindow()))
+  {
+    moveToTop(*mapWindow);
+    showMapWindow(*mapWindow);
+    return Result<void>{};
+  }
+
+  if (shouldCreateWindowForDocument())
+  {
+    auto document = MapDocument::createPlaceholder(
+      m_appController.environmentConfig(),
+      gameInfo,
+      mapFormat,
+      worldBounds,
+      m_appController.taskManager(),
+      m_appController.glManager().resourceManager());
+    auto* mapWindow = createMapWindow(std::move(document));
+    mapWindow->beginAsyncLoad(
+      gameInfo, mapFormat, worldBounds, std::move(path), true);
+    return Result<void>{};
+  }
+
+  auto* mapWindow = documentWindow();
+  contract_assert(mapWindow != nullptr);
+  if (!prepareDocumentWindow(*mapWindow))
+  {
+    return Result<void>{};
+  }
+
+  mapWindow->beginAsyncLoad(
+    gameInfo, mapFormat, worldBounds, std::move(path), false);
+  return Result<void>{};
 }
 
 Result<void> MapWindowManager::openPrefabEditor(
@@ -250,6 +296,16 @@ MapWindow* MapWindowManager::documentWindow() const
 MapWindow* MapWindowManager::findMapWindow(const std::filesystem::path& path) const
 {
   const auto it = std::ranges::find_if(m_mapWindows, [&](const auto* mapWindow) {
+    auto error = std::error_code{};
+    if (const auto& pendingPath = mapWindow->loadingPath())
+    {
+      if (pendingPath->lexically_normal() == path
+          || std::filesystem::equivalent(*pendingPath, path, error))
+      {
+        return true;
+      }
+    }
+
     const auto& mapPath = mapWindow->document().map().path();
     if (!mapPath.is_absolute())
     {
@@ -257,7 +313,6 @@ MapWindow* MapWindowManager::findMapWindow(const std::filesystem::path& path) co
       return false;
     }
 
-    auto error = std::error_code{};
     // equivalent also matches another spelling of the path, such as its case on Windows
     return mapPath.lexically_normal() == path
            || std::filesystem::equivalent(mapPath, path, error);
@@ -269,17 +324,17 @@ bool MapWindowManager::prepareDocumentWindow(MapWindow& mapWindow)
 {
   // R1-pf3-4: with a prefab editor on top, the window whose document is replaced is
   // behind it, so it asks about its changes and comes to the front
-  if (&mapWindow == topMapWindow())
-  {
-    return true;
-  }
-
+  mapWindow.cancelAsyncLoad(false);
+  mapWindow.cancelAsyncPaste();
   if (!mapWindow.confirmOrDiscardChanges())
   {
     return false;
   }
-  moveToTop(mapWindow);
-  showMapWindow(mapWindow);
+  if (&mapWindow != topMapWindow())
+  {
+    moveToTop(mapWindow);
+    showMapWindow(mapWindow);
+  }
   return true;
 }
 

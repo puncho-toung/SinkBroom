@@ -124,7 +124,11 @@ public:
     m_tool.createBrushes(m_tool.groupNameForCreatedBrushes());
   }
 
-  void cancel(const DragState&) override { m_tool.cancel(); }
+  void cancel(const DragState&) override
+  {
+    m_tool.clearBrushes();
+    m_tool.refreshViews();
+  }
 
   void render(
     const InputState&,
@@ -281,7 +285,7 @@ std::unique_ptr<GestureTracker> DrawShapeToolController3D::acceptMouseDrag(
 
 bool DrawShapeToolController3D::cancel()
 {
-  return m_tool.cancel();
+  return false;
 }
 
 } // namespace tb::ui

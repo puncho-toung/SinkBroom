@@ -22,10 +22,23 @@
 #include "mdl/Tag.h"
 
 #include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
-namespace tb::mdl
+namespace tb
 {
+namespace gl
+{
+class Material;
+}
+
+namespace mdl
+{
+class BrushFace;
+class BrushNode;
+class EntityNodeBase;
+class PatchNode;
 
 /**
  * Manages the tags used in a document and updates smart tags on taggable objects.
@@ -33,7 +46,64 @@ namespace tb::mdl
 class TagManager
 {
 private:
+  struct CachedTagState
+  {
+    TagType::Type tagMask = 0;
+    kdl::flat_set<TagReference> tags;
+    TagAttribute::AttributeType attributeMask = 0;
+  };
+
+  struct FaceCacheKey
+  {
+    const gl::Material* material = nullptr;
+    std::string materialName;
+    int resolvedSurfaceContents = 0;
+    int resolvedSurfaceFlags = 0;
+  };
+
+  struct FaceCacheLookup
+  {
+    const gl::Material* material = nullptr;
+    std::string_view materialName;
+    int resolvedSurfaceContents = 0;
+    int resolvedSurfaceFlags = 0;
+  };
+
+  struct FaceCacheHash
+  {
+    using is_transparent = void;
+    size_t operator()(const FaceCacheKey& key) const;
+    size_t operator()(const FaceCacheLookup& key) const;
+  };
+
+  struct FaceCacheEq
+  {
+    using is_transparent = void;
+    bool operator()(const FaceCacheKey& lhs, const FaceCacheKey& rhs) const;
+    bool operator()(const FaceCacheKey& lhs, const FaceCacheLookup& rhs) const;
+    bool operator()(const FaceCacheLookup& lhs, const FaceCacheKey& rhs) const;
+  };
+
+  struct StringHash
+  {
+    using is_transparent = void;
+    size_t operator()(std::string_view key) const;
+  };
+
+  struct StringEq
+  {
+    using is_transparent = void;
+    bool operator()(std::string_view lhs, std::string_view rhs) const;
+  };
+
   std::vector<SmartTag> m_smartTags;
+  std::vector<size_t> m_faceTagIndices;
+  std::vector<size_t> m_ownerTagIndices;
+  bool m_useFastCache = true;
+  mutable std::unordered_map<FaceCacheKey, CachedTagState, FaceCacheHash, FaceCacheEq>
+    m_faceCache;
+  mutable std::unordered_map<std::string, CachedTagState, StringHash, StringEq>
+    m_ownerCache;
 
 public:
   /**
@@ -98,11 +168,25 @@ public:
   void clearSmartTags();
 
   /**
+   * Drops all cached tag evaluations so subsequent updates re-evaluate matchers against
+   * current material and attribute state.
+   */
+  void invalidateCache() const;
+
+  /**
    * Update the smart tags of the given taggable object.
    *
    * @param taggable the object to update
    */
   void updateTags(Taggable& taggable) const;
+  void updateTags(BrushFace& face, bool clearFirst = false) const;
+  void updateTags(BrushNode& brushNode, bool clearFirst = false) const;
+  void updateTags(PatchNode& patchNode, bool clearFirst = false) const;
+
+private:
+  bool hasOnlySmartTags(const Taggable& taggable) const;
+  void updateOwnerTags(Taggable& node, const EntityNodeBase* owner, bool clearFirst) const;
 };
 
-} // namespace tb::mdl
+} // namespace mdl
+} // namespace tb

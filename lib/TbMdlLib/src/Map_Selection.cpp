@@ -364,7 +364,7 @@ void selectLinkedGroups(Map& map)
 
   const auto groupNodesToSelect =
     linkIdsToSelect | std::views::transform([&](const auto& linkId) {
-      return collectNodesWithLinkId({&map.worldNode()}, linkId);
+      return kdl::vec_static_cast<Node*>(map.worldNode().groupsWithLinkId(linkId));
     })
     | std::views::join | kdl::ranges::to<std::vector>();
 
@@ -381,14 +381,8 @@ bool canSelectLinkedGroups(const Map& map)
     return false;
   }
 
-  const auto allLinkIds = kdl::vec_sort(
-    collectGroups({const_cast<WorldNode*>(&map.worldNode())})
-    | std::views::transform([](const auto& groupNode) { return groupNode->linkId(); })
-    | kdl::ranges::to<std::vector>());
-
   return std::ranges::all_of(map.selection().groups, [&](const auto* groupNode) {
-    const auto linkIdRange = std::ranges::equal_range(allLinkIds, groupNode->linkId());
-    return std::ranges::size(linkIdRange) > 1;
+    return map.worldNode().linkedGroupCount(groupNode->linkId()) > 1u;
   });
 }
 

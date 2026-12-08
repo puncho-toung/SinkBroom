@@ -28,6 +28,7 @@
 #include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
 
+#include "base/Logger.h"
 #include "base/PreferenceManager.h"
 #include "prefs/Preferences.h"
 
@@ -132,9 +133,8 @@ void RotateTool::beginRotation()
 
   // stay live when vertex handles are selected (a release rotates only those vertices, so a
   // whole-brush picture would misrepresent the drag and snap back).
-  m_pictureMode = !map.nodeHandles().anyHandleSelected<mdl::VertexHandle>()
-                  && map.selection().allBrushes().size()
-                       > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  m_pictureMode = mdl::canUsePictureDrag(
+    map, static_cast<size_t>(pref(Preferences::PictureDragThreshold)));
   m_pictureAngle = 0.0;
   if (m_pictureMode)
   {
@@ -147,21 +147,29 @@ void RotateTool::commitRotation()
   auto& map = m_document.map();
   if (m_pictureMode)
   {
+    const auto busy = MapDocument::ScopedBusy{m_document};
     // drop the preview, then run the one real rotation with the final angle inside the
-    // still-open transaction.
+    // still-open transaction (compact undo via D16).
     map.endDragPreview();
     m_pictureMode = false;
     if (
       m_pictureAngle != 0.0
-      && !rotateSelection(map, m_pictureCenter, m_pictureAxis, m_pictureAngle))
+      && !rotateSelection(map, m_pictureCenter, m_pictureAxis, m_pictureAngle, true))
     {
       // the rotation could not be applied (a brush would leave the world or become
       // invalid): drop the drag instead of committing an empty transaction.
+      map.logger().warn()
+        << "Could not rotate selection cleanly at release (a brush would become invalid "
+           "or leave the world); drag reverted.";
       map.cancelTransaction();
       refreshViews();
       rotationCenterWasUsedNotifier(rotationCenter());
       return;
     }
+    map.commitTransaction();
+    refreshViews();
+    rotationCenterWasUsedNotifier(rotationCenter());
+    return;
   }
   map.commitTransaction();
   refreshViews();

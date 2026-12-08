@@ -54,6 +54,7 @@ Group GroupNode::setGroup(Group group)
 {
   using std::swap;
   swap(m_group, group);
+  invalidateSerializedCache();
   return group;
 }
 
@@ -96,11 +97,13 @@ const std::optional<IdType>& GroupNode::persistentId() const
 void GroupNode::setPersistentId(const IdType persistentId)
 {
   m_persistentId = persistentId;
+  invalidateSerializedCache();
 }
 
 void GroupNode::resetPersistentId()
 {
   m_persistentId = std::nullopt;
+  invalidateSerializedCache();
 }
 
 bool GroupNode::hasPendingChanges() const
@@ -293,6 +296,20 @@ void GroupNode::doAccept(ConstNodeVisitor& visitor) const
 Node* GroupNode::doGetContainer()
 {
   return parent();
+}
+
+void GroupNode::onLinkIdChanged(
+  const std::string& oldLinkId, const std::string& newLinkId)
+{
+  invalidateSerializedCache();
+  for (Node* p = parent(); p != nullptr; p = p->parent())
+  {
+    if (auto* worldNode = dynamic_cast<WorldNode*>(p))
+    {
+      worldNode->updateGroupLinkId(*this, oldLinkId, newLinkId);
+      break;
+    }
+  }
 }
 
 LayerNode* GroupNode::doGetContainingLayer()

@@ -28,6 +28,7 @@
 
 #include "kd/contracts.h"
 
+#include <algorithm>
 #include <memory>
 #include <optional>
 #include <vector>
@@ -358,16 +359,19 @@ public:
  * The only difference is deleteVerticesWithKey() doesn't need to zero out
  * the deleted memory in the VBO, while BrushIndexArray's does.
  */
-class BrushVertexArray
+template <typename VertexTypeT>
+class BasicBrushVertexArray
 {
-private:
-  using Vertex = gl::VertexTypes::P3NT2::Vertex;
+public:
+  using VertexType = VertexTypeT;
+  using Vertex = typename VertexTypeT::Vertex;
 
+private:
   VertexHolder<Vertex> m_vertexHolder;
   AllocationTracker m_allocationTracker;
 
 public:
-  BrushVertexArray();
+  BasicBrushVertexArray() = default;
 
   /**
    * Call this to request writing the given number of vertices.
@@ -379,17 +383,68 @@ public:
    * `elementCount` Vertex objects.
    */
   std::pair<AllocationTracker::Block*, Vertex*> getPointerToInsertVerticesAt(
-    size_t vertexCount);
+    const size_t vertexCount)
+  {
+    auto block = m_allocationTracker.allocate(vertexCount);
+    if (block != nullptr)
+    {
+      auto* dest = m_vertexHolder.getPointerToWriteElementsTo(block->pos, vertexCount);
+      return {block, dest};
+    }
 
-  void deleteVerticesWithKey(AllocationTracker::Block* key);
+    // retry
+    const auto newSize = std::max(
+      2 * m_allocationTracker.capacity(), m_allocationTracker.capacity() + vertexCount);
+    m_allocationTracker.expand(newSize);
+    m_vertexHolder.resize(newSize);
+
+    // insert again
+    block = m_allocationTracker.allocate(vertexCount);
+    contract_assert(block != nullptr);
+
+    auto* dest = m_vertexHolder.getPointerToWriteElementsTo(block->pos, vertexCount);
+    return {block, dest};
+  }
+
+  void deleteVerticesWithKey(AllocationTracker::Block* key)
+  {
+    m_allocationTracker.free(key);
+
+    // there's no need to actually delete the vertices from the VBO.
+    // because we only ever do indexed drawing from it.
+    // Marking the space free in m_allocationTracker will allow
+    // us to re-use the space later
+  }
 
   // uploading the VBO
-  bool prepared() const;
-  void prepare(gl::Gl& gl, gl::VboManager& vboManager);
+  bool prepared() const { return m_vertexHolder.prepared(); }
+  void prepare(gl::Gl& gl, gl::VboManager& vboManager)
+  {
+    m_vertexHolder.prepare(gl, vboManager);
+    contract_post(m_vertexHolder.prepared());
+  }
 
   // setting up GL attributes
-  bool setup(gl::Gl& gl, gl::ShaderProgram& currentProgram);
-  void cleanup(gl::Gl& gl, gl::ShaderProgram& currentProgram);
+  bool setup(gl::Gl& gl, gl::ShaderProgram& currentProgram)
+  {
+    return m_vertexHolder.setup(gl, currentProgram);
+  }
+  void cleanup(gl::Gl& gl, gl::ShaderProgram& currentProgram)
+  {
+    m_vertexHolder.cleanup(gl, currentProgram);
+  }
+};
+
+class BrushVertexArray : public BasicBrushVertexArray<gl::VertexTypes::P3NT2>
+{
+public:
+  using BasicBrushVertexArray::BasicBrushVertexArray;
+};
+
+class StateBrushVertexArray : public BasicBrushVertexArray<gl::VertexTypes::P3NT2M4>
+{
+public:
+  using BasicBrushVertexArray::BasicBrushVertexArray;
 };
 
 } // namespace render

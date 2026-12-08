@@ -123,6 +123,7 @@ private:
    */
   std::vector<ExtrudeDragHandle> m_proposedDragHandles;
   bool m_dragging;
+  bool m_requireProximityForHorizonPick = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -130,6 +131,8 @@ public:
   explicit ExtrudeTool(MapDocument& document);
 
   bool applies() const;
+
+  void setRequireProximityForHorizonPick(bool require);
 
   const mdl::Grid& grid() const;
 

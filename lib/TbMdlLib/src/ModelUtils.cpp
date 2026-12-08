@@ -40,6 +40,7 @@
 #include <algorithm>
 #include <ranges>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -73,14 +74,30 @@ LayerNode* findContainingLayer(Node* node)
 std::vector<LayerNode*> collectContainingLayersUserSorted(const std::vector<Node*>& nodes)
 {
   std::vector<LayerNode*> layers;
+  std::unordered_set<LayerNode*> seen;
+  const Node* lastParent = nullptr;
+  LayerNode* lastLayer = nullptr;
   for (auto* node : nodes)
   {
-    if (auto* layer = findContainingLayer(node))
+    const auto* parent = node->parent();
+    LayerNode* layer = nullptr;
+    if (parent != nullptr && parent == lastParent)
+    {
+      layer = lastLayer;
+    }
+    else
+    {
+      layer = findContainingLayer(node);
+      lastParent = parent;
+      lastLayer = layer;
+    }
+    if (layer != nullptr && seen.insert(layer).second)
     {
       layers.push_back(layer);
     }
   }
-  return kdl::vec_sort_and_remove_duplicates(std::move(layers));
+  std::ranges::sort(layers);
+  return layers;
 }
 
 GroupNode* findContainingGroup(Node* node)
@@ -270,8 +287,24 @@ static std::vector<Node*> collectMatchingNodes(
   const P& predicate)
 {
   auto result = std::vector<Node*>{};
+  if (brushes.empty())
+  {
+    return result;
+  }
 
+  std::unordered_set<const BrushNode*> querySet;
+  querySet.reserve(brushes.size());
+  for (const auto* b : brushes)
+  {
+    querySet.insert(b);
+  }
+
+  std::unordered_set<Node*> seen;
   const auto collectIfMatching = [&](auto& node) {
+    if (!seen.insert(&node).second)
+    {
+      return;
+    }
     for (const auto* brush : brushes)
     {
       if (predicate(node, brush))
@@ -282,9 +315,83 @@ static std::vector<Node*> collectMatchingNodes(
     }
   };
 
-  for (auto* node : nodes)
+  for (auto* root : nodes)
   {
-    node->accept(kdl::overload(
+    if (auto* worldNode = dynamic_cast<WorldNode*>(root);
+        worldNode != nullptr && !worldNode->nodeTree().empty())
+    {
+      // Closed groups must still be tested as whole units (never descending into
+      // closed groups), without traversing non-group leaf subtrees.
+      if (worldNode->groupCount() > 0u)
+      {
+        worldNode->accept(kdl::overload(
+          [](auto&& thisLambda, WorldNode& w) { w.visitChildren(thisLambda); },
+          [](auto&& thisLambda, LayerNode& l) { l.visitChildren(thisLambda); },
+          [&](auto&& thisLambda, GroupNode& g) {
+            if (g.opened() || g.hasOpenedDescendant())
+            {
+              g.visitChildren(thisLambda);
+            }
+            else
+            {
+              collectIfMatching(g);
+            }
+          },
+          [](EntityNode&) {},
+          [](BrushNode&) {},
+          [](PatchNode&) {}));
+      }
+
+      const auto insideClosedGroup = [&](const Node* node) {
+        if (worldNode->groupCount() == 0u)
+        {
+          return false;
+        }
+        for (const auto* g = findContainingGroup(node); g != nullptr;
+             g = g->containingGroup())
+        {
+          if (!g->opened() && !g->hasOpenedDescendant())
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      const auto& tree = worldNode->nodeTree();
+      for (const auto* queryBrush : brushes)
+      {
+        const auto searchBounds = queryBrush->physicalBounds().expand(0.1);
+        tree.visit_intersecting(
+          [&](const vm::bbox3d& b) { return searchBounds.intersects(b); },
+          [&](Node* candidate) {
+            if (seen.contains(candidate) || insideClosedGroup(candidate))
+            {
+              return;
+            }
+            candidate->accept(kdl::overload(
+              [](WorldNode&) {},
+              [](LayerNode&) {},
+              [](GroupNode&) {},
+              [&](EntityNode& entityNode) {
+                if (!entityNode.hasChildren())
+                {
+                  collectIfMatching(entityNode);
+                }
+              },
+              [&](BrushNode& brushNode) {
+                if (!querySet.contains(&brushNode))
+                {
+                  collectIfMatching(brushNode);
+                }
+              },
+              [&](PatchNode& patchNode) { collectIfMatching(patchNode); }));
+          });
+      }
+      continue;
+    }
+
+    root->accept(kdl::overload(
       [](
         auto&& thisLambda, WorldNode& worldNode) { worldNode.visitChildren(thisLambda); },
       [](
@@ -311,15 +418,12 @@ static std::vector<Node*> collectMatchingNodes(
       },
       [&](BrushNode& brushNode) {
         // if `brush` is one of the search query nodes, don't count it as touching
-        if (!kdl::ranges::contains(brushes, &brushNode))
+        if (!querySet.contains(&brushNode))
         {
           collectIfMatching(brushNode);
         }
       },
-      [&](PatchNode& patchNode) {
-        // if `patch` is one of the search query nodes, don't count it as touching
-        collectIfMatching(patchNode);
-      }));
+      [&](PatchNode& patchNode) { collectIfMatching(patchNode); }));
   }
 
   return result;

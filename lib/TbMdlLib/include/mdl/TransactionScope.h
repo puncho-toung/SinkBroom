@@ -24,10 +24,15 @@ namespace tb::mdl
 
 enum class TransactionScope
 {
-  /** A user my only observe the initial and final state of the transaction. */
+  /** A user may only observe the initial and final state of the transaction. */
   Oneshot,
   /** A user may observe intermediate states of the transaction. */
   LongRunning,
+  /**
+   * Intermediate commits stay non-observable until the outer Deferred transaction
+   * completes (ES B7).
+   */
+  Deferred,
 };
 
 } // namespace tb::mdl

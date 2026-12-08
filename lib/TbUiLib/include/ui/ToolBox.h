@@ -143,6 +143,7 @@ public: // tool management
   void toggleTool(Tool& tool);
   bool deactivateCurrentTool();
   void deactivateAllTools();
+  bool hasActiveModalTool() const;
 
   bool enabled() const;
   void enable();

@@ -206,6 +206,13 @@ void CompilationDialog::startCompilation(const bool test)
 {
   saveProfile();
 
+  if (const auto saveRes = m_document.map().waitForPendingSaves(); !saveRes)
+  {
+    m_output->setText(tr("Compilation aborted: pending save failed (%1)")
+                        .arg(QString::fromStdString(std::get<Error>(saveRes.error()).msg)));
+    return;
+  }
+
   if (m_run.running())
   {
     m_run.terminate();

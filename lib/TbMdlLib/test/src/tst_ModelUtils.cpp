@@ -827,4 +827,60 @@ TEST_CASE("ModelUtils")
   }
 }
 
+TEST_CASE("collectMatchingNodes via WorldNode nodeTree")
+{
+  constexpr auto worldBounds = vm::bbox3d{8192.0};
+  constexpr auto mapFormat = MapFormat::Quake3;
+
+  auto worldNode = WorldNode{{}, {}, mapFormat};
+  auto* layer = worldNode.defaultLayer();
+  const auto builder = BrushBuilder{mapFormat, worldBounds};
+
+  auto* queryBrush = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{-32, -32, -32}, {32, 32, 32}}, "m") | kdl::value()};
+  auto* touchingBrush = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{16, -16, -16}, {64, 16, 16}}, "m") | kdl::value()};
+  auto* containedBrush = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{-8, -8, -8}, {8, 8, 8}}, "m") | kdl::value()};
+  auto* disjointBrush = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{200, 200, 0}, {264, 264, 64}}, "m") | kdl::value()};
+
+  auto* pointEntity = new EntityNode{Entity{}};
+  transformNode(*pointEntity, vm::translation_matrix(vm::vec3d{0, 0, 0}), worldBounds);
+
+  auto* brushEntity = new EntityNode{Entity{}};
+  auto* entityChildBrush = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{-24, 16, -8}, {0, 48, 8}}, "m") | kdl::value()};
+  brushEntity->addChild(entityChildBrush);
+
+  // Closed group with two disjoint children placing group bounds across queryBrush
+  auto* closedGroup = new GroupNode{Group{"closed"}};
+  auto* groupLeftChild = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{-200, -16, -16}, {-128, 16, 16}}, "m") | kdl::value()};
+  auto* groupRightChild = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, -16, -16}, {200, 16, 16}}, "m") | kdl::value()};
+  closedGroup->addChildren({groupLeftChild, groupRightChild});
+
+  layer->addChildren(
+    {queryBrush,
+     touchingBrush,
+     containedBrush,
+     disjointBrush,
+     pointEntity,
+     brushEntity,
+     closedGroup});
+  worldNode.rebuildNodeTree();
+
+  REQUIRE(!worldNode.nodeTree().empty());
+
+  CHECK_THAT(
+    collectTouchingNodes({&worldNode}, {queryBrush}),
+    UnorderedEquals(std::vector<Node*>{
+      touchingBrush, containedBrush, pointEntity, entityChildBrush, closedGroup}));
+
+  CHECK_THAT(
+    collectContainedNodes({&worldNode}, {queryBrush}),
+    UnorderedEquals(std::vector<Node*>{containedBrush, pointEntity}));
+}
+
 } // namespace tb::mdl

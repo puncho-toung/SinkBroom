@@ -260,7 +260,7 @@ void NodeSerializer::beginEntity(
   const std::vector<EntityProperty>& extraAttributes)
 {
   beginEntity(node);
-  entityProperties(properties);
+  doEntityPropertiesBlock(node, properties);
   entityProperties(extraAttributes);
 }
 
@@ -292,6 +292,12 @@ void NodeSerializer::entityProperty(const EntityProperty& property)
   {
     doEntityProperty(property);
   }
+}
+
+void NodeSerializer::doEntityPropertiesBlock(
+  const Node&, const std::vector<EntityProperty>& properties)
+{
+  entityProperties(properties);
 }
 
 void NodeSerializer::brush(const BrushNode& brushNode)

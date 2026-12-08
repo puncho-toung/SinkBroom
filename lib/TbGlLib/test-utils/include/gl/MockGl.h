@@ -172,6 +172,10 @@ public:
     onTexImage2D;
 
   std::function<void(
+    GLenum, GLint, GLint, GLint, GLsizei, GLsizei, GLenum, GLenum, const GLvoid*)>
+    onTexSubImage2D;
+
+  std::function<void(
     GLenum, GLint, GLenum, GLsizei, GLsizei, GLint, GLsizei, const GLvoid*)>
     onCompressedTexImage2D;
 
@@ -341,6 +345,17 @@ public:
     GLsizei width,
     GLsizei height,
     GLint border,
+    GLenum format,
+    GLenum type,
+    const GLvoid* data) override;
+
+  void texSubImage2D(
+    GLenum target,
+    GLint level,
+    GLint xoffset,
+    GLint yoffset,
+    GLsizei width,
+    GLsizei height,
     GLenum format,
     GLenum type,
     const GLvoid* data) override;

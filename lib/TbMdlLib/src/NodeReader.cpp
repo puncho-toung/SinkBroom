@@ -50,11 +50,16 @@ Result<std::vector<Node*>> NodeReader::read(
   const vm::bbox3d& worldBounds,
   const EntityPropertyConfig& entityPropertyConfig,
   ParserStatus& status,
-  kdl::task_manager& taskManager)
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
 {
   // Try preferred format first
   for (const auto compatibleMapFormat : compatibleFormats(preferredMapFormat))
   {
+    if (progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed))
+    {
+      return Error{"Cancelled"};
+    }
     if (
       auto result = readAsFormat(
         compatibleMapFormat,
@@ -63,7 +68,8 @@ Result<std::vector<Node*>> NodeReader::read(
         worldBounds,
         entityPropertyConfig,
         status,
-        taskManager))
+        taskManager,
+        progress))
     {
       return std::move(result) | kdl::transform([&](auto nodes) {
                for (const auto& error : initializeLinkIds(nodes))
@@ -72,6 +78,10 @@ Result<std::vector<Node*>> NodeReader::read(
                }
                return nodes;
              });
+    }
+    if (progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed))
+    {
+      return Error{"Cancelled"};
     }
   }
 
@@ -95,25 +105,31 @@ Result<std::vector<Node*>> NodeReader::readAsFormat(
   const vm::bbox3d& worldBounds,
   const EntityPropertyConfig& entityPropertyConfig,
   ParserStatus& status,
-  kdl::task_manager& taskManager)
+  kdl::task_manager& taskManager,
+  const MapReadProgress& progress)
 {
   auto entityReader =
     NodeReader{str, sourceMapFormat, targetMapFormat, entityPropertyConfig};
-  return entityReader.readEntities(worldBounds, status, taskManager)
+  return entityReader.readEntities(worldBounds, status, taskManager, progress)
          | kdl::transform([&]() {
              status.info(
                "Parsed successfully as " + formatName(sourceMapFormat) + " entities");
              return entityReader.m_nodes;
            })
-         | kdl::or_else([&](const auto& entityReaderError) {
+         | kdl::or_else([&](const auto& entityReaderError) -> Result<std::vector<Node*>> {
              status.info(
                "Couldn't parse as " + formatName(sourceMapFormat)
                + " entities: " + entityReaderError.msg);
              kdl::vec_clear_and_delete(entityReader.m_nodes);
 
+             if (progress.cancelFlag && progress.cancelFlag->load(std::memory_order_relaxed))
+             {
+               return Error{"Cancelled"};
+             }
+
              auto brushReader =
                NodeReader{str, sourceMapFormat, targetMapFormat, entityPropertyConfig};
-             return brushReader.readBrushes(worldBounds, status, taskManager)
+             return brushReader.readBrushes(worldBounds, status, taskManager, progress)
                     | kdl::transform([&]() {
                         status.info(
                           "Parsed successfully as " + formatName(sourceMapFormat)

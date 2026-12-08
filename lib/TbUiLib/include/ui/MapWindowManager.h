@@ -96,6 +96,17 @@ public:
     std::filesystem::path path);
 
   /**
+   * Opens the given file asynchronously: creates or reuses the map window immediately
+   * with a placeholder map, shows status-bar progress, and loads the document off the
+   * UI thread.
+   */
+  Result<void> loadDocumentAsync(
+    const mdl::GameInfo& gameInfo,
+    mdl::MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    std::filesystem::path path);
+
+  /**
    * Opens the given prefab file in a prefab editor beside the given window, with the
    * game, map format and world bounds of that window's document, which the prefab
    * library reads its files with. The editor is a window of its own even if the manager

@@ -7,6 +7,7 @@ target_sources(TbRenderLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BoundsGuideRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushRendererArrays.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushStateTexture.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Circle.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Compass.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Compass2D.cpp
@@ -17,6 +18,7 @@ target_sources(TbRenderLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityModelRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FaceRenderer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FrustumCuller.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GridRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GroupLinkRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GroupRenderer.cpp
@@ -35,6 +37,7 @@ target_sources(TbRenderLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Renderable.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectionBoundsRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SpikeGuideRenderer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StateBrushRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TextAnchor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TextRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Transformation.cpp

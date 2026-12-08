@@ -1,0 +1,122 @@
+#version 120
+
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+attribute vec4 a_brushMeta;
+
+uniform sampler2D StateTexture;
+uniform float StateTexWidth;
+uniform float StateTexHeight;
+
+// 0 = default + locked static edges,
+// 1 = selected/highlighted depth-tested edges,
+// 2 = selected/highlighted occluded on-top edges
+uniform int EdgePass;
+uniform bool HideSelection;
+
+uniform vec4 DefaultEdgeColor;
+uniform vec4 LockedEdgeColor;
+uniform vec4 SelectedEdgeColor;
+uniform vec4 OccludedSelectedEdgeColor;
+uniform vec4 HighlightEdgeColor;
+
+uniform bool DragActive;
+uniform mat4 DragMatrix;
+
+uniform bool EnableEdgeFade;
+uniform bool FadeSelectedEdges;
+uniform vec3 CameraPosition;
+uniform vec3 CameraDirection;
+uniform float EdgeFadeScale;
+
+varying vec4 worldCoordinates;
+varying vec4 vertexColor;
+varying float v_edgeFadeAlpha;
+
+void main(void)
+{
+  float slot = a_brushMeta.x;
+  float row = floor(slot / StateTexWidth);
+  float col = slot - row * StateTexWidth;
+  vec2 stateUv = vec2((col + 0.5) / StateTexWidth, (row + 0.5) / StateTexHeight);
+  vec4 state = texture2DLod(StateTexture, stateUv, 0.0);
+
+  bool isHidden = state.r < 0.125;
+  bool isLocked = state.r >= 0.375 && state.r < 0.625;
+  bool isSelected = state.r >= 0.625 && state.r < 0.875;
+  bool isHighlighted = state.r >= 0.875;
+  bool isAnySelected = isSelected || isHighlighted;
+
+  bool discardVertex =
+    isHidden || (EdgePass == 0 && isAnySelected)
+    || (EdgePass != 0 && (!isAnySelected || (HideSelection && isSelected)));
+
+  if (discardVertex)
+  {
+    gl_Position = vec4(2.0, 2.0, 2.0, 1.0);
+    worldCoordinates = gl_Vertex;
+    vertexColor = vec4(0.0);
+    v_edgeFadeAlpha = 0.0;
+    return;
+  }
+
+  vec4 worldPos = gl_Vertex;
+  if (DragActive && isSelected)
+  {
+    worldPos = DragMatrix * gl_Vertex;
+  }
+
+  gl_Position = gl_ProjectionMatrix * gl_ModelViewMatrix * worldPos;
+  worldCoordinates = worldPos;
+
+  if (EdgePass == 2)
+  {
+    vertexColor = isHighlighted ? HighlightEdgeColor : OccludedSelectedEdgeColor;
+  }
+  else if (isHighlighted)
+  {
+    vertexColor = HighlightEdgeColor;
+  }
+  else if (isSelected)
+  {
+    vertexColor = SelectedEdgeColor;
+  }
+  else if (isLocked)
+  {
+    vertexColor = LockedEdgeColor;
+  }
+  else
+  {
+    vertexColor = DefaultEdgeColor;
+  }
+
+  // Per-brush distance fade (D2): measured from per-brush world scale stored in
+  // state.b, so large walls beside small trim keep their edges. Always fades via alpha
+  // rather than collapsing vertices offscreen so no endpoint mismatch streaks occur.
+  float fadeAlpha = 1.0;
+  if (EnableEdgeFade && (!isAnySelected || FadeSelectedEdges))
+  {
+    float brushSize = exp2(state.b * 16.0);
+    float perpDist = max(dot(worldPos.xyz - CameraPosition, CameraDirection), 1.0);
+    float projectedPx = brushSize * (EdgeFadeScale / perpDist);
+    fadeAlpha = smoothstep(1.5, 3.0, projectedPx);
+  }
+  v_edgeFadeAlpha = fadeAlpha;
+}
