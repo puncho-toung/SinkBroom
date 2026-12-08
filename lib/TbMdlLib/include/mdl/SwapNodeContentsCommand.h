@@ -20,6 +20,7 @@
 #pragma once
 
 #include "base/Macros.h"
+#include "mdl/CompactBrushState.h"
 #include "mdl/NodeContents.h"
 #include "mdl/UpdateLinkedGroupsCommandBase.h"
 
@@ -29,15 +30,21 @@
 namespace tb::mdl
 {
 class Node;
+class BrushNode;
 
 class SwapNodeContentsCommand : public UpdateLinkedGroupsCommandBase
 {
 protected:
   std::vector<std::pair<Node*, NodeContents>> m_nodes;
+  // ES S3: brushes whose large move stores a compact translation record swapped in place,
+  // instead of a whole-brush copy in m_nodes. Same command, swapped in the same batch.
+  std::vector<std::pair<BrushNode*, CompactBrushState>> m_compactNodes;
 
 public:
   SwapNodeContentsCommand(
-    std::string name, std::vector<std::pair<Node*, NodeContents>> nodes);
+    std::string name,
+    std::vector<std::pair<Node*, NodeContents>> nodes,
+    std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes = {});
   ~SwapNodeContentsCommand() override;
 
   bool doPerformDo(Map& map) override;

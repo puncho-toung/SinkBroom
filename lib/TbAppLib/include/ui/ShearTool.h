@@ -60,6 +60,9 @@ private:
   vm::bbox3d m_bboxAtDragStart;
   mdl::Hit m_dragStartHit = mdl::Hit::NoHit;
   vm::vec3d m_dragCumulativeDelta;
+  // ES S3: above the picture-drag threshold the shear moves only the preview and
+  // commits one real shearSelection of the accumulated delta on release.
+  bool m_pictureMode = false;
 
 public:
   explicit ShearTool(MapDocument& document);

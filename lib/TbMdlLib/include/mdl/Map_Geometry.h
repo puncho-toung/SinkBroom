@@ -37,9 +37,15 @@ class BrushNode;
 class Map;
 
 bool transformSelection(
-  Map& map, const std::string& commandName, const vm::mat4x4d& transformation);
+  Map& map,
+  const std::string& commandName,
+  const vm::mat4x4d& transformation,
+  bool allowCompactUndo = false);
 
-bool translateSelection(Map& map, const vm::vec3d& delta);
+// allowCompactUndo: a large move's release passes true so eligible brushes store a compact
+// swap record instead of a full copy (ES S3). Live drags, nudges and every other caller
+// leave it false and keep the proven full-copy path.
+bool translateSelection(Map& map, const vm::vec3d& delta, bool allowCompactUndo = false);
 bool rotateSelection(
   Map& map, const vm::vec3d& center, const vm::vec3d& axis, double angle);
 bool scaleSelection(Map& map, const vm::bbox3d& oldBBox, const vm::bbox3d& newBBox);

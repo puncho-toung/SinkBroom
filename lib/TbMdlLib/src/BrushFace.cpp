@@ -22,6 +22,7 @@
 #include "gl/Material.h"
 #include "gl/Texture.h"
 #include "mdl/BrushGeometry.h"
+#include "mdl/CompactBrushState.h"
 #include "mdl/MapFormat.h"
 #include "mdl/TagMatcher.h"
 #include "mdl/TagVisitor.h"
@@ -149,6 +150,14 @@ void swap(BrushFace& lhs, BrushFace& rhs) noexcept
   swap(lhs.m_lineCount, rhs.m_lineCount);
   swap(lhs.m_selected, rhs.m_selected);
   swap(lhs.m_markedToRenderFace, rhs.m_markedToRenderFace);
+}
+
+void BrushFace::swapState(CompactFaceState& state)
+{
+  using std::swap;
+  swap(m_points, state.points);
+  swap(m_boundary, state.boundary);
+  swap(m_uvCoordSystem, state.uvCoordSystem);
 }
 
 BrushFace::~BrushFace() = default;

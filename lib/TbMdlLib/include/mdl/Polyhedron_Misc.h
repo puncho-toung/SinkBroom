@@ -899,6 +899,22 @@ void Polyhedron<T, FP, VP>::correctVertexPositions(const size_t decimals, const 
 }
 
 template <typename T, typename FP, typename VP>
+void Polyhedron<T, FP, VP>::swapVertexPositions(std::vector<vm::vec<T, 3>>& positions)
+{
+  contract_pre(positions.size() == vertexCount());
+
+  auto i = size_t{0};
+  for (auto* vertex : m_vertices)
+  {
+    const auto old = vertex->position();
+    vertex->setPosition(positions[i]);
+    positions[i] = old;
+    ++i;
+  }
+  updateBounds();
+}
+
+template <typename T, typename FP, typename VP>
 bool Polyhedron<T, FP, VP>::healEdges(const T minLength)
 {
   const auto minLength2 = minLength * minLength;

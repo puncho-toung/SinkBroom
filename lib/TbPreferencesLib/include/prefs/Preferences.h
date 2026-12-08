@@ -206,6 +206,10 @@ inline auto AlignmentLock = Preference<bool>{"Editor/Texture lock", true};
 inline auto UvLock = Preference<bool>{"Editor/UV lock", false};
 inline auto GroupBrushesCreatedByShapeTool =
   Preference<bool>{"Editor/Group brushes created by shape tool", true};
+// ES S3: a transform drag of more than this many brushes moves only the on-screen
+// picture and commits the real brushes once on release. Below it, drags stay live.
+inline auto PictureDragThreshold =
+  Preference<int>{"Editor/Picture drag threshold", 20000};
 
 inline auto RendererFontPath = Preference<std::filesystem::path>{
   "render/Font name", "fonts/SourceSansPro-Regular.otf"};

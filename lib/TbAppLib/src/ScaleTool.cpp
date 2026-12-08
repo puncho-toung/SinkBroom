@@ -27,7 +27,9 @@
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
+#include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
 #include "prefs/Preferences.h"
 #include "ui/MapDocument.h"
@@ -39,6 +41,7 @@
 
 #include "vm/bbox.h"
 #include "vm/distance.h"
+#include "vm/mat_ext.h"
 #include "vm/polygon.h"
 #include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
@@ -1009,6 +1012,18 @@ void ScaleTool::startScaleWithHit(const mdl::Hit& hit)
 
   m_document.map().startTransaction("Scale Objects", mdl::TransactionScope::LongRunning);
   m_resizing = true;
+
+  // stay live when vertex handles are selected (a release scales only those vertices, so a
+  // whole-brush picture would misrepresent the drag and snap back).
+  m_pictureMode =
+    !m_document.map().nodeHandles().anyHandleSelected<mdl::VertexHandle>()
+    && m_document.map().selection().allBrushes().size()
+         > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  m_pictureNewBox = m_bboxAtDragStart;
+  if (m_pictureMode)
+  {
+    m_document.map().beginDragPreview();
+  }
 }
 
 void ScaleTool::scaleByDelta(const vm::vec3d& delta)
@@ -1026,7 +1041,18 @@ void ScaleTool::scaleByDelta(const vm::vec3d& delta)
 
   if (!newBox.is_empty())
   {
-    scaleSelection(m_document.map(), bounds(), newBox);
+    if (m_pictureMode)
+    {
+      m_pictureNewBox = newBox;
+      m_document.map().updateDragPreview(
+        vm::scale_bbox_matrix(m_bboxAtDragStart, newBox));
+      // repaint every pane: the preview matrix is not a document change.
+      refreshViews();
+    }
+    else
+    {
+      scaleSelection(m_document.map(), bounds(), newBox);
+    }
   }
 }
 
@@ -1036,19 +1062,49 @@ void ScaleTool::commitScale()
 
   if (vm::is_zero(m_dragCumulativeDelta, vm::Cd::almost_zero()))
   {
+    if (m_pictureMode)
+    {
+      map.endDragPreview();
+    }
     map.cancelTransaction();
   }
   else
   {
+    if (m_pictureMode)
+    {
+      // drop the preview, then run the one real scale of the drag-start box to its final
+      // size inside the still-open transaction.
+      map.endDragPreview();
+      if (
+        !m_pictureNewBox.is_empty()
+        && !scaleSelection(map, m_bboxAtDragStart, m_pictureNewBox))
+      {
+        // the scale could not be applied (a brush would become invalid): drop the drag
+        // instead of committing an empty transaction.
+        map.cancelTransaction();
+        m_resizing = false;
+        m_pictureMode = false;
+        refreshViews();
+        return;
+      }
+    }
     map.commitTransaction();
   }
   m_resizing = false;
+  m_pictureMode = false;
+  refreshViews();
 }
 
 void ScaleTool::cancelScale()
 {
+  if (m_pictureMode)
+  {
+    m_document.map().endDragPreview();
+  }
   m_document.map().cancelTransaction();
   m_resizing = false;
+  m_pictureMode = false;
+  refreshViews();
 }
 
 } // namespace tb::ui

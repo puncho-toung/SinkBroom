@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "mdl/CompactBrushState.h"
 #include "mdl/NodeContents.h"
 
 #include "kd/flat_map.h"
@@ -27,6 +28,7 @@
 
 namespace tb::mdl
 {
+class BrushNode;
 class GroupNode;
 class Map;
 class Node;
@@ -87,7 +89,8 @@ bool updateNodeContents(
   Map& map,
   const std::string& commandName,
   std::vector<std::pair<Node*, NodeContents>> nodesToSwap,
-  std::vector<GroupNode*> changedLinkedGroups);
+  std::vector<GroupNode*> changedLinkedGroups,
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap = {});
 bool updateNodeContents(
   Map& map,
   const std::string& commandName,

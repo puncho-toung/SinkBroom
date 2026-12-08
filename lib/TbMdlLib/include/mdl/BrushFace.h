@@ -52,6 +52,7 @@ class Material;
 namespace mdl
 {
 enum class MapFormat;
+struct CompactFaceState;
 
 class BrushFace : public Taggable
 {
@@ -243,6 +244,13 @@ public:
 
   void resetUvCoordSystemCache();
   const UvCoordSystem& uvCoordSystem() const;
+
+  /**
+   * ES S3: swaps only the translation-relevant state (points, boundary plane and UV
+   * coordinate system) with the given compact record; the material, surface attributes
+   * and geometry link are left alone. Used by the compact move-undo swap.
+   */
+  void swapState(CompactFaceState& state);
 
   const gl::Material* material() const;
   vm::vec2f textureSize() const;

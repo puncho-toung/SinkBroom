@@ -26,8 +26,15 @@
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
+#include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
+
+#include "base/PreferenceManager.h"
+#include "prefs/Preferences.h"
+
+#include "vm/mat_ext.h"
 #include "ui/MapDocument.h"
 #include "ui/ScaleTool.h"
 
@@ -167,6 +174,17 @@ void ShearTool::startShearWithHit(const mdl::Hit& hit)
 
   m_document.map().startTransaction("Shear Objects", mdl::TransactionScope::LongRunning);
   m_resizing = true;
+
+  // stay live when vertex handles are selected (a release shears only those vertices, so a
+  // whole-brush picture would misrepresent the drag and snap back).
+  m_pictureMode =
+    !m_document.map().nodeHandles().anyHandleSelected<mdl::VertexHandle>()
+    && m_document.map().selection().allBrushes().size()
+         > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  if (m_pictureMode)
+  {
+    m_document.map().beginDragPreview();
+  }
 }
 
 void ShearTool::commitShear()
@@ -176,21 +194,50 @@ void ShearTool::commitShear()
   auto& map = m_document.map();
   if (vm::is_zero(m_dragCumulativeDelta, vm::Cd::almost_zero()))
   {
+    if (m_pictureMode)
+    {
+      map.endDragPreview();
+    }
     map.cancelTransaction();
   }
   else
   {
+    if (m_pictureMode)
+    {
+      // drop the preview, then run the one real shear of the accumulated delta inside
+      // the still-open transaction.
+      map.endDragPreview();
+      const auto side = m_dragStartHit.target<BBoxSide>();
+      if (!shearSelection(map, m_bboxAtDragStart, side.normal, m_dragCumulativeDelta))
+      {
+        // the shear could not be applied (a brush would become invalid): drop the drag
+        // instead of committing an empty transaction.
+        map.cancelTransaction();
+        m_resizing = false;
+        m_pictureMode = false;
+        refreshViews();
+        return;
+      }
+    }
     map.commitTransaction();
   }
   m_resizing = false;
+  m_pictureMode = false;
+  refreshViews();
 }
 
 void ShearTool::cancelShear()
 {
   contract_pre(m_resizing);
 
+  if (m_pictureMode)
+  {
+    m_document.map().endDragPreview();
+  }
   m_document.map().cancelTransaction();
   m_resizing = false;
+  m_pictureMode = false;
+  refreshViews();
 }
 
 void ShearTool::shearByDelta(const vm::vec3d& delta)
@@ -199,9 +246,16 @@ void ShearTool::shearByDelta(const vm::vec3d& delta)
 
   m_dragCumulativeDelta = m_dragCumulativeDelta + delta;
 
-  if (!vm::is_zero(delta, vm::Cd::almost_zero()))
+  const auto side = m_dragStartHit.target<BBoxSide>();
+  if (m_pictureMode)
   {
-    const auto side = m_dragStartHit.target<BBoxSide>();
+    m_document.map().updateDragPreview(
+      vm::shear_bbox_matrix(m_bboxAtDragStart, side.normal, m_dragCumulativeDelta));
+    // repaint every pane: the preview matrix is not a document change.
+    refreshViews();
+  }
+  else if (!vm::is_zero(delta, vm::Cd::almost_zero()))
+  {
     shearSelection(m_document.map(), bounds(), side.normal, delta);
   }
 }

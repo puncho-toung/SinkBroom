@@ -1035,11 +1035,44 @@ const std::optional<vm::bbox3d>& Map::lastSelectionBounds() const
 
 const std::optional<vm::bbox3d>& Map::selectionBounds() const
 {
+  if (m_dragPreviewTransform)
+  {
+    // the selection is not really moving during a picture-only drag, so report the
+    // drag-start box through the preview transform; guides, size labels and the Scale
+    // and Shear handles then follow the moving picture.
+    m_dragPreviewBounds = m_dragPreviewStartBounds.transform(*m_dragPreviewTransform);
+    return m_dragPreviewBounds;
+  }
   if (!m_cachedSelectionBounds && selection().hasNodes())
   {
     m_cachedSelectionBounds = computeLogicalBounds(selection().nodes);
   }
   return m_cachedSelectionBounds;
+}
+
+void Map::beginDragPreview()
+{
+  if (const auto& bounds = selectionBounds())
+  {
+    m_dragPreviewStartBounds = *bounds;
+    m_dragPreviewTransform = vm::mat4x4d::identity();
+  }
+}
+
+void Map::updateDragPreview(const vm::mat4x4d& transform)
+{
+  m_dragPreviewTransform = transform;
+}
+
+void Map::endDragPreview()
+{
+  m_dragPreviewTransform = std::nullopt;
+  m_dragPreviewBounds = std::nullopt;
+}
+
+const std::optional<vm::mat4x4d>& Map::dragPreviewTransform() const
+{
+  return m_dragPreviewTransform;
 }
 
 

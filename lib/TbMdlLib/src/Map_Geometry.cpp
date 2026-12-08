@@ -23,10 +23,12 @@
 #include "gl/Material.h"
 #include "mdl/AddRemoveNodesCommand.h"
 #include "mdl/ApplyAndSwap.h"
+#include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/BrushSnap.h"
+#include "mdl/CompactBrushState.h"
 #include "mdl/BrushVertexCommands.h"
 #include "mdl/EditorContext.h"
 #include "mdl/EntityNode.h"
@@ -61,7 +63,10 @@
 #include "kd/vector_utils.h"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
+#include <cstdint>
+#include <cstdlib>
 #include <exception>
 #include <limits>
 #include <map>
@@ -70,6 +75,7 @@
 #include <ranges>
 #include <set>
 #include <string>
+#include <variant>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -82,6 +88,147 @@ kdl_reflect_impl(TransformVerticesResult);
 
 namespace
 {
+
+// ES S3 compact move undo. A pure translation, or nullopt (column-major m[col][row]).
+std::optional<vm::vec3d> asPureTranslation(const vm::mat4x4d& m)
+{
+  for (size_t c = 0u; c < 3u; ++c)
+  {
+    for (size_t r = 0u; r < 4u; ++r)
+    {
+      if (m[c][r] != (c == r ? 1.0 : 0.0))
+      {
+        return std::nullopt;
+      }
+    }
+  }
+  if (m[3][3] != 1.0)
+  {
+    return std::nullopt;
+  }
+  return vm::vec3d{m[3][0], m[3][1], m[3][2]};
+}
+
+bool bitEqual(const double a, const double b)
+{
+  // bitwise, so +0.0 != -0.0: any bit lost by the translation rejects the compact path.
+  return std::bit_cast<std::uint64_t>(a) == std::bit_cast<std::uint64_t>(b);
+}
+
+// A point is translated losslessly when the matrix path (used for m_points and the plane
+// inside BrushFace::transform) agrees bit for bit with the componentwise shift applied to
+// geometry vertices, and the shift is exactly reversible (so undo restores the exact bytes).
+bool translatesLosslessly(
+  const vm::vec3d& p, const vm::mat4x4d& m, const vm::vec3d& delta)
+{
+  const auto mp = m * p;
+  const auto pd = p + delta;
+  for (size_t i = 0u; i < 3u; ++i)
+  {
+    if (!bitEqual(mp[i], pd[i]) || !bitEqual(pd[i] - delta[i], p[i]))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A brush qualifies for the compact move record only when it reproduces the full re-clip's
+// SERIALIZED state (face points, plane, UV) byte for byte -- which is what a save writes and
+// what undo/redo restore. (The in-memory geometry vertices may differ from the full path's
+// re-intersected vertices by ~1 ULP for off-grid oblique brushes, since the compact path
+// stores the exact shift while the re-clip re-solves the translated planes; measured <=1.5e-11
+// at 30k coords, far below the merge/grid tolerance, not serialized, and it converges on the
+// next re-clip or reload.) Conditions: the brush must already be in clip order and have no
+// near-parallel faces (once the plane distances shift, the clip/heal makes topology-sensitive
+// decisions for near-parallel faces; a bitwise-lossless translation keeps the geometry a rigid
+// shift, so a well-separated set stays well-separated); every face point and geometry vertex
+// must translate losslessly (bitwise, so relative vertex distances are preserved exactly and
+// the re-clip cannot merge vertices differently); and the moved brush must stay strictly inside
+// the world (the full path clips to the world cube, the compact path does not). Anything else
+// falls back to the full-copy / re-clip path.
+bool eligibleForCompactMove(
+  const Brush& brush, const vm::vec3d& delta, const vm::bbox3d& worldBounds)
+{
+  if (!brush.facesInClipOrder())
+  {
+    return false;
+  }
+
+  const auto& faces = brush.faces();
+  for (size_t i = 0u; i < faces.size(); ++i)
+  {
+    for (size_t j = i + 1u; j < faces.size(); ++j)
+    {
+      if (vm::is_equal(faces[i].boundary().normal, faces[j].boundary().normal, 1e-6))
+      {
+        return false;
+      }
+    }
+  }
+
+  const auto m = vm::translation_matrix(delta);
+  for (const auto& face : brush.faces())
+  {
+    for (const auto& p : face.points())
+    {
+      if (!translatesLosslessly(p, m, delta))
+      {
+        return false;
+      }
+    }
+  }
+  for (const auto* vertex : brush.vertices())
+  {
+    if (!translatesLosslessly(vertex->position(), m, delta))
+    {
+      return false;
+    }
+  }
+  const auto movedBounds = brush.bounds().translate(delta);
+  for (size_t i = 0u; i < 3u; ++i)
+  {
+    if (!(movedBounds.min[i] > worldBounds.min[i]
+          && movedBounds.max[i] < worldBounds.max[i]))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+// Builds the NEW compact state for a losslessly-translated brush, reproducing the full
+// path's face result exactly: the face copy is pointed at the live geometry so
+// BrushFace::transform uses center() (not the plane anchor) as its UV invariant.
+std::optional<CompactBrushState> buildCompactMoveState(
+  const Brush& brush, const vm::vec3d& delta, const bool lockAlignment)
+{
+  const auto m = vm::translation_matrix(delta);
+  auto state = CompactBrushState{};
+  state.faces.reserve(brush.faceCount());
+  for (const auto& liveFace : brush.faces())
+  {
+    auto copy = liveFace;                  // the copy ctor drops the geometry link
+    copy.setGeometry(liveFace.geometry()); // load-bearing: restores the center() invariant
+    if (!copy.transform(m, lockAlignment))
+    {
+      // the full path denies the whole move on a face failure; fall back to it here too.
+      return std::nullopt;
+    }
+    state.faces.push_back(
+      CompactFaceState{copy.points(), copy.boundary(), copy.uvCoordSystem()});
+  }
+  state.vertexPositions.reserve(brush.vertexCount());
+  for (const auto* vertex : brush.vertices())
+  {
+    // the exact shift, which is what undo restores (correct() matches the full path's
+    // correctVertexPositions, a no-op for a lossless move). This may differ from the full
+    // path's re-intersected vertex by ~1 ULP for off-grid oblique brushes -- immaterial; see
+    // the note on eligibleForCompactMove.
+    state.vertexPositions.push_back(vm::correct(vertex->position() + delta));
+  }
+  return state;
+}
 
 /**
  * The link IDs of the brushes among the given nodes that are in a closed group and that
@@ -144,7 +291,10 @@ std::unordered_set<std::string> collectLinkedBrushIdsInClosedGroups(
 } // namespace
 
 bool transformSelection(
-  Map& map, const std::string& commandName, const vm::mat4x4d& transformation)
+  Map& map,
+  const std::string& commandName,
+  const vm::mat4x4d& transformation,
+  const bool allowCompactUndo)
 {
   if (map.nodeHandles().anyHandleSelected<VertexHandle>())
   {
@@ -198,7 +348,22 @@ bool transformSelection(
     }
   }
 
-  using TransformResult = Result<std::pair<Node*, NodeContents>>;
+  // ES S3: a large MOVE stores a compact, reversible record per eligible brush instead of
+  // a whole-brush copy (undo is a swap, not a re-transform). Any other transform, or an
+  // ineligible brush, keeps the full-copy path unchanged.
+  using FullEntry = std::pair<Node*, NodeContents>;
+  using CompactEntry = std::pair<BrushNode*, CompactBrushState>;
+  using TransformEntry = std::variant<FullEntry, CompactEntry>;
+  using TransformResult = Result<TransformEntry>;
+
+  // The compact move-undo path is used only when the caller opts in (a large move's
+  // release), so live drags, nudges and linked-group propagation keep the proven full-copy
+  // path and its collation. A hidden env gate lets a test A/B the two (both must save
+  // byte-identically). Read once.
+  static const auto compactMoveDisabled = std::getenv("TB_NO_COMPACT_MOVE") != nullptr;
+  const auto moveDelta = (allowCompactUndo && !compactMoveDisabled)
+                           ? asPureTranslation(transformation)
+                           : std::optional<vm::vec3d>{};
 
   const auto alignmentLock = map.editorContext().alignmentLock();
   const auto& entityPropertyConfig = map.worldNode().entityPropertyConfig();
@@ -219,12 +384,12 @@ bool transformSelection(
           [&](GroupNode& groupNode) -> TransformResult {
             auto group = groupNode.group();
             group.transform(transformation);
-            return std::make_pair(&groupNode, NodeContents{std::move(group)});
+            return TransformEntry{FullEntry{&groupNode, NodeContents{std::move(group)}}};
           },
           [&](EntityNode& entityNode) -> TransformResult {
             auto entity = entityNode.entity();
             entity.transform(transformation, updateAngleProperty, rotationPolicy);
-            return std::make_pair(&entityNode, NodeContents{std::move(entity)});
+            return TransformEntry{FullEntry{&entityNode, NodeContents{std::move(entity)}}};
           },
           [&](BrushNode& brushNode) -> TransformResult {
             const auto* containingGroup = brushNode.containingGroup();
@@ -233,29 +398,61 @@ bool transformSelection(
               || (containingGroup && containingGroup->closed()
                   && linkedBrushIds.contains(brushNode.linkId()));
 
+            // A brush inside a closed group may be a linked copy whose move must propagate
+            // to its siblings and be re-clipped against the world per copy; the compact swap
+            // changes only this node, so grouped brushes always take the full re-clip path.
+            if (
+              moveDelta
+              && !(containingGroup && containingGroup->closed())
+              && eligibleForCompactMove(
+                brushNode.brush(), *moveDelta, map.worldBounds()))
+            {
+              if (
+                auto state =
+                  buildCompactMoveState(brushNode.brush(), *moveDelta, lockAlignment))
+              {
+                return TransformEntry{CompactEntry{&brushNode, std::move(*state)}};
+              }
+            }
+
             auto brush = brushNode.brush();
             return brush.transform(map.worldBounds(), transformation, lockAlignment)
                    | kdl::and_then([&]() -> TransformResult {
-                       return std::make_pair(&brushNode, NodeContents{std::move(brush)});
+                       return TransformEntry{
+                         FullEntry{&brushNode, NodeContents{std::move(brush)}}};
                      });
           },
           [&](PatchNode& patchNode) -> TransformResult {
             auto patch = patchNode.patch();
             patch.transform(transformation);
-            return std::make_pair(&patchNode, NodeContents{std::move(patch)});
+            return TransformEntry{FullEntry{&patchNode, NodeContents{std::move(patch)}}};
           }));
       }};
     });
 
-  const auto success = map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
-                       | kdl::transform([&](auto nodesToUpdate) {
-                           return updateNodeContents(
-                             map,
-                             commandName,
-                             std::move(nodesToUpdate),
-                             collectContainingGroups(map.selection().nodes));
-                         })
-                       | kdl::value_or(false);
+  const auto success =
+    map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
+    | kdl::transform([&](auto entries) {
+        auto fullNodes = std::vector<FullEntry>{};
+        auto compactNodes = std::vector<CompactEntry>{};
+        for (auto& entry : entries)
+        {
+          std::visit(
+            kdl::overload(
+              [&](FullEntry& full) { fullNodes.push_back(std::move(full)); },
+              [&](CompactEntry& compact) {
+                compactNodes.push_back(std::move(compact));
+              }),
+            entry);
+        }
+        return updateNodeContents(
+          map,
+          commandName,
+          std::move(fullNodes),
+          collectContainingGroups(map.selection().nodes),
+          std::move(compactNodes));
+      })
+    | kdl::value_or(false);
 
   if (success)
   {
@@ -267,9 +464,10 @@ bool transformSelection(
   return success;
 }
 
-bool translateSelection(mdl::Map& map, const vm::vec3d& delta)
+bool translateSelection(mdl::Map& map, const vm::vec3d& delta, const bool allowCompactUndo)
 {
-  return transformSelection(map, "Translate Objects", vm::translation_matrix(delta));
+  return transformSelection(
+    map, "Translate Objects", vm::translation_matrix(delta), allowCompactUndo);
 }
 
 bool rotateSelection(

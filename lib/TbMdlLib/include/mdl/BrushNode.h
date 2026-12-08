@@ -45,6 +45,7 @@ namespace mdl
 {
 class BrushFace;
 class BrushRendererBrushCache;
+struct CompactBrushState;
 class GroupNode;
 class LayerNode;
 class ModelFactory;
@@ -73,6 +74,13 @@ public:
 
   const Brush& brush() const;
   Brush setBrush(Brush brush);
+
+  /**
+   * ES S3: swaps a compact translation record into/out of this brush in place (for a large
+   * move's undo), firing the same change notifications as setBrush. Symmetric: do, undo and
+   * redo are the same call.
+   */
+  void swapBrushTranslation(CompactBrushState& state);
 
   bool hasSelectedFaces() const;
   void selectFace(size_t faceIndex);

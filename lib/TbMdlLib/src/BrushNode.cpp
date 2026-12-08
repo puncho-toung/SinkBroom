@@ -22,6 +22,7 @@
 #include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
+#include "mdl/CompactBrushState.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushRendererBrushCache.h"
 #include "mdl/EditorContext.h"
@@ -107,6 +108,20 @@ Brush BrushNode::setBrush(Brush brush)
   invalidateVertexCache();
 
   return brush;
+}
+
+void BrushNode::swapBrushTranslation(CompactBrushState& state)
+{
+  const auto nodeChange = NotifyNodeChange{*this};
+  const auto boundsChange = NotifyPhysicalBoundsChange{*this};
+
+  m_brush.swapTranslationRecord(state);
+
+  // unlike setBrush, no updateSelectedFaceCount(): swapTranslationRecord swaps only the face
+  // points/plane/UV (BrushFace::swapState leaves m_selected untouched), so the selected-face
+  // count a pure translation cannot change is already correct.
+  invalidateIssues();
+  invalidateVertexCache();
 }
 
 bool BrushNode::hasSelectedFaces() const

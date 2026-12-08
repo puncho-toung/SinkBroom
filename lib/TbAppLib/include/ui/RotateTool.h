@@ -53,6 +53,12 @@ private:
   MapDocument& m_document;
   RotateHandle m_handle;
   double m_angle = vm::to_radians(15.0);
+  // ES S3: above the picture-drag threshold a rotation moves only the preview and
+  // commits one real rotateSelection with the final angle on release.
+  bool m_pictureMode = false;
+  vm::vec3d m_pictureCenter;
+  vm::vec3d m_pictureAxis;
+  double m_pictureAngle = 0.0;
 
 public:
   Notifier<vm::vec3d> rotationCenterDidChangeNotifier;

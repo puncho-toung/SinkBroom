@@ -20,6 +20,8 @@
 #include "mdl/SwapNodeContentsCommand.h"
 
 #include "base/Notifier.h"
+#include "mdl/BrushNode.h"
+#include "mdl/CompactBrushState.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Assets.h"
@@ -71,9 +73,15 @@ auto notifySpecialWorldProperties(
 }
 
 void doSwapNodeContents(
-  std::vector<std::pair<Node*, NodeContents>>& nodesToSwap, Map& map)
+  std::vector<std::pair<Node*, NodeContents>>& nodesToSwap,
+  std::vector<std::pair<BrushNode*, CompactBrushState>>& compactNodesToSwap,
+  Map& map)
 {
-  const auto nodes = nodesToSwap | std::views::keys | kdl::ranges::to<std::vector>();
+  auto nodes = nodesToSwap | std::views::keys | kdl::ranges::to<std::vector<Node*>>();
+  for (auto& [brushNode, state] : compactNodesToSwap)
+  {
+    nodes.push_back(brushNode);
+  }
 
   auto notifyNodes =
     NotifyBeforeAndAfter{map.nodesWillChangeNotifier, map.nodesDidChangeNotifier, nodes};
@@ -117,14 +125,25 @@ void doSwapNodeContents(
           patchNode.setPatch(std::get<BezierPatch>(std::move(contents)))};
       }));
   }
+
+  // the compact move section: swap each record with its brush in place (the swap writes the
+  // old state back into the record, so do, undo and redo are the same call), inside the same
+  // nodesWillChange/DidChange batch above.
+  for (auto& [brushNode, state] : compactNodesToSwap)
+  {
+    brushNode->swapBrushTranslation(state);
+  }
 }
 
 } // namespace
 
 SwapNodeContentsCommand::SwapNodeContentsCommand(
-  std::string name, std::vector<std::pair<Node*, NodeContents>> nodes)
+  std::string name,
+  std::vector<std::pair<Node*, NodeContents>> nodes,
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodes)
   : UpdateLinkedGroupsCommandBase{std::move(name), true}
   , m_nodes{std::move(nodes)}
+  , m_compactNodes{std::move(compactNodes)}
 {
 }
 
@@ -132,13 +151,13 @@ SwapNodeContentsCommand::~SwapNodeContentsCommand() = default;
 
 bool SwapNodeContentsCommand::doPerformDo(Map& map)
 {
-  doSwapNodeContents(m_nodes, map);
+  doSwapNodeContents(m_nodes, m_compactNodes, map);
   return true;
 }
 
 bool SwapNodeContentsCommand::doPerformUndo(Map& map)
 {
-  doSwapNodeContents(m_nodes, map);
+  doSwapNodeContents(m_nodes, m_compactNodes, map);
   return true;
 }
 
@@ -146,13 +165,19 @@ bool SwapNodeContentsCommand::doCollateWith(UndoableCommand& command)
 {
   if (auto* other = dynamic_cast<SwapNodeContentsCommand*>(&command))
   {
-    auto myNodes = m_nodes | std::views::keys | kdl::ranges::to<std::vector>();
-    auto theirNodes = other->m_nodes | std::views::keys | kdl::ranges::to<std::vector>();
+    // Collate only when BOTH sections cover the same node sets. A successful collate
+    // discards the other command and keeps this one's stored old state, so every node must
+    // sit in the same section (full vs compact) in both, or the kept record could not swap
+    // the other command's live state back. A brush that is compact in one move and full in
+    // the next (e.g. it moved near the world edge and fell back) therefore does not collate.
+    const auto sortedKeys = [](const auto& pairs) {
+      auto keys = pairs | std::views::keys | kdl::ranges::to<std::vector>();
+      std::ranges::sort(keys);
+      return keys;
+    };
 
-    std::ranges::sort(myNodes);
-    std::ranges::sort(theirNodes);
-
-    return myNodes == theirNodes;
+    return sortedKeys(m_nodes) == sortedKeys(other->m_nodes)
+           && sortedKeys(m_compactNodes) == sortedKeys(other->m_compactNodes);
   }
 
   return false;

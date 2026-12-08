@@ -24,7 +24,14 @@
 #include "mdl/Grid.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
+#include "mdl/NodeHandles.h"
+#include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
+
+#include "base/PreferenceManager.h"
+#include "prefs/Preferences.h"
+
+#include "vm/mat_ext.h"
 #include "ui/MapDocument.h"
 #include "ui/RotateHandle.h"
 
@@ -120,18 +127,56 @@ double RotateTool::minorHandleRadius(const gl::Camera& camera) const
 
 void RotateTool::beginRotation()
 {
-  m_document.map().startTransaction("Rotate Objects", mdl::TransactionScope::LongRunning);
+  auto& map = m_document.map();
+  map.startTransaction("Rotate Objects", mdl::TransactionScope::LongRunning);
+
+  // stay live when vertex handles are selected (a release rotates only those vertices, so a
+  // whole-brush picture would misrepresent the drag and snap back).
+  m_pictureMode = !map.nodeHandles().anyHandleSelected<mdl::VertexHandle>()
+                  && map.selection().allBrushes().size()
+                       > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  m_pictureAngle = 0.0;
+  if (m_pictureMode)
+  {
+    map.beginDragPreview();
+  }
 }
 
 void RotateTool::commitRotation()
 {
-  m_document.map().commitTransaction();
+  auto& map = m_document.map();
+  if (m_pictureMode)
+  {
+    // drop the preview, then run the one real rotation with the final angle inside the
+    // still-open transaction.
+    map.endDragPreview();
+    m_pictureMode = false;
+    if (
+      m_pictureAngle != 0.0
+      && !rotateSelection(map, m_pictureCenter, m_pictureAxis, m_pictureAngle))
+    {
+      // the rotation could not be applied (a brush would leave the world or become
+      // invalid): drop the drag instead of committing an empty transaction.
+      map.cancelTransaction();
+      refreshViews();
+      rotationCenterWasUsedNotifier(rotationCenter());
+      return;
+    }
+  }
+  map.commitTransaction();
+  refreshViews();
   rotationCenterWasUsedNotifier(rotationCenter());
 }
 
 void RotateTool::cancelRotation()
 {
+  if (m_pictureMode)
+  {
+    m_document.map().endDragPreview();
+    m_pictureMode = false;
+  }
   m_document.map().cancelTransaction();
+  refreshViews();
 }
 
 double RotateTool::snapRotationAngle(const double angle) const
@@ -143,6 +188,20 @@ void RotateTool::applyRotation(
   const vm::vec3d& center, const vm::vec3d& axis, const double angle)
 {
   auto& map = m_document.map();
+  if (m_pictureMode)
+  {
+    // rotate only the picture; each step is the absolute rotation, so no rollback.
+    m_pictureCenter = center;
+    m_pictureAxis = axis;
+    m_pictureAngle = angle;
+    map.updateDragPreview(
+      vm::translation_matrix(center) * vm::rotation_matrix(axis, angle)
+      * vm::translation_matrix(-center));
+    // repaint every pane: the preview matrix is not a document change (the non-active panes
+    // would otherwise freeze until release).
+    refreshViews();
+    return;
+  }
   map.rollbackTransaction();
   rotateSelection(map, center, axis, angle);
 }

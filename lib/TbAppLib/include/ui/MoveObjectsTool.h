@@ -48,6 +48,10 @@ public:
 private:
   MapDocument& m_document;
   bool m_duplicateObjects = false;
+  // ES S3: above the picture-drag threshold the move changes only the preview and
+  // commits the accumulated translation once on release.
+  bool m_pictureMode = false;
+  vm::vec3d m_previewDelta;
 
 public:
   explicit MoveObjectsTool(MapDocument& document);

@@ -246,6 +246,35 @@ void MapRenderer::render(RenderContext& renderContext, RenderBatch& renderBatch)
   renderSelectionTransparent(renderContext, renderBatch);
 }
 
+// Picture-only drag (ES S3): a one-shot pair added to the batch around the selection's
+// draws so the selected geometry is drawn through the drag's preview matrix without the
+// real brushes changing. push/pop load the GL model-view immediately, so they must run
+// at draw time (as batch renderables), not when the batch is built.
+class PushModelMatrix : public Renderable
+{
+private:
+  vm::mat4x4f m_matrix;
+
+public:
+  explicit PushModelMatrix(const vm::mat4x4f& matrix)
+    : m_matrix{matrix}
+  {
+  }
+
+  void render(RenderContext& renderContext) override
+  {
+    renderContext.transformation().pushModelMatrix(m_matrix);
+  }
+};
+
+class PopModelMatrix : public Renderable
+{
+  void render(RenderContext& renderContext) override
+  {
+    renderContext.transformation().popModelMatrix();
+  }
+};
+
 class SetupGL : public Renderable
 {
   void render(RenderContext& renderContext) override
@@ -284,7 +313,16 @@ void MapRenderer::renderSelectionOpaque(
 {
   if (!renderContext.hideSelection())
   {
-    m_selectionRenderer->renderOpaque(renderContext, renderBatch);
+    if (const auto& preview = m_map.dragPreviewTransform())
+    {
+      renderBatch.addOneShot(new PushModelMatrix{vm::mat4x4f{*preview}});
+      m_selectionRenderer->renderOpaque(renderContext, renderBatch);
+      renderBatch.addOneShot(new PopModelMatrix{});
+    }
+    else
+    {
+      m_selectionRenderer->renderOpaque(renderContext, renderBatch);
+    }
   }
 }
 
@@ -293,7 +331,16 @@ void MapRenderer::renderSelectionTransparent(
 {
   if (!renderContext.hideSelection())
   {
-    m_selectionRenderer->renderTransparent(renderContext, renderBatch);
+    if (const auto& preview = m_map.dragPreviewTransform())
+    {
+      renderBatch.addOneShot(new PushModelMatrix{vm::mat4x4f{*preview}});
+      m_selectionRenderer->renderTransparent(renderContext, renderBatch);
+      renderBatch.addOneShot(new PopModelMatrix{});
+    }
+    else
+    {
+      m_selectionRenderer->renderTransparent(renderContext, renderBatch);
+    }
   }
 }
 

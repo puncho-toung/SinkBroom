@@ -42,6 +42,7 @@ template <typename P>
 class PolyhedronMatcher;
 
 enum class MapFormat;
+struct CompactBrushState;
 
 class Brush
 {
@@ -326,6 +327,21 @@ public:
    */
   Result<void> transform(
     const vm::bbox3d& worldBounds, const vm::mat4x4d& transformation, bool lockMaterials);
+
+  /**
+   * ES S3: swaps the compact translation record (per-face points/boundary/UV and the
+   * geometry vertex positions) with this brush in place, refreshing the cached face planes
+   * and bounds. Symmetric (do/undo/redo are the same call). The brush must have geometry
+   * and the record's face/vertex counts must match (guaranteed by a pure translation).
+   */
+  void swapTranslationRecord(CompactBrushState& state);
+
+  /**
+   * ES S3: true when the cached geometry faces are in clip order (geometry face i carries
+   * payload i), the invariant a re-clip restores and every brush mutator leaves. The
+   * compact translate keeps the current face order, so it relies on this.
+   */
+  bool facesInClipOrder() const;
 
 public:
   bool contains(const vm::bbox3d& bounds) const;

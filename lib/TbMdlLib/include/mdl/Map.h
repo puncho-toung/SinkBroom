@@ -30,6 +30,7 @@
 #include "mdl/Selection.h"
 
 #include "vm/bbox.h"
+#include "vm/mat.h"
 
 #include <filesystem>
 #include <memory>
@@ -146,6 +147,13 @@ private:
   Selection m_selection;
   mutable std::optional<vm::bbox3d> m_cachedSelectionBounds;
   std::optional<vm::bbox3d> m_lastSelectionBounds;
+
+  // Picture-only drag (ES S3): while a transform drag of a large selection is active,
+  // the selection is drawn and measured through this preview transform and the real
+  // geometry is left untouched; one real transform runs on commit.
+  std::optional<vm::mat4x4d> m_dragPreviewTransform;
+  vm::bbox3d m_dragPreviewStartBounds;
+  mutable std::optional<vm::bbox3d> m_dragPreviewBounds;
 
 public: // notification
   Notifier<> mapWasSavedNotifier;
@@ -336,6 +344,18 @@ public: // selection management
   const vm::bbox3d referenceBounds() const;
   const std::optional<vm::bbox3d>& lastSelectionBounds() const;
   const std::optional<vm::bbox3d>& selectionBounds() const;
+
+  /**
+   * Picture-only drag (ES S3). While active, selectionBounds() and the selection
+   * renderer follow `transform` applied to the drag-start bounds/geometry; the model is
+   * unchanged until the tool runs the one real transform on commit. beginDragPreview()
+   * captures the current selection bounds; the tool updates the transform each step and
+   * ends the preview before committing (or on cancel).
+   */
+  void beginDragPreview();
+  void updateDragPreview(const vm::mat4x4d& transform);
+  void endDragPreview();
+  const std::optional<vm::mat4x4d>& dragPreviewTransform() const;
 
 public: // tag management
   void registerSmartTags();

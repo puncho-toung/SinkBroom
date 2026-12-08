@@ -1654,6 +1654,15 @@ public: // Vertex correction and edge healing
     std::size_t decimals = 0, T epsilon = vm::constants<T>::correct_epsilon());
 
   /**
+   * ES S3 compact move-undo swap. Swaps the absolute vertex positions with the given list
+   * (in vertex iteration order), writing the old positions back into the list, and updates
+   * the bounds. The caller must refresh the cached face planes separately. The operation is
+   * symmetric, so do, undo and redo are the same call. The list size must equal the vertex
+   * count (topology is unchanged by a translation).
+   */
+  void swapVertexPositions(std::vector<vm::vec<T, 3>>& positions);
+
+  /**
    * Heals short edges by removing all edges shorter than the given minimum length. If
    * removing an edge leads to degenerate faces, these degenerate faces are removed, too.
    *

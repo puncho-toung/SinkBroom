@@ -619,7 +619,8 @@ bool updateNodeContents(
   Map& map,
   const std::string& commandName,
   std::vector<std::pair<Node*, NodeContents>> nodesToSwap,
-  std::vector<GroupNode*> changedLinkedGroups)
+  std::vector<GroupNode*> changedLinkedGroups,
+  std::vector<std::pair<BrushNode*, CompactBrushState>> compactNodesToSwap)
 {
 
   if (!checkLinkedGroupsToUpdate(changedLinkedGroups))
@@ -628,8 +629,8 @@ bool updateNodeContents(
   }
 
   auto transaction = Transaction{map};
-  if (!map.executeAndStore(
-        std::make_unique<SwapNodeContentsCommand>(commandName, std::move(nodesToSwap))))
+  if (!map.executeAndStore(std::make_unique<SwapNodeContentsCommand>(
+        commandName, std::move(nodesToSwap), std::move(compactNodesToSwap))))
   {
     transaction.cancel();
     return false;

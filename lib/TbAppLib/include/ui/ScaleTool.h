@@ -238,6 +238,10 @@ private:
   mdl::Hit m_dragStartHit = mdl::Hit::NoHit;
   vm::vec3d m_dragCumulativeDelta;
   ProportionalAxes m_proportionalAxes = ProportionalAxes::None();
+  // ES S3: above the picture-drag threshold the scale moves only the preview and
+  // commits one real scaleSelection to m_pictureNewBox on release.
+  bool m_pictureMode = false;
+  vm::bbox3d m_pictureNewBox;
 
 public:
   explicit ScaleTool(MapDocument& document);

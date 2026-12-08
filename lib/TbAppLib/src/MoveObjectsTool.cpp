@@ -23,11 +23,17 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/NodeHandles.h"
+#include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
+
+#include "base/PreferenceManager.h"
+#include "prefs/Preferences.h"
 #include "ui/InputState.h"
 #include "ui/MapDocument.h"
 
 #include "vm/bbox.h"
+#include "vm/mat_ext.h"
 
 #include <cassert>
 
@@ -58,6 +64,22 @@ bool MoveObjectsTool::startMove(const InputState& inputState)
     duplicateObjects(inputState) ? "Duplicate Objects" : "Move Objects",
     mdl::TransactionScope::LongRunning);
   m_duplicateObjects = duplicateObjects(inputState);
+
+  // ES S3: a large plain-brush move drags only the on-screen picture and commits the
+  // real brushes once on release. Duplicate drags stay live for now (the originals and
+  // the fresh copies both change here); so do selections under the threshold.
+  m_previewDelta = vm::vec3d{0, 0, 0};
+  // Stay live when vertex handles are selected: a release then moves only those vertices
+  // (Map_Geometry transformSelection), so a whole-brush picture would misrepresent the drag
+  // and snap back. Duplicate drags also stay live (originals and copies both change here).
+  m_pictureMode = !m_duplicateObjects
+                  && !map.nodeHandles().anyHandleSelected<mdl::VertexHandle>()
+                  && map.selection().allBrushes().size()
+                       > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
+  if (m_pictureMode)
+  {
+    map.beginDragPreview();
+  }
   return true;
 }
 
@@ -84,17 +106,54 @@ MoveObjectsTool::MoveResult MoveObjectsTool::move(
     duplicateSelectedNodes(map);
   }
 
+  if (m_pictureMode)
+  {
+    // move only the picture; the real brushes are left where they are until release.
+    m_previewDelta = m_previewDelta + delta;
+    map.updateDragPreview(vm::translation_matrix(m_previewDelta));
+    // the preview matrix is not a document change, so repaint every pane ourselves (the
+    // active pane redraws from the drag event, the others would freeze until release).
+    refreshViews();
+    return MoveResult::Continue;
+  }
+
   return translateSelection(map, delta) ? MoveResult::Continue : MoveResult::Deny;
 }
 
 void MoveObjectsTool::endMove(const InputState&)
 {
-  m_document.map().commitTransaction();
+  auto& map = m_document.map();
+  if (m_pictureMode)
+  {
+    const auto delta = m_previewDelta;
+    // drop the preview first so the selection snaps back to the real geometry, then make
+    // the one real move inside the still-open transaction (no frame is drawn in between).
+    map.endDragPreview();
+    m_pictureMode = false;
+    // a large release: let eligible brushes use the compact swap undo instead of a full copy.
+    if (delta != vm::vec3d{0, 0, 0} && !translateSelection(map, delta, true))
+    {
+      // the move could not be applied (a brush would become invalid): drop the drag
+      // instead of silently committing nothing.
+      map.cancelTransaction();
+      refreshViews();
+      return;
+    }
+  }
+  map.commitTransaction();
+  refreshViews();
 }
 
 void MoveObjectsTool::cancelMove()
 {
-  m_document.map().cancelTransaction();
+  auto& map = m_document.map();
+  if (m_pictureMode)
+  {
+    map.endDragPreview();
+    m_pictureMode = false;
+  }
+  map.cancelTransaction();
+  refreshViews();
 }
 
 bool MoveObjectsTool::duplicateObjects(const InputState& inputState) const

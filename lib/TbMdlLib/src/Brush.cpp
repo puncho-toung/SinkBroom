@@ -18,6 +18,7 @@
  */
 
 #include "mdl/Brush.h"
+#include "mdl/CompactBrushState.h"
 
 #include "mdl/BrushFace.h"
 #include "mdl/BrushGeometry.h"
@@ -38,13 +39,17 @@
 #include "kd/vector_utils.h"
 
 #include "vm/mat_ext.h"
+#include "vm/plane.h"
 #include "vm/polygon.h"
 #include "vm/ray.h"
 #include "vm/segment.h"
 #include "vm/util.h"
 
 #include <algorithm>
+#include <cmath>
+#include <cstdlib>
 #include <iterator>
+#include <optional>
 #include <ranges>
 #include <string>
 #include <unordered_map>
@@ -1207,6 +1212,48 @@ Result<void> Brush::transform(
   }
 
   return updateGeometryFromFaces(worldBounds);
+}
+
+void Brush::swapTranslationRecord(CompactBrushState& state)
+{
+  contract_pre(m_geometry != nullptr);
+  contract_pre(state.faces.size() == m_faces.size());
+
+  for (size_t i = 0u; i < m_faces.size(); ++i)
+  {
+    m_faces[i].swapState(state.faces[i]);
+  }
+
+  // the cached face planes are not moved by the vertex swap, so refresh them from the
+  // (now swapped) face boundaries, in the same payload->face mapping the clip set up.
+  for (auto* faceGeometry : m_geometry->faces())
+  {
+    if (const auto faceIndex = faceGeometry->payload())
+    {
+      faceGeometry->setPlane(m_faces[*faceIndex].boundary());
+    }
+  }
+
+  m_geometry->swapVertexPositions(state.vertexPositions);
+}
+
+bool Brush::facesInClipOrder() const
+{
+  if (m_geometry == nullptr)
+  {
+    return false;
+  }
+  auto faceIndex = size_t{0};
+  for (const auto* faceGeometry : m_geometry->faces())
+  {
+    const auto payload = faceGeometry->payload();
+    if (!payload || *payload != faceIndex)
+    {
+      return false;
+    }
+    ++faceIndex;
+  }
+  return faceIndex == m_faces.size();
 }
 
 bool Brush::contains(const vm::bbox3d& bounds) const
