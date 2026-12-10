@@ -147,6 +147,9 @@ public:
   Result<Brush> createIcoSphere(
     const vm::bbox3d& bounds, size_t iterations, const std::string& textureName) const;
 
+  Result<Brush> createQuadSphere(
+    const vm::bbox3d& bounds, size_t subdivisions, const std::string& textureName) const;
+
   Result<Brush> createBrush(
     const std::vector<vm::vec3d>& points, const std::string& materialName) const;
   Result<Brush> createBrush(

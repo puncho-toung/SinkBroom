@@ -213,6 +213,9 @@ inline auto PictureDragThreshold =
 // ES-SEL: marquee drag-select encloses objects only when enabled; default selects touched.
 inline auto MarqueeSelectEnclose =
   Preference<bool>{"Editor/Marquee select enclose", false};
+// ES-SEL: when true, 3D marquee drag-select only selects objects visible (unoccluded) on screen.
+inline auto MarqueeSelectVisibleOnly =
+  Preference<bool>{"Editor/Marquee select visible only", false};
 // ES5 D15: maximum number of autosave backups kept per map.
 inline auto AutosaveMaxBackups = Preference<int>{"Editor/Autosave max backups", 50};
 

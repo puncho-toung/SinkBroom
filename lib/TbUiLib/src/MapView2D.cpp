@@ -40,6 +40,10 @@
 #include "ui/AasAreaPickTool.h"
 #include "ui/AasEdgePickTool.h"
 #include "ui/AnimationManager.h"
+#include "ui/AssembleBrushToolController2D.h"
+#include "ui/AssemblePatchToolController.h"
+#include "ui/BendToolController.h"
+#include "ui/BevelToolController.h"
 #include "ui/CameraAnimation.h"
 #include "ui/CameraLinkHelper.h"
 #include "ui/CameraTool2D.h"
@@ -48,22 +52,24 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
-#include "ui/DrawShapeToolController2D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeToolController.h"
 #include "ui/FaceTool.h" // IWYU pragma: keep
 #include "ui/FaceToolController.h"
+#include "ui/InsetToolController.h"
 #include "ui/LightVolumeToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MarqueeSelectToolController.h"
+#include "ui/SculptPaintToolController.h"
 #include "ui/MoveObjectsToolController.h"
 #include "ui/RotateToolController.h"
 #include "ui/ScaleToolController.h"
 #include "ui/SelectionTool.h"
 #include "ui/ShearToolController.h"
 #include "ui/SweepToolController.h"
+#include "ui/TwistToolController.h"
 #include "ui/VertexTool.h"
 #include "ui/VertexToolController.h"
 
@@ -154,7 +160,16 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<SweepToolController2D>(toolBox.sweepTool()));
   addToolController(std::make_unique<ScaleToolController2D>(toolBox.scaleTool()));
   addToolController(std::make_unique<ShearToolController2D>(toolBox.shearTool()));
+  addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
+  addToolController(std::make_unique<TwistToolController2D>(toolBox.twistTool()));
+  addToolController(std::make_unique<BendToolController>(toolBox.bendTool()));
+  addToolController(
+    std::make_unique<InsetToolController2D>(toolBox.insetTool(), m_document));
   addToolController(std::make_unique<ExtrudeToolController2D>(toolBox.extrudeTool()));
+  addToolController(
+    std::make_unique<AssembleBrushToolController2D>(toolBox.assembleBrushTool()));
+  addToolController(
+    std::make_unique<AssemblePatchToolController2D>(toolBox.assemblePatchTool()));
   addToolController(std::make_unique<ClipToolController2D>(toolBox.clipTool()));
   addToolController(std::make_unique<VertexToolController>(toolBox.vertexTool()));
   addToolController(std::make_unique<EdgeToolController>(toolBox.edgeTool()));
@@ -162,14 +177,14 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<ControlPointToolController>(toolBox.controlPointTool()));
   addToolController(
+    std::make_unique<SculptPaintToolController>(toolBox.sculptPaintTool()));
+  addToolController(
     std::make_unique<CreateEntityToolController2D>(toolBox.createEntityTool()));
   addToolController(
     std::make_unique<CreatePrefabToolController2D>(toolBox.createPrefabTool()));
   addToolController(
     std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
-  addToolController(
-    std::make_unique<DrawShapeToolController2D>(toolBox.drawShapeTool(), m_document));
 }
 
 void MapView2D::connectObservers()

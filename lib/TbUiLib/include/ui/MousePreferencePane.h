@@ -22,6 +22,7 @@
 #include "ui/PreferencePane.h"
 
 class QCheckBox;
+class QComboBox;
 class QLabel;
 
 namespace tb::ui
@@ -44,6 +45,7 @@ private:
   QCheckBox* m_moveInCursorDirCheckBox = nullptr;
 
   SliderWithLabel* m_flyMoveSpeedSlider = nullptr;
+  QComboBox* m_marqueeSelectFilterCombo = nullptr;
 
 public:
   explicit MousePreferencePane(QWidget* parent = nullptr);
@@ -73,6 +75,7 @@ private slots:
   void moveInCursorDirChanged(int state);
 
   void flyMoveSpeedChanged(int value);
+  void marqueeSelectFilterChanged(int index);
 };
 
 } // namespace tb::ui

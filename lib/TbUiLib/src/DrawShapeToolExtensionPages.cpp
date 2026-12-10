@@ -98,6 +98,8 @@ DrawShapeToolExtensionPage* createExtensionPage(
     return new DrawShapeToolUvSphereShapeExtensionPage{document, parameters, parent};
   case DrawShapeToolExtensionKind::IcoSphere:
     return new DrawShapeToolIcoSphereShapeExtensionPage{document, parameters, parent};
+  case DrawShapeToolExtensionKind::QuadSphere:
+    return new DrawShapeToolQuadSphereShapeExtensionPage{document, parameters, parent};
   }
 
   return nullptr;
@@ -334,6 +336,32 @@ DrawShapeToolUvSphereShapeExtensionPage::DrawShapeToolUvSphereShapeExtensionPage
     numRingsWidget->setVisible(
       !std::holds_alternative<mdl::ScalableCircle>(m_parameters.circleShape()));
     numRingsBox->setValue(int(m_parameters.numRings()));
+  });
+}
+
+DrawShapeToolQuadSphereShapeExtensionPage::DrawShapeToolQuadSphereShapeExtensionPage(
+  MapDocument& document, DrawShapeToolParameters& parameters, QWidget* parent)
+  : DrawShapeToolExtensionPage{parent}
+  , m_parameters{parameters}
+{
+  auto* subdivisionsLabel = new QLabel{tr("Subdivisions: ")};
+  auto* subdivisionsBox = new QSpinBox{};
+  subdivisionsBox->setRange(1, 6);
+
+  connect(
+    subdivisionsBox,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [&](const auto subdivisions) {
+      m_parameters.setQuadSphereSubdivisions(size_t(subdivisions));
+    });
+
+  addWidget(subdivisionsLabel);
+  addWidget(subdivisionsBox);
+  addApplyButton(document);
+
+  m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    subdivisionsBox->setValue(int(m_parameters.quadSphereSubdivisions()));
   });
 }
 

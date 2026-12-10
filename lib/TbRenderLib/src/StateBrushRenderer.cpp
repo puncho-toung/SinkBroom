@@ -1612,9 +1612,13 @@ void StateBrushRenderer::renderSelectedEdges(
       fadeSelected,
       edgeFadeScale};
 
-    // Occluded on-top edges first, then depth-tested selected edges over them.
-    renderBatch.addOneShot(new StateEdgeBatchRenderable{
-      m_stateTexture, selectedEdgeCells, 2, true, 0.2, style});
+    // Occluded on-top edges first (unless suppressed in 3D, e.g. Sculpt/Paint),
+    // then depth-tested selected edges over them.
+    if (!render3D || !renderContext.hideOccludedSelection())
+    {
+      renderBatch.addOneShot(new StateEdgeBatchRenderable{
+        m_stateTexture, selectedEdgeCells, 2, true, 0.2, style});
+    }
     renderBatch.addOneShot(new StateEdgeBatchRenderable{
       m_stateTexture, std::move(selectedEdgeCells), 1, false, 0.0, style});
   }

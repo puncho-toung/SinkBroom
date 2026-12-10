@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/CompactBrushState.h"
 #include "mdl/NodeContents.h"
@@ -35,6 +36,7 @@ class BrushNode;
 class GroupNode;
 class Map;
 class Node;
+class PatchNode;
 class TagMatcherCallback;
 
 /**
@@ -109,6 +111,14 @@ bool applyBrushStrokeStep(
   const std::string& commandName,
   uint64_t strokeId,
   std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<GroupNode*> changedLinkedGroups);
+
+bool applyGeometryStrokeStep(
+  Map& map,
+  const std::string& commandName,
+  uint64_t strokeId,
+  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<std::pair<PatchNode*, BezierPatch>> updatedPatches,
   std::vector<GroupNode*> changedLinkedGroups);
 
 } // namespace tb::mdl

@@ -24,6 +24,7 @@
 #include "mdl/AddRemoveNodesCommand.h"
 #include "mdl/BrushNode.h"
 #include "mdl/BrushStrokeCommand.h"
+#include "mdl/PatchNode.h"
 #include "mdl/EditorContext.h"
 #include "mdl/EntityModelManager.h"
 #include "mdl/EntityNaming.h"
@@ -664,6 +665,23 @@ bool applyBrushStrokeStep(
   std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
   std::vector<GroupNode*> changedLinkedGroups)
 {
+  return applyGeometryStrokeStep(
+    map,
+    commandName,
+    strokeId,
+    std::move(updatedBrushes),
+    {},
+    std::move(changedLinkedGroups));
+}
+
+bool applyGeometryStrokeStep(
+  Map& map,
+  const std::string& commandName,
+  const uint64_t strokeId,
+  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<std::pair<PatchNode*, BezierPatch>> updatedPatches,
+  std::vector<GroupNode*> changedLinkedGroups)
+{
   if (!checkLinkedGroupsToUpdate(changedLinkedGroups))
   {
     return false;
@@ -671,7 +689,7 @@ bool applyBrushStrokeStep(
 
   auto transaction = Transaction{map, commandName};
   if (!map.executeAndStore(std::make_unique<BrushStrokeCommand>(
-        commandName, strokeId, std::move(updatedBrushes))))
+        commandName, strokeId, std::move(updatedBrushes), std::move(updatedPatches))))
   {
     transaction.cancel();
     return false;

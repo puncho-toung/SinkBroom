@@ -57,9 +57,13 @@ private:
   private:
     PatchRenderer& m_owner;
     gl::MaterialIndexArrayRenderer& m_meshRenderer;
+    bool m_isTransparent;
 
   public:
-    MeshPass(PatchRenderer& owner, gl::MaterialIndexArrayRenderer& meshRenderer);
+    MeshPass(
+      PatchRenderer& owner,
+      gl::MaterialIndexArrayRenderer& meshRenderer,
+      bool isTransparent);
 
   private:
     void prepare(gl::Gl& gl, gl::VboManager& vboManager) override;
@@ -147,7 +151,9 @@ public:
 private:
   void validate();
   void renderMesh(
-    RenderContext& renderContext, gl::MaterialIndexArrayRenderer& meshRenderer);
+    RenderContext& renderContext,
+    gl::MaterialIndexArrayRenderer& meshRenderer,
+    bool isTransparent);
 };
 
 } // namespace render

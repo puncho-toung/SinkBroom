@@ -99,10 +99,19 @@ QImage createPreviewImage(const mdl::TerrainGeneration& g)
   auto image = QImage{PreviewSize, PreviewSize, QImage::Format_RGB32};
   image.fill(qRgb(48, 48, 48));
 
+  const bool ceilingOnly = g.cells.empty() && !g.ceilingCells.empty();
+  const auto& cells = ceilingOnly ? g.ceilingCells : g.cells;
+  if (cells.empty())
+  {
+    return image;
+  }
+
   const auto scale = double(std::max(g.columns, g.rows)) / PreviewSize; // cells a pixel
   const auto left = (g.columns - PreviewSize * scale) / 2.0;
   const auto south = (g.rows - PreviewSize * scale) / 2.0;
-  const auto heightRange = double(std::max(1, g.maxTop - g.minTop));
+  const auto heightRange = double(std::max(
+    1,
+    ceilingOnly ? (g.maxCeilingBottom - g.minCeilingBottom) : (g.maxTop - g.minTop)));
   constexpr auto light = std::array{-0.4, 0.5, 0.768}; // from the north west, high
 
   for (int py = 0; py < PreviewSize; ++py)
@@ -117,7 +126,7 @@ QImage createPreviewImage(const mdl::TerrainGeneration& g)
       {
         continue;
       }
-      const auto& cell = g.cells[size_t(row) * size_t(g.columns) + size_t(column)];
+      const auto& cell = cells[size_t(row) * size_t(g.columns) + size_t(column)];
       const auto u = x - column, v = y - row;
       const auto t = size_t(cell.diagonal == 0 ? (v <= u ? 0 : 1) : (u + v <= 1.0 ? 0 : 1));
 
@@ -131,7 +140,10 @@ QImage createPreviewImage(const mdl::TerrainGeneration& g)
       const auto facing = std::abs(nx * light[0] + ny * light[1] + nz * light[2])
                           / std::sqrt(nx * nx + ny * ny + nz * nz);
       const auto shade = 0.3 + 0.7 * std::min(facing, 1.0);
-      const auto h = ((double(z[0]) + z[1] + z[2]) / 3.0 - g.minTop) / heightRange;
+      const auto avgZ = (double(z[0]) + z[1] + z[2]) / 3.0;
+      const auto h =
+        ceilingOnly ? (double(g.maxCeilingBottom) - avgZ) / heightRange
+                    : (avgZ - double(g.minTop)) / heightRange;
       const auto color =
         cell.steep[t] ? std::array{156.0, 92.0, 70.0}
                       : std::array{92.0 + 120.0 * h, 112.0 + 84.0 * h, 70.0 + 90.0 * h};
@@ -280,6 +292,10 @@ void TerrainPanel::createGui()
   kind->addItem(tr("Ridges"), int(Kind::Ridges));
   kind->addItem(tr("Mesa"), int(Kind::Mesa));
   kind->addItem(tr("Terraces"), int(Kind::Terraces));
+  kind->addItem(tr("Caldera"), int(Kind::Caldera));
+  kind->addItem(tr("Cavern"), int(Kind::Cavern));
+  kind->addItem(tr("Fjords"), int(Kind::Fjords));
+  kind->addItem(tr("River delta"), int(Kind::Delta));
   kind->addItem(tr("Voronoi noise"), int(Kind::Noise));
   guardWheel(kind);
   connect(kind, &QComboBox::activated, this, [this, kind]() {
@@ -346,11 +362,23 @@ void TerrainPanel::createGui()
     createUnitSlider("Erosion", s.erosion),
     tr("Smooths the slopes and valleys but keeps the crests"),
     isNoiseBased);
+  auto* windWidget = createSlider("Wind", s.wind, 0, 359, 359, 1);
   addShapeRow(
     tr("Wind direction"),
-    createSlider("Wind", s.wind, 0, 359, 359, 1),
-    tr("The direction the wind blows toward, in degrees: 0 is +X, 90 is +Y"),
-    [](const auto& t) { return t.kind == Kind::Dunes; });
+    windWidget,
+    tr("Direction for wind, fjord axis, or river flow in degrees: 0 is +X, 90 is +Y"),
+    [](const auto& t) {
+      return t.kind == Kind::Dunes || t.kind == Kind::Fjords || t.kind == Kind::Delta;
+    });
+  if (auto* windLabel = qobject_cast<QLabel*>(m_shapeForm->labelForField(windWidget)))
+  {
+    m_updaters.emplace_back([this, windLabel]() {
+      windLabel->setText(
+        m_settings.kind == Kind::Fjords  ? tr("Fjord direction")
+        : m_settings.kind == Kind::Delta ? tr("Flow direction")
+                                         : tr("Wind direction"));
+    });
+  }
   addShapeRow(
     tr("Levels"),
     createNumber("Levels", s.levels, 1, 16, 1),
@@ -385,6 +413,55 @@ void TerrainPanel::createGui()
     createUnitSlider("Cover", s.cover),
     tr("About how much of the area the plateaus take"),
     [](const auto& t) { return t.kind == Kind::Mesa; });
+  addShapeRow(
+    tr("Concentric rings"),
+    createSlider("Rings", s.rings, 1, 8, 8, 1),
+    tr("Number of concentric ridges around the caldera: 1 for a single rim, 2 or more "
+       "for ripple rings"),
+    [](const auto& t) { return t.kind == Kind::Caldera; });
+  addShapeRow(
+    tr("Ripple decay"),
+    createUnitSlider("RingDecay", s.ringDecay),
+    tr("How much outer concentric rings drop in height compared to the inner rim"),
+    [](const auto& t) { return t.kind == Kind::Caldera && t.rings > 1; });
+
+  auto* cavernSurface = new QComboBox{};
+  cavernSurface->setObjectName("TerrainPanel_CavernSurface");
+  cavernSurface->addItem(tr("Floor (stalagmites)"), int(mdl::CavernSurface::Floor));
+  cavernSurface->addItem(tr("Ceiling (stalactites)"), int(mdl::CavernSurface::Ceiling));
+  cavernSurface->addItem(tr("Floor & ceiling"), int(mdl::CavernSurface::Both));
+  guardWheel(cavernSurface);
+  connect(cavernSurface, &QComboBox::activated, this, [this, cavernSurface]() {
+    m_settings.cavernSurface = mdl::CavernSurface(cavernSurface->currentData().toInt());
+    settingsChanged();
+  });
+  m_updaters.emplace_back([this, cavernSurface]() {
+    cavernSurface->setCurrentIndex(
+      cavernSurface->findData(int(m_settings.cavernSurface)));
+  });
+  addShapeRow(
+    tr("Surface"),
+    cavernSurface,
+    tr("Generate a cavern floor with stalagmites, a hanging ceiling with stalactites, or "
+       "both"),
+    [](const auto& t) { return t.kind == Kind::Cavern; });
+  addShapeRow(
+    tr("Formations"),
+    createUnitSlider("Speleothems", s.speleothems),
+    tr("Density and height of stalagmites and stalactites"),
+    [](const auto& t) { return t.kind == Kind::Cavern; });
+  addShapeRow(
+    tr("Cave clearance"),
+    createSlider("CavernClearance", s.cavernClearance, 0, 8192, 2048, 16),
+    tr("Minimum vertical space between the tallest stalagmites and lowest stalactites"),
+    [](const auto& t) {
+      return t.kind == Kind::Cavern && t.cavernSurface == mdl::CavernSurface::Both;
+    });
+  addShapeRow(
+    tr("Channel width"),
+    createUnitSlider("ChannelWidth", s.channelWidth),
+    tr("How wide the carved inlets or river channels are relative to the surrounding land"),
+    [](const auto& t) { return t.kind == Kind::Fjords || t.kind == Kind::Delta; });
 
   auto* detail = new QComboBox{};
   detail->setObjectName("TerrainPanel_Detail");
@@ -831,12 +908,17 @@ void TerrainPanel::showResult(const Result& result)
   const auto& g = result.generation;
   m_preview->setPixmap(QPixmap::fromImage(result.image));
 
+  const auto minZ =
+    !g.cells.empty() ? double(g.bottom) : double(g.minCeilingBottom);
+  const auto maxZ = !g.ceilingCells.empty()
+                      ? double(std::max(g.ceilingTop, int32_t(minZ) + 1))
+                      : double(std::max(g.maxTop, g.bottom + 1));
   const auto bounds = vm::bbox3d{
-    vm::vec3d{double(g.x), double(g.y), double(g.bottom)},
+    vm::vec3d{double(g.x), double(g.y), minZ},
     vm::vec3d{
       double(g.x) + double(g.columns) * g.cellSize,
       double(g.y) + double(g.rows) * g.cellSize,
-      double(std::max(g.maxTop, g.bottom + 1))}};
+      maxZ}};
   auto error = QString::fromStdString(g.error);
   if (error.isEmpty() && !m_document.map().worldBounds().encloses(bounds))
   {
@@ -851,14 +933,42 @@ void TerrainPanel::showResult(const Result& result)
   }
 
   // the area as it comes out, grown to whole brushes
-  auto text = tr("%1 brushes<br>X %2 to %3, Y %4 to %5, tops at Z %6 to %7")
-                .arg(QLocale{}.toString(qulonglong(g.brushCount)))
-                .arg(g.x)
-                .arg(g.x + g.columns * g.cellSize)
-                .arg(g.y)
-                .arg(g.y + g.rows * g.cellSize)
-                .arg(g.minTop)
-                .arg(g.maxTop);
+  auto text = QString{};
+  if (!g.cells.empty() && !g.ceilingCells.empty())
+  {
+    text = tr("%1 brushes<br>X %2 to %3, Y %4 to %5<br>floor Z %6 to %7, ceiling Z %8 to %9")
+             .arg(QLocale{}.toString(qulonglong(g.brushCount)))
+             .arg(g.x)
+             .arg(g.x + g.columns * g.cellSize)
+             .arg(g.y)
+             .arg(g.y + g.rows * g.cellSize)
+             .arg(g.minTop)
+             .arg(g.maxTop)
+             .arg(g.minCeilingBottom)
+             .arg(g.maxCeilingBottom);
+  }
+  else if (!g.ceilingCells.empty())
+  {
+    text = tr("%1 brushes<br>X %2 to %3, Y %4 to %5, ceiling Z %6 to %7")
+             .arg(QLocale{}.toString(qulonglong(g.brushCount)))
+             .arg(g.x)
+             .arg(g.x + g.columns * g.cellSize)
+             .arg(g.y)
+             .arg(g.y + g.rows * g.cellSize)
+             .arg(g.minCeilingBottom)
+             .arg(g.maxCeilingBottom);
+  }
+  else
+  {
+    text = tr("%1 brushes<br>X %2 to %3, Y %4 to %5, tops at Z %6 to %7")
+             .arg(QLocale{}.toString(qulonglong(g.brushCount)))
+             .arg(g.x)
+             .arg(g.x + g.columns * g.cellSize)
+             .arg(g.y)
+             .arg(g.y + g.rows * g.cellSize)
+             .arg(g.minTop)
+             .arg(g.maxTop);
+  }
   if (!g.walkableParts.empty())
   {
     const auto total =

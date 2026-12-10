@@ -20,6 +20,7 @@
 #pragma once
 
 #include "base/Macros.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/UpdateLinkedGroupsCommandBase.h"
@@ -36,14 +37,15 @@ namespace tb::mdl
 {
 class BrushNode;
 class Map;
+class PatchNode;
 
 /**
  * Coalescing compact-undo command for multi-step sculpt and paint strokes (ES B6).
  *
- * Across a drag with a matching non-zero strokeId, touched brushes' initial pre-stroke
- * faces (without Polyhedron storage or AssetReferences) are captured once on first
- * touch. Subsequent steps update the live scene nodes while discarding intermediate
- * history, keeping stroke undo memory O(distinct touched brushes).
+ * Across a drag with a matching non-zero strokeId, touched brushes' and patches' initial
+ * pre-stroke geometry (without Polyhedron storage or AssetReferences) is captured once on
+ * first touch. Subsequent steps update the live scene nodes while discarding intermediate
+ * history, keeping stroke undo memory O(distinct touched nodes).
  */
 class BrushStrokeCommand : public UpdateLinkedGroupsCommandBase
 {
@@ -55,20 +57,31 @@ public:
     std::optional<Brush> pendingBrush;
   };
 
+  struct PatchStrokeEntry
+  {
+    PatchNode* patchNode = nullptr;
+    std::optional<BezierPatch> storedPatch;
+    std::optional<BezierPatch> pendingPatch;
+  };
+
 private:
   uint64_t m_strokeId = 0u;
   std::vector<StrokeEntry> m_entries;
   std::unordered_map<BrushNode*, size_t> m_entryIndex;
+  std::vector<PatchStrokeEntry> m_patchEntries;
+  std::unordered_map<PatchNode*, size_t> m_patchEntryIndex;
 
 public:
   BrushStrokeCommand(
     std::string name,
     uint64_t strokeId,
-    std::vector<std::pair<BrushNode*, Brush>> updatedBrushes);
+    std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+    std::vector<std::pair<PatchNode*, BezierPatch>> updatedPatches = {});
   ~BrushStrokeCommand() override;
 
   uint64_t strokeId() const;
   size_t entryCount() const;
+  size_t patchEntryCount() const;
 
   bool doPerformDo(Map& map) override;
   bool doPerformUndo(Map& map) override;

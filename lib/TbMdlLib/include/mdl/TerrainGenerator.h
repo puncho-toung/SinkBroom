@@ -39,6 +39,17 @@ enum class TerrainKind
   Ridges,
   Mesa,
   Terraces,
+  Caldera,
+  Cavern,
+  Fjords,
+  Delta,
+};
+
+enum class CavernSurface
+{
+  Floor,
+  Ceiling,
+  Both,
 };
 
 /** How finely the heights are rounded: to 8 units, to 16, or to 16 on every second cell. */
@@ -81,6 +92,18 @@ struct TerrainSettings
   bool ramps = false;   // ramps between all levels instead of walls
   double breaks = 0.5;  // walls: the share opened into ramps
   double cover = 0.4;   // mesa: about the plateaus' share of the ground
+
+  // caldera
+  int32_t rings = 1;       // concentric ridges/rings (1 = single rim, 2..8 = ripples)
+  double ringDecay = 0.45; // 0 = equal-height ripples, 1 = outer rings fade sharply
+
+  // cavern
+  CavernSurface cavernSurface = CavernSurface::Floor;
+  double speleothems = 0.55;     // stalagmite / stalactite density and prominence (0..1)
+  int32_t cavernClearance = 384; // vertical gap between floor peak and ceiling tip in Both mode
+
+  // fjords and river delta
+  double channelWidth = 0.4; // relative width of carved inlets / channels (0..1)
 };
 
 /**
@@ -123,6 +146,7 @@ struct TerrainGeneration
   int32_t columns = 0;
   int32_t rows = 0;
   std::vector<TerrainCell> cells; // row by row from the south west
+  std::vector<TerrainCell> ceilingCells; // row by row from south west, hanging down from ceilingTop
 
   std::string error; // why there is no ground; empty if there is
   bool cancelled = false;
@@ -130,6 +154,9 @@ struct TerrainGeneration
   size_t brushCount = 0;
   int32_t minTop = 0;
   int32_t maxTop = 0;
+  int32_t ceilingTop = 0;       // flat roof Z for ceilingCells
+  int32_t minCeilingBottom = 0; // lowest stalactite tip Z
+  int32_t maxCeilingBottom = 0; // highest recessed ceiling Z
   // mesa and terraces: the parts that can be walked without leaving them, in triangles,
   // the largest first
   std::vector<uint32_t> walkableParts;

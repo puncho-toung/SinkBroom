@@ -60,7 +60,11 @@ constexpr auto AllKinds = {
   TerrainKind::Dunes,
   TerrainKind::Ridges,
   TerrainKind::Mesa,
-  TerrainKind::Terraces};
+  TerrainKind::Terraces,
+  TerrainKind::Caldera,
+  TerrainKind::Cavern,
+  TerrainKind::Fjords,
+  TerrainKind::Delta};
 
 auto doom3Config(const double worldSize = 131072.0)
 {
@@ -284,6 +288,243 @@ TEST_CASE("Map_Terrain")
     CHECK(createTerrainBrushes(smallMap, generation, {"ground", "cliff"}).is_error());
     CHECK(smallMap.worldNode().defaultLayer()->childCount() == 0);
     CHECK(!smallMap.canUndoCommand());
+  }
+
+  SECTION("caldera forms a sunken crater with rim and optional concentric ripple rings")
+  {
+    auto settings = settingsFor(TerrainKind::Caldera);
+    settings.x = -2048;
+    settings.y = -2048;
+    settings.width = 4096;
+    settings.depth = 4096;
+    settings.cellSize = 128;
+    settings.roughness = 0.0;
+    settings.sharpness = 0.0;
+    settings.rings = 1;
+
+    const auto singleRing = generateTerrain(settings);
+    REQUIRE(singleRing.error.empty());
+    const auto cellTopAt = [&](const TerrainGeneration& g, const int32_t worldX, const int32_t worldY) {
+      const auto col = (worldX - g.x) / g.cellSize;
+      const auto row = (worldY - g.y) / g.cellSize;
+      const auto& cell = g.cells[size_t(row) * size_t(g.columns) + size_t(col)];
+      return std::max(
+        *std::ranges::max_element(cell.tops[0]),
+        *std::ranges::max_element(cell.tops[1]));
+    };
+    const auto centerTop = cellTopAt(singleRing, 0, 0);
+    CHECK(singleRing.maxTop > centerTop + 256);
+
+    // Multiple concentric rings create multiple radial peaks with configurable decay
+    settings.rings = 3;
+    settings.ringDecay = 0.0;
+    const auto flatDecay = generateTerrain(settings);
+    REQUIRE(flatDecay.error.empty());
+
+    std::vector<int32_t> radialProfile;
+    for (int32_t wx = 0; wx < 1920; wx += 128)
+    {
+      radialProfile.push_back(cellTopAt(flatDecay, wx, 0));
+    }
+    int peaks = 0;
+    for (size_t i = 1; i + 1 < radialProfile.size(); ++i)
+    {
+      if (radialProfile[i] >= radialProfile[i - 1] && radialProfile[i] > radialProfile[i + 1])
+      {
+        ++peaks;
+      }
+    }
+    CHECK(peaks >= 2);
+
+    settings.ringDecay = 0.85;
+    const auto steepDecay = generateTerrain(settings);
+    REQUIRE(steepDecay.error.empty());
+    // Outer ring (~x=1408) should sit noticeably lower under steep decay than flat decay
+    CHECK(cellTopAt(steepDecay, 1408, 0) < cellTopAt(flatDecay, 1408, 0));
+  }
+
+  SECTION("cavern generates stalagmites on floor, inverted stalactites on ceiling, or both with clearance")
+  {
+    auto floorSettings = settingsFor(TerrainKind::Cavern);
+    floorSettings.x = -1024;
+    floorSettings.y = -1024;
+    floorSettings.width = 2048;
+    floorSettings.depth = 2048;
+    floorSettings.speleothems = 0.0;
+    const auto bareFloor = generateTerrain(floorSettings);
+    REQUIRE(bareFloor.error.empty());
+
+    floorSettings.speleothems = 0.85;
+    const auto stalagmiteFloor = generateTerrain(floorSettings);
+    REQUIRE(stalagmiteFloor.error.empty());
+    CHECK(stalagmiteFloor.maxTop > bareFloor.maxTop + 96);
+
+    // Ceiling mode: pure inverted hanging prisms with flat top roof and downward stalactite tips
+    auto ceilingSettings = floorSettings;
+    ceilingSettings.cavernSurface = CavernSurface::Ceiling;
+    const auto ceilingOnly = generateTerrain(ceilingSettings);
+    REQUIRE(ceilingOnly.error.empty());
+    CHECK(ceilingOnly.cells.empty());
+    CHECK(!ceilingOnly.ceilingCells.empty());
+    CHECK(ceilingOnly.ceilingTop == ceilingSettings.ground + ceilingSettings.height);
+    CHECK(ceilingOnly.minCeilingBottom < ceilingOnly.maxCeilingBottom);
+    REQUIRE(createTerrainBrushes(map, ceilingOnly, {"ground", "cliff"}).is_success());
+    CHECK(map.selection().brushes.size() == ceilingOnly.brushCount);
+
+    auto invertedVolume = 0.0;
+    for (const auto& cell : ceilingOnly.ceilingCells)
+    {
+      for (const auto& tops : cell.tops)
+      {
+        invertedVolume +=
+          (3.0 * ceilingOnly.ceilingTop - double(tops[0]) - tops[1] - tops[2]) / 3.0
+          * ceilingOnly.cellSize * ceilingOnly.cellSize / 2.0;
+      }
+    }
+    auto actualCeilingVolume = 0.0;
+    auto ceilingBounds = map.selection().brushes.front()->logicalBounds();
+    for (const auto* brushNode : map.selection().brushes)
+    {
+      const auto& brush = brushNode->brush();
+      ceilingBounds = vm::merge(ceilingBounds, brush.bounds());
+      for (const auto& face : brush.faces())
+      {
+        const auto isWalkableSlope = face.normal().z() < -0.7;
+        CHECK(face.materialName() == (isWalkableSlope ? "ground" : "cliff"));
+        if (face.normal().z() < -0.01)
+        {
+          const auto v = face.vertexPositions();
+          for (size_t i = 2; i < v.size(); ++i)
+          {
+            const auto a = v[i - 1] - v[0], b = v[i] - v[0];
+            actualCeilingVolume +=
+              std::abs(a.x() * b.y() - a.y() * b.x()) / 2.0
+              * (brush.bounds().max.z() - (v[0].z() + v[i - 1].z() + v[i].z()) / 3.0);
+          }
+        }
+      }
+    }
+    CHECK(std::abs(actualCeilingVolume - invertedVolume) < 1e-6 * invertedVolume);
+    CHECK(ceilingBounds.max.z() == ceilingOnly.ceilingTop);
+    CHECK(ceilingBounds.min.z() == ceilingOnly.minCeilingBottom);
+
+    // Split ceiling areas meet seamlessly
+    auto westCeiling = ceilingSettings;
+    westCeiling.width = 5 * westCeiling.cellSize;
+    auto eastCeiling = ceilingSettings;
+    eastCeiling.x += westCeiling.width;
+    eastCeiling.width = ceilingSettings.width - westCeiling.width;
+    const auto westGen = generateTerrain(westCeiling);
+    const auto eastGen = generateTerrain(eastCeiling);
+    REQUIRE(westGen.columns + eastGen.columns == ceilingOnly.columns);
+    for (int32_t row = 0; row < ceilingOnly.rows; ++row)
+    {
+      for (int32_t column = 0; column < ceilingOnly.columns; ++column)
+      {
+        const auto& part = column < westGen.columns ? westGen : eastGen;
+        const auto partColumn =
+          column < westGen.columns ? column : column - westGen.columns;
+        REQUIRE(
+          part.ceilingCells[size_t(row * part.columns + partColumn)]
+          == ceilingOnly.ceilingCells[size_t(row * ceilingOnly.columns + column)]);
+      }
+    }
+
+    // Both mode: floor + ceiling separated by at least cavernClearance, single undoable command
+    map.undoCommand();
+    REQUIRE(map.worldNode().defaultLayer()->childCount() == 0);
+    auto bothSettings = floorSettings;
+    bothSettings.cavernSurface = CavernSurface::Both;
+    bothSettings.cavernClearance = 384;
+    const auto bothGen = generateTerrain(bothSettings);
+    REQUIRE(bothGen.error.empty());
+    CHECK(!bothGen.cells.empty());
+    CHECK(!bothGen.ceilingCells.empty());
+    CHECK(bothGen.minCeilingBottom >= bothGen.maxTop + bothSettings.cavernClearance);
+    REQUIRE(createTerrainBrushes(map, bothGen, {"ground", "cliff"}).is_success());
+    CHECK(map.selection().brushes.size() == bothGen.brushCount);
+    map.undoCommand();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 0);
+  }
+
+  SECTION("fjords carve deep flat inlets between steep high headlands")
+  {
+    auto settings = settingsFor(TerrainKind::Fjords);
+    settings.x = -2048;
+    settings.y = -2048;
+    settings.width = 4096;
+    settings.depth = 4096;
+    settings.channelWidth = 0.25;
+    const auto narrow = generateTerrain(settings);
+    REQUIRE(narrow.error.empty());
+
+    settings.channelWidth = 0.75;
+    const auto wide = generateTerrain(settings);
+    REQUIRE(wide.error.empty());
+
+    const auto meanTop = [](const TerrainGeneration& g) {
+      double sum = 0.0;
+      double count = 0.0;
+      for (const auto& cell : g.cells)
+      {
+        for (const auto& tops : cell.tops)
+        {
+          for (const auto z : tops)
+          {
+            sum += z;
+            count += 1.0;
+          }
+        }
+      }
+      return sum / count;
+    };
+
+    CHECK(narrow.minTop <= settings.ground + 64);
+    CHECK(narrow.maxTop >= settings.ground + int32_t(0.6 * settings.height));
+    CHECK(meanTop(wide) < meanTop(narrow));
+  }
+
+  SECTION("river delta carves braided channels sensitive to channel width and flow direction")
+  {
+    auto settings = settingsFor(TerrainKind::Delta);
+    settings.x = -2048;
+    settings.y = -2048;
+    settings.width = 4096;
+    settings.depth = 4096;
+    settings.channelWidth = 0.25;
+    const auto narrow = generateTerrain(settings);
+    REQUIRE(narrow.error.empty());
+
+    settings.channelWidth = 0.75;
+    const auto wide = generateTerrain(settings);
+    REQUIRE(wide.error.empty());
+
+    auto rotatedSettings = settings;
+    rotatedSettings.wind = 110;
+    const auto rotated = generateTerrain(rotatedSettings);
+    REQUIRE(rotated.error.empty());
+
+    const auto meanTop = [](const TerrainGeneration& g) {
+      double sum = 0.0;
+      double count = 0.0;
+      for (const auto& cell : g.cells)
+      {
+        for (const auto& tops : cell.tops)
+        {
+          for (const auto z : tops)
+          {
+            sum += z;
+            count += 1.0;
+          }
+        }
+      }
+      return sum / count;
+    };
+
+    CHECK(narrow.minTop <= settings.ground + 32);
+    CHECK(narrow.maxTop > narrow.minTop + 64);
+    CHECK(meanTop(wide) < meanTop(narrow));
+    CHECK(rotated.cells != wide.cells);
   }
 }
 

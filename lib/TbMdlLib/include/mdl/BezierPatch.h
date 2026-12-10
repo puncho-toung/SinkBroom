@@ -141,6 +141,7 @@ public: // control points:
   void transform(const vm::mat4x4d& transformation);
   void transformControlPoints(
     const kdl::flat_set<vm::vec3d>& positions, const vm::mat4x4d& transformation);
+  void invert();
 
   std::vector<Point> evaluate(size_t subdivisionsPerSurface) const;
 

@@ -21,17 +21,30 @@
 
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushGeometry.h"
+#include "mdl/BrushNode.h"
 #include "mdl/EditorContext.h"
+#include "mdl/EntityNode.h"
 #include "mdl/GroupNode.h"
 #include "mdl/Map.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/Node.h"
+#include "mdl/NodeTree.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "ui/MapDocument.h"
 
+#include "kd/overload.h"
+
+#include "vm/intersection.h"
+
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <utility>
 
 namespace tb::ui
@@ -113,6 +126,47 @@ ScreenMarqueeFrustum::ScreenMarqueeFrustum(
 bool ScreenMarqueeFrustum::valid() const
 {
   return m_valid;
+}
+
+double ScreenMarqueeFrustum::ndcMinX() const
+{
+  return m_ndcMinX;
+}
+
+double ScreenMarqueeFrustum::ndcMaxX() const
+{
+  return m_ndcMaxX;
+}
+
+double ScreenMarqueeFrustum::ndcMinY() const
+{
+  return m_ndcMinY;
+}
+
+double ScreenMarqueeFrustum::ndcMaxY() const
+{
+  return m_ndcMaxY;
+}
+
+bool ScreenMarqueeFrustum::containsProjectedPoint(const vm::vec3d& worldPoint) const
+{
+  if (!m_valid)
+  {
+    return false;
+  }
+  const auto clip = m_viewProj * vm::vec4d{worldPoint, 1.0};
+  if (clip.w() <= ClipWEpsilon)
+  {
+    return false;
+  }
+  if (clip.z() + clip.w() < 0.0 || clip.z() > clip.w())
+  {
+    return false;
+  }
+  const double invW = 1.0 / clip.w();
+  const double x = clip.x() * invW;
+  const double y = clip.y() * invW;
+  return x >= m_ndcMinX && x <= m_ndcMaxX && y >= m_ndcMinY && y <= m_ndcMaxY;
 }
 
 mdl::TreeOverlap ScreenMarqueeFrustum::classifyBounds(const vm::bbox3d& bounds) const
@@ -330,6 +384,274 @@ mdl::Node* evaluateMarqueeLeafCandidate(
   return target;
 }
 
+bool isNodeVisibleInMarquee(
+  const mdl::Node& target,
+  const gl::Camera& camera,
+  const ScreenMarqueeFrustum& frustum,
+  const mdl::WorldNode& worldNode,
+  const mdl::EditorContext& editorContext)
+{
+  if (!camera.perspectiveProjection() || !frustum.valid())
+  {
+    return true;
+  }
+
+  const vm::vec3d camPos{camera.position()};
+  const auto& tree = worldNode.nodeTree();
+
+  const auto isRayUnoccluded = [&](
+                                 const vm::ray3d& ray,
+                                 const double targetDist,
+                                 const mdl::Node& rootTarget) {
+    if (targetDist <= 0.5)
+    {
+      return true;
+    }
+    for (const auto* node : tree.find_intersectors(ray))
+    {
+      if (!node || node == &rootTarget || node->isDescendantOf(rootTarget))
+      {
+        continue;
+      }
+      if (!editorContext.visible(*node))
+      {
+        continue;
+      }
+      if (const auto* occluder = dynamic_cast<const mdl::BrushNode*>(node))
+      {
+        const auto boxHit = vm::intersect_ray_bbox(ray, occluder->logicalBounds());
+        if (!boxHit || *boxHit >= targetDist - 0.5)
+        {
+          continue;
+        }
+        for (const auto& face : occluder->brush().faces())
+        {
+          if (const auto hitDist = face.intersectWithRay(ray);
+              hitDist && *hitDist > 0.01 && *hitDist < targetDist - 0.5)
+          {
+            return false;
+          }
+        }
+      }
+      else if (const auto* patchOccluder = dynamic_cast<const mdl::PatchNode*>(node))
+      {
+        const auto boxHit = vm::intersect_ray_bbox(ray, patchOccluder->logicalBounds());
+        if (!boxHit || *boxHit >= targetDist - 0.5)
+        {
+          continue;
+        }
+        if (const auto patchHit = mdl::pickPatchSurfaceClosest(*patchOccluder, ray);
+            patchHit && patchHit->distance > 0.01 && patchHit->distance < targetDist - 0.5)
+        {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  const auto isPointUnoccluded = [&](
+                                   const vm::vec3d& worldPt,
+                                   const mdl::Node& rootTarget) {
+    const vm::vec3d diff = worldPt - camPos;
+    const double targetDist = vm::length(diff);
+    if (targetDist <= 1e-4)
+    {
+      return true;
+    }
+    const vm::ray3d ray{camPos, diff / targetDist};
+    return isRayUnoccluded(ray, targetDist, rootTarget);
+  };
+
+  const auto testScreenGridOnBrush = [&](
+                                       const mdl::BrushNode& brushNode,
+                                       const mdl::Node& rootTarget) {
+    const auto& vp = camera.viewport();
+    if (vp.width <= 0 || vp.height <= 0)
+    {
+      return false;
+    }
+    constexpr std::array<double, 3> ratios{0.5, 0.2, 0.8};
+    for (const double rx : ratios)
+    {
+      const double ndcX =
+        frustum.ndcMinX() + (frustum.ndcMaxX() - frustum.ndcMinX()) * rx;
+      const float wx = static_cast<float>(
+        static_cast<double>(vp.x) + (ndcX + 1.0) * 0.5 * static_cast<double>(vp.width));
+      for (const double ry : ratios)
+      {
+        const double ndcY =
+          frustum.ndcMinY() + (frustum.ndcMaxY() - frustum.ndcMinY()) * ry;
+        const float wy = static_cast<float>(
+          static_cast<double>(vp.height + vp.y)
+          - (ndcY + 1.0) * 0.5 * static_cast<double>(vp.height));
+        const vm::ray3d ray{camera.pickRay(wx, wy)};
+        if (!vm::intersect_ray_bbox(ray, brushNode.logicalBounds()))
+        {
+          continue;
+        }
+        std::optional<double> minDist;
+        for (const auto& face : brushNode.brush().faces())
+        {
+          if (const auto d = face.intersectWithRay(ray))
+          {
+            if (!minDist || *d < *minDist)
+            {
+              minDist = *d;
+            }
+          }
+        }
+        if (minDist && isRayUnoccluded(ray, *minDist, rootTarget))
+        {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  const auto testBrushVisible = [&](
+                                  const mdl::BrushNode& brushNode,
+                                  const mdl::Node& rootTarget) {
+    for (const auto& face : brushNode.brush().faces())
+    {
+      const vm::vec3d center = face.center();
+      if (vm::dot(face.normal(), center - camPos) >= 0.0)
+      {
+        continue;
+      }
+      if (
+        frustum.containsProjectedPoint(center) && isPointUnoccluded(center, rootTarget))
+      {
+        return true;
+      }
+      for (const auto* v : face.vertices())
+      {
+        const vm::vec3d inset = v->position() + (center - v->position()) * 0.05;
+        if (
+          frustum.containsProjectedPoint(inset) && isPointUnoccluded(inset, rootTarget))
+        {
+          return true;
+        }
+      }
+    }
+    return testScreenGridOnBrush(brushNode, rootTarget);
+  };
+
+  const auto testBoundsVisible = [&](
+                                   const vm::bbox3d& bounds,
+                                   const mdl::Node& rootTarget) {
+    const vm::vec3d center = bounds.center();
+    const vm::vec3d half = bounds.size() * 0.5;
+    std::array<vm::vec3d, 15> pts{};
+    size_t idx = 0u;
+    pts[idx++] = center;
+    pts[idx++] = center + vm::vec3d{half.x(), 0.0, 0.0};
+    pts[idx++] = center - vm::vec3d{half.x(), 0.0, 0.0};
+    pts[idx++] = center + vm::vec3d{0.0, half.y(), 0.0};
+    pts[idx++] = center - vm::vec3d{0.0, half.y(), 0.0};
+    pts[idx++] = center + vm::vec3d{0.0, 0.0, half.z()};
+    pts[idx++] = center - vm::vec3d{0.0, 0.0, half.z()};
+    for (int c = 0; c < 8; ++c)
+    {
+      const vm::vec3d corner{
+        (c & 1) ? bounds.max.x() : bounds.min.x(),
+        (c & 2) ? bounds.max.y() : bounds.min.y(),
+        (c & 4) ? bounds.max.z() : bounds.min.z()};
+      pts[idx++] = corner + (center - corner) * 0.05;
+    }
+
+    for (const auto& pt : pts)
+    {
+      if (frustum.containsProjectedPoint(pt) && isPointUnoccluded(pt, rootTarget))
+      {
+        return true;
+      }
+    }
+
+    const auto& vp = camera.viewport();
+    if (vp.width <= 0 || vp.height <= 0)
+    {
+      return false;
+    }
+    constexpr std::array<std::pair<double, double>, 5> screenPts{{
+      {0.5, 0.5},
+      {0.15, 0.15},
+      {0.85, 0.15},
+      {0.15, 0.85},
+      {0.85, 0.85},
+    }};
+    for (const auto& [rx, ry] : screenPts)
+    {
+      const double ndcX =
+        frustum.ndcMinX() + (frustum.ndcMaxX() - frustum.ndcMinX()) * rx;
+      const double ndcY =
+        frustum.ndcMinY() + (frustum.ndcMaxY() - frustum.ndcMinY()) * ry;
+      const float wx = static_cast<float>(
+        static_cast<double>(vp.x) + (ndcX + 1.0) * 0.5 * static_cast<double>(vp.width));
+      const float wy = static_cast<float>(
+        static_cast<double>(vp.height + vp.y)
+        - (ndcY + 1.0) * 0.5 * static_cast<double>(vp.height));
+      const vm::ray3d ray{camera.pickRay(wx, wy)};
+      if (const auto boxDist = vm::intersect_ray_bbox(ray, bounds))
+      {
+        if (isRayUnoccluded(ray, *boxDist, rootTarget))
+        {
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  if (const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(&target))
+  {
+    return testBrushVisible(*brushNode, target);
+  }
+  if (const auto* groupNode = dynamic_cast<const mdl::GroupNode*>(&target))
+  {
+    bool visible = false;
+    groupNode->visitChildren(kdl::overload(
+      [](const mdl::WorldNode&) {},
+      [](const mdl::LayerNode&) {},
+      [&](auto&& self, const mdl::GroupNode& g) {
+        if (!visible)
+        {
+          g.visitChildren(self);
+        }
+      },
+      [&](auto&& self, const mdl::EntityNode& e) {
+        if (visible)
+        {
+          return;
+        }
+        if (e.hasChildren())
+        {
+          e.visitChildren(self);
+        }
+        else if (testBoundsVisible(e.physicalBounds(), target))
+        {
+          visible = true;
+        }
+      },
+      [&](const mdl::BrushNode& b) {
+        if (!visible && testBrushVisible(b, target))
+        {
+          visible = true;
+        }
+      },
+      [&](const mdl::PatchNode& p) {
+        if (!visible && testBoundsVisible(p.physicalBounds(), target))
+        {
+          visible = true;
+        }
+      }));
+    return visible;
+  }
+
+  return testBoundsVisible(target.physicalBounds(), target);
+}
+
 MarqueeSelectTool::MarqueeSelectTool(MapDocument& document)
   : Tool{true}
   , m_document{document}
@@ -360,6 +682,16 @@ MarqueeMode MarqueeSelectTool::mode() const
   return enclose() ? MarqueeMode::Enclose : MarqueeMode::Touch;
 }
 
+bool MarqueeSelectTool::visibleOnly() const
+{
+  return pref(Preferences::MarqueeSelectVisibleOnly);
+}
+
+void MarqueeSelectTool::setVisibleOnly(const bool visibleOnly)
+{
+  setPref(Preferences::MarqueeSelectVisibleOnly, visibleOnly);
+}
+
 std::vector<mdl::Node*> MarqueeSelectTool::evaluateNodes(
   const gl::Camera& camera,
   const vm::vec2f& fromWindow,
@@ -376,6 +708,7 @@ std::vector<mdl::Node*> MarqueeSelectTool::evaluateNodes(
   const auto& map = m_document.map();
   const auto& editorContext = map.editorContext();
   const auto currentMode = mode();
+  const bool filterVisible = visibleOnly() && camera.perspectiveProjection();
 
   auto visitedGroups = std::unordered_set<const mdl::GroupNode*>{};
   auto matchedSet = std::unordered_set<mdl::Node*>{};
@@ -394,7 +727,12 @@ std::vector<mdl::Node*> MarqueeSelectTool::evaluateNodes(
           visitedGroups,
           matchedSet))
       {
-        result.push_back(matched);
+        if (
+          !filterVisible
+          || isNodeVisibleInMarquee(*matched, camera, frustum, map.worldNode(), editorContext))
+        {
+          result.push_back(matched);
+        }
       }
     });
 

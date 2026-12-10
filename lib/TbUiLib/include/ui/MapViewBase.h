@@ -188,6 +188,7 @@ public: // move, rotate, flip actions
   void moveNodeHandles(vm::direction direction);
   void moveRotationCenter(vm::direction direction);
   void moveSweepCenter(vm::direction direction);
+  void moveInsetVolume(vm::direction direction);
   void moveObjects(vm::direction direction);
   virtual vm::vec3d moveDirection(vm::direction direction) const = 0;
 
@@ -199,6 +200,10 @@ public: // move, rotate, flip actions
 
   void increaseSweepScale();
   void decreaseSweepScale();
+
+  void decreaseSculptSize();
+  void increaseSculptSize();
+  void cycleSculptShape();
 
   void flip(vm::direction direction);
   bool canFlip() const;
@@ -225,11 +230,14 @@ public: // UV actions
 
 public: // tool mode actions
   void assembleBrush();
+  void assemblePatch();
 
   void toggleClipSide();
   void performClip();
 
   void performSweep();
+  void performTwist();
+  void performInset();
 
 public: // misc actions
   void resetCameraZoom();

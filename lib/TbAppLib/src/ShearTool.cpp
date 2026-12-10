@@ -45,6 +45,25 @@
 
 namespace tb::ui
 {
+namespace
+{
+
+vm::bbox3d safeShearBox(const vm::bbox3d& box)
+{
+  vm::bbox3d safe = box;
+  for (size_t i = 0u; i < 3u; ++i)
+  {
+    if (safe.max[i] - safe.min[i] < 1e-4)
+    {
+      const double mid = 0.5 * (safe.min[i] + safe.max[i]);
+      safe.min[i] = mid - 0.5;
+      safe.max[i] = mid + 0.5;
+    }
+  }
+  return safe;
+}
+
+} // namespace
 
 const mdl::HitType::Type ShearTool::ShearToolSideHitType = mdl::HitType::freeType();
 
@@ -73,6 +92,11 @@ void ShearTool::pickBackSides(
   if (pickResult.empty())
   {
     const auto result = pickBackSideOfBox(pickRay, camera, bounds());
+    const size_t shearAxis = vm::find_abs_max_component(result.pickedSideNormal);
+    if (bounds().size()[shearAxis] < 1e-4)
+    {
+      return;
+    }
 
     // The hit point is the closest point on the pick ray to one of the edges of the face.
     // For face dragging, we'll project the pick ray onto the line through this point and
@@ -130,6 +154,11 @@ void ShearTool::pick3D(
   // sides
   for (const auto& side : allSides())
   {
+    const size_t shearAxis = vm::find_abs_max_component(side.normal);
+    if (myBounds.size()[shearAxis] < 1e-4)
+    {
+      continue;
+    }
     const auto poly = polygonForBBoxSide(myBounds, side);
 
     if (
@@ -255,10 +284,16 @@ void ShearTool::shearByDelta(const vm::vec3d& delta)
   m_dragCumulativeDelta = m_dragCumulativeDelta + delta;
 
   const auto side = m_dragStartHit.target<BBoxSide>();
+  const size_t shearAxis = vm::find_abs_max_component(side.normal);
+  if (m_bboxAtDragStart.size()[shearAxis] < 1e-4)
+  {
+    return;
+  }
+  const auto shearMat =
+    vm::shear_bbox_matrix(safeShearBox(m_bboxAtDragStart), side.normal, m_dragCumulativeDelta);
   if (m_pictureMode)
   {
-    m_document.map().updateDragPreview(
-      vm::shear_bbox_matrix(m_bboxAtDragStart, side.normal, m_dragCumulativeDelta));
+    m_document.map().updateDragPreview(shearMat);
     // repaint every pane: the preview matrix is not a document change.
     refreshViews();
   }
@@ -282,7 +317,13 @@ vm::mat4x4d ShearTool::bboxShearMatrix() const
   }
 
   const auto side = m_dragStartHit.target<BBoxSide>();
-  return vm::shear_bbox_matrix(m_bboxAtDragStart, side.normal, m_dragCumulativeDelta);
+  const size_t shearAxis = vm::find_abs_max_component(side.normal);
+  if (m_bboxAtDragStart.size()[shearAxis] < 1e-4)
+  {
+    return vm::mat4x4d::identity();
+  }
+  return vm::shear_bbox_matrix(
+    safeShearBox(m_bboxAtDragStart), side.normal, m_dragCumulativeDelta);
 }
 
 std::optional<vm::polygon3f> ShearTool::shearHandle() const

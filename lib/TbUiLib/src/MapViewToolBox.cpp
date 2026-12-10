@@ -26,16 +26,19 @@
 #include "mdl/Map.h"
 #include "mdl/Selection.h"
 #include "ui/AssembleBrushTool.h"
+#include "ui/AssemblePatchTool.h"
+#include "ui/BendTool.h"
+#include "ui/BevelTool.h"
 #include "ui/ClipTool.h"
 #include "ui/ControlPointTool.h"
 #include "ui/ControlPointToolPage.h"
 #include "ui/CreateEntityTool.h"
 #include "ui/CreatePrefabTool.h"
 #include "ui/DrawShapeTool.h"
-#include "ui/DrawShapeToolPage.h"
 #include "ui/EdgeTool.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
+#include "ui/InsetTool.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MarqueeSelectTool.h"
@@ -44,10 +47,12 @@
 #include "ui/RotateToolPage.h"
 #include "ui/ScaleTool.h"
 #include "ui/ScaleToolPage.h"
+#include "ui/SculptPaintTool.h"
 #include "ui/SelectToolPage.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/SweepToolPage.h"
+#include "ui/TwistTool.h"
 #include "ui/VertexTool.h"
 
 #include "kd/contracts.h"
@@ -56,6 +61,31 @@
 
 namespace tb::ui
 {
+
+class ModalExtrudeTool : public Tool
+{
+private:
+  ExtrudeTool& m_extrudeTool;
+
+public:
+  explicit ModalExtrudeTool(ExtrudeTool& extrudeTool)
+    : Tool{false}
+    , m_extrudeTool{extrudeTool}
+  {
+  }
+
+  bool doActivate() override
+  {
+    m_extrudeTool.setModalDisconnectedMode(true);
+    return true;
+  }
+
+  bool doDeactivate() override
+  {
+    m_extrudeTool.setModalDisconnectedMode(false);
+    return true;
+  }
+};
 
 MapViewToolBox::MapViewToolBox(MapDocument& document, QStackedLayout* bookCtrl)
   : m_document{document}
@@ -79,6 +109,16 @@ const AssembleBrushTool& MapViewToolBox::assembleBrushTool() const
 AssembleBrushTool& MapViewToolBox::assembleBrushTool()
 {
   return KDL_CONST_OVERLOAD(assembleBrushTool());
+}
+
+const AssemblePatchTool& MapViewToolBox::assemblePatchTool() const
+{
+  return *m_assemblePatchTool;
+}
+
+AssemblePatchTool& MapViewToolBox::assemblePatchTool()
+{
+  return KDL_CONST_OVERLOAD(assemblePatchTool());
 }
 
 const CreateEntityTool& MapViewToolBox::createEntityTool() const
@@ -171,6 +211,56 @@ ShearTool& MapViewToolBox::shearTool()
   return KDL_CONST_OVERLOAD(shearTool());
 }
 
+const BevelTool& MapViewToolBox::bevelTool() const
+{
+  return *m_bevelTool;
+}
+
+BevelTool& MapViewToolBox::bevelTool()
+{
+  return KDL_CONST_OVERLOAD(bevelTool());
+}
+
+const TwistTool& MapViewToolBox::twistTool() const
+{
+  return *m_twistTool;
+}
+
+TwistTool& MapViewToolBox::twistTool()
+{
+  return KDL_CONST_OVERLOAD(twistTool());
+}
+
+const BendTool& MapViewToolBox::bendTool() const
+{
+  return *m_bendTool;
+}
+
+BendTool& MapViewToolBox::bendTool()
+{
+  return KDL_CONST_OVERLOAD(bendTool());
+}
+
+const InsetTool& MapViewToolBox::insetTool() const
+{
+  return *m_insetTool;
+}
+
+InsetTool& MapViewToolBox::insetTool()
+{
+  return KDL_CONST_OVERLOAD(insetTool());
+}
+
+const ModalExtrudeTool& MapViewToolBox::modalExtrudeTool() const
+{
+  return *m_modalExtrudeTool;
+}
+
+ModalExtrudeTool& MapViewToolBox::modalExtrudeTool()
+{
+  return KDL_CONST_OVERLOAD(modalExtrudeTool());
+}
+
 const VertexTool& MapViewToolBox::vertexTool() const
 {
   return *m_vertexTool;
@@ -199,6 +289,16 @@ const FaceTool& MapViewToolBox::faceTool() const
 FaceTool& MapViewToolBox::faceTool()
 {
   return KDL_CONST_OVERLOAD(faceTool());
+}
+
+const SculptPaintTool& MapViewToolBox::sculptPaintTool() const
+{
+  return *m_sculptPaintTool;
+}
+
+SculptPaintTool& MapViewToolBox::sculptPaintTool()
+{
+  return KDL_CONST_OVERLOAD(sculptPaintTool());
 }
 
 const ControlPointTool& MapViewToolBox::controlPointTool() const
@@ -243,20 +343,19 @@ DefaultToolMode MapViewToolBox::defaultToolMode() const
 
 void MapViewToolBox::setDefaultToolMode(const DefaultToolMode mode)
 {
-  if (m_defaultToolMode != mode)
+  (void)mode;
+  if (m_defaultToolMode != DefaultToolMode::Select)
   {
-    m_defaultToolMode = mode;
-    updateDefaultTools();
-    updateToolPage();
+    m_defaultToolMode = DefaultToolMode::Select;
     defaultToolModeDidChangeNotifier(m_defaultToolMode);
   }
+  updateDefaultTools();
+  updateToolPage();
 }
 
 void MapViewToolBox::toggleDefaultToolMode()
 {
-  setDefaultToolMode(
-    m_defaultToolMode == DefaultToolMode::Select ? DefaultToolMode::DrawShape
-                                                 : DefaultToolMode::Select);
+  setDefaultToolMode(DefaultToolMode::Select);
 }
 
 bool MapViewToolBox::canToggleAssembleBrushTool() const
@@ -283,6 +382,31 @@ void MapViewToolBox::performAssembleBrush()
 
   // AssembleBrushTool only ever creates a single brush, so it is never grouped.
   m_assembleBrushTool->createBrushes(std::nullopt);
+}
+
+bool MapViewToolBox::canToggleAssemblePatchTool() const
+{
+  return !dragging();
+}
+
+void MapViewToolBox::toggleAssemblePatchTool()
+{
+  if (canToggleAssemblePatchTool())
+  {
+    toggleTool(assemblePatchTool());
+  }
+}
+
+bool MapViewToolBox::assemblePatchToolActive() const
+{
+  return m_assemblePatchTool->active();
+}
+
+void MapViewToolBox::performAssemblePatch()
+{
+  contract_pre(assemblePatchToolActive());
+
+  m_assemblePatchTool->createFlatPatchesFromPolyhedron();
 }
 
 bool MapViewToolBox::canToggleClipTool() const
@@ -369,7 +493,9 @@ void MapViewToolBox::moveRotationCenter(const vm::vec3d& delta)
 bool MapViewToolBox::canToggleSweepTool() const
 {
   const auto& map = m_document.map();
-  return !dragging() && (sweepToolActive() || map.selection().hasBrushFaces());
+  return !dragging()
+         && (sweepToolActive() || map.selection().hasBrushFaces()
+             || map.selection().hasPatches());
 }
 
 void MapViewToolBox::toggleSweepTool()
@@ -453,6 +579,276 @@ bool MapViewToolBox::shearToolActive() const
   return m_shearTool->active();
 }
 
+bool MapViewToolBox::canToggleBevelTool() const
+{
+  const auto& map = m_document.map();
+  return !dragging() && (bevelToolActive() || map.selection().hasOnlyGeometryNodes());
+}
+
+void MapViewToolBox::toggleBevelTool()
+{
+  if (canToggleBevelTool())
+  {
+    toggleTool(bevelTool());
+  }
+}
+
+bool MapViewToolBox::bevelToolActive() const
+{
+  return m_bevelTool->active();
+}
+
+bool MapViewToolBox::canToggleTwistTool() const
+{
+  const auto& map = m_document.map();
+  return !dragging() && (twistToolActive() || map.selection().hasOnlyGeometryNodes());
+}
+
+void MapViewToolBox::toggleTwistTool()
+{
+  if (canToggleTwistTool())
+  {
+    toggleTool(twistTool());
+  }
+}
+
+bool MapViewToolBox::twistToolActive() const
+{
+  return m_twistTool->active();
+}
+
+void MapViewToolBox::performTwist()
+{
+  contract_pre(twistToolActive());
+
+  m_twistTool->commitTwist();
+}
+
+bool MapViewToolBox::canToggleBendTool() const
+{
+  const auto& map = m_document.map();
+  return !dragging() && (bendToolActive() || map.selection().hasOnlyGeometryNodes());
+}
+
+void MapViewToolBox::toggleBendTool()
+{
+  if (canToggleBendTool())
+  {
+    toggleTool(bendTool());
+  }
+}
+
+bool MapViewToolBox::bendToolActive() const
+{
+  return m_bendTool->active();
+}
+
+bool MapViewToolBox::canToggleInsetTool() const
+{
+  return !dragging();
+}
+
+void MapViewToolBox::toggleInsetTool()
+{
+  if (canToggleInsetTool())
+  {
+    toggleTool(insetTool());
+  }
+}
+
+bool MapViewToolBox::insetToolActive() const
+{
+  return m_insetTool->active();
+}
+
+void MapViewToolBox::performInset()
+{
+  contract_pre(insetToolActive());
+
+  m_insetTool->performInset();
+}
+
+void MapViewToolBox::moveInsetVolume(const vm::vec3d& delta)
+{
+  contract_pre(insetToolActive());
+
+  const auto prev = m_insetTool->volumeBrush();
+  if (m_insetTool->moveVolume(delta) && prev)
+  {
+    m_insetTool->recordVolumeEdit(*prev, "Move Inset Volume");
+  }
+}
+
+bool MapViewToolBox::canUndoTool() const
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->canUndo();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->canUndo();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->canUndo();
+  }
+  return false;
+}
+
+bool MapViewToolBox::canRedoTool() const
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->canRedo();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->canRedo();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->canRedo();
+  }
+  return false;
+}
+
+const std::string* MapViewToolBox::toolUndoCommandName() const
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->undoName();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->undoName();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->undoName();
+  }
+  return nullptr;
+}
+
+const std::string* MapViewToolBox::toolRedoCommandName() const
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->redoName();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->redoName();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->redoName();
+  }
+  return nullptr;
+}
+
+bool MapViewToolBox::undoTool()
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->undo();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->undo();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->undo();
+  }
+  return false;
+}
+
+bool MapViewToolBox::redoTool()
+{
+  if (assembleBrushToolActive())
+  {
+    return m_assembleBrushTool->redo();
+  }
+  if (assemblePatchToolActive())
+  {
+    return m_assemblePatchTool->redo();
+  }
+  if (insetToolActive())
+  {
+    return m_insetTool->redo();
+  }
+  return false;
+}
+
+void MapViewToolBox::clearToolRedoHistory()
+{
+  if (assembleBrushToolActive())
+  {
+    m_assembleBrushTool->clearRedoHistory();
+  }
+  else if (assemblePatchToolActive())
+  {
+    m_assemblePatchTool->clearRedoHistory();
+  }
+  else if (insetToolActive())
+  {
+    m_insetTool->clearRedoHistory();
+  }
+}
+
+bool MapViewToolBox::canToggleModalExtrudeTool() const
+{
+  return !dragging();
+}
+
+void MapViewToolBox::toggleModalExtrudeTool()
+{
+  if (canToggleModalExtrudeTool())
+  {
+    toggleTool(modalExtrudeTool());
+  }
+}
+
+bool MapViewToolBox::modalExtrudeToolActive() const
+{
+  return m_modalExtrudeTool->active();
+}
+
+bool MapViewToolBox::anyGeometryToolActive() const
+{
+  return shearToolActive() || sweepToolActive() || bevelToolActive()
+         || twistToolActive() || bendToolActive() || insetToolActive();
+}
+
+void MapViewToolBox::deactivateGeometryTools()
+{
+  if (shearToolActive())
+  {
+    toggleTool(shearTool());
+  }
+  if (sweepToolActive())
+  {
+    toggleTool(sweepTool());
+  }
+  if (bevelToolActive())
+  {
+    toggleTool(bevelTool());
+  }
+  if (twistToolActive())
+  {
+    toggleTool(twistTool());
+  }
+  if (bendToolActive())
+  {
+    toggleTool(bendTool());
+  }
+  if (insetToolActive())
+  {
+    toggleTool(insetTool());
+  }
+}
+
 bool MapViewToolBox::canToggleAnyVertexTool() const
 {
   const auto& map = m_document.map();
@@ -510,10 +906,34 @@ bool MapViewToolBox::faceToolActive() const
   return m_faceTool->active();
 }
 
+bool MapViewToolBox::canToggleSculptPaintTool() const
+{
+  const auto& map = m_document.map();
+  return !dragging()
+         && (sculptPaintToolActive() || map.selection().hasOnlyGeometryNodes());
+}
+
+void MapViewToolBox::toggleSculptPaintTool()
+{
+  if (canToggleSculptPaintTool())
+  {
+    toggleTool(sculptPaintTool());
+  }
+}
+
+bool MapViewToolBox::sculptPaintToolActive() const
+{
+  return m_sculptPaintTool->active();
+}
+
 bool MapViewToolBox::canToggleControlPointTool() const
 {
   const auto& map = m_document.map();
-  return !dragging() && (controlPointToolActive() || map.selection().hasOnlyPatches());
+  const auto& sel = map.selection();
+  const bool onlyPatchesSelected =
+    sel.hasOnlyPatches()
+    || (!sel.allPatches().empty() && sel.allBrushes().empty() && sel.entities.empty());
+  return !dragging() && (controlPointToolActive() || onlyPatchesSelected);
 }
 
 void MapViewToolBox::toggleControlPointTool()
@@ -537,7 +957,8 @@ bool MapViewToolBox::lightVolumeToolActive() const
 bool MapViewToolBox::anyModalToolActive() const
 {
   return rotateToolActive() || sweepToolActive() || scaleToolActive() || shearToolActive()
-         || anyNodeHandleToolActive();
+         || bevelToolActive() || twistToolActive() || bendToolActive()
+         || insetToolActive() || modalExtrudeToolActive() || anyNodeHandleToolActive();
 }
 
 void MapViewToolBox::moveNodeHandles(const vm::vec3d& delta)
@@ -573,6 +994,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
 
   m_clipTool = std::make_unique<ClipTool>(m_document);
   m_assembleBrushTool = std::make_unique<AssembleBrushTool>(m_document);
+  m_assemblePatchTool = std::make_unique<AssemblePatchTool>(m_document);
   m_createEntityTool = std::make_unique<CreateEntityTool>(m_document);
   m_createPrefabTool = std::make_unique<CreatePrefabTool>(m_document);
   m_drawShapeTool = std::make_unique<DrawShapeTool>(m_document);
@@ -582,9 +1004,15 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_sweepTool = std::make_unique<SweepTool>(m_document);
   m_scaleTool = std::make_unique<ScaleTool>(m_document);
   m_shearTool = std::make_unique<ShearTool>(m_document);
+  m_bevelTool = std::make_unique<BevelTool>(m_document);
+  m_twistTool = std::make_unique<TwistTool>(m_document);
+  m_bendTool = std::make_unique<BendTool>(m_document);
+  m_insetTool = std::make_unique<InsetTool>(m_document);
+  m_modalExtrudeTool = std::make_unique<ModalExtrudeTool>(*m_extrudeTool);
   m_vertexTool = std::make_unique<VertexTool>(m_document);
   m_edgeTool = std::make_unique<EdgeTool>(m_document);
   m_faceTool = std::make_unique<FaceTool>(m_document);
+  m_sculptPaintTool = std::make_unique<SculptPaintTool>(m_document);
   m_controlPointTool = std::make_unique<ControlPointTool>(m_document);
   m_lightVolumeTool = std::make_unique<LightVolumeTool>(m_document);
   m_marqueeSelectTool = std::make_unique<MarqueeSelectTool>(m_document);
@@ -592,21 +1020,35 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   // the light volume tool is in both groups: the first lacks the vertex tool
   addExclusiveToolGroup(
     assembleBrushTool(),
+    assemblePatchTool(),
     rotateTool(),
     sweepTool(),
     scaleTool(),
     shearTool(),
+    bevelTool(),
+    twistTool(),
+    bendTool(),
+    insetTool(),
+    modalExtrudeTool(),
     controlPointTool(),
     edgeTool(),
     faceTool(),
+    sculptPaintTool(),
     clipTool(),
     lightVolumeTool());
 
   addExclusiveToolGroup(
     assembleBrushTool(),
+    assemblePatchTool(),
+    bevelTool(),
+    twistTool(),
+    bendTool(),
+    insetTool(),
+    modalExtrudeTool(),
     vertexTool(),
     edgeTool(),
     faceTool(),
+    sculptPaintTool(),
     controlPointTool(),
     clipTool(),
     lightVolumeTool());
@@ -616,10 +1058,19 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   suppressWhileActive(
     assembleBrushTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
+    assemblePatchTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
     rotateTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(sweepTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(scaleTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(shearTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(bevelTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(twistTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(bendTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(insetTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(modalExtrudeTool(), moveObjectsTool(), lightVolumeHandles);
+  suppressWhileActive(
+    sculptPaintTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
     vertexTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(edgeTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
@@ -636,12 +1087,19 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addTool(sweepTool());
   addTool(scaleTool());
   addTool(shearTool());
+  addTool(bevelTool());
+  addTool(twistTool());
+  addTool(bendTool());
+  addTool(insetTool());
+  addTool(modalExtrudeTool());
   addTool(extrudeTool());
   addTool(assembleBrushTool());
+  addTool(assemblePatchTool());
   addTool(clipTool());
   addTool(vertexTool());
   addTool(edgeTool());
   addTool(faceTool());
+  addTool(sculptPaintTool());
   addTool(controlPointTool());
   addTool(createEntityTool());
   addTool(createPrefabTool());
@@ -669,13 +1127,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_selectToolPage = new SelectToolPage{marqueeSelectTool(), parent};
   bookCtrl->addWidget(m_selectToolPage);
 
-  auto* drawShapeToolPage =
-    new DrawShapeToolPage{drawShapeTool().extensionManager(), parent};
-  m_notifierConnection += drawShapeToolPage->applyParametersNotifier.connect(
-    [this]() { drawShapeTool().applyExtensionParameters(); });
-  m_drawShapeToolPage = drawShapeToolPage;
-  bookCtrl->addWidget(m_drawShapeToolPage);
-
   updateDefaultTools();
   updateToolPage();
 }
@@ -695,14 +1146,16 @@ void MapViewToolBox::connectObservers()
 
   m_notifierConnection += lightVolumeTool().modeDidChangeNotifier.connect(
     this, &MapViewToolBox::lightVolumeToolModeDidChange);
+  m_notifierConnection +=
+    assembleBrushTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
+  m_notifierConnection +=
+    assemblePatchTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
 }
 
 void MapViewToolBox::updateDefaultTools()
 {
   const bool modalSuppressed = hasActiveModalTool();
-  const bool wantSelect = !modalSuppressed && m_defaultToolMode == DefaultToolMode::Select;
-  const bool wantDrawShape =
-    !modalSuppressed && m_defaultToolMode == DefaultToolMode::DrawShape;
+  const bool wantSelect = !modalSuppressed;
 
   if (m_marqueeSelectTool)
   {
@@ -715,16 +1168,9 @@ void MapViewToolBox::updateDefaultTools()
       m_marqueeSelectTool->deactivate();
     }
   }
-  if (m_drawShapeTool)
+  if (m_drawShapeTool && m_drawShapeTool->active())
   {
-    if (wantDrawShape && !m_drawShapeTool->active())
-    {
-      m_drawShapeTool->activate();
-    }
-    else if (!wantDrawShape && m_drawShapeTool->active())
-    {
-      m_drawShapeTool->deactivate();
-    }
+    m_drawShapeTool->deactivate();
   }
   if (m_extrudeTool)
   {
@@ -755,7 +1201,12 @@ void MapViewToolBox::toolDeactivated(Tool& tool)
 void MapViewToolBox::updateEditorContext()
 {
   auto& editorContext = m_document.map().editorContext();
-  editorContext.setBlockSelection(assembleBrushToolActive());
+  const bool blockSelection =
+    insetToolActive()
+    || (assembleBrushToolActive() && !assembleBrushTool().shapeKind().has_value())
+    || (assemblePatchToolActive()
+        && assemblePatchTool().shapeKind() == PatchShapeKind::Freeform);
+  editorContext.setBlockSelection(blockSelection);
 }
 
 void MapViewToolBox::documentWasLoaded()
@@ -809,16 +1260,16 @@ void MapViewToolBox::updateToolPage()
     m_bookCtrl->setCurrentWidget(m_controlPointToolPage);
   }
   else if (
-    shearToolActive() || vertexToolActive() || edgeToolActive() || faceToolActive()
-    || clipToolActive() || lightVolumeToolActive())
+    assembleBrushToolActive() || assemblePatchToolActive() || shearToolActive()
+    || bevelToolActive() || twistToolActive() || bendToolActive() || insetToolActive()
+    || modalExtrudeToolActive() || sculptPaintToolActive() || vertexToolActive()
+    || edgeToolActive() || faceToolActive() || clipToolActive() || lightVolumeToolActive())
   {
     m_bookCtrl->setCurrentWidget(m_emptyToolPage);
   }
   else
   {
-    m_bookCtrl->setCurrentWidget(
-      m_defaultToolMode == DefaultToolMode::Select ? m_selectToolPage
-                                                   : m_drawShapeToolPage);
+    m_bookCtrl->setCurrentWidget(m_selectToolPage);
   }
 }
 

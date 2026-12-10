@@ -39,6 +39,7 @@ enum class UvFitMode;
 struct UpdateBrushFaceAttributes;
 
 enum class WrapStyle;
+enum class UvWrapMode;
 
 enum class UvJustifyDirection
 {
@@ -86,5 +87,7 @@ void justifyUv(Map& map, UvJustifyDirection uvJustifyDirection, UvPolicy uvPolic
 void fitUv(
   Map& map, UvFitDirection uvFitDirection, UvPolicy uvPolicy, UvFitMode uvFitMode);
 void autoFitUv(Map& map);
+
+bool wrapUv(Map& map, UvWrapMode mode, bool seamlessFit = true);
 
 } // namespace tb::mdl

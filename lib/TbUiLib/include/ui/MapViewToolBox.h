@@ -41,16 +41,23 @@ namespace ui
 {
 class ClipTool;
 class AssembleBrushTool;
+class AssemblePatchTool;
+class BendTool;
+class BevelTool;
 class CreateEntityTool;
 class CreatePrefabTool;
 class DrawShapeTool;
 class MapDocument;
+class ModalExtrudeTool;
 class MoveObjectsTool;
 class ExtrudeTool;
+class InsetTool;
 class RotateTool;
 class SweepTool;
 class ScaleTool;
+class SculptPaintTool;
 class ShearTool;
+class TwistTool;
 class VertexTool;
 class EdgeTool;
 class FaceTool;
@@ -72,6 +79,7 @@ private:
 
   std::unique_ptr<ClipTool> m_clipTool;
   std::unique_ptr<AssembleBrushTool> m_assembleBrushTool;
+  std::unique_ptr<AssemblePatchTool> m_assemblePatchTool;
   std::unique_ptr<CreateEntityTool> m_createEntityTool;
   std::unique_ptr<CreatePrefabTool> m_createPrefabTool;
   std::unique_ptr<DrawShapeTool> m_drawShapeTool;
@@ -81,9 +89,15 @@ private:
   std::unique_ptr<SweepTool> m_sweepTool;
   std::unique_ptr<ScaleTool> m_scaleTool;
   std::unique_ptr<ShearTool> m_shearTool;
+  std::unique_ptr<BevelTool> m_bevelTool;
+  std::unique_ptr<TwistTool> m_twistTool;
+  std::unique_ptr<BendTool> m_bendTool;
+  std::unique_ptr<InsetTool> m_insetTool;
+  std::unique_ptr<ModalExtrudeTool> m_modalExtrudeTool;
   std::unique_ptr<VertexTool> m_vertexTool;
   std::unique_ptr<EdgeTool> m_edgeTool;
   std::unique_ptr<FaceTool> m_faceTool;
+  std::unique_ptr<SculptPaintTool> m_sculptPaintTool;
   std::unique_ptr<ControlPointTool> m_controlPointTool;
   std::unique_ptr<LightVolumeTool> m_lightVolumeTool;
   std::unique_ptr<MarqueeSelectTool> m_marqueeSelectTool;
@@ -94,7 +108,6 @@ private:
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
   QWidget* m_selectToolPage = nullptr;
-  QWidget* m_drawShapeToolPage = nullptr;
 
   DefaultToolMode m_defaultToolMode = DefaultToolMode::Select;
   NotifierConnection m_notifierConnection;
@@ -112,6 +125,9 @@ public: // tools
 
   const AssembleBrushTool& assembleBrushTool() const;
   AssembleBrushTool& assembleBrushTool();
+
+  const AssemblePatchTool& assemblePatchTool() const;
+  AssemblePatchTool& assemblePatchTool();
 
   const CreateEntityTool& createEntityTool() const;
   CreateEntityTool& createEntityTool();
@@ -140,6 +156,21 @@ public: // tools
   const ShearTool& shearTool() const;
   ShearTool& shearTool();
 
+  const BevelTool& bevelTool() const;
+  BevelTool& bevelTool();
+
+  const TwistTool& twistTool() const;
+  TwistTool& twistTool();
+
+  const BendTool& bendTool() const;
+  BendTool& bendTool();
+
+  const InsetTool& insetTool() const;
+  InsetTool& insetTool();
+
+  const ModalExtrudeTool& modalExtrudeTool() const;
+  ModalExtrudeTool& modalExtrudeTool();
+
   const VertexTool& vertexTool() const;
   VertexTool& vertexTool();
 
@@ -148,6 +179,9 @@ public: // tools
 
   const FaceTool& faceTool() const;
   FaceTool& faceTool();
+
+  const SculptPaintTool& sculptPaintTool() const;
+  SculptPaintTool& sculptPaintTool();
 
   const ControlPointTool& controlPointTool() const;
   ControlPointTool& controlPointTool();
@@ -167,6 +201,11 @@ public: // tools
   void toggleAssembleBrushTool();
   bool assembleBrushToolActive() const;
   void performAssembleBrush();
+
+  bool canToggleAssemblePatchTool() const;
+  void toggleAssemblePatchTool();
+  bool assemblePatchToolActive() const;
+  void performAssemblePatch();
 
   bool canToggleClipTool() const;
   void toggleClipTool();
@@ -198,6 +237,40 @@ public: // tools
   void toggleShearTool();
   bool shearToolActive() const;
 
+  bool canToggleBevelTool() const;
+  void toggleBevelTool();
+  bool bevelToolActive() const;
+
+  bool canToggleTwistTool() const;
+  void toggleTwistTool();
+  bool twistToolActive() const;
+  void performTwist();
+
+  bool canToggleBendTool() const;
+  void toggleBendTool();
+  bool bendToolActive() const;
+
+  bool canToggleInsetTool() const;
+  void toggleInsetTool();
+  bool insetToolActive() const;
+  void performInset();
+  void moveInsetVolume(const vm::vec3d& delta);
+
+  bool canUndoTool() const;
+  bool canRedoTool() const;
+  const std::string* toolUndoCommandName() const;
+  const std::string* toolRedoCommandName() const;
+  bool undoTool();
+  bool redoTool();
+  void clearToolRedoHistory();
+
+  bool canToggleModalExtrudeTool() const;
+  void toggleModalExtrudeTool();
+  bool modalExtrudeToolActive() const;
+
+  bool anyGeometryToolActive() const;
+  void deactivateGeometryTools();
+
   bool canToggleAnyVertexTool() const;
   bool anyVertexToolActive() const;
   bool anyNodeHandleToolActive() const;
@@ -210,6 +283,10 @@ public: // tools
 
   void toggleFaceTool();
   bool faceToolActive() const;
+
+  bool canToggleSculptPaintTool() const;
+  void toggleSculptPaintTool();
+  bool sculptPaintToolActive() const;
 
   bool canToggleControlPointTool() const;
   void toggleControlPointTool();

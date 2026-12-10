@@ -80,40 +80,61 @@ public:
     auto brushes = std::vector<Result<Brush>>{};
     for (int32_t column = 0; column < m_generation.columns; ++column)
     {
-      const auto& cell =
-        m_generation.cells[size_t(row) * size_t(m_generation.columns) + size_t(column)];
-      const auto triangle = [&](const size_t t) {
-        auto points = std::vector<vm::vec3d>{};
-        const auto& corners = terrainTriangleCorners(cell.diagonal, t);
-        for (size_t k = 0; k < 3; ++k)
-        {
-          points.emplace_back(
-            m_generation.x + (column + corners[k][0]) * m_generation.cellSize,
-            m_generation.y + (row + corners[k][1]) * m_generation.cellSize,
-            cell.tops[t][k]);
-        }
-        return points;
-      };
-      if (cell.flat())
+      const auto index = size_t(row) * size_t(m_generation.columns) + size_t(column);
+      if (!m_generation.cells.empty())
       {
-        // the first triangle with the second one's own corner put in between
-        auto points = triangle(0);
-        const auto others = triangle(1);
-        points.insert(
-          cell.diagonal == 0 ? points.end() : std::next(points.begin(), 2),
-          cell.diagonal == 0 ? others[2] : others[1]);
-        brushes.push_back(buildBrush(points, cell.steep[0]));
+        appendCellBrushes(m_generation.cells[index], row, column, false, brushes);
       }
-      else
+      if (!m_generation.ceilingCells.empty())
       {
-        brushes.push_back(buildBrush(triangle(0), cell.steep[0]));
-        brushes.push_back(buildBrush(triangle(1), cell.steep[1]));
+        appendCellBrushes(
+          m_generation.ceilingCells[index], row, column, true, brushes);
       }
     }
     return std::move(brushes) | kdl::fold;
   }
 
 private:
+  void appendCellBrushes(
+    const TerrainCell& cell,
+    const int32_t row,
+    const int32_t column,
+    const bool inverted,
+    std::vector<Result<Brush>>& brushes) const
+  {
+    const auto triangle = [&](const size_t t) {
+      auto points = std::vector<vm::vec3d>{};
+      const auto& corners = terrainTriangleCorners(cell.diagonal, t);
+      for (size_t k = 0; k < 3; ++k)
+      {
+        points.emplace_back(
+          m_generation.x + (column + corners[k][0]) * m_generation.cellSize,
+          m_generation.y + (row + corners[k][1]) * m_generation.cellSize,
+          cell.tops[t][k]);
+      }
+      return points;
+    };
+    const auto makeBrush = [&](const std::vector<vm::vec3d>& points, const bool steep) {
+      return inverted ? buildInvertedBrush(points, double(m_generation.ceilingTop), steep)
+                      : buildBrush(points, steep);
+    };
+    if (cell.flat())
+    {
+      // the first triangle with the second one's own corner put in between
+      auto points = triangle(0);
+      const auto others = triangle(1);
+      points.insert(
+        cell.diagonal == 0 ? points.end() : std::next(points.begin(), 2),
+        cell.diagonal == 0 ? others[2] : others[1]);
+      brushes.push_back(makeBrush(points, cell.steep[0]));
+    }
+    else
+    {
+      brushes.push_back(makeBrush(triangle(0), cell.steep[0]));
+      brushes.push_back(makeBrush(triangle(1), cell.steep[1]));
+    }
+  }
+
   /** The solid from the bottom up to the given top, counter clockwise from above. */
   Result<Brush> buildBrush(const std::vector<vm::vec3d>& top, const bool steep) const
   {
@@ -132,6 +153,35 @@ private:
       const auto& a = top[i];
       const auto& b = top[(i + 1) % top.size()];
       faces.push_back(buildFace(down(a), a, down(b), m_materials.cliff, false));
+    }
+    return std::move(faces) | kdl::fold | kdl::and_then([&](auto brushFaces) {
+             return Brush::create(m_worldBounds, std::move(brushFaces));
+           });
+  }
+
+  /** The solid hanging down from roofZ to the given underside, counter clockwise from above. */
+  Result<Brush> buildInvertedBrush(
+    const std::vector<vm::vec3d>& underside, const double roofZ, const bool steep) const
+  {
+    const auto up = [&](const vm::vec3d& point) {
+      return vm::vec3d{point.x(), point.y(), roofZ};
+    };
+
+    auto faces = std::vector<Result<BrushFace>>{};
+    faces.reserve(underside.size() + 2);
+    faces.push_back(buildFace(
+      underside[0],
+      underside[1],
+      underside[2],
+      steep ? m_materials.cliff : m_materials.ground,
+      !steep));
+    faces.push_back(buildFace(
+      up(underside[0]), up(underside[2]), up(underside[1]), m_materials.cliff, true));
+    for (size_t i = 0; i < underside.size(); ++i)
+    {
+      const auto& a = underside[i];
+      const auto& b = underside[(i + 1) % underside.size()];
+      faces.push_back(buildFace(a, up(a), b, m_materials.cliff, false));
     }
     return std::move(faces) | kdl::fold | kdl::and_then([&](auto brushFaces) {
              return Brush::create(m_worldBounds, std::move(brushFaces));
@@ -184,6 +234,8 @@ Result<std::vector<Brush>> buildTerrainBrushes(
     return Error{"Cancelled"};
   }
 
+  const size_t layers =
+    (!generation.cells.empty() ? 1u : 0u) + (!generation.ceilingCells.empty() ? 1u : 0u);
   const auto builder = TerrainBrushBuilder{params, generation, materials};
   const size_t chunkCount = std::min<size_t>(size_t(totalRows), 64u);
   const size_t rowsPerChunk = (size_t(totalRows) + chunkCount - 1u) / chunkCount;
@@ -199,8 +251,9 @@ Result<std::vector<Brush>> buildTerrainBrushes(
                      std::min<int32_t>(totalRows, int32_t((chunkIdx + 1u) * rowsPerChunk));
                    return std::function{[&, startRow, endRow]() -> Result<std::vector<Brush>> {
                      auto chunkBrushes = std::vector<Brush>{};
-                     chunkBrushes.reserve(size_t(endRow - startRow)
-                                          * size_t(std::max<int32_t>(1, generation.columns)));
+                     chunkBrushes.reserve(
+                       size_t(endRow - startRow)
+                       * size_t(std::max<int32_t>(1, generation.columns)) * layers);
                      for (int32_t row = startRow; row < endRow; ++row)
                      {
                        if (cancelFlag && cancelFlag->load(std::memory_order_relaxed))

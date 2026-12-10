@@ -28,6 +28,7 @@
 #include "vm/approx.h"
 #include "vm/vec.h"
 
+#include <cmath>
 #include <ranges>
 
 #include <catch2/catch_test_macros.hpp>
@@ -89,7 +90,76 @@ namespace tb::mdl
 {
 using namespace Catch::Matchers;
 
-TEST_CASE("computeGridNormals") {}
+TEST_CASE("computeGridNormals")
+{
+  using CP = BezierPatch::Point;
+
+  const auto checkAllNormalsFiniteUnit = [](const PatchGrid& grid) {
+    for (const auto& pt : grid.points)
+    {
+      CHECK(std::isfinite(pt.normal.x()));
+      CHECK(std::isfinite(pt.normal.y()));
+      CHECK(std::isfinite(pt.normal.z()));
+      CHECK(vm::length(pt.normal) == vm::approx{1.0, 1e-4});
+    }
+  };
+
+  SECTION("degenerate triangle tile with collapsed bottom row produces outward +Z normals")
+  {
+    // c0=(0,64,0), c1=(64,64,0), c2=c3=(32,0,0) -> outward normal is +Z
+    const auto patch = BezierPatch{
+      3,
+      3,
+      {
+        CP{0.0, 64.0, 0.0, 0.0, 0.0},
+        CP{32.0, 64.0, 0.0, 0.5, 0.0},
+        CP{64.0, 64.0, 0.0, 1.0, 0.0},
+        CP{16.0, 32.0, 0.0, 0.25, 0.5},
+        CP{32.0, 32.0, 0.0, 0.5, 0.5},
+        CP{48.0, 32.0, 0.0, 0.75, 0.5},
+        CP{32.0, 0.0, 0.0, 0.5, 1.0},
+        CP{32.0, 0.0, 0.0, 0.5, 1.0},
+        CP{32.0, 0.0, 0.0, 0.5, 1.0},
+      },
+      "material"};
+
+    const auto grid = makePatchGrid(patch, 3u);
+    checkAllNormalsFiniteUnit(grid);
+    for (const auto& pt : grid.points)
+    {
+      CHECK(pt.normal == vm::approx{vm::vec3d{0.0, 0.0, 1.0}, 1e-4});
+    }
+  }
+
+  SECTION("cone apex row and folded 180-degree seam never produce NaN normals")
+  {
+    // Folded double-sided sheet where top and bottom edges coincide with opposing normals
+    const auto folded = BezierPatch{
+      5,
+      3,
+      {
+        CP{0.0, 0.0, 0.0, 0.0, 0.0},
+        CP{32.0, 0.0, 0.0, 0.5, 0.0},
+        CP{64.0, 0.0, 0.0, 1.0, 0.0},
+        CP{0.0, 32.0, 0.0, 0.0, 0.25},
+        CP{32.0, 32.0, 0.0, 0.5, 0.25},
+        CP{64.0, 32.0, 0.0, 1.0, 0.25},
+        CP{0.0, 64.0, 0.0, 0.0, 0.5},
+        CP{32.0, 64.0, 0.0, 0.5, 0.5},
+        CP{64.0, 64.0, 0.0, 1.0, 0.5},
+        CP{0.0, 32.0, 0.0, 0.0, 0.75},
+        CP{32.0, 32.0, 0.0, 0.5, 0.75},
+        CP{64.0, 32.0, 0.0, 1.0, 0.75},
+        CP{0.0, 0.0, 0.0, 0.0, 1.0},
+        CP{32.0, 0.0, 0.0, 0.5, 1.0},
+        CP{64.0, 0.0, 0.0, 1.0, 1.0},
+      },
+      "material"};
+
+    const auto grid = makePatchGrid(folded, 2u);
+    checkAllNormalsFiniteUnit(grid);
+  }
+}
 
 TEST_CASE("makePatchGrid")
 {
@@ -215,6 +285,33 @@ TEST_CASE("PatchNode")
     {
       CHECK(pickResult.size() == 0u);
     }
+  }
+
+  SECTION("pick returns closest hit on self-overlapping curved patch")
+  {
+    using P = BezierPatch::Point;
+
+    // U-shaped patch whose earlier row (row 0..2) sits at z = 0 (farther) and later row
+    // (row 2..4) folds back to z = 10 (closer) when picked from z = 20 looking -Z.
+    // clang-format off
+    auto patchNode = PatchNode{BezierPatch{5, 3, {
+      P{0.0, 0.0,  0.0}, P{5.0, 0.0,  0.0}, P{10.0, 0.0,  0.0},
+      P{0.0, 5.0,  0.0}, P{5.0, 5.0,  0.0}, P{10.0, 5.0,  0.0},
+      P{0.0, 10.0, 5.0}, P{5.0, 10.0, 5.0}, P{10.0, 10.0, 5.0},
+      P{0.0, 5.0, 10.0}, P{5.0, 5.0, 10.0}, P{10.0, 5.0, 10.0},
+      P{0.0, 0.0, 10.0}, P{5.0, 0.0, 10.0}, P{10.0, 0.0, 10.0},
+    }, "material"}};
+    // clang-format on
+
+    const auto editorContext = EditorContext{};
+    auto pickResult = PickResult{};
+    const auto pickRay = vm::ray3d{vm::vec3d{5.0, 2.0, 20.0}, vm::vec3d{0.0, 0.0, -1.0}};
+    patchNode.pick(editorContext, pickRay, pickResult);
+
+    REQUIRE(pickResult.size() == 1u);
+    const auto hit = pickResult.all().front();
+    CHECK(hit.hitPoint().z() > 7.5);
+    CHECK(hit.distance() < 12.5);
   }
 
   SECTION("projectedArea")

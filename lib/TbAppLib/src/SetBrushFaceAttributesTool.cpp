@@ -19,6 +19,7 @@
 
 #include "ui/SetBrushFaceAttributesTool.h"
 
+#include "mdl/ApplyAndSwap.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
@@ -29,8 +30,13 @@
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
+#include "mdl/Map_Patches.h"
+#include "mdl/Map_Picking.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PatchUv.h"
+#include "mdl/PickResult.h"
 #include "mdl/Transaction.h"
 #include "mdl/TransactionScope.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
@@ -41,6 +47,11 @@
 
 #include "kd/contracts.h"
 
+#include "vm/scalar.h"
+#include "vm/vec.h"
+
+#include <optional>
+#include <variant>
 #include <vector>
 
 namespace tb::ui
@@ -81,6 +92,14 @@ bool SetBrushFaceAttributesTool::mouseDoubleClick(const InputState& inputState)
 {
   if (canCopyAttributesFromSelection(inputState))
   {
+    using namespace mdl::HitFilters;
+    const auto& hit = inputState.pickResult().first(
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+    if (hit.type() == mdl::PatchNode::PatchHitType)
+    {
+      return true;
+    }
+
     auto& map = m_document.map();
 
     // The typical use case is, mouseClick() previously copied the selected attributes to
@@ -94,10 +113,22 @@ bool SetBrushFaceAttributesTool::mouseDoubleClick(const InputState& inputState)
     if (const auto* undoCommandName = map.undoCommandName();
         undoCommandName && *undoCommandName == TransferFaceAttributesTransactionName)
     {
+      const auto savedInputState = inputState;
       map.undoCommand();
 
-      copyAttributesFromSelection(inputState, true);
-      return true;
+      auto targetInputState = savedInputState;
+      if (!vm::is_zero(savedInputState.pickRay().direction, vm::Cd::almost_zero()))
+      {
+        auto pickResult = mdl::PickResult::byDistance();
+        mdl::pick(map, savedInputState.pickRay(), pickResult);
+        targetInputState.setPickResult(std::move(pickResult));
+      }
+
+      if (canCopyAttributesFromSelection(targetInputState))
+      {
+        copyAttributesFromSelection(targetInputState, true);
+        return true;
+      }
     }
   }
 
@@ -252,12 +283,56 @@ auto selectTargetFaceHandlesForLinkedGroups(
   return result;
 }
 
+using DragTarget = std::variant<mdl::BrushFaceHandle, mdl::PatchNode*>;
+
+std::optional<DragTarget> selectedSource(const mdl::Map& map)
+{
+  const auto& selection = map.selection();
+  if (selection.brushFaces.size() == 1u)
+  {
+    return selection.brushFaces.front();
+  }
+  if (
+    selection.brushFaces.empty() && selection.nodes.size() == 1u
+    && selection.patches.size() == 1u)
+  {
+    return selection.patches.front();
+  }
+  return std::nullopt;
+}
+
+std::optional<DragTarget> hitToDragTarget(const mdl::Hit& hit)
+{
+  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+  {
+    return *faceHandle;
+  }
+  if (hit.type() == mdl::PatchNode::PatchHitType)
+  {
+    return hit.target<mdl::PatchNode*>();
+  }
+  return std::nullopt;
+}
+
+void restoreSelection(mdl::Map& map, const DragTarget& target)
+{
+  deselectAll(map);
+  if (const auto* faceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+  {
+    selectBrushFaces(map, {*faceHandle});
+  }
+  else if (auto* const* patchNode = std::get_if<mdl::PatchNode*>(&target))
+  {
+    selectNodes(map, {*patchNode});
+  }
+}
+
 void transferFaceAttributes(
   mdl::Map& map,
   const InputState& inputState,
   const mdl::BrushFaceHandle& sourceFaceHandle,
   const std::vector<mdl::BrushFaceHandle>& targetFaceHandles,
-  const mdl::BrushFaceHandle& faceToSelectAfter)
+  const DragTarget& targetToSelectAfter)
 {
   const auto targetFaceHandlesForLinkedGroups =
     selectTargetFaceHandlesForLinkedGroups(sourceFaceHandle, targetFaceHandles);
@@ -289,24 +364,84 @@ void transferFaceAttributes(
     }
   }
 
-  deselectAll(map);
-  selectBrushFaces(map, {faceToSelectAfter});
+  restoreSelection(map, targetToSelectAfter);
   transaction.commit();
+}
+
+void transferAttributes(
+  mdl::Map& map,
+  const InputState& inputState,
+  const DragTarget& source,
+  const DragTarget& target,
+  const vm::vec3d& hitPoint,
+  const bool applyToBrush,
+  const DragTarget& selectionToRestore)
+{
+  const auto style = copyMaterialAttribsRotationModifiersDown(inputState)
+                       ? mdl::WrapStyle::Rotation
+                       : mdl::WrapStyle::Projection;
+  const auto materialOnly = copyMaterialOnlyModifiersDown(inputState);
+
+  if (const auto* sourceFaceHandle = std::get_if<mdl::BrushFaceHandle>(&source))
+  {
+    if (const auto* targetFaceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+    {
+      const auto targetList = applyToBrush
+                                ? mdl::toHandles(targetFaceHandle->node())
+                                : std::vector<mdl::BrushFaceHandle>{*targetFaceHandle};
+      transferFaceAttributes(
+        map, inputState, *sourceFaceHandle, targetList, selectionToRestore);
+    }
+    else if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
+    {
+      auto* targetPatch = *targetPatchPtr;
+      auto transaction = mdl::Transaction{map, TransferFaceAttributesTransactionName};
+      mdl::applyBrushFaceToPatch(
+        map, sourceFaceHandle->face(), *targetPatch, style, hitPoint, materialOnly);
+      transaction.commit();
+    }
+  }
+  else if (auto* const* sourcePatchPtr = std::get_if<mdl::PatchNode*>(&source))
+  {
+    auto* sourcePatch = *sourcePatchPtr;
+    if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
+    {
+      auto* targetPatch = *targetPatchPtr;
+      if (targetPatch != sourcePatch)
+      {
+        auto transaction = mdl::Transaction{map, TransferFaceAttributesTransactionName};
+        mdl::applyPatchToPatch(
+          map, sourcePatch->patch(), *targetPatch, style, hitPoint, materialOnly);
+        transaction.commit();
+      }
+    }
+    else if (const auto* targetFaceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+    {
+      const auto targetFaces = applyToBrush
+                                 ? mdl::toHandles(targetFaceHandle->node())
+                                 : std::vector<mdl::BrushFaceHandle>{*targetFaceHandle};
+      auto transaction = mdl::Transaction{map, TransferFaceAttributesTransactionName};
+      mdl::applyAndSwap(map, "Transfer Patch Attributes", targetFaces, [&](auto& face) {
+        mdl::applyPatchToFace(face, sourcePatch->patch(), style, materialOnly);
+        return true;
+      });
+      transaction.commit();
+    }
+  }
 }
 
 class SetBrushFaceAttributesDragTracker : public GestureTracker
 {
 private:
   mdl::Map& m_map;
-  mdl::BrushFaceHandle m_initialSelectedFaceHandle;
-  std::optional<mdl::BrushFaceHandle> m_sourceFaceHandle;
-  std::optional<mdl::BrushFaceHandle> m_targetFaceHandle;
+  DragTarget m_initialSelectedTarget;
+  std::optional<DragTarget> m_sourceTarget;
+  std::optional<DragTarget> m_target;
 
 public:
-  SetBrushFaceAttributesDragTracker(
-    mdl::Map& map, mdl::BrushFaceHandle initialSelectedFaceHandle)
+  SetBrushFaceAttributesDragTracker(mdl::Map& map, DragTarget initialSelectedTarget)
     : m_map{map}
-    , m_initialSelectedFaceHandle{std::move(initialSelectedFaceHandle)}
+    , m_initialSelectedTarget{std::move(initialSelectedTarget)}
   {
   }
 
@@ -314,39 +449,42 @@ public:
   {
     using namespace mdl::HitFilters;
 
-    const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-    const auto faceHandle = mdl::hitToFaceHandle(hit);
-    if (!faceHandle)
+    const auto& hit = inputState.pickResult().first(
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+    const auto target = hitToDragTarget(hit);
+    if (!target)
     {
       // Dragging over void
       return true;
     }
 
-    if (faceHandle == m_targetFaceHandle)
+    if (target == m_target)
     {
-      // Dragging on the same face as last frame
+      // Dragging on the same target as last frame
       return true;
     }
 
-    if (!m_sourceFaceHandle && !m_targetFaceHandle)
+    if (!m_sourceTarget && !m_target)
     {
       // Start drag
-      m_sourceFaceHandle = m_initialSelectedFaceHandle;
-      m_targetFaceHandle = faceHandle;
+      m_sourceTarget = m_initialSelectedTarget;
+      m_target = target;
     }
     else
     {
-      // Continuing drag onto new face
-      m_sourceFaceHandle = m_targetFaceHandle;
-      m_targetFaceHandle = faceHandle;
+      // Continuing drag onto new target
+      m_sourceTarget = m_target;
+      m_target = target;
     }
 
-    transferFaceAttributes(
+    transferAttributes(
       m_map,
       inputState,
-      *m_sourceFaceHandle,
-      {*m_targetFaceHandle},
-      m_initialSelectedFaceHandle);
+      *m_sourceTarget,
+      *m_target,
+      hit.hitPoint(),
+      false,
+      m_initialSelectedTarget);
 
     return true;
   }
@@ -365,16 +503,16 @@ std::unique_ptr<GestureTracker> SetBrushFaceAttributesTool::acceptMouseDrag(
     return nullptr;
   }
 
-  // Need to have a selected face to start painting alignment
+  // Need to have a selected face or patch to start painting alignment
   auto& map = m_document.map();
-  const auto& selectedFaces = map.selection().brushFaces;
-  if (selectedFaces.size() != 1)
+  const auto source = selectedSource(map);
+  if (!source)
   {
     return nullptr;
   }
 
   map.startTransaction("Drag Apply Face Attributes", mdl::TransactionScope::LongRunning);
-  return std::make_unique<SetBrushFaceAttributesDragTracker>(map, selectedFaces.front());
+  return std::make_unique<SetBrushFaceAttributesDragTracker>(map, *source);
 }
 
 bool SetBrushFaceAttributesTool::cancel()
@@ -390,19 +528,15 @@ void SetBrushFaceAttributesTool::copyAttributesFromSelection(
   contract_pre(canCopyAttributesFromSelection(inputState));
 
   auto& map = m_document.map();
-  const auto selectedFaces = map.selection().brushFaces;
-  contract_assert(!selectedFaces.empty());
+  const auto source = selectedSource(map);
+  contract_assert(source.has_value());
 
-  const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-  if (const auto targetFaceHandle = mdl::hitToFaceHandle(hit))
+  const auto& hit = inputState.pickResult().first(
+    type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+  if (const auto target = hitToDragTarget(hit))
   {
-    const auto sourceFaceHandle = selectedFaces.front();
-    const auto targetList = applyToBrush
-                              ? mdl::toHandles(targetFaceHandle->node())
-                              : std::vector<mdl::BrushFaceHandle>{*targetFaceHandle};
-
-    transferFaceAttributes(
-      map, inputState, sourceFaceHandle, targetList, sourceFaceHandle);
+    transferAttributes(
+      map, inputState, *source, *target, hit.hitPoint(), applyToBrush, *source);
   }
 }
 
@@ -416,13 +550,13 @@ bool SetBrushFaceAttributesTool::canCopyAttributesFromSelection(
     return false;
   }
 
-  const auto selectedFaces = m_document.map().selection().brushFaces;
-  if (selectedFaces.size() != 1)
+  if (!selectedSource(m_document.map()))
   {
     return false;
   }
 
-  const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
+  const auto& hit = inputState.pickResult().first(
+    type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
   return hit.isMatch();
 }
 

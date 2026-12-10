@@ -67,6 +67,10 @@ constexpr size_t EvalBatchSize = 1024u;
 
 std::optional<MarqueeOp> marqueeOpFromModifiers(const ModifierKeyState modifiers)
 {
+  if ((modifiers & ModifierKeys::CtrlCmd) != 0)
+  {
+    return std::nullopt;
+  }
   if (modifiers == ModifierKeys::None)
   {
     return MarqueeOp::Replace;
@@ -75,7 +79,7 @@ std::optional<MarqueeOp> marqueeOpFromModifiers(const ModifierKeyState modifiers
   {
     return MarqueeOp::Add;
   }
-  if (modifiers == ModifierKeys::CtrlCmd)
+  if (modifiers == ModifierKeys::Alt)
   {
     return MarqueeOp::Subtract;
   }
@@ -395,8 +399,11 @@ public:
         const auto count = m_cursor.finished ? m_liveNodes.size() : m_pendingList.size();
         const auto noun = count == 1u ? "object" : "objects";
         const auto modeLabel = enclose ? "Enclose" : "Touch";
+        const auto visibleSuffix =
+          m_tool.visibleOnly() && camera.perspectiveProjection() ? ", Visible" : "";
         const auto hudText = formatCount(count) + " " + noun + " (" + opLabel(m_op) + ", "
-                             + modeLabel + (m_cursor.finished ? ")" : "...)");
+                             + modeLabel + visibleSuffix
+                             + (m_cursor.finished ? ")" : "...)");
         renderService.setForegroundColor(RgbaF{1.0f, 1.0f, 1.0f, 1.0f});
         renderService.renderHeadsUp(hudText);
       }
@@ -530,6 +537,8 @@ private:
     }
 
     const auto startTime = std::chrono::steady_clock::now();
+    const bool visibleOnly =
+      m_tool.visibleOnly() && m_sourceCamera->perspectiveProjection();
     const auto classifier = [&](const vm::bbox3d& bounds) {
       return m_frustum.classifyBounds(bounds);
     };
@@ -545,6 +554,13 @@ private:
           m_visitedGroups,
           m_pendingSet))
       {
+        if (
+          visibleOnly
+          && !isNodeVisibleInMarquee(
+            *matched, *m_sourceCamera, m_frustum, map.worldNode(), editorContext))
+        {
+          return;
+        }
         m_pendingList.push_back(matched);
         const auto& b = matched->physicalBounds();
         if (!m_hasPendingBounds)
@@ -565,9 +581,10 @@ private:
     }
     else
     {
+      const size_t batchSize = visibleOnly ? 64u : EvalBatchSize;
       while (!m_cursor.finished)
       {
-        tree.step_classified(m_cursor, classifier, onLeaf, EvalBatchSize);
+        tree.step_classified(m_cursor, classifier, onLeaf, batchSize);
         if (m_cursor.finished)
         {
           break;
@@ -650,6 +667,11 @@ std::unique_ptr<GestureTracker> MarqueeSelectToolController::acceptMouseDrag(
   const InputState& inputState)
 {
   if (!m_tool.active() || !inputState.mouseButtonsPressed(MouseButtons::Left))
+  {
+    return nullptr;
+  }
+
+  if (inputState.modifierKeysDown(ModifierKeys::CtrlCmd))
   {
     return nullptr;
   }

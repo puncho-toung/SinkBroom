@@ -24,6 +24,7 @@
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/Hit.h"
@@ -34,6 +35,7 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/PickResult.h"
 #include "ui/AssembleBrushTool.h"
+#include "ui/AssemblePatchTool.h"
 #include "ui/CatchConfig.h"
 #include "ui/ClipTool.h" // IWYU pragma: keep
 #include "ui/ControlPointTool.h"
@@ -164,7 +166,8 @@ TEST_CASE("MapViewToolBox")
              {&toolBox.faceTool(), selectNothing},
              {&toolBox.controlPointTool(), selectNothing},
              {&toolBox.clipTool(), selectBrush},
-             {&toolBox.assembleBrushTool(), selectNothing}})
+             {&toolBox.assembleBrushTool(), selectNothing},
+             {&toolBox.assemblePatchTool(), selectNothing}})
       {
         select();
         toolBox.toggleTool(*modalTool);
@@ -211,13 +214,6 @@ TEST_CASE("MapViewToolBox")
       CHECK(toolBox.extrudeTool().active());
       CHECK(toolBox.marqueeSelectTool().active());
       CHECK_FALSE(toolBox.drawShapeTool().active());
-
-      toolBox.setDefaultToolMode(DefaultToolMode::DrawShape);
-      REQUIRE(toolBox.drawShapeTool().active());
-      toolBox.toggleTool(lightVolumeTool);
-      CHECK_FALSE(toolBox.drawShapeTool().active());
-      toolBox.toggleTool(lightVolumeTool);
-      CHECK(toolBox.drawShapeTool().active());
     }
 
     SECTION("is deactivated by Esc")
@@ -378,27 +374,25 @@ TEST_CASE("MapViewToolBox")
     toolBox.toggleTool(lightVolumeTool);
     CHECK(toolPageLayout->currentWidget() == selectPage);
 
-    toolBox.toggleDefaultToolMode();
-    const auto* drawShapePage = toolPageLayout->currentWidget();
-    CHECK(drawShapePage != selectPage);
+    toolBox.toggleAssemblePatchTool();
+    CHECK(toolBox.assemblePatchToolActive());
+    CHECK(toolPageLayout->currentWidget() != selectPage);
 
-    toolBox.toggleTool(lightVolumeTool);
-    CHECK(toolPageLayout->currentWidget() != drawShapePage);
-
-    toolBox.toggleTool(lightVolumeTool);
-    CHECK(toolPageLayout->currentWidget() == drawShapePage);
+    toolBox.toggleAssemblePatchTool();
+    CHECK(toolPageLayout->currentWidget() == selectPage);
   }
 
   SECTION("defaultToolMode")
   {
+    // Select is the sole resting default mode; permanent DrawShape mode stays off.
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
     CHECK(toolBox.marqueeSelectTool().active());
     CHECK_FALSE(toolBox.drawShapeTool().active());
 
     toolBox.toggleDefaultToolMode();
-    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
-    CHECK(toolBox.drawShapeTool().active());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.drawShapeTool().active());
 
     toolBox.toggleTool(toolBox.rotateTool());
     CHECK(toolBox.rotateToolActive());
@@ -408,14 +402,42 @@ TEST_CASE("MapViewToolBox")
 
     REQUIRE(toolBox.deactivateCurrentTool());
     CHECK_FALSE(toolBox.hasActiveModalTool());
-    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
-    CHECK(toolBox.drawShapeTool().active());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.drawShapeTool().active());
 
-    // Simulate document load: resets back to Select default mode
+    // Simulate document load: keeps Select active
     document.documentWasLoadedNotifier();
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
     CHECK(toolBox.marqueeSelectTool().active());
     CHECK_FALSE(toolBox.drawShapeTool().active());
+  }
+
+  SECTION("assemblePatchTool exclusivity, editor context, and tool undo routing")
+  {
+    auto& map = document.map();
+    toolBox.toggleAssemblePatchTool();
+    REQUIRE(toolBox.assemblePatchToolActive());
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(map.editorContext().blockSelection());
+
+    toolBox.assemblePatchTool().setShapeKind(PatchShapeKind::QuadSphere);
+    CHECK_FALSE(map.editorContext().blockSelection());
+
+    toolBox.assemblePatchTool().setShapeKind(PatchShapeKind::Freeform);
+    CHECK(map.editorContext().blockSelection());
+
+    toolBox.assemblePatchTool().commitPolyhedronChange(
+      mdl::Polyhedron3{}, mdl::Polyhedron3{std::vector<vm::vec3d>{{0, 0, 0}}}, "Add Patch Vertex");
+    CHECK(toolBox.canUndoTool());
+    REQUIRE(toolBox.undoTool());
+    CHECK(toolBox.assemblePatchTool().polyhedron().empty());
+    REQUIRE(toolBox.redoTool());
+    CHECK(toolBox.assemblePatchTool().polyhedron().vertexCount() == 1u);
+
+    toolBox.toggleAssembleBrushTool();
+    CHECK_FALSE(toolBox.assemblePatchToolActive());
+    CHECK(toolBox.assembleBrushToolActive());
   }
 }
 

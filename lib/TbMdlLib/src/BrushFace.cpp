@@ -28,6 +28,7 @@
 #include "mdl/TagMatcher.h"
 #include "mdl/TagVisitor.h"
 #include "mdl/UvCoordSystem.h"
+#include "mdl/UvUtils.h"
 
 #include "kd/contracts.h"
 #include "kd/reflection_impl.h"
@@ -660,6 +661,44 @@ void BrushFace::resetUvAxes()
 void BrushFace::resetUvAxesToParaxial()
 {
   m_uvCoordSystem.resetToParaxial(m_boundary.normal, 0.0f);
+}
+
+Result<void> BrushFace::setParallelUvAxes(
+  const vm::vec3d& uAxis, const vm::vec3d& vAxis, const UvAttributes& uvAttributes)
+{
+  if (!m_uvCoordSystem.is<ParallelUvCoordSystem>())
+  {
+    return Error{"Face does not use parallel UV coordinate system"};
+  }
+
+  if (!validateUvAttributes(
+        uvAttributes.offset, uvAttributes.scale, uvAttributes.rotation))
+  {
+    return Error{"UV attributes are invalid"};
+  }
+
+  if (!vm::is_finite(uAxis) || !vm::is_finite(vAxis))
+  {
+    return Error{"UV axes are invalid"};
+  }
+
+  const auto axisCross = vm::cross(uAxis, vAxis);
+  if (vm::is_zero(axisCross, vm::Cd::almost_zero()))
+  {
+    return Error{"UV axes are colinear"};
+  }
+
+  const auto projNormal = vm::normalize(axisCross);
+  if (vm::abs(vm::dot(projNormal, m_boundary.normal)) <= 1e-3)
+  {
+    return Error{"UV projection is perpendicular to face"};
+  }
+
+  return validateUvCoordSystem(uAxis, vAxis, projNormal, uvAttributes)
+         | kdl::transform([&]() {
+             m_uvCoordSystem.restoreSnapshot(UvCoordSystemSnapshot{uAxis, vAxis});
+             m_uvCoordSystem.copyUvAttributes(uvAttributes);
+           });
 }
 
 Result<void> BrushFace::convertToParaxial()

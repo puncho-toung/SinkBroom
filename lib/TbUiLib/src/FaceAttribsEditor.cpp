@@ -20,8 +20,10 @@
 #include "ui/FaceAttribsEditor.h"
 
 #include <QApplication>
+#include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPushButton>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtGlobal>
@@ -29,6 +31,7 @@
 #include "gl/Material.h"
 #include "gl/MaterialManager.h"
 #include "gl/Texture.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
@@ -39,8 +42,13 @@
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
 #include "mdl/Map_Brushes.h"
+#include "mdl/Map_Patches.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PatchUv.h"
+#include "mdl/Transaction.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/UvAlignment.h"
+#include "mdl/UvWrap.h"
 #include "mdl/WorldNode.h"
 #include "ui/BitmapButton.h"
 #include "ui/BorderLine.h"
@@ -96,6 +104,63 @@ std::tuple<QList<int>, QStringList, QStringList> getFlags(
   return {std::move(values), std::move(names), std::move(descriptions)};
 }
 
+template <typename FaceFn, typename PatchFn>
+void applySurfaceUvAction(
+  mdl::Map& map,
+  const std::string& transactionName,
+  FaceFn&& faceFn,
+  PatchFn&& patchFn)
+{
+  const bool hasFaces = map.selection().hasAnyBrushFaces();
+  const bool hasPatches = !map.selection().allPatches().empty();
+  if (hasFaces && hasPatches)
+  {
+    auto transaction = mdl::Transaction{map, transactionName};
+    faceFn();
+    patchFn();
+    transaction.commit();
+  }
+  else if (hasFaces)
+  {
+    faceFn();
+  }
+  else if (hasPatches)
+  {
+    patchFn();
+  }
+}
+
+template <typename FaceFn, typename PatchFn>
+bool applySurfaceUvAttribute(mdl::Map& map, FaceFn&& faceFn, PatchFn&& patchFn)
+{
+  const bool hasFaces = map.selection().hasAnyBrushFaces();
+  const bool hasPatches = !map.selection().allPatches().empty();
+  if (!hasFaces && !hasPatches)
+  {
+    return true;
+  }
+
+  if (hasFaces && hasPatches)
+  {
+    auto transaction = mdl::Transaction{map, "Change Face Attributes"};
+    const bool ok = faceFn() && patchFn();
+    if (ok)
+    {
+      transaction.commit();
+    }
+    else
+    {
+      transaction.cancel();
+    }
+    return ok;
+  }
+  if (hasFaces)
+  {
+    return faceFn();
+  }
+  return patchFn();
+}
+
 } // namespace
 
 FaceAttribsEditor::FaceAttribsEditor(
@@ -121,7 +186,12 @@ void FaceAttribsEditor::alignClicked()
                         ? mdl::UvPolicy::prev
                         : mdl::UvPolicy::next;
 
-  alignUv(m_document.map(), policy);
+  auto& map = m_document.map();
+  applySurfaceUvAction(
+    map,
+    "Align Texture",
+    [&]() { alignUv(map, policy); },
+    [&]() { mdl::alignPatchUv(map, policy); });
 }
 
 void FaceAttribsEditor::justifyClicked(const mdl::UvJustifyDirection uvJustifyDirection)
@@ -130,7 +200,12 @@ void FaceAttribsEditor::justifyClicked(const mdl::UvJustifyDirection uvJustifyDi
                           ? mdl::UvPolicy::prev
                           : mdl::UvPolicy::next;
 
-  justifyUv(m_document.map(), uvJustifyDirection, uvPolicy);
+  auto& map = m_document.map();
+  applySurfaceUvAction(
+    map,
+    "Justify Texture",
+    [&]() { justifyUv(map, uvJustifyDirection, uvPolicy); },
+    [&]() { mdl::justifyPatchUv(map, uvJustifyDirection, uvPolicy); });
 }
 
 void FaceAttribsEditor::fitClicked(const mdl::UvFitDirection uvFitDirection)
@@ -143,23 +218,60 @@ void FaceAttribsEditor::fitClicked(const mdl::UvFitDirection uvFitDirection)
                            ? mdl::UvFitMode::trimSheet
                            : mdl::UvFitMode::fitToFace;
 
-  fitUv(m_document.map(), uvFitDirection, uvPolicy, uvFitMode);
+  auto& map = m_document.map();
+  applySurfaceUvAction(
+    map,
+    "Fit Texture",
+    [&]() { fitUv(map, uvFitDirection, uvPolicy, uvFitMode); },
+    [&]() { mdl::fitPatchUv(map, uvFitDirection, uvPolicy, uvFitMode); });
 }
 
 void FaceAttribsEditor::autoFitClicked()
 {
-  autoFitUv(m_document.map());
+  auto& map = m_document.map();
+  applySurfaceUvAction(
+    map,
+    "Auto Fit Texture",
+    [&]() { autoFitUv(map); },
+    [&]() { mdl::autoFitPatchUv(map); });
+}
+
+void FaceAttribsEditor::wrapUvClicked(const mdl::UvWrapMode mode)
+{
+  const auto seamlessFit = !qApp->keyboardModifiers().testFlag(Qt::ShiftModifier);
+  auto& map = m_document.map();
+  const bool wrapFaces =
+    map.selection().hasAnyBrushFaces()
+    && mdl::isParallelUvCoordSystem(map.worldNode().mapFormat());
+  const bool wrapPatches = !map.selection().allPatches().empty();
+
+  if (wrapFaces && wrapPatches)
+  {
+    auto transaction = mdl::Transaction{map, "Wrap UV"};
+    mdl::wrapUv(map, mode, seamlessFit);
+    mdl::wrapPatchUv(map, mode, seamlessFit);
+    transaction.commit();
+  }
+  else if (wrapFaces)
+  {
+    mdl::wrapUv(map, mode, seamlessFit);
+  }
+  else if (wrapPatches)
+  {
+    mdl::wrapPatchUv(map, mode, seamlessFit);
+  }
 }
 
 void FaceAttribsEditor::xOffsetChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
-  {
-    return;
-  }
-
-  if (!setBrushFaceAttributes(map, {.xOffset = mdl::SetValue{float(value)}}))
+  const auto ok = applySurfaceUvAttribute(
+    map,
+    [&]() {
+      return setBrushFaceAttributes(map, {.xOffset = mdl::SetValue{float(value)}});
+    },
+    [&]() { return mdl::setPatchUvOffset(map, float(value), std::nullopt); });
+  if (!ok)
   {
     updateControls();
   }
@@ -168,12 +280,13 @@ void FaceAttribsEditor::xOffsetChanged(const double value)
 void FaceAttribsEditor::yOffsetChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
-  {
-    return;
-  }
-
-  if (!setBrushFaceAttributes(map, {.yOffset = mdl::SetValue{float(value)}}))
+  const auto ok = applySurfaceUvAttribute(
+    map,
+    [&]() {
+      return setBrushFaceAttributes(map, {.yOffset = mdl::SetValue{float(value)}});
+    },
+    [&]() { return mdl::setPatchUvOffset(map, std::nullopt, float(value)); });
+  if (!ok)
   {
     updateControls();
   }
@@ -182,12 +295,13 @@ void FaceAttribsEditor::yOffsetChanged(const double value)
 void FaceAttribsEditor::rotationChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
-  {
-    return;
-  }
-
-  if (!setBrushFaceAttributes(map, {.rotation = mdl::SetValue{float(value)}}))
+  const auto ok = applySurfaceUvAttribute(
+    map,
+    [&]() {
+      return setBrushFaceAttributes(map, {.rotation = mdl::SetValue{float(value)}});
+    },
+    [&]() { return mdl::setPatchUvRotation(map, float(value)); });
+  if (!ok)
   {
     updateControls();
   }
@@ -196,12 +310,13 @@ void FaceAttribsEditor::rotationChanged(const double value)
 void FaceAttribsEditor::xScaleChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
-  {
-    return;
-  }
-
-  if (!setBrushFaceAttributes(map, {.xScale = mdl::SetValue{float(value)}}))
+  const auto ok = applySurfaceUvAttribute(
+    map,
+    [&]() {
+      return setBrushFaceAttributes(map, {.xScale = mdl::SetValue{float(value)}});
+    },
+    [&]() { return mdl::setPatchUvScale(map, float(value), std::nullopt); });
+  if (!ok)
   {
     updateControls();
   }
@@ -210,12 +325,13 @@ void FaceAttribsEditor::xScaleChanged(const double value)
 void FaceAttribsEditor::yScaleChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
-  {
-    return;
-  }
-
-  if (!setBrushFaceAttributes(map, {.yScale = mdl::SetValue{float(value)}}))
+  const auto ok = applySurfaceUvAttribute(
+    map,
+    [&]() {
+      return setBrushFaceAttributes(map, {.yScale = mdl::SetValue{float(value)}});
+    },
+    [&]() { return mdl::setPatchUvScale(map, std::nullopt, float(value)); });
+  if (!ok)
   {
     updateControls();
   }
@@ -554,6 +670,49 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
 
   m_colorEditor->setValidator(new ColorValidator{});
 
+  const auto makeWrapButton = [&](const QString& text, const QString& tooltip) {
+    auto* button = new QPushButton{text};
+    button->setToolTip(tooltip);
+    button->setFocusPolicy(Qt::NoFocus);
+    button->setMinimumWidth(0);
+    setSmallStyle(button);
+    return button;
+  };
+
+  const auto shiftLabel = nativeModifierLabel(Qt::SHIFT);
+  m_wrapCylindricalButton = makeWrapButton(
+    tr("Cyl/Cone"),
+    tr("Wrap UVs cylindrically / conically around selected faces.\nHold %1 to keep "
+       "current scale without seamless repeat fitting.")
+      .arg(shiftLabel));
+  m_wrapSphericalButton = makeWrapButton(
+    tr("Sphere"),
+    tr("Wrap UVs spherically around selected faces.\nHold %1 to keep current scale "
+       "without seamless repeat fitting.")
+      .arg(shiftLabel));
+  m_wrapPlanarButton = makeWrapButton(
+    tr("Planar"),
+    tr("Wrap UVs planarly onto selected faces.\nHold %1 to keep current scale without "
+       "seamless repeat fitting.")
+      .arg(shiftLabel));
+  m_wrapBoxButton = makeWrapButton(
+    tr("Box"),
+    tr("Wrap UVs with horizon-locked box projection onto selected faces.\nHold %1 to "
+       "keep current scale without seamless repeat fitting.")
+      .arg(shiftLabel));
+
+  auto* wrapLabel = new QLabel{"Wrap"};
+  setEmphasizedStyle(wrapLabel);
+  auto* wrapLayout = new QHBoxLayout{};
+  wrapLayout->setContentsMargins(0, 0, 0, 0);
+  wrapLayout->setSpacing(LayoutConstants::NarrowHMargin);
+  wrapLayout->addWidget(m_wrapCylindricalButton);
+  wrapLayout->addWidget(m_wrapSphericalButton);
+  wrapLayout->addWidget(m_wrapPlanarButton);
+  wrapLayout->addWidget(m_wrapBoxButton);
+  auto* wrapWidget = new QWidget{};
+  wrapWidget->setLayout(wrapLayout);
+
   const Qt::Alignment LabelFlags = Qt::AlignVCenter | Qt::AlignRight;
   const Qt::Alignment ValueFlags = Qt::AlignVCenter;
 
@@ -612,6 +771,11 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   ++r;
   c = 0;
 
+  faceAttribsLayout->addWidget(wrapLabel, r, c++, LabelFlags);
+  faceAttribsLayout->addWidget(wrapWidget, r, c++, 1, 3);
+  ++r;
+  c = 0;
+
   faceAttribsLayout->setColumnStretch(1, 1);
   faceAttribsLayout->setColumnStretch(3, 1);
 
@@ -643,6 +807,18 @@ void FaceAttribsEditor::bindEvents()
     fitClicked(mdl::UvFitDirection::Vertical);
   });
   connect(m_autoFitButton, &QAbstractButton::clicked, [&]() { autoFitClicked(); });
+  connect(m_wrapCylindricalButton, &QAbstractButton::clicked, this, [this]() {
+    wrapUvClicked(mdl::UvWrapMode::Cylindrical);
+  });
+  connect(m_wrapSphericalButton, &QAbstractButton::clicked, this, [this]() {
+    wrapUvClicked(mdl::UvWrapMode::Spherical);
+  });
+  connect(m_wrapPlanarButton, &QAbstractButton::clicked, this, [this]() {
+    wrapUvClicked(mdl::UvWrapMode::Planar);
+  });
+  connect(m_wrapBoxButton, &QAbstractButton::clicked, this, [this]() {
+    wrapUvClicked(mdl::UvWrapMode::Box);
+  });
 
   connect(
     m_xOffsetEditor,
@@ -980,7 +1156,43 @@ void FaceAttribsEditor::updateControls()
     }
   }
 
-  if (hasAnyFaces)
+  bool hasAnyPatches = false;
+  bool hasAnySurfaces = hasAnyFaces;
+  for (const auto* patchNode : selection.allPatches())
+  {
+    hasAnyPatches = true;
+    const auto& patch = patchNode->patch();
+    const auto summary = mdl::computePatchUvSummary(patch);
+    if (!hasAnySurfaces)
+    {
+      hasAnySurfaces = true;
+      singleMaterial = patch.material();
+      materialName = patch.materialName();
+      xOffset = summary.offset.x();
+      yOffset = summary.offset.y();
+      rotation = summary.rotation;
+      xScale = summary.scale.x();
+      yScale = summary.scale.y();
+    }
+    else
+    {
+      materialMulti |= (materialName != patch.materialName());
+      xOffsetMulti |= (std::abs(xOffset - summary.offset.x()) > 1e-3f);
+      yOffsetMulti |= (std::abs(yOffset - summary.offset.y()) > 1e-3f);
+      rotationMulti |= (std::abs(rotation - summary.rotation) > 1e-3f);
+      xScaleMulti |= (std::abs(xScale - summary.scale.x()) > 1e-4f);
+      yScaleMulti |= (std::abs(yScale - summary.scale.y()) > 1e-4f);
+
+      if (
+        materialMulti && xOffsetMulti && yOffsetMulti && rotationMulti && xScaleMulti
+        && yScaleMulti)
+      {
+        break;
+      }
+    }
+  }
+
+  if (hasAnySurfaces)
   {
     m_alignButton->setEnabled(true);
     m_justifyUpButton->setEnabled(true);
@@ -991,15 +1203,19 @@ void FaceAttribsEditor::updateControls()
     m_fitVButton->setEnabled(true);
     m_autoFitButton->setEnabled(true);
 
+    const auto canWrap =
+      (hasAnyFaces && mdl::isParallelUvCoordSystem(m_document.map().worldNode().mapFormat()))
+      || hasAnyPatches;
+    m_wrapCylindricalButton->setEnabled(canWrap);
+    m_wrapSphericalButton->setEnabled(canWrap);
+    m_wrapPlanarButton->setEnabled(canWrap);
+    m_wrapBoxButton->setEnabled(canWrap);
+
     m_xOffsetEditor->setEnabled(true);
     m_yOffsetEditor->setEnabled(true);
     m_rotationEditor->setEnabled(true);
     m_xScaleEditor->setEnabled(true);
     m_yScaleEditor->setEnabled(true);
-    m_surfaceValueEditor->setEnabled(true);
-    m_surfaceFlagsEditor->setEnabled(true);
-    m_contentFlagsEditor->setEnabled(true);
-    m_colorEditor->setEnabled(true);
 
     if (materialMulti)
     {
@@ -1010,7 +1226,7 @@ void FaceAttribsEditor::updateControls()
     }
     else
     {
-      if (materialName == mdl::BrushFace::NoMaterialName)
+      if (materialName == mdl::BrushFace::NoMaterialName || materialName.empty())
       {
         m_materialName->setText("none");
         m_materialName->setEnabled(false);
@@ -1040,6 +1256,37 @@ void FaceAttribsEditor::updateControls()
     setValueOrMulti(m_rotationEditor, rotationMulti, double(rotation));
     setValueOrMulti(m_xScaleEditor, xScaleMulti, double(xScale));
     setValueOrMulti(m_yScaleEditor, yScaleMulti, double(yScale));
+  }
+  else
+  {
+    m_alignButton->setEnabled(false);
+    m_justifyUpButton->setEnabled(false);
+    m_justifyDownButton->setEnabled(false);
+    m_justifyLeftButton->setEnabled(false);
+    m_justifyRightButton->setEnabled(false);
+    m_fitHButton->setEnabled(false);
+    m_fitVButton->setEnabled(false);
+    m_autoFitButton->setEnabled(false);
+
+    m_wrapCylindricalButton->setEnabled(false);
+    m_wrapSphericalButton->setEnabled(false);
+    m_wrapPlanarButton->setEnabled(false);
+    m_wrapBoxButton->setEnabled(false);
+
+    disableAndSetPlaceholder(m_xOffsetEditor, "n/a");
+    disableAndSetPlaceholder(m_yOffsetEditor, "n/a");
+    disableAndSetPlaceholder(m_xScaleEditor, "n/a");
+    disableAndSetPlaceholder(m_yScaleEditor, "n/a");
+    disableAndSetPlaceholder(m_rotationEditor, "n/a");
+  }
+
+  if (hasAnyFaces)
+  {
+    m_surfaceValueEditor->setEnabled(true);
+    m_surfaceFlagsEditor->setEnabled(true);
+    m_contentFlagsEditor->setEnabled(true);
+    m_colorEditor->setEnabled(true);
+
     setValueOrMulti(m_surfaceValueEditor, surfaceValueMulti, double(surfaceValue));
     if (hasColorValue)
     {
@@ -1069,20 +1316,6 @@ void FaceAttribsEditor::updateControls()
   }
   else
   {
-    m_alignButton->setEnabled(false);
-    m_justifyUpButton->setEnabled(false);
-    m_justifyDownButton->setEnabled(false);
-    m_justifyLeftButton->setEnabled(false);
-    m_justifyRightButton->setEnabled(false);
-    m_fitHButton->setEnabled(false);
-    m_fitVButton->setEnabled(false);
-    m_autoFitButton->setEnabled(false);
-
-    disableAndSetPlaceholder(m_xOffsetEditor, "n/a");
-    disableAndSetPlaceholder(m_yOffsetEditor, "n/a");
-    disableAndSetPlaceholder(m_xScaleEditor, "n/a");
-    disableAndSetPlaceholder(m_yScaleEditor, "n/a");
-    disableAndSetPlaceholder(m_rotationEditor, "n/a");
     disableAndSetPlaceholder(m_surfaceValueEditor, "n/a");
 
     m_surfaceFlagsEditor->setEnabled(false);

@@ -7,7 +7,14 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AngleIndicatorRenderer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Animation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AssembleBrushTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AssembleBrushToolController2D.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AssembleBrushToolController3D.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AssemblePatchTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AssemblePatchToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BendTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BendToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BevelTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BevelToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraAnimation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraLinkHelper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraTool2D.cpp
@@ -39,6 +46,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GestureTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HandleDragTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/InputState.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/InsetTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/InsetToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Lasso.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeToolController.cpp
@@ -55,6 +64,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RotateToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SculptPaintTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SculptPaintToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectionTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SetBrushFaceAttributesTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ShearTool.cpp
@@ -65,6 +76,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Tool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolChain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TwistTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TwistToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvCameraTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvOffsetTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvOriginTool.cpp
@@ -83,7 +96,14 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AngleIndicatorRenderer.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Animation.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AssembleBrushTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AssembleBrushToolController2D.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AssembleBrushToolController3D.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AssemblePatchTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/AssemblePatchToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BendTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BendToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BevelTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BevelToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BrushHandleToolBase.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CameraAnimation.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CameraLinkHelper.h
@@ -117,6 +137,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GestureTracker.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HandleDragTracker.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InputState.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InsetTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InsetToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Lasso.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeToolController.h
@@ -136,6 +158,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RotateToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SculptPaintTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SculptPaintToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SelectionTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SetBrushFaceAttributesTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ShearTool.h
@@ -146,6 +170,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Tool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolChain.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TwistTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TwistToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvCameraTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvOffsetTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvOriginTool.h

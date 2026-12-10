@@ -19,10 +19,13 @@
 
 #pragma once
 
+#include "base/Notifier.h"
 #include "base/NotifierConnection.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/HitType.h"
+#include "mdl/PatchGeometryOps.h"
 #include "ui/Tool.h"
 
 #include "kd/reflection_decl.h"
@@ -32,6 +35,7 @@
 #include "vm/ray.h"
 #include "vm/vec.h"
 
+#include <optional>
 #include <variant>
 #include <vector>
 
@@ -47,6 +51,7 @@ namespace mdl
 class BrushFace;
 class Grid;
 class Hit;
+class PatchNode;
 class PickResult;
 } // namespace mdl
 
@@ -97,8 +102,27 @@ struct ExtrudeHitData
   kdl_reflect_decl(ExtrudeHitData, face, dragReference, initialHandlePosition);
 };
 
+struct PatchExtrudeHitData
+{
+  mdl::PatchNode* patchNode = nullptr;
+  mdl::PatchEdgeSide side = mdl::PatchEdgeSide::Top;
+  mdl::BezierPatch patchAtDragStart;
+  vm::vec3d avgOutwardTangent;
+  std::vector<vm::vec3d> polyline;
+  vm::vec3d initialHandlePosition;
+
+  PatchExtrudeHitData(
+    mdl::PatchNode* i_patchNode,
+    mdl::PatchEdgeSide i_side,
+    mdl::BezierPatch i_patchAtDragStart,
+    vm::vec3d i_avgOutwardTangent,
+    std::vector<vm::vec3d> i_polyline,
+    vm::vec3d i_initialHandlePosition);
+};
+
 /**
- * Tool for extruding faces along their normals (Shift+LMB Drag).
+ * Tool for extruding faces along their normals (Shift+LMB Drag) and patch outer edges
+ * along their boundary curve tangents.
  *
  * Also:
  *  - split brushes outward/inward (Ctrl+Shift+LMB Drag)
@@ -106,12 +130,16 @@ struct ExtrudeHitData
  *    (Alt+Shift+LMB Drag, 3D views; movement is constrained to the face normal
  *    by the controller)
  *  - move faces freely (Alt+Shift+LMB Drag, 2D views only)
- *  - stamp a new brush from the dragged face (Ctrl+Alt+Shift+LMB Drag)
+ *  - stamp a new brush from the dragged face (Ctrl+Alt+Shift+LMB Drag, or plain LMB when
+ *    modal disconnected face extrude mode is active via Shift+Space)
  */
 class ExtrudeTool : public Tool
 {
 public:
   static const mdl::HitType::Type ExtrudeHitType;
+  static const mdl::HitType::Type PatchExtrudeHitType;
+
+  Notifier<> modalModeDidChangeNotifier;
 
 private:
   MapDocument& m_document;
@@ -122,8 +150,10 @@ private:
    * Otherwise, we cannot show the proposed drag handles in all views.
    */
   std::vector<ExtrudeDragHandle> m_proposedDragHandles;
+  std::optional<PatchExtrudeHitData> m_proposedPatchEdge;
   bool m_dragging;
   bool m_requireProximityForHorizonPick = false;
+  bool m_modalDisconnectedMode = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -133,6 +163,9 @@ public:
   bool applies() const;
 
   void setRequireProximityForHorizonPick(bool require);
+
+  bool modalDisconnectedMode() const;
+  void setModalDisconnectedMode(bool enabled);
 
   const mdl::Grid& grid() const;
 
@@ -150,6 +183,7 @@ public:
    * updateProposedDragHandles.
    */
   const std::vector<ExtrudeDragHandle>& proposedDragHandles() const;
+  const std::optional<PatchExtrudeHitData>& proposedPatchEdge() const;
 
   /**
    * Updates the proposed drag handles according to the given picking result.
@@ -167,6 +201,10 @@ public:
 
   void beginStamp();
   bool stamp(const vm::vec3d& handleDelta, ExtrudeDragState& dragState);
+
+  void beginPatchExtrude();
+  bool patchExtrude(const PatchExtrudeHitData& hitData, double distance);
+  void commitPatchExtrude(bool moved);
 
   void commit(const ExtrudeDragState& dragState);
   void cancel();

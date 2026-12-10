@@ -269,6 +269,8 @@ public:
   vm::vec3d vAxis() const;
   void resetUvAxes();
   void resetUvAxesToParaxial();
+  Result<void> setParallelUvAxes(
+    const vm::vec3d& uAxis, const vm::vec3d& vAxis, const UvAttributes& uvAttributes);
 
   Result<void> convertToParaxial();
   Result<void> convertToParallel();

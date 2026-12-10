@@ -33,12 +33,15 @@
 #include "mdl/Map_Selection.h" // IWYU pragma: keep
 #include "mdl/Map_VisportalCurtains.h"
 #include "mdl/Tag.h"
+#include "mdl/UvWrap.h"
 #include "prefs/Preferences.h"
 #include "ui/AasPanel.h"
 #include "ui/ActionExecutionContext.h"
 #include "ui/AppController.h" // IWYU pragma: keep
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
+#include "ui/GeometryToolsPalette.h"
+#include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapInspector.h"
 #include "ui/MapView.h"
@@ -46,6 +49,7 @@
 #include "ui/MapViewToolBox.h" // IWYU pragma: keep
 #include "ui/MapWindow.h"
 #include "ui/MarqueeSelectTool.h"
+#include "ui/SculptPaintTool.h"
 #include "ui/StandardShortcut.h"
 #include "ui/VisportalCurtainsDialog.h"
 
@@ -181,13 +185,25 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Create brush"},
     "Create Brush",
-    ActionContext::View3D | ActionContext::AnyOrNoSelection
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection
       | ActionContext::AssembleBrushTool,
     KeySequence{"Return"},
     [](auto& context) { context.mapView().assembleBrush(); },
     [](const auto& context) {
       return context.hasDocument()
              && context.mapWindow().toolBox().assembleBrushToolActive();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Create patch"},
+    "Create Patch",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection
+      | ActionContext::AssemblePatchTool,
+    KeySequence{"Return"},
+    [](auto& context) { context.mapView().assemblePatch(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().assemblePatchToolActive();
     },
   });
   addAction(Action{
@@ -221,6 +237,27 @@ void ActionManager::createViewActions()
     },
   });
   addAction(Action{
+    std::filesystem::path{"Controls/Map view/Perform twist"},
+    "Perform Twist",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::TwistTool,
+    KeySequence{"Return"},
+    [](auto& context) { context.mapView().performTwist(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().twistToolActive();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Perform inset"},
+    "Perform Inset",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::InsetTool,
+    KeySequence{"Return"},
+    [](auto& context) { context.mapView().performInset(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().canPerformInset();
+    },
+  });
+  addAction(Action{
     std::filesystem::path{"Controls/Map view/Decrease sweep scale"},
     "Decrease Sweep Scale",
     ActionContext::AnyView | ActionContext::SelectionOwnedByTool
@@ -238,6 +275,33 @@ void ActionManager::createViewActions()
     [](auto& context) { context.mapView().increaseSweepScale(); },
     [](const auto& context) { return context.hasDocument(); },
   });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Decrease sculpt size"},
+    "Decrease Sculpt Size",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection
+      | ActionContext::SculptPaintTool,
+    KeySequence{"["},
+    [](auto& context) { context.mapView().decreaseSculptSize(); },
+    [](const auto& context) { return context.hasDocument(); },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Increase sculpt size"},
+    "Increase Sculpt Size",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection
+      | ActionContext::SculptPaintTool,
+    KeySequence{"]"},
+    [](auto& context) { context.mapView().increaseSculptSize(); },
+    [](const auto& context) { return context.hasDocument(); },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Cycle sculpt shape"},
+    "Cycle Sculpt Shape",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection
+      | ActionContext::SculptPaintTool,
+    KeySequence{"O"},
+    [](auto& context) { context.mapView().cycleSculptShape(); },
+    [](const auto& context) { return context.hasDocument(); },
+  });
 
   /* ========== Translation ========== */
   // applies to objects, vertices, handles (e.g. rotation center, sweep handle)
@@ -247,7 +311,9 @@ void ActionManager::createViewActions()
     "Move Forward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"Up"},
     [](auto& context) { context.mapView().move(vm::direction::forward); },
     [](const auto& context) { return context.hasDocument(); },
@@ -257,7 +323,9 @@ void ActionManager::createViewActions()
     "Move Backward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"Down"},
     [](auto& context) { context.mapView().move(vm::direction::backward); },
     [](const auto& context) { return context.hasDocument(); },
@@ -267,7 +335,9 @@ void ActionManager::createViewActions()
     "Move Left",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"Left"},
     [](auto& context) { context.mapView().move(vm::direction::left); },
     [](const auto& context) { return context.hasDocument(); },
@@ -277,7 +347,9 @@ void ActionManager::createViewActions()
     "Move Right",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"Right"},
     [](auto& context) { context.mapView().move(vm::direction::right); },
     [](const auto& context) { return context.hasDocument(); },
@@ -287,7 +359,9 @@ void ActionManager::createViewActions()
     "Move Up",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"PgUp"},
     [](auto& context) { context.mapView().move(vm::direction::up); },
     [](const auto& context) { return context.hasDocument(); },
@@ -297,10 +371,86 @@ void ActionManager::createViewActions()
     "Move Down",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
+      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
+      | ActionContext::NoTool,
     KeySequence{"PgDown"},
     [](auto& context) { context.mapView().move(vm::direction::down); },
     [](const auto& context) { return context.hasDocument(); },
+  });
+
+  // Inset volume nudging when no map objects are selected
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume up; Move inset volume forward"},
+    "Move Inset Volume Forward",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"Up"},
+    [](auto& context) { context.mapView().move(vm::direction::forward); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume down; Move inset volume backward"},
+    "Move Inset Volume Backward",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"Down"},
+    [](auto& context) { context.mapView().move(vm::direction::backward); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume left"},
+    "Move Inset Volume Left",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"Left"},
+    [](auto& context) { context.mapView().move(vm::direction::left); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume right"},
+    "Move Inset Volume Right",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"Right"},
+    [](auto& context) { context.mapView().move(vm::direction::right); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume backward; Move inset volume up"},
+    "Move Inset Volume Up",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"PgUp"},
+    [](auto& context) { context.mapView().move(vm::direction::up); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Move inset volume forward; Move inset volume down"},
+    "Move Inset Volume Down",
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    KeySequence{"PgDown"},
+    [](auto& context) { context.mapView().move(vm::direction::down); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
+             && context.mapWindow().toolBox().insetTool().hasVolume()
+             && !context.mapWindow().toolBox().insetTool().dragging();
+    },
   });
 
   /* ========== Duplication ========== */
@@ -375,7 +525,7 @@ void ActionManager::createViewActions()
     "Roll Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Up"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::roll, true); },
     [](const auto& context) { return context.hasDocument(); },
@@ -385,7 +535,7 @@ void ActionManager::createViewActions()
     "Roll Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Down"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::roll, false); },
     [](const auto& context) { return context.hasDocument(); },
@@ -395,7 +545,7 @@ void ActionManager::createViewActions()
     "Yaw Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Left"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::yaw, true); },
     [](const auto& context) { return context.hasDocument(); },
@@ -405,7 +555,7 @@ void ActionManager::createViewActions()
     "Yaw Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Right"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::yaw, false); },
     [](const auto& context) { return context.hasDocument(); },
@@ -415,7 +565,7 @@ void ActionManager::createViewActions()
     "Pitch Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgUp"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::pitch, true); },
     [](const auto& context) { return context.hasDocument(); },
@@ -425,7 +575,7 @@ void ActionManager::createViewActions()
     "Pitch Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
-      | ActionContext::SweepTool | ActionContext::NoTool,
+      | ActionContext::SweepTool | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgDown"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::pitch, false); },
     [](const auto& context) { return context.hasDocument(); },
@@ -1278,6 +1428,27 @@ void ActionManager::createEditMenu()
       return context.hasDocument() && context.mapWindow().canConvertSelectionToPatches();
     },
   }));
+  patchEditingMenu.addItem(addAction(Action{
+    "Menu/Edit/Convert and Merge Brushes to Patches",
+    "Convert and Merge Brushes to Patches",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().convertAndMergeBrushesToPatches(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().canConvertAndMergeBrushesToPatches();
+    },
+  }));
+  patchEditingMenu.addItem(addAction(Action{
+    "Menu/Edit/Invert Patch Facing",
+    "Invert Patch Facing",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().invertPatches(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canInvertPatches();
+    },
+  }));
 
   auto& materialsMenu = editMenu.addMenu("Materials");
   materialsMenu.addItem(addAction(Action{
@@ -1308,6 +1479,49 @@ void ActionManager::createEditMenu()
     KeySequence{},
     [](auto& context) { context.mapWindow().replaceMaterial(); },
     [](const auto& context) { return context.hasDocument(); },
+  }));
+  materialsMenu.addSeparator();
+
+  auto& wrapUvMenu = materialsMenu.addMenu("Wrap UV");
+  wrapUvMenu.addItem(addAction(Action{
+    "Menu/Edit/Wrap UV/Cylindrical",
+    "Wrap Cylindrical / Conical",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().wrapUv(mdl::UvWrapMode::Cylindrical); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canWrapUv();
+    },
+  }));
+  wrapUvMenu.addItem(addAction(Action{
+    "Menu/Edit/Wrap UV/Spherical",
+    "Wrap Spherical",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().wrapUv(mdl::UvWrapMode::Spherical); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canWrapUv();
+    },
+  }));
+  wrapUvMenu.addItem(addAction(Action{
+    "Menu/Edit/Wrap UV/Planar",
+    "Wrap Planar",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().wrapUv(mdl::UvWrapMode::Planar); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canWrapUv();
+    },
+  }));
+  wrapUvMenu.addItem(addAction(Action{
+    "Menu/Edit/Wrap UV/Box",
+    "Wrap Box (Horizon-Locked)",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().wrapUv(mdl::UvWrapMode::Box); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canWrapUv();
+    },
   }));
 }
 
@@ -1504,6 +1718,22 @@ void ActionManager::createToolsMenu()
     std::filesystem::path{"BrushTool.svg"},
   }));
   toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Bezier Patch Tool",
+    "Bezier Patch Tool",
+    ActionContext::Any,
+    KeySequence{"Shift+B"},
+    [](auto& context) { context.mapWindow().toolBox().toggleAssemblePatchTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleAssemblePatchTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().assemblePatchToolActive();
+    },
+    std::filesystem::path{"PatchTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Clip Tool",
     "Clip Tool",
     ActionContext::Any,
@@ -1605,6 +1835,91 @@ void ActionManager::createToolsMenu()
     std::filesystem::path{"ShearTool.svg"},
   }));
   toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Geometry Tools",
+    "Geometry Tools",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toggleGeometryToolsPalette(); },
+    [](const auto& context) { return context.hasDocument(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && (context.mapWindow().geometryToolsPaletteVisible()
+                 || context.mapWindow().toolBox().anyGeometryToolActive());
+    },
+    std::filesystem::path{"GeometryTools.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Bevel Tool",
+    "Bevel Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleBevelTool(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().canToggleBevelTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().bevelToolActive();
+    },
+    std::filesystem::path{"BevelTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Twist Tool",
+    "Twist Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleTwistTool(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().canToggleTwistTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().twistToolActive();
+    },
+    std::filesystem::path{"TwistTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Bend Tool",
+    "Bend Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleBendTool(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().canToggleBendTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().bendToolActive();
+    },
+    std::filesystem::path{"BendTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Inset Tool",
+    "Inset Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleInsetTool(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().canToggleInsetTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive();
+    },
+    std::filesystem::path{"InsetTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Modal Face Extrude",
+    "Modal Face Extrude",
+    ActionContext::Any,
+    KeySequence{"Shift+Space"},
+    [](auto& context) { context.mapWindow().toolBox().toggleModalExtrudeTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleModalExtrudeTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().modalExtrudeToolActive();
+    },
+  }));
+  toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Vertex Tool",
     "Vertex Tool",
     ActionContext::Any,
@@ -1650,6 +1965,22 @@ void ActionManager::createToolsMenu()
     std::filesystem::path{"FaceTool.svg"},
   }));
   toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Sculpt and Paint Tool",
+    "Sculpt / Paint Tool",
+    ActionContext::Any,
+    KeySequence{"K"},
+    [](auto& context) { context.mapWindow().toolBox().toggleSculptPaintTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleSculptPaintTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().sculptPaintToolActive();
+    },
+    std::filesystem::path{"SculptPaintTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Control Point Tool",
     "Control Point Tool",
     ActionContext::Any,
@@ -1673,8 +2004,7 @@ void ActionManager::createToolsMenu()
     [](auto& context) { context.mapView().deactivateCurrentTool(); },
     [](const auto& context) { return context.hasDocument(); },
     [](const auto& context) {
-      return context.hasDocument() && !context.mapWindow().toolBox().hasActiveModalTool()
-             && context.mapWindow().toolBox().defaultToolMode() == DefaultToolMode::Select;
+      return context.hasDocument() && !context.mapWindow().toolBox().hasActiveModalTool();
     },
     std::filesystem::path{"SelectTool.svg"},
   }));
@@ -2298,15 +2628,16 @@ void ActionManager::createToolbar()
 {
   m_toolBar.addItem(existingAction("Controls/Map view/Deactivate current tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Brush Tool"));
+  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Bezier Patch Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Clip Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Vertex Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Edge Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Face Tool"));
+  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Sculpt and Paint Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Control Point Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Rotate Tool"));
-  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Sweep Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Scale Tool"));
-  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Shear Tool"));
+  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Geometry Tools"));
   m_toolBar.addSeparator();
   m_toolBar.addItem(existingAction("Menu/Edit/Duplicate"));
   m_toolBar.addItem(existingAction("Controls/Map view/Flip objects horizontally"));

@@ -527,7 +527,27 @@ bool scaleSelection(
   const vm::bbox3d& newBBox,
   const bool allowCompactUndo)
 {
-  const auto transformation = vm::scale_bbox_matrix(oldBBox, newBBox);
+  auto safeOld = oldBBox;
+  auto safeNew = newBBox;
+  for (size_t i = 0u; i < 3u; ++i)
+  {
+    const bool oldFlat = safeOld.max[i] - safeOld.min[i] <= 1e-4;
+    const bool newFlat = safeNew.max[i] - safeNew.min[i] <= 1e-4;
+    if (oldFlat)
+    {
+      if (!newFlat)
+      {
+        return false;
+      }
+      const double oldMid = 0.5 * (safeOld.min[i] + safeOld.max[i]);
+      const double newMid = 0.5 * (safeNew.min[i] + safeNew.max[i]);
+      safeOld.min[i] = oldMid - 0.5;
+      safeOld.max[i] = oldMid + 0.5;
+      safeNew.min[i] = newMid - 0.5;
+      safeNew.max[i] = newMid + 0.5;
+    }
+  }
+  const auto transformation = vm::scale_bbox_matrix(safeOld, safeNew);
   return transformSelection(map, "Scale Objects", transformation, allowCompactUndo);
 }
 
@@ -550,7 +570,25 @@ bool shearSelection(
   const vm::vec3d& delta,
   const bool allowCompactUndo)
 {
-  const auto transformation = vm::shear_bbox_matrix(box, sideToShear, delta);
+  const vm::vec3d rawSize = box.size();
+  const size_t shearAxis = vm::find_abs_max_component(sideToShear);
+  if (rawSize[shearAxis] < 1e-4)
+  {
+    return false;
+  }
+
+  vm::bbox3d safeBox = box;
+  for (size_t i = 0u; i < 3u; ++i)
+  {
+    if (safeBox.max[i] - safeBox.min[i] < 1e-4)
+    {
+      const double mid = 0.5 * (safeBox.min[i] + safeBox.max[i]);
+      safeBox.min[i] = mid - 0.5;
+      safeBox.max[i] = mid + 0.5;
+    }
+  }
+
+  const auto transformation = vm::shear_bbox_matrix(safeBox, sideToShear, delta);
   return transformSelection(map, "Scale Objects", transformation, allowCompactUndo);
 }
 
@@ -1026,13 +1064,19 @@ bool snapVertices(Map& map, const double snapTo)
 {
   size_t succeededBrushCount = 0;
   size_t failedBrushCount = 0;
+  size_t succeededPatchCount = 0;
+  size_t failedPatchCount = 0;
 
   const auto allSelectedBrushes = map.selection().allBrushes();
+  const auto allSelectedPatches = map.selection().allPatches();
+  auto nodesToSnap = kdl::vec_static_cast<Node*>(allSelectedBrushes);
+  kdl::vec_append(nodesToSnap, kdl::vec_static_cast<Node*>(allSelectedPatches));
+
   const bool applyAndSwapSuccess = applyAndSwap(
     map,
-    "Snap Brush Vertices",
-    allSelectedBrushes,
-    collectContainingGroups(kdl::vec_static_cast<Node*>(allSelectedBrushes)),
+    "Snap Vertices",
+    nodesToSnap,
+    collectContainingGroups(nodesToSnap),
     kdl::overload(
       [](Layer&) { return true; },
       [](Group&) { return true; },
@@ -1054,7 +1098,34 @@ bool snapVertices(Map& map, const double snapTo)
         }
         return true;
       },
-      [](BezierPatch&) { return true; }));
+      [&](BezierPatch& patch) {
+        if (snapTo <= 0.0)
+        {
+          return true;
+        }
+        auto snappedPoints = patch.controlPoints();
+        for (auto& cp : snappedPoints)
+        {
+          const auto snappedPos = vm::vec3d{
+            std::round(cp.x() / snapTo) * snapTo,
+            std::round(cp.y() / snapTo) * snapTo,
+            std::round(cp.z() / snapTo) * snapTo};
+          if (!map.worldBounds().contains(snappedPos))
+          {
+            failedPatchCount += 1;
+            return true;
+          }
+          cp = BezierPatch::Point{snappedPos, cp[3], cp[4]};
+        }
+        patch = BezierPatch{
+          patch.pointRowCount(),
+          patch.pointColumnCount(),
+          std::move(snappedPoints),
+          patch.materialName(),
+          patch.explicitSubdivisions()};
+        succeededPatchCount += 1;
+        return true;
+      }));
 
   if (!applyAndSwapSuccess)
   {
@@ -1073,6 +1144,20 @@ bool snapVertices(Map& map, const double snapTo)
       "Failed to snap vertices of {} {}",
       failedBrushCount,
       kdl::str_plural(failedBrushCount, "brush", "brushes"));
+  }
+  if (succeededPatchCount > 0)
+  {
+    map.logger().info() << fmt::format(
+      "Snapped control points of {} {}",
+      succeededPatchCount,
+      kdl::str_plural(succeededPatchCount, "patch", "patches"));
+  }
+  if (failedPatchCount > 0)
+  {
+    map.logger().info() << fmt::format(
+      "Failed to snap control points of {} {}",
+      failedPatchCount,
+      kdl::str_plural(failedPatchCount, "patch", "patches"));
   }
 
   return true;

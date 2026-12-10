@@ -73,6 +73,7 @@ class Node;
 
 enum class MapFormat;
 enum class PasteType;
+enum class UvWrapMode;
 enum class VisualEffect;
 
 struct CompilationProfile;
@@ -85,13 +86,17 @@ namespace ui
 enum class AasAreaCommand; // Phase 2C H4
 class Action;
 class AppController;
+class BrushToolDockWidget;
 class CompilationDialog;
 class Console;
 class FaceInspector;
+class GeometryToolsDockWidget;
 class MapDocument;
 class MapViewBase;
 class MapViewToolBox;
 class ObjExportDialog;
+class PatchToolDockWidget;
+class SculptPaintDockWidget;
 class SidebarManager;
 class SignalDelayer;
 class SwitchableMapViewContainer;
@@ -134,6 +139,14 @@ private:
   QPointer<MapViewBase> m_currentMapView;
   Console* m_console = nullptr;
   SidebarManager* m_sidebarManager = nullptr;
+  SculptPaintDockWidget* m_sculptPaintDock = nullptr;
+  bool m_sculptDockPositioned = false;
+  GeometryToolsDockWidget* m_geometryToolsDock = nullptr;
+  bool m_geometryDockPositioned = false;
+  BrushToolDockWidget* m_brushToolDock = nullptr;
+  bool m_brushDockPositioned = false;
+  PatchToolDockWidget* m_patchToolDock = nullptr;
+  bool m_patchDockPositioned = false;
 
   /**
    * The panels of a dock group that a toggle hid and brings back. A dock's toggle action
@@ -515,7 +528,16 @@ public:
   void convertSelectionToPatches();
   bool canConvertSelectionToPatches() const;
 
+  void convertAndMergeBrushesToPatches();
+  bool canConvertAndMergeBrushesToPatches() const;
+
+  void invertPatches();
+  bool canInvertPatches() const;
+
   void replaceMaterial();
+
+  void wrapUv(mdl::UvWrapMode mode, bool seamlessFit = true);
+  bool canWrapUv() const;
 
   void toggleAlignmentLock();
   void toggleUvLock();
@@ -572,6 +594,9 @@ public:
 
   void toggleToolSidebar();
   bool toolSidebarVisible() const;
+
+  void toggleGeometryToolsPalette();
+  bool geometryToolsPaletteVisible() const;
 
   /**
    * Hides the Console and Issues docks if either of them is open; otherwise brings back

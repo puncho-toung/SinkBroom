@@ -75,6 +75,8 @@ std::unique_ptr<DrawShapeToolExtension> createExtension(
     return std::make_unique<DrawShapeToolUvSphereExtension>(document);
   case DrawShapeToolExtensionKind::IcoSphere:
     return std::make_unique<DrawShapeToolIcoSphereExtension>(document);
+  case DrawShapeToolExtensionKind::QuadSphere:
+    return std::make_unique<DrawShapeToolQuadSphereExtension>(document);
   }
 
   return nullptr;
@@ -256,6 +258,39 @@ Result<std::vector<mdl::Brush>> DrawShapeToolUvSphereExtension::createBrushes(
       parameters.numRings(),
       parameters.axis(),
       map.currentMaterialName())
+    .transform([](auto brush) { return std::vector{std::move(brush)}; });
+}
+
+DrawShapeToolQuadSphereExtension::DrawShapeToolQuadSphereExtension(MapDocument& document)
+  : DrawShapeToolExtension{document}
+{
+}
+
+const std::string& DrawShapeToolQuadSphereExtension::name() const
+{
+  static const auto name = std::string{"Spheroid (Quad)"};
+  return name;
+}
+
+const std::filesystem::path& DrawShapeToolQuadSphereExtension::iconPath() const
+{
+  static const auto path = std::filesystem::path{"ShapeTool_QuadSphere.svg"};
+  return path;
+}
+
+Result<std::vector<mdl::Brush>> DrawShapeToolQuadSphereExtension::createBrushes(
+  const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const
+{
+  auto& map = m_document.map();
+
+  const auto builder = mdl::BrushBuilder{
+    map.worldNode().mapFormat(),
+    map.worldBounds(),
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes,
+    map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
+  return builder
+    .createQuadSphere(
+      bounds, parameters.quadSphereSubdivisions(), map.currentMaterialName())
     .transform([](auto brush) { return std::vector{std::move(brush)}; });
 }
 

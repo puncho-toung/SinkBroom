@@ -31,7 +31,9 @@
 #include "mdl/PickResult.h"
 #include "prefs/Preferences.h"
 #include "render/EdgeRenderer.h"
+#include "render/RenderBatch.h"
 #include "render/RenderContext.h"
+#include "render/RenderService.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/GestureTracker.h"
 #include "ui/HandleDragTracker.h"
@@ -625,6 +627,109 @@ auto createStampDragTracker(
     initialHandlePosition,
     hit.hitPoint());
 }
+
+struct PatchEdgeDragDelegate : public HandleDragTrackerDelegate
+{
+  ExtrudeTool& m_tool;
+  PatchExtrudeHitData m_hitData;
+  double m_lastDistance = 0.0;
+
+  PatchEdgeDragDelegate(ExtrudeTool& tool, PatchExtrudeHitData hitData)
+    : m_tool{tool}
+    , m_hitData{std::move(hitData)}
+  {
+  }
+
+  HandlePositionProposer start(
+    const InputState&,
+    const vm::vec3d& initialHandlePosition,
+    const vm::vec3d& handleOffset) override
+  {
+    auto picker = makeLineHandlePicker(
+      vm::line3d{initialHandlePosition, m_hitData.avgOutwardTangent}, handleOffset);
+    auto snapper = [this](
+                     const InputState&,
+                     const DragState& dragState,
+                     const vm::vec3d& proposedHandlePosition) {
+      const auto& grid = m_tool.grid();
+      if (!grid.snap())
+      {
+        return proposedHandlePosition;
+      }
+      const vm::vec3d delta = proposedHandlePosition - dragState.initialHandlePosition;
+      const double rawDist = vm::dot(delta, m_hitData.avgOutwardTangent);
+      const double snappedDist = grid.snap(rawDist);
+      return dragState.initialHandlePosition + m_hitData.avgOutwardTangent * snappedDist;
+    };
+    return makeHandlePositionProposer(std::move(picker), std::move(snapper));
+  }
+
+  DragStatus update(
+    const InputState&,
+    const DragState& dragState,
+    const vm::vec3d& proposedHandlePosition) override
+  {
+    const double distance =
+      vm::dot(proposedHandlePosition - dragState.initialHandlePosition, m_hitData.avgOutwardTangent);
+    if (std::abs(distance - m_lastDistance) < 1e-4)
+    {
+      return DragStatus::Continue;
+    }
+    if (m_tool.patchExtrude(m_hitData, distance))
+    {
+      m_lastDistance = distance;
+      return DragStatus::Continue;
+    }
+    return DragStatus::Deny;
+  }
+
+  void end(const InputState& inputState, const DragState&) override
+  {
+    m_tool.commitPatchExtrude(std::abs(m_lastDistance) >= 0.5);
+    m_tool.updateProposedDragHandles(inputState.pickResult());
+  }
+
+  void cancel(const DragState&) override { m_tool.cancel(); }
+
+  void setRenderOptions(
+    const InputState&, render::RenderContext& renderContext) const override
+  {
+    renderContext.setForceShowSelectionGuide();
+  }
+
+  void render(
+    const InputState&,
+    const DragState&,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch) const override
+  {
+    render::RenderService service{renderContext, renderBatch};
+    service.setShowOccludedObjects();
+    service.setLineWidth(3.0f);
+    service.setForegroundColor(RgbaF{0.25f, 0.90f, 1.0f, 0.95f});
+    std::vector<vm::vec3f> pts;
+    pts.reserve(m_hitData.polyline.size());
+    for (const auto& p : m_hitData.polyline)
+    {
+      pts.emplace_back(p + m_hitData.avgOutwardTangent * m_lastDistance);
+    }
+    if (pts.size() >= 2u)
+    {
+      service.renderLineStrip(pts);
+    }
+  }
+};
+
+auto createPatchEdgeDragTracker(
+  ExtrudeTool& tool, const InputState& inputState, const mdl::Hit& hit)
+{
+  const auto hitData = hit.target<PatchExtrudeHitData>();
+  return createHandleDragTracker(
+    PatchEdgeDragDelegate{tool, hitData},
+    inputState,
+    hitData.initialHandlePosition,
+    hit.hitPoint());
+}
 } // namespace
 
 std::unique_ptr<GestureTracker> ExtrudeToolController::acceptMouseDrag(
@@ -645,11 +750,21 @@ std::unique_ptr<GestureTracker> ExtrudeToolController::acceptMouseDrag(
 
   m_tool.updateProposedDragHandles(inputState.pickResult());
 
+  const auto& patchHit =
+    inputState.pickResult().first(type(ExtrudeTool::PatchExtrudeHitType));
+  if (patchHit.isMatch())
+  {
+    m_tool.beginPatchExtrude();
+    return createPatchEdgeDragTracker(m_tool, inputState, patchHit);
+  }
+
   const auto& hit = inputState.pickResult().first(type(ExtrudeTool::ExtrudeHitType));
   if (hit.isMatch())
   {
-    if (inputState.modifierKeysPressed(
-          ModifierKeys::Shift | ModifierKeys::CtrlCmd | ModifierKeys::Alt))
+    if (
+      (m_tool.modalDisconnectedMode() && inputState.modifierKeysPressed(ModifierKeys::None))
+      || inputState.modifierKeysPressed(
+        ModifierKeys::Shift | ModifierKeys::CtrlCmd | ModifierKeys::Alt))
     {
       m_tool.beginStamp();
       return createStampDragTracker(m_tool, inputState, hit);
@@ -675,13 +790,40 @@ std::unique_ptr<GestureTracker> ExtrudeToolController::acceptMouseDrag(
 }
 
 void ExtrudeToolController::render(
-  const InputState& inputState, render::RenderContext&, render::RenderBatch& renderBatch)
+  const InputState& inputState,
+  render::RenderContext& renderContext,
+  render::RenderBatch& renderBatch)
 {
   const auto proposedDragHandles = m_tool.proposedDragHandles();
   if (!inputState.anyToolDragging() && !proposedDragHandles.empty())
   {
     auto edgeRenderer = buildEdgeRenderer(proposedDragHandles);
-    edgeRenderer.renderOnTop(renderBatch, pref(Preferences::ExtrudeHandleColor));
+    const Color color = m_tool.modalDisconnectedMode()
+                          ? Color{RgbaF{0.25f, 0.92f, 1.0f, 1.0f}}
+                          : pref(Preferences::ExtrudeHandleColor);
+    edgeRenderer.renderOnTop(renderBatch, color);
+  }
+
+  if (const auto& patchEdge = m_tool.proposedPatchEdge();
+      !inputState.anyToolDragging() && patchEdge)
+  {
+    render::RenderService service{renderContext, renderBatch};
+    service.setShowOccludedObjects();
+    service.setLineWidth(3.0f);
+    service.setForegroundColor(RgbaF{0.25f, 0.92f, 1.0f, 1.0f});
+    std::vector<vm::vec3f> pts;
+    pts.reserve(patchEdge->polyline.size());
+    for (const auto& p : patchEdge->polyline)
+    {
+      pts.emplace_back(p);
+    }
+    if (pts.size() >= 2u)
+    {
+      service.renderLineStrip(pts);
+    }
+    const vm::vec3d mid = patchEdge->initialHandlePosition;
+    service.renderLine(
+      vm::vec3f{mid}, vm::vec3f{mid + patchEdge->avgOutwardTangent * 24.0});
   }
 }
 
@@ -709,7 +851,8 @@ mdl::Hit ExtrudeToolController2D::doPick(
 bool ExtrudeToolController2D::doHandleInput(const InputState& inputState) const
 {
   return (
-    inputState.modifierKeysPressed(ModifierKeys::Shift)
+    (m_tool.modalDisconnectedMode() && inputState.modifierKeysPressed(ModifierKeys::None))
+    || inputState.modifierKeysPressed(ModifierKeys::Shift)
     || inputState.modifierKeysPressed(ModifierKeys::Shift | ModifierKeys::CtrlCmd)
     || inputState.modifierKeysPressed(ModifierKeys::Shift | ModifierKeys::Alt)
     || inputState.modifierKeysPressed(
@@ -730,7 +873,8 @@ mdl::Hit ExtrudeToolController3D::doPick(
 bool ExtrudeToolController3D::doHandleInput(const InputState& inputState) const
 {
   return (
-    inputState.modifierKeysPressed(ModifierKeys::Shift)
+    (m_tool.modalDisconnectedMode() && inputState.modifierKeysPressed(ModifierKeys::None))
+    || inputState.modifierKeysPressed(ModifierKeys::Shift)
     || inputState.modifierKeysPressed(ModifierKeys::Shift | ModifierKeys::CtrlCmd)
     || inputState.modifierKeysPressed(ModifierKeys::Shift | ModifierKeys::Alt)
     || inputState.modifierKeysPressed(

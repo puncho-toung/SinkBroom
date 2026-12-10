@@ -29,6 +29,7 @@ class QAbstractButton;
 class QLabel;
 class QLineEdit;
 class QGridLayout;
+class QPushButton;
 
 namespace tb
 {
@@ -36,6 +37,7 @@ namespace mdl
 {
 enum class UvFitDirection;
 enum class UvJustifyDirection;
+enum class UvWrapMode;
 } // namespace mdl
 
 namespace ui
@@ -64,6 +66,11 @@ private:
   QAbstractButton* m_fitHButton = nullptr;
   QAbstractButton* m_fitVButton = nullptr;
   QAbstractButton* m_autoFitButton = nullptr;
+
+  QPushButton* m_wrapCylindricalButton = nullptr;
+  QPushButton* m_wrapSphericalButton = nullptr;
+  QPushButton* m_wrapPlanarButton = nullptr;
+  QPushButton* m_wrapBoxButton = nullptr;
 
   QLabel* m_materialName = nullptr;
   QLabel* m_textureSize = nullptr;
@@ -106,6 +113,7 @@ private:
   void justifyClicked(mdl::UvJustifyDirection uvJustifyDirection);
   void fitClicked(mdl::UvFitDirection uvFitDirection);
   void autoFitClicked();
+  void wrapUvClicked(mdl::UvWrapMode mode);
 
   void xOffsetChanged(double value);
   void yOffsetChanged(double value);

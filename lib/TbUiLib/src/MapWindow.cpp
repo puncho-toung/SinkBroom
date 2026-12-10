@@ -90,6 +90,7 @@
 #include "mdl/PrefabFile.h"
 #include "mdl/PrefabLibrary.h"
 #include "mdl/Transaction.h"
+#include "mdl/UvWrap.h"
 #include "mdl/VisualEffect.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
@@ -99,6 +100,9 @@
 #include "ui/AasPanel.h"
 #include "ui/ActionManager.h"
 #include "ui/AppController.h"
+#include "ui/AssembleBrushTool.h"
+#include "ui/AssemblePatchTool.h"
+#include "ui/BrushToolPalette.h"
 #include "ui/ChoosePathTypeDialog.h"
 #include "ui/ClipTool.h"
 #include "ui/ColorButton.h"
@@ -108,9 +112,16 @@
 #include "ui/CreatePrefabTool.h"
 #include "ui/EdgeTool.h"
 #include "ui/EntityInspector.h"
+#include "ui/BendTool.h"
+#include "ui/BevelTool.h"
 #include "ui/FaceInspector.h"
 #include "ui/FaceTool.h"
+#include "ui/GeometryToolsPalette.h"
 #include "ui/ImageUtils.h"
+#include "ui/InsetTool.h"
+#include "ui/ShearTool.h"
+#include "ui/SweepTool.h"
+#include "ui/TwistTool.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LaunchGameEngineDialog.h"
 #include "ui/MapDocument.h"
@@ -122,6 +133,7 @@
 #include "ui/MapWindowManager.h"
 #include "ui/MarqueeSelectTool.h"
 #include "ui/ObjExportDialog.h"
+#include "ui/PatchToolPalette.h"
 #include "ui/PrefabPanel.h"
 #include "ui/QPathUtils.h"
 #include "ui/QStringUtils.h"
@@ -130,6 +142,8 @@
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
 #include "ui/ReplaceMaterialDialog.h"
+#include "ui/SculptPaintPalette.h"
+#include "ui/SculptPaintTool.h"
 #include "ui/SidebarManager.h"
 #include "ui/SidebarPanel.h"
 #include "ui/SidebarPanels.h"
@@ -441,6 +455,30 @@ MapWindow::~MapWindow()
   {
     delete dock;
   }
+  if (m_sculptPaintDock)
+  {
+    m_sculptPaintDock->hideFromTool();
+    delete m_sculptPaintDock;
+    m_sculptPaintDock = nullptr;
+  }
+  if (m_geometryToolsDock)
+  {
+    m_geometryToolsDock->hideFromTool();
+    delete m_geometryToolsDock;
+    m_geometryToolsDock = nullptr;
+  }
+  if (m_brushToolDock)
+  {
+    m_brushToolDock->hideFromTool();
+    delete m_brushToolDock;
+    m_brushToolDock = nullptr;
+  }
+  if (m_patchToolDock)
+  {
+    m_patchToolDock->hideFromTool();
+    delete m_patchToolDock;
+    m_patchToolDock = nullptr;
+  }
 
   // Clear async save callback and join any worker threads before tearing down widgets
   m_document->map().setOnSaveCompletedCallback({});
@@ -633,6 +671,22 @@ void MapWindow::updateActionState()
       dock->setEnabled(!loading);
     }
   }
+  if (m_sculptPaintDock)
+  {
+    m_sculptPaintDock->setEnabled(!loading);
+  }
+  if (m_geometryToolsDock)
+  {
+    m_geometryToolsDock->setEnabled(!loading);
+  }
+  if (m_brushToolDock)
+  {
+    m_brushToolDock->setEnabled(!loading);
+  }
+  if (m_patchToolDock)
+  {
+    m_patchToolDock->setEnabled(!loading);
+  }
 
   auto context = ActionExecutionContext{m_appController, this, currentMapViewBase()};
   for (auto [tAction, qAction] : m_actionMap)
@@ -681,7 +735,9 @@ void MapWindow::updateUndoRedoActions()
   const auto& map = m_document->map();
   if (m_undoAction)
   {
-    if (const auto* undoCommandName = map.undoCommandName())
+    const auto* toolUndoName =
+      m_mapView ? m_mapView->toolBox().toolUndoCommandName() : nullptr;
+    if (const auto* undoCommandName = toolUndoName ? toolUndoName : map.undoCommandName())
     {
       const auto text = "Undo " + *undoCommandName;
       m_undoAction->setText(QString::fromStdString(text));
@@ -695,7 +751,10 @@ void MapWindow::updateUndoRedoActions()
   }
   if (m_redoAction)
   {
-    if (const auto* redoCommandName = map.redoCommandName())
+    const auto* toolRedoName = (m_mapView && !m_mapView->toolBox().dragging())
+                                 ? m_mapView->toolBox().toolRedoCommandName()
+                                 : nullptr;
+    if (const auto* redoCommandName = toolRedoName ? toolRedoName : map.redoCommandName())
     {
       const auto text = "Redo " + *redoCommandName;
       m_redoAction->setText(QString::fromStdString(text));
@@ -813,6 +872,141 @@ void MapWindow::createGui()
   // state overrides this
   arrangeInspectorDocks(QString::fromLatin1(MapInspector::PanelId));
   arrangeInfoDocks(QString::fromLatin1(Console::PanelId));
+
+  m_sculptPaintDock = new SculptPaintDockWidget{this};
+  auto* sculptPalette =
+    new SculptPaintPalette{document(), m_mapView->toolBox().sculptPaintTool(), m_sculptPaintDock};
+  m_sculptPaintDock->setWidget(sculptPalette);
+  addDockWidget(Qt::RightDockWidgetArea, m_sculptPaintDock);
+  m_sculptPaintDock->setFloating(true);
+  m_sculptPaintDock->hideFromTool();
+  connect(
+    sculptPalette,
+    &SculptPaintPalette::requestMapViewFocus,
+    this,
+    [this]() {
+      if (m_mapView && isVisible())
+      {
+        activateWindow();
+        m_mapView->activateAndFocus();
+      }
+    });
+  connect(
+    m_sculptPaintDock,
+    &SculptPaintDockWidget::closedByUser,
+    this,
+    [this]() {
+      if (m_mapView && m_mapView->toolBox().sculptPaintToolActive())
+      {
+        m_mapView->toolBox().toggleSculptPaintTool();
+      }
+      if (m_mapView)
+      {
+        m_mapView->activateAndFocus();
+      }
+    });
+
+  m_geometryToolsDock = new GeometryToolsDockWidget{this};
+  auto* geometryPalette =
+    new GeometryToolsPalette{document(), m_mapView->toolBox(), m_geometryToolsDock};
+  m_geometryToolsDock->setWidget(geometryPalette);
+  addDockWidget(Qt::RightDockWidgetArea, m_geometryToolsDock);
+  m_geometryToolsDock->setFloating(true);
+  m_geometryToolsDock->hideFromTool();
+  connect(
+    geometryPalette,
+    &GeometryToolsPalette::requestMapViewFocus,
+    this,
+    [this]() {
+      if (m_mapView && isVisible())
+      {
+        activateWindow();
+        m_mapView->activateAndFocus();
+      }
+    });
+  connect(
+    m_geometryToolsDock,
+    &GeometryToolsDockWidget::closedByUser,
+    this,
+    [this]() {
+      if (m_mapView && m_mapView->toolBox().anyGeometryToolActive())
+      {
+        m_mapView->toolBox().deactivateGeometryTools();
+      }
+      if (m_mapView)
+      {
+        m_mapView->activateAndFocus();
+      }
+      updateActionStateDelayed();
+    });
+
+  m_brushToolDock = new BrushToolDockWidget{this};
+  auto* brushPalette =
+    new BrushToolPalette{document(), m_mapView->toolBox().assembleBrushTool(), m_brushToolDock};
+  m_brushToolDock->setWidget(brushPalette);
+  addDockWidget(Qt::RightDockWidgetArea, m_brushToolDock);
+  m_brushToolDock->setFloating(true);
+  m_brushToolDock->hideFromTool();
+  connect(
+    brushPalette,
+    &BrushToolPalette::requestMapViewFocus,
+    this,
+    [this]() {
+      if (m_mapView && isVisible())
+      {
+        activateWindow();
+        m_mapView->activateAndFocus();
+      }
+    });
+  connect(
+    m_brushToolDock,
+    &BrushToolDockWidget::closedByUser,
+    this,
+    [this]() {
+      if (m_mapView && m_mapView->toolBox().assembleBrushToolActive())
+      {
+        m_mapView->toolBox().toggleAssembleBrushTool();
+      }
+      if (m_mapView)
+      {
+        m_mapView->activateAndFocus();
+      }
+      updateActionStateDelayed();
+    });
+
+  m_patchToolDock = new PatchToolDockWidget{this};
+  auto* patchPalette =
+    new PatchToolPalette{document(), m_mapView->toolBox().assemblePatchTool(), m_patchToolDock};
+  m_patchToolDock->setWidget(patchPalette);
+  addDockWidget(Qt::RightDockWidgetArea, m_patchToolDock);
+  m_patchToolDock->setFloating(true);
+  m_patchToolDock->hideFromTool();
+  connect(
+    patchPalette,
+    &PatchToolPalette::requestMapViewFocus,
+    this,
+    [this]() {
+      if (m_mapView && isVisible())
+      {
+        activateWindow();
+        m_mapView->activateAndFocus();
+      }
+    });
+  connect(
+    m_patchToolDock,
+    &PatchToolDockWidget::closedByUser,
+    this,
+    [this]() {
+      if (m_mapView && m_mapView->toolBox().assemblePatchToolActive())
+      {
+        m_mapView->toolBox().toggleAssemblePatchTool();
+      }
+      if (m_mapView)
+      {
+        m_mapView->activateAndFocus();
+      }
+      updateActionStateDelayed();
+    });
 }
 
 void MapWindow::restoreWindowState()
@@ -826,6 +1020,22 @@ void MapWindow::restoreWindowState()
   {
     restoreWidgetState(this);
     m_windowStateRestored = true;
+    if (m_sculptPaintDock && !m_sculptPaintDock->pos().isNull())
+    {
+      m_sculptDockPositioned = true;
+    }
+    if (m_geometryToolsDock && !m_geometryToolsDock->pos().isNull())
+    {
+      m_geometryDockPositioned = true;
+    }
+    if (m_brushToolDock && !m_brushToolDock->pos().isNull())
+    {
+      m_brushDockPositioned = true;
+    }
+    if (m_patchToolDock && !m_patchToolDock->pos().isNull())
+    {
+      m_patchDockPositioned = true;
+    }
   }
 
   // A layout saved before some panels were docks does not know their docks, so Qt leaves
@@ -878,6 +1088,14 @@ void MapWindow::restoreWindowState()
   }
 
   m_sidebarManager->redockOffScreenDocks();
+  if (m_sculptPaintDock && (!m_mapView || !m_mapView->toolBox().sculptPaintToolActive()))
+  {
+    m_sculptPaintDock->hideFromTool();
+  }
+  if (m_geometryToolsDock && (!m_mapView || !m_mapView->toolBox().anyGeometryToolActive()))
+  {
+    m_geometryToolsDock->hideFromTool();
+  }
 }
 
 void MapWindow::arrangeInspectorDocks(const QString& raisedPanelId)
@@ -1001,12 +1219,8 @@ void MapWindow::updateDefaultToolAction()
     return;
   }
 
-  const bool isSelect =
-    m_mapView->toolBox().defaultToolMode() == DefaultToolMode::Select;
-  m_defaultToolAction->setIcon(isSelect ? m_selectToolIcon : m_drawShapeToolIcon);
-  m_defaultToolAction->setToolTip(
-    isSelect ? tr("Select Tool (Esc switches to Draw Shape; turns off other tools)")
-             : tr("Draw Shape Mode (Esc switches to Select Tool; turns off other tools)"));
+  m_defaultToolAction->setIcon(m_selectToolIcon);
+  m_defaultToolAction->setToolTip(tr("Select Tool (turns off active tool)"));
 }
 
 void MapWindow::createStatusBar()
@@ -1725,6 +1939,15 @@ void MapWindow::connectObservers()
   m_notifierConnection +=
     m_mapView->toolBox().marqueeSelectTool().encloseModeDidChangeNotifier.connect(
       [this](const bool) { updateActionStateDelayed(); });
+  m_notifierConnection +=
+    m_mapView->toolBox().assembleBrushTool().undoStateDidChangeNotifier.connect(
+      [this]() { updateUndoRedoActions(); });
+  m_notifierConnection +=
+    m_mapView->toolBox().assemblePatchTool().undoStateDidChangeNotifier.connect(
+      [this]() { updateUndoRedoActions(); });
+  m_notifierConnection +=
+    m_mapView->toolBox().insetTool().undoStateDidChangeNotifier.connect(
+      [this]() { updateUndoRedoActions(); });
 }
 
 void MapWindow::bindMapSaveCallback()
@@ -1856,14 +2079,103 @@ void MapWindow::gridDidChange()
   updateToolBarWidgets();
 }
 
-void MapWindow::toolActivated(Tool&)
+void MapWindow::toolActivated(Tool& tool)
 {
+  if (m_sculptPaintDock && &tool == &m_mapView->toolBox().sculptPaintTool())
+  {
+    if (m_sculptPaintDock->isFloating() && !m_sculptDockPositioned)
+    {
+      m_sculptDockPositioned = true;
+      const auto topLeft =
+        mapToGlobal(QPoint{std::max(16, width() - m_sculptPaintDock->sizeHint().width() - 32), 72});
+      m_sculptPaintDock->move(topLeft);
+    }
+    m_sculptPaintDock->show();
+    m_sculptPaintDock->raise();
+    if (isVisible())
+    {
+      activateWindow();
+    }
+    m_mapView->activateAndFocus();
+  }
+  if (m_geometryToolsDock)
+  {
+    const auto& tb = m_mapView->toolBox();
+    const bool isGeometryTool =
+      &tool == &tb.shearTool() || &tool == &tb.sweepTool() || &tool == &tb.bevelTool()
+      || &tool == &tb.twistTool() || &tool == &tb.bendTool() || &tool == &tb.insetTool();
+    if (isGeometryTool)
+    {
+      if (m_geometryToolsDock->isFloating() && !m_geometryDockPositioned)
+      {
+        m_geometryDockPositioned = true;
+        const auto topLeft = mapToGlobal(QPoint{
+          std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
+        m_geometryToolsDock->move(topLeft);
+      }
+      m_geometryToolsDock->show();
+      m_geometryToolsDock->raise();
+      if (isVisible())
+      {
+        activateWindow();
+      }
+      m_mapView->activateAndFocus();
+    }
+  }
+  if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
+  {
+    if (m_brushToolDock->isFloating() && !m_brushDockPositioned)
+    {
+      m_brushDockPositioned = true;
+      const auto topLeft =
+        mapToGlobal(QPoint{std::max(16, width() - m_brushToolDock->sizeHint().width() - 32), 72});
+      m_brushToolDock->move(topLeft);
+    }
+    m_brushToolDock->show();
+    m_brushToolDock->raise();
+    if (isVisible())
+    {
+      activateWindow();
+    }
+    m_mapView->activateAndFocus();
+  }
+  if (m_patchToolDock && &tool == &m_mapView->toolBox().assemblePatchTool())
+  {
+    if (m_patchToolDock->isFloating() && !m_patchDockPositioned)
+    {
+      m_patchDockPositioned = true;
+      const auto topLeft =
+        mapToGlobal(QPoint{std::max(16, width() - m_patchToolDock->sizeHint().width() - 32), 72});
+      m_patchToolDock->move(topLeft);
+    }
+    m_patchToolDock->show();
+    m_patchToolDock->raise();
+    if (isVisible())
+    {
+      activateWindow();
+    }
+    m_mapView->activateAndFocus();
+  }
   updateActionStateDelayed();
+  updateUndoRedoActions();
 }
 
-void MapWindow::toolDeactivated(Tool&)
+void MapWindow::toolDeactivated(Tool& tool)
 {
+  if (m_sculptPaintDock && &tool == &m_mapView->toolBox().sculptPaintTool())
+  {
+    m_sculptPaintDock->hideFromTool();
+  }
+  if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
+  {
+    m_brushToolDock->hideFromTool();
+  }
+  if (m_patchToolDock && &tool == &m_mapView->toolBox().assemblePatchTool())
+  {
+    m_patchToolDock->hideFromTool();
+  }
   updateActionStateDelayed();
+  updateUndoRedoActions();
 }
 
 void MapWindow::toolHandleSelectionChanged(Tool&)
@@ -2484,8 +2796,16 @@ void MapWindow::undo()
   {
     return;
   }
-  if (canUndo())
+  if (m_mapView && m_mapView->toolBox().undoTool())
   {
+    return;
+  }
+  if (m_document->map().canUndoCommand())
+  {
+    if (m_mapView)
+    {
+      m_mapView->toolBox().clearToolRedoHistory();
+    }
     const auto isLarge = m_document->map().worldNode().nodeTree().size() > 16384u;
     const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
     m_document->map().undoCommand();
@@ -2494,7 +2814,15 @@ void MapWindow::undo()
 
 void MapWindow::redo()
 {
-  if (canRedo())
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return;
+  }
+  if (m_mapView && m_mapView->toolBox().redoTool())
+  {
+    return;
+  }
+  if (m_document->map().canRedoCommand())
   {
     const auto isLarge = m_document->map().worldNode().nodeTree().size() > 16384u;
     const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
@@ -2504,13 +2832,15 @@ void MapWindow::redo()
 
 bool MapWindow::canUndo() const
 {
-  return m_document->map().canUndoCommand();
+  return (m_mapView && m_mapView->toolBox().canUndoTool())
+         || m_document->map().canUndoCommand();
 }
 
 bool MapWindow::canRedo() const
 {
   return (!m_mapView || !m_mapView->toolBox().dragging())
-         && m_document->map().canRedoCommand();
+         && ((m_mapView && m_mapView->toolBox().canRedoTool())
+             || m_document->map().canRedoCommand());
 }
 
 void MapWindow::repeatLastCommands()
@@ -3368,7 +3698,7 @@ bool MapWindow::canSnapVertices() const
 {
   const auto& map = m_document->map();
   const auto& selection = map.selection();
-  return !selection.allBrushes().empty();
+  return !selection.allBrushes().empty() || !selection.allPatches().empty();
 }
 
 void MapWindow::safeSnapVerticesToInteger()
@@ -3389,6 +3719,11 @@ void MapWindow::safeSnapVertices(const double snapTo)
   }
 
   auto& map = m_document->map();
+  if (map.selection().allBrushes().empty())
+  {
+    snapVertices(map, snapTo);
+    return;
+  }
   const auto report = mdl::safeSnapVertices(map, snapTo);
   if (!report.error.empty())
   {
@@ -3538,11 +3873,6 @@ void MapWindow::convertSelectionToPatches()
   {
     auto& map = m_document->map();
     mdl::convertSelectionToPatches(map, 3, 3);
-
-    if (!toolBox().controlPointToolActive())
-    {
-      toolBox().toggleControlPointTool();
-    }
   }
 }
 
@@ -3552,6 +3882,72 @@ bool MapWindow::canConvertSelectionToPatches() const
   const auto& selection = map.selection();
   return mdl::hasPatchSupport(map.worldNode().mapFormat())
          && selection.hasAnyBrushFaces();
+}
+
+void MapWindow::convertAndMergeBrushesToPatches()
+{
+  if (canConvertAndMergeBrushesToPatches())
+  {
+    auto& map = m_document->map();
+    mdl::convertAndMergeBrushesToPatches(map);
+  }
+}
+
+bool MapWindow::canConvertAndMergeBrushesToPatches() const
+{
+  const auto& map = m_document->map();
+  return mdl::hasPatchSupport(map.worldNode().mapFormat())
+         && !map.selection().allBrushes().empty();
+}
+
+void MapWindow::invertPatches()
+{
+  if (canInvertPatches())
+  {
+    auto& map = m_document->map();
+    mdl::invertPatches(map);
+  }
+}
+
+bool MapWindow::canInvertPatches() const
+{
+  const auto& map = m_document->map();
+  return !map.selection().allPatches().empty();
+}
+
+void MapWindow::wrapUv(const mdl::UvWrapMode mode, const bool seamlessFit)
+{
+  if (canWrapUv())
+  {
+    auto& map = m_document->map();
+    const bool wrapFaces =
+      mdl::isParallelUvCoordSystem(map.worldNode().mapFormat())
+      && map.selection().hasAnyBrushFaces();
+    const bool wrapPatches = !map.selection().allPatches().empty();
+    if (wrapFaces && wrapPatches)
+    {
+      auto transaction = mdl::Transaction{map, "Wrap UV"};
+      mdl::wrapUv(map, mode, seamlessFit);
+      mdl::wrapPatchUv(map, mode, seamlessFit);
+      transaction.commit();
+    }
+    else if (wrapFaces)
+    {
+      mdl::wrapUv(map, mode, seamlessFit);
+    }
+    else if (wrapPatches)
+    {
+      mdl::wrapPatchUv(map, mode, seamlessFit);
+    }
+  }
+}
+
+bool MapWindow::canWrapUv() const
+{
+  const auto& map = m_document->map();
+  return (mdl::isParallelUvCoordSystem(map.worldNode().mapFormat())
+          && map.selection().hasAnyBrushFaces())
+         || !map.selection().allPatches().empty();
 }
 
 void MapWindow::toggleAlignmentLock()
@@ -3796,6 +4192,46 @@ bool MapWindow::toolSidebarVisible() const
   return m_toolSidebar->isVisible();
 }
 
+void MapWindow::toggleGeometryToolsPalette()
+{
+  if (!m_geometryToolsDock)
+  {
+    return;
+  }
+
+  if (m_geometryToolsDock->isVisible())
+  {
+    m_geometryToolsDock->hideFromTool();
+    if (m_mapView && m_mapView->toolBox().anyGeometryToolActive())
+    {
+      m_mapView->toolBox().deactivateGeometryTools();
+    }
+  }
+  else
+  {
+    if (m_geometryToolsDock->isFloating() && !m_geometryDockPositioned)
+    {
+      m_geometryDockPositioned = true;
+      const auto topLeft = mapToGlobal(QPoint{
+        std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
+      m_geometryToolsDock->move(topLeft);
+    }
+    m_geometryToolsDock->show();
+    m_geometryToolsDock->raise();
+  }
+  if (m_mapView && isVisible())
+  {
+    activateWindow();
+    m_mapView->activateAndFocus();
+  }
+  updateActionStateDelayed();
+}
+
+bool MapWindow::geometryToolsPaletteVisible() const
+{
+  return m_geometryToolsDock && m_geometryToolsDock->isVisible();
+}
+
 void MapWindow::toggleInfoPanels()
 {
   toggleDockGroup(infoPanelIds(), m_infoPanelsToRestore);
@@ -4024,13 +4460,29 @@ const gl::Material* materialToReveal(const mdl::Map& map)
 {
   const auto& selection = map.selection();
 
-  const auto& allBrushFaces = selection.allBrushFaces();
-  const auto* firstMaterial = allBrushFaces.front().face().material();
-  const auto allFacesHaveIdenticalMaterial = std::ranges::all_of(
+  const auto allBrushFaces = selection.allBrushFaces();
+  const auto allPatches = selection.allPatches();
+  if (allBrushFaces.empty() && allPatches.empty())
+  {
+    return nullptr;
+  }
+
+  const auto* firstMaterial =
+    !allBrushFaces.empty() ? allBrushFaces.front().face().material()
+                           : allPatches.front()->patch().material();
+  if (!firstMaterial)
+  {
+    return nullptr;
+  }
+
+  const auto allFacesMatch = std::ranges::all_of(
     allBrushFaces,
     [&](const auto& face) { return face.face().material() == firstMaterial; });
+  const auto allPatchesMatch = std::ranges::all_of(
+    allPatches,
+    [&](const auto* patchNode) { return patchNode->patch().material() == firstMaterial; });
 
-  return allFacesHaveIdenticalMaterial ? firstMaterial : nullptr;
+  return (allFacesMatch && allPatchesMatch) ? firstMaterial : nullptr;
 }
 
 } // namespace
@@ -4412,14 +4864,28 @@ QMenu* MapWindow::createPopupMenu()
       actions, [](const auto* action) { return action->isSeparator(); });
     if (iSeparator != actions.end())
     {
-      auto dockActions = std::vector<QAction*>(actions.begin(), iSeparator);
+      auto dockActions = std::vector<QAction*>{};
+      dockActions.reserve(static_cast<size_t>(std::distance(actions.begin(), iSeparator)));
+      auto* sculptAction =
+        m_sculptPaintDock ? m_sculptPaintDock->toggleViewAction() : nullptr;
+      auto* geometryAction =
+        m_geometryToolsDock ? m_geometryToolsDock->toggleViewAction() : nullptr;
+      auto* brushAction =
+        m_brushToolDock ? m_brushToolDock->toggleViewAction() : nullptr;
+      auto* patchAction =
+        m_patchToolDock ? m_patchToolDock->toggleViewAction() : nullptr;
+      for (auto it = actions.begin(); it != iSeparator; ++it)
+      {
+        menu->removeAction(*it);
+        if (*it != sculptAction && *it != geometryAction && *it != brushAction
+            && *it != patchAction)
+        {
+          dockActions.push_back(*it);
+        }
+      }
       std::ranges::stable_sort(dockActions, [](const auto* lhs, const auto* rhs) {
         return toolSidebarEntryLess(*lhs, *rhs);
       });
-      for (auto* action : dockActions)
-      {
-        menu->removeAction(action);
-      }
       menu->insertActions(
         *iSeparator, QList<QAction*>(dockActions.begin(), dockActions.end()));
     }

@@ -174,6 +174,27 @@ std::vector<BrushNode*> computeAllBrushes(const Selection& selection)
   return result;
 }
 
+std::vector<PatchNode*> computeAllPatches(const Selection& selection)
+{
+  auto result = std::vector<PatchNode*>{};
+
+  for (auto* node : selection.nodes)
+  {
+    node->accept(kdl::overload(
+      [](WorldNode&) {},
+      [](LayerNode&) {},
+      [](
+        auto&& thisLambda, GroupNode& groupNode) { groupNode.visitChildren(thisLambda); },
+      [](auto&& thisLambda, EntityNode& entityNode) {
+        entityNode.visitChildren(thisLambda);
+      },
+      [](BrushNode&) {},
+      [&](PatchNode& patchNode) { result.push_back(&patchNode); }));
+  }
+
+  return result;
+}
+
 std::vector<BrushFaceHandle> computeAllBrushFaces(
   const Selection& selection, WorldNode& worldNode)
 {
@@ -596,6 +617,7 @@ void Selection::invalidate()
 {
   m_cachedAllEntities = std::nullopt;
   m_cachedAllBrushes = std::nullopt;
+  m_cachedAllPatches = std::nullopt;
   m_cachedAllBrushFaces = std::nullopt;
 }
 
@@ -856,6 +878,16 @@ const std::vector<BrushNode*>& Selection::allBrushes() const
   }
 
   return *m_cachedAllBrushes;
+}
+
+const std::vector<PatchNode*>& Selection::allPatches() const
+{
+  if (!m_cachedAllPatches)
+  {
+    m_cachedAllPatches = computeAllPatches(*this);
+  }
+
+  return *m_cachedAllPatches;
 }
 
 const std::vector<BrushFaceHandle>& Selection::allBrushFaces() const

@@ -661,6 +661,41 @@ TEST_CASE("StateBrushRenderer")
     }
     CHECK(harness.drawElementsCount == 0);
   }
+
+  SECTION("hideOccludedSelection suppresses EdgePass 2 in 3D")
+  {
+    StateBrushRenderer renderer{editorContext};
+    auto selectedBrush =
+      makeCubeBrushNode(opaqueMat, vm::vec3d::zero(), vm::vec3d{32, 32, 32});
+    selectedBrush.select();
+    renderer.addBrush(selectedBrush);
+    renderer.validate();
+
+    RenderContext ctx{
+      harness.gl,
+      RenderMode::Render3D,
+      camera,
+      harness.fontManager,
+      harness.shaderManager};
+    ctx.setShowEdges(true);
+
+    harness.resetCounts();
+    {
+      RenderBatch batch{harness.vboManager};
+      renderer.renderSelectedEdges(ctx, batch);
+      batch.render(ctx);
+    }
+    CHECK(harness.edgePassesDrawn == std::vector<int>{2, 1});
+
+    ctx.setHideOccludedSelection(true);
+    harness.resetCounts();
+    {
+      RenderBatch batch{harness.vboManager};
+      renderer.renderSelectedEdges(ctx, batch);
+      batch.render(ctx);
+    }
+    CHECK(harness.edgePassesDrawn == std::vector<int>{1});
+  }
 }
 
 } // namespace tb::render

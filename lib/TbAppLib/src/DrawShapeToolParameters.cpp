@@ -120,6 +120,20 @@ void DrawShapeToolParameters::setAccuracy(const size_t accuracy)
   }
 }
 
+size_t DrawShapeToolParameters::quadSphereSubdivisions() const
+{
+  return m_quadSphereSubdivisions;
+}
+
+void DrawShapeToolParameters::setQuadSphereSubdivisions(const size_t subdivisions)
+{
+  if (subdivisions != m_quadSphereSubdivisions)
+  {
+    m_quadSphereSubdivisions = subdivisions;
+    parametersDidChangeNotifier();
+  }
+}
+
 double DrawShapeToolParameters::stepHeight() const
 {
   return m_stepHeight;

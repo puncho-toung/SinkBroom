@@ -19,8 +19,10 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushFaceReference.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushNode.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushRendererBrushCache.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushSculpt.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushSnap.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushStrokeCommand.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushToPatchMerge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushVertexIndex.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CircleShape.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ColorRange.cpp
@@ -71,6 +73,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameFileSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameInfo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeometryDeformOps.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Grid.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Group.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GroupNode.cpp
@@ -170,8 +173,11 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ParseGameConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ParseGameEngineConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ParseModelDefinition.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchGeometryOps.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchNode.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchPrimitives.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchUv.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PickResult.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PointEntityWithBrushesValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PointTrace.cpp
@@ -217,6 +223,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvAttributes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvCoordSystem.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/UvWrap.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Validator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ValidatorRegistry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/VisualEffect.cpp

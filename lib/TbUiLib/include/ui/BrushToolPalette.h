@@ -1,0 +1,129 @@
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <QDockWidget>
+#include <QWidget>
+
+#include "base/NotifierConnection.h"
+#include "ui/DrawShapeToolExtensionKind.h"
+
+#include <array>
+#include <filesystem>
+#include <optional>
+
+class QCheckBox;
+class QCloseEvent;
+class QComboBox;
+class QDoubleSpinBox;
+class QPushButton;
+class QSpinBox;
+class QStackedWidget;
+class QToolButton;
+
+namespace tb::ui
+{
+class AssembleBrushTool;
+class MapDocument;
+
+/**
+ * Floating/dockable widget for the Brush Tool:
+ * Lets the user switch between Freeform assembly and native drawable brush primitives,
+ * configure shape parameters, and apply the selected shape to the current selection.
+ */
+class BrushToolPalette : public QWidget
+{
+  Q_OBJECT
+private:
+  MapDocument& m_document;
+  AssembleBrushTool& m_tool;
+
+  std::array<QToolButton*, 9> m_shapeButtons{};
+  QStackedWidget* m_paramStack = nullptr;
+  QCheckBox* m_groupCheck = nullptr;
+  QPushButton* m_applyButton = nullptr;
+
+  // Per-shape parameter widgets synced with AssembleBrushTool::extensionManager()
+  QComboBox* m_archAxisCombo = nullptr;
+  QSpinBox* m_archSidesSpin = nullptr;
+  QComboBox* m_archCircleModeCombo = nullptr;
+  QDoubleSpinBox* m_archThicknessSpin = nullptr;
+  QCheckBox* m_archSpandrelCheck = nullptr;
+
+  QComboBox* m_cylAxisCombo = nullptr;
+  QSpinBox* m_cylSidesSpin = nullptr;
+  QComboBox* m_cylCircleModeCombo = nullptr;
+  QCheckBox* m_cylHollowCheck = nullptr;
+  QDoubleSpinBox* m_cylThicknessSpin = nullptr;
+
+  QComboBox* m_coneAxisCombo = nullptr;
+  QSpinBox* m_coneSidesSpin = nullptr;
+  QComboBox* m_coneCircleModeCombo = nullptr;
+
+  QComboBox* m_uvSphereAxisCombo = nullptr;
+  QSpinBox* m_uvSphereSidesSpin = nullptr;
+  QComboBox* m_uvSphereCircleModeCombo = nullptr;
+  QSpinBox* m_uvSphereRingsSpin = nullptr;
+
+  QDoubleSpinBox* m_stairStepHeightSpin = nullptr;
+  QComboBox* m_stairDirCombo = nullptr;
+
+  QSpinBox* m_icoAccuracySpin = nullptr;
+  QSpinBox* m_quadSphereSubdivisionsSpin = nullptr;
+
+  NotifierConnection m_notifierConnection;
+
+public:
+  BrushToolPalette(
+    MapDocument& document, AssembleBrushTool& tool, QWidget* parent = nullptr);
+
+  QToolButton* shapeButton(std::optional<DrawShapeToolExtensionKind> kind) const;
+  QPushButton* applyButton() const;
+  int currentPageIndex() const;
+
+signals:
+  void requestMapViewFocus();
+
+private:
+  void createGui();
+  void connectObservers();
+  void syncFromTool();
+  void preferenceDidChange(const std::filesystem::path& path);
+};
+
+class BrushToolDockWidget : public QDockWidget
+{
+  Q_OBJECT
+private:
+  bool m_suppressCloseSignal = false;
+
+public:
+  explicit BrushToolDockWidget(QWidget* parent = nullptr);
+
+  void hideFromTool();
+
+signals:
+  void closedByUser();
+
+protected:
+  void closeEvent(QCloseEvent* event) override;
+};
+
+} // namespace tb::ui

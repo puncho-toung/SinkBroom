@@ -20,6 +20,7 @@
 #include "ui/AssembleBrushToolController3D.h"
 
 #include "base/PreferenceManager.h"
+#include "gl/Camera.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
@@ -27,6 +28,8 @@
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/Map.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/Polyhedron3.h"
 #include "prefs/Preferences.h"
@@ -34,13 +37,16 @@
 #include "ui/AssembleBrushTool.h"
 #include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
+#include "ui/MapDocument.h"
 
 #include "kd/contracts.h"
 #include "kd/ranges/concat_view.h"
 #include "kd/ranges/to.h"
 #include "kd/vector_utils.h"
 
+#include "vm/bbox.h"
 #include "vm/line.h"
+#include "vm/plane.h"
 #include "vm/vec.h"
 #include "vm/vec_ext.h"
 
@@ -107,7 +113,11 @@ public:
     return DragStatus::Continue;
   }
 
-  void end(const InputState&, const DragState&) override {}
+  void end(const InputState&, const DragState&) override
+  {
+    m_tool.commitPolyhedronChange(
+      m_oldPolyhedron, m_tool.polyhedron(), "Draw Brush Face");
+  }
 
   void cancel(const DragState&) override { m_tool.update(m_oldPolyhedron); }
 
@@ -162,7 +172,7 @@ private:
   {
     using namespace mdl::HitFilters;
 
-    if (inputState.modifierKeysDown(ModifierKeys::Shift))
+    if (m_tool.shapeKind().has_value() || inputState.modifierKeysDown(ModifierKeys::Shift))
     {
       return nullptr;
     }
@@ -232,7 +242,17 @@ public:
     return DragStatus::Continue;
   }
 
-  void end(const InputState&, const DragState&) override {}
+  void end(const InputState&, const DragState&) override
+  {
+    if (m_tool.polyhedron().closed() && m_tool.hasBrushes())
+    {
+      m_tool.createBrushes(std::nullopt);
+    }
+    else
+    {
+      m_tool.update(m_oldPolyhedron);
+    }
+  }
 
   void cancel(const DragState&) override { m_tool.update(m_oldPolyhedron); }
 };
@@ -256,7 +276,7 @@ private:
   {
     using namespace mdl::HitFilters;
 
-    if (!inputState.modifierKeysDown(ModifierKeys::Shift))
+    if (m_tool.shapeKind().has_value() || !inputState.modifierKeysDown(ModifierKeys::Shift))
     {
       return nullptr;
     }
@@ -284,11 +304,213 @@ private:
   }
   bool cancel() override { return false; }
 };
+class DrawBrushShapeDragDelegate : public HandleDragTrackerDelegate
+{
+private:
+  AssembleBrushTool& m_tool;
+  vm::bbox3d m_worldBounds;
+
+public:
+  DrawBrushShapeDragDelegate(AssembleBrushTool& tool, const vm::bbox3d& worldBounds)
+    : m_tool{tool}
+    , m_worldBounds{worldBounds}
+  {
+  }
+
+  HandlePositionProposer start(
+    const InputState& inputState,
+    const vm::vec3d& initialHandlePosition,
+    const vm::vec3d& handleOffset) override
+  {
+    const auto currentBounds =
+      makeBounds(inputState, initialHandlePosition, initialHandlePosition);
+    m_tool.updateShapePreview(currentBounds);
+    m_tool.refreshViews();
+
+    return makeHandlePositionProposer(
+      makePlaneHandlePicker(vm::horizontal_plane(initialHandlePosition), handleOffset),
+      makeIdentityHandleSnapper());
+  }
+
+  std::optional<UpdateDragConfig> modifierKeyChange(
+    const InputState& inputState, const DragState& dragState) override
+  {
+    if (inputState.modifierKeys() == ModifierKeys::Shift)
+    {
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.updateShapePreview(currentBounds);
+        m_tool.refreshViews();
+      }
+    }
+
+    if (inputState.modifierKeys() == ModifierKeys::Alt)
+    {
+      return UpdateDragConfig{
+        makeHandlePositionProposer(
+          makeLineHandlePicker(
+            vm::line3d{dragState.currentHandlePosition, vm::vec3d{0, 0, 1}},
+            dragState.handleOffset),
+          makeIdentityHandleSnapper()),
+        ResetInitialHandlePosition::Keep};
+    }
+
+    return UpdateDragConfig{
+      makeHandlePositionProposer(
+        makePlaneHandlePicker(
+          vm::horizontal_plane(dragState.currentHandlePosition), dragState.handleOffset),
+        makeIdentityHandleSnapper()),
+      ResetInitialHandlePosition::Keep};
+  }
+
+  DragStatus update(
+    const InputState& inputState,
+    const DragState& dragState,
+    const vm::vec3d& proposedHandlePosition) override
+  {
+    const auto lastBounds = makeBounds(
+      inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+    const auto currentBounds = makeBounds(
+      inputState, dragState.initialHandlePosition, proposedHandlePosition);
+    if (currentBounds.is_empty() || currentBounds == lastBounds)
+    {
+      return DragStatus::Deny;
+    }
+
+    m_tool.updateShapePreview(currentBounds);
+    m_tool.refreshViews();
+    return DragStatus::Continue;
+  }
+
+  void end(const InputState&, const DragState&) override
+  {
+    m_tool.createBrushes(m_tool.groupNameForCreatedBrushes());
+  }
+
+  void cancel(const DragState&) override
+  {
+    m_tool.clearBrushes();
+    m_tool.refreshViews();
+  }
+
+private:
+  vm::bbox3d makeBounds(
+    const InputState& inputState,
+    const vm::vec3d& initialHandlePosition,
+    const vm::vec3d& currentHandlePosition) const
+  {
+    auto bounds = snapBounds(
+      inputState,
+      vm::bbox3d{
+        vm::min(initialHandlePosition, currentHandlePosition),
+        vm::max(initialHandlePosition, currentHandlePosition),
+      });
+
+    if (inputState.modifierKeysDown(ModifierKeys::Shift))
+    {
+      const auto includeZAxis = inputState.modifierKeysDown(ModifierKeys::Alt);
+      const auto xyAxes = vm::vec3d{1, 1, 0};
+      const auto zAxis = vm::vec3d{0, 0, 1};
+      const auto allAxes = vm::vec3d{1, 1, 1};
+      const auto noAxis = vm::vec3d{0, 0, 0};
+      const auto maxLengthAxes = includeZAxis ? allAxes : xyAxes;
+      const auto zLengthAxis = includeZAxis ? noAxis : zAxis;
+
+      const auto maxLength = vm::get_abs_max_component(bounds.size() * maxLengthAxes);
+      const auto lengthDiff = zLengthAxis * bounds.size() + maxLengthAxes * maxLength;
+
+      const auto dragDir = vm::step(initialHandlePosition, currentHandlePosition);
+      bounds = vm::bbox3d{
+        vm::mix(bounds.min, bounds.max - lengthDiff, vm::vec3d{1, 1, 1} - dragDir),
+        vm::mix(bounds.max, bounds.min + lengthDiff, dragDir),
+      };
+    }
+
+    return vm::intersect(bounds, m_worldBounds);
+  }
+
+  vm::bbox3d snapBounds(const InputState& inputState, vm::bbox3d bounds) const
+  {
+    bounds.min = vm::correct(bounds.min);
+    bounds.max = vm::correct(bounds.max);
+
+    const auto& grid = m_tool.grid();
+    bounds.min = grid.snapDown(bounds.min);
+    bounds.max = grid.snapUp(bounds.max);
+
+    const auto cameraPosition = vm::vec3d{inputState.camera().position()};
+    for (size_t i = 0; i < 3; ++i)
+    {
+      if (bounds.max[i] <= bounds.min[i])
+      {
+        if (bounds.min[i] < cameraPosition[i])
+        {
+          bounds.max[i] = bounds.min[i] + grid.actualSize();
+        }
+        else
+        {
+          bounds.min[i] = bounds.max[i] - grid.actualSize();
+        }
+      }
+    }
+    return bounds;
+  }
+};
+
+class DrawBrushShapePart : public Part, public ToolController
+{
+public:
+  explicit DrawBrushShapePart(AssembleBrushTool& tool)
+    : Part{tool}
+  {
+  }
+
+private:
+  Tool& tool() override { return m_tool; }
+  const Tool& tool() const override { return m_tool; }
+
+  std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override
+  {
+    using namespace mdl::HitFilters;
+
+    if (!m_tool.shapeKind().has_value())
+    {
+      return nullptr;
+    }
+
+    if (
+      !inputState.mouseButtonsPressed(MouseButtons::Left)
+      || !inputState.checkModifierKeys(
+        ModifierKeyPressed::No,
+        ModifierKeyPressed::DontCare,
+        ModifierKeyPressed::DontCare))
+    {
+      return nullptr;
+    }
+
+    const auto& map = m_tool.document().map();
+    const auto& hit = inputState.pickResult().first(
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+    const auto initialHandlePosition =
+      hit.isMatch() ? hit.hitPoint() : inputState.defaultPointUnderMouse();
+
+    return createHandleDragTracker(
+      DrawBrushShapeDragDelegate{m_tool, map.worldBounds()},
+      inputState,
+      initialHandlePosition,
+      initialHandlePosition);
+  }
+
+  bool cancel() override { return false; }
+};
 } // namespace
 
 AssembleBrushToolController3D::AssembleBrushToolController3D(AssembleBrushTool& tool)
   : m_tool{tool}
 {
+  addController(std::make_unique<DrawBrushShapePart>(m_tool));
   addController(std::make_unique<DrawFacePart>(m_tool));
   addController(std::make_unique<DuplicateFacePart>(m_tool));
 }
@@ -306,7 +528,7 @@ const Tool& AssembleBrushToolController3D::tool() const
 bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
 {
   if (
-    !inputState.mouseButtonsDown(MouseButtons::Left)
+    m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
     || !inputState.checkModifierKeys(
       ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
@@ -322,8 +544,11 @@ bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
     const auto& face = faceHandle->face();
     const auto snapped = grid.snap(hit.hitPoint(), face.boundary());
 
-    m_tool.update(mdl::Polyhedron3{
-      kdl::vec_push_back(m_tool.polyhedron().vertexPositions(), snapped)});
+    const auto oldPoly = m_tool.polyhedron();
+    m_tool.commitPolyhedronChange(
+      oldPoly,
+      mdl::Polyhedron3{kdl::vec_push_back(oldPoly.vertexPositions(), snapped)},
+      "Add Brush Vertex");
 
     return true;
   }
@@ -334,7 +559,7 @@ bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
 bool AssembleBrushToolController3D::mouseDoubleClick(const InputState& inputState)
 {
   if (
-    !inputState.mouseButtonsDown(MouseButtons::Left)
+    m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
     || !inputState.checkModifierKeys(
       ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
@@ -347,9 +572,13 @@ bool AssembleBrushToolController3D::mouseDoubleClick(const InputState& inputStat
   {
     const auto& face = faceHandle->face();
 
-    m_tool.update(mdl::Polyhedron3{
-      kdl::views::concat(face.vertexPositions(), m_tool.polyhedron().vertexPositions())
-      | kdl::ranges::to<std::vector>()});
+    const auto oldPoly = m_tool.polyhedron();
+    m_tool.commitPolyhedronChange(
+      oldPoly,
+      mdl::Polyhedron3{
+        kdl::views::concat(face.vertexPositions(), oldPoly.vertexPositions())
+        | kdl::ranges::to<std::vector>()},
+      "Add Brush Face");
 
     return true;
   }
@@ -360,6 +589,14 @@ bool AssembleBrushToolController3D::mouseDoubleClick(const InputState& inputStat
 bool AssembleBrushToolController3D::doShouldHandleMouseDrag(
   const InputState& inputState) const
 {
+  if (m_tool.shapeKind().has_value())
+  {
+    return inputState.mouseButtonsDown(MouseButtons::Left)
+           && inputState.checkModifierKeys(
+             ModifierKeyPressed::No,
+             ModifierKeyPressed::DontCare,
+             ModifierKeyPressed::DontCare);
+  }
   return inputState.mouseButtonsDown(MouseButtons::Left)
          && inputState.checkModifierKeys(
            ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::DontCare);
@@ -420,6 +657,7 @@ bool AssembleBrushToolController3D::cancel()
     return false;
   }
 
+  m_tool.clearHistory();
   m_tool.update(mdl::Polyhedron3{});
   return true;
 }

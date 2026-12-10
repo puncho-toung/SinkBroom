@@ -72,6 +72,7 @@ public:
     render::RenderContext& renderContext,
     render::RenderBatch& renderBatch) override
   {
+    m_tool.renderLattice(renderContext, renderBatch);
     NodeHandleToolMovePartBase::render(inputState, renderContext, renderBatch);
 
     if (!inputState.anyToolDragging())

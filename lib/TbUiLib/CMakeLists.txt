@@ -19,6 +19,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BitmapButton.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BorderLine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BorderPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushToolPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CellView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ChoosePathTypeDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ClickableLabel.cpp
@@ -82,6 +83,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameEngineProfileManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GamesPreferencePane.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GeometryToolsPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GetVersion.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GlFunctions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GlQt.cpp
@@ -122,6 +124,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MultiPaneMapView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ObjExportDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/OnePaneMapView.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PatchToolPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PopupButton.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PopupWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabBrowserView.cpp
@@ -147,6 +150,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SavePrefabDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SculptPaintPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SearchBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/KeyboardShortcutUtils.cpp
@@ -212,6 +216,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BitmapButton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BorderLine.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BorderPanel.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BrushToolPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CellView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ChoosePathTypeDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ClickableLabel.h
@@ -275,6 +280,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameEngineProfileManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GamesPreferencePane.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GeometryToolsPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GetVersion.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GlFunctions.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GlQt.h
@@ -317,6 +323,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MultiPaneMapView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ObjExportDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/OnePaneMapView.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/PatchToolPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/PopupButton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/PopupWindow.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/PrefabBrowserView.h
@@ -343,6 +350,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SavePrefabDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolPage.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SculptPaintPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SearchBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SelectToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/KeyboardShortcutUtils.h

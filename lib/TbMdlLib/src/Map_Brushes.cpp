@@ -29,10 +29,12 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/MapFormat.h"
 #include "mdl/Transaction.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/UvAlignment.h"
 #include "mdl/UvUtils.h"
+#include "mdl/UvWrap.h"
 #include "mdl/WorldNode.h"
 
 namespace tb::mdl
@@ -88,6 +90,22 @@ auto getDirectionAxes(
   const auto invertV = invertVerticalAxis(horizontalUvAxis, uAxis, vAxis, upAxis);
 
   return std::tuple{horizontalUvAxis, verticalUvAxis, invertH, invertV};
+}
+
+std::string wrapCommandName(const UvWrapMode mode)
+{
+  switch (mode)
+  {
+  case UvWrapMode::Cylindrical:
+    return "Wrap UV (Cylindrical)";
+  case UvWrapMode::Spherical:
+    return "Wrap UV (Spherical)";
+  case UvWrapMode::Planar:
+    return "Wrap UV (Planar)";
+  case UvWrapMode::Box:
+    return "Wrap UV (Box)";
+    switchDefault();
+  }
 }
 
 std::tuple<mdl::UvAxis, mdl::UvSign> convertJustifyDirection(
@@ -355,6 +373,30 @@ void autoFitUv(Map& map)
 
       return true;
     });
+}
+
+bool wrapUv(Map& map, const UvWrapMode mode, const bool seamlessFit)
+{
+  const auto& selectedFaces = map.selection().allBrushFaces();
+  if (selectedFaces.empty() || !isParallelUvCoordSystem(map.worldNode().mapFormat()))
+  {
+    return false;
+  }
+
+  auto facePtrs = std::vector<const BrushFace*>{};
+  facePtrs.reserve(selectedFaces.size());
+  for (const auto& handle : selectedFaces)
+  {
+    facePtrs.push_back(&handle.face());
+  }
+
+  const auto ctx = computeUvWrapContext(facePtrs);
+  return applyAndSwap(map, wrapCommandName(mode), selectedFaces, [&](auto& face) {
+    return applyUvWrap(face, ctx, mode, seamlessFit) | kdl::if_error([&](auto e) {
+             map.logger().error() << "Could not wrap UV: " << e.msg;
+           })
+           | kdl::is_success();
+  });
 }
 
 } // namespace tb::mdl

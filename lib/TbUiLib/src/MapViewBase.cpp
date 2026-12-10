@@ -52,12 +52,14 @@
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/MapFormat.h"
 #include "mdl/Map_Brushes.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Groups.h"
 #include "mdl/Map_Layers.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/Map_Patches.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Map_World.h"
 #include "mdl/ModelUtils.h"
@@ -81,11 +83,13 @@
 #include "ui/AppController.h"
 #include "ui/EnableDisableTagCallback.h"
 #include "ui/FlashSelectionAnimation.h"
+#include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewActivationTracker.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
 #include "ui/QKeySequenceUtils.h"
+#include "ui/SculptPaintTool.h"
 #include "ui/SelectionTool.h"
 #include "ui/SignalDelayer.h"
 
@@ -131,6 +135,32 @@ render::LightVolumeVisibility lightVolumeVisibility()
     return render::LightVolumeVisibility::All;
   }
   return render::LightVolumeVisibility::Selected;
+}
+
+template <typename FaceFn, typename PatchFn>
+void applySurfaceUvAction(
+  mdl::Map& map,
+  const std::string& transactionName,
+  const bool hasFaces,
+  FaceFn&& faceFn,
+  PatchFn&& patchFn)
+{
+  const bool hasPatches = !map.selection().allPatches().empty();
+  if (hasFaces && hasPatches)
+  {
+    auto transaction = mdl::Transaction{map, transactionName};
+    faceFn();
+    patchFn();
+    transaction.commit();
+  }
+  else if (hasFaces)
+  {
+    faceFn();
+  }
+  else if (hasPatches)
+  {
+    patchFn();
+  }
 }
 
 } // namespace
@@ -235,6 +265,8 @@ void MapViewBase::connectObservers()
     m_toolBox.toolActivatedNotifier.connect(this, &MapViewBase::toolChanged);
   m_notifierConnection +=
     m_toolBox.toolDeactivatedNotifier.connect(this, &MapViewBase::toolChanged);
+  m_notifierConnection += m_toolBox.insetTool().volumeDidChangeNotifier.connect(
+    [this]() { updateActionStates(); });
 
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
@@ -465,7 +497,14 @@ void MapViewBase::triggerAmbiguousAction(const QString& label)
 
 void MapViewBase::move(const vm::direction direction)
 {
-  if ((actionContext() & ActionContext::RotateTool) != 0)
+  if ((actionContext() & ActionContext::InsetTool) != 0)
+  {
+    if (!m_toolBox.insetTool().dragging())
+    {
+      moveInsetVolume(direction);
+    }
+  }
+  else if ((actionContext() & ActionContext::RotateTool) != 0)
   {
     moveRotationCenter(direction);
   }
@@ -498,6 +537,15 @@ void MapViewBase::moveSweepCenter(const vm::direction direction)
   const auto& grid = map.grid();
   const auto delta = moveDirection(direction) * double(grid.actualSize());
   m_toolBox.moveSweepCenter(delta);
+  update();
+}
+
+void MapViewBase::moveInsetVolume(const vm::direction direction)
+{
+  const auto& map = m_document.map();
+  const auto& grid = map.grid();
+  const auto delta = moveDirection(direction) * double(grid.actualSize());
+  m_toolBox.moveInsetVolume(delta);
   update();
 }
 
@@ -624,6 +672,24 @@ void MapViewBase::decreaseSweepScale()
   update();
 }
 
+void MapViewBase::decreaseSculptSize()
+{
+  m_toolBox.sculptPaintTool().decreaseSize();
+  update();
+}
+
+void MapViewBase::increaseSculptSize()
+{
+  m_toolBox.sculptPaintTool().increaseSize();
+  update();
+}
+
+void MapViewBase::cycleSculptShape()
+{
+  m_toolBox.sculptPaintTool().cycleShape();
+  update();
+}
+
 void MapViewBase::flip(const vm::direction direction)
 {
   if (canFlip())
@@ -659,11 +725,13 @@ bool MapViewBase::canFlip() const
 void MapViewBase::moveUv(const vm::direction direction, const UvActionMode mode)
 {
   auto& map = m_document.map();
-  if (map.selection().hasBrushFaces())
-  {
-    const auto offset = moveUvOffset(direction, mode);
-    translateUv(map, camera().up(), camera().right(), offset);
-  }
+  const auto offset = moveUvOffset(direction, mode);
+  applySurfaceUvAction(
+    map,
+    "Translate UV",
+    map.selection().hasBrushFaces(),
+    [&]() { translateUv(map, camera().up(), camera().right(), offset); },
+    [&]() { mdl::translatePatchUv(map, camera().up(), camera().right(), offset); });
 }
 
 vm::vec2f MapViewBase::moveUvOffset(
@@ -707,11 +775,13 @@ float MapViewBase::moveUvDistance(const UvActionMode mode) const
 void MapViewBase::rotateUv(const bool clockwise, const UvActionMode mode)
 {
   auto& map = m_document.map();
-  if (map.selection().hasBrushFaces())
-  {
-    const auto angle = rotateUvAngle(clockwise, mode);
-    mdl::rotateUv(map, angle);
-  }
+  const auto angle = rotateUvAngle(clockwise, mode);
+  applySurfaceUvAction(
+    map,
+    "Rotate UV",
+    map.selection().hasBrushFaces(),
+    [&]() { mdl::rotateUv(map, angle); },
+    [&]() { mdl::rotatePatchUv(map, angle); });
 }
 
 float MapViewBase::rotateUvAngle(const bool clockwise, const UvActionMode mode) const
@@ -739,26 +809,45 @@ float MapViewBase::rotateUvAngle(const bool clockwise, const UvActionMode mode) 
 void MapViewBase::flipUv(const vm::direction direction)
 {
   auto& map = m_document.map();
-  if (map.selection().hasBrushFaces())
-  {
-    mdl::flipUv(map, camera().up(), camera().right(), direction);
-  }
+  const bool isHFlip =
+    (direction == vm::direction::left || direction == vm::direction::right);
+  applySurfaceUvAction(
+    map,
+    isHFlip ? "Flip UV Horizontally" : "Flip UV Vertically",
+    map.selection().hasBrushFaces(),
+    [&]() { mdl::flipUv(map, camera().up(), camera().right(), direction); },
+    [&]() { mdl::flipPatchUvCameraRelative(map, camera().up(), camera().right(), direction); });
 }
 
 void MapViewBase::resetUv()
 {
   auto& map = m_document.map();
-  setBrushFaceAttributes(
-    map, mdl::resetAll(map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+  applySurfaceUvAction(
+    map,
+    "Reset UV",
+    map.selection().hasAnyBrushFaces(),
+    [&]() {
+      setBrushFaceAttributes(
+        map,
+        mdl::resetAll(map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    },
+    [&]() { mdl::resetPatchUv(map); });
 }
 
 void MapViewBase::resetUvToWorld()
 {
   auto& map = m_document.map();
-  setBrushFaceAttributes(
+  applySurfaceUvAction(
     map,
-    mdl::resetAllToParaxial(
-      map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    "Reset UV to World",
+    map.selection().hasAnyBrushFaces(),
+    [&]() {
+      setBrushFaceAttributes(
+        map,
+        mdl::resetAllToParaxial(
+          map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    },
+    [&]() { mdl::resetPatchUvToWorld(map); });
 }
 
 void MapViewBase::assembleBrush()
@@ -766,6 +855,14 @@ void MapViewBase::assembleBrush()
   if (m_toolBox.assembleBrushToolActive())
   {
     m_toolBox.performAssembleBrush();
+  }
+}
+
+void MapViewBase::assemblePatch()
+{
+  if (m_toolBox.assemblePatchToolActive())
+  {
+    m_toolBox.performAssemblePatch();
   }
 }
 
@@ -782,6 +879,16 @@ void MapViewBase::performClip()
 void MapViewBase::performSweep()
 {
   m_toolBox.performSweep();
+}
+
+void MapViewBase::performTwist()
+{
+  m_toolBox.performTwist();
+}
+
+void MapViewBase::performInset()
+{
+  m_toolBox.performInset();
 }
 
 void MapViewBase::resetCameraZoom()
@@ -801,10 +908,6 @@ void MapViewBase::cancel()
     else if (map.editorContext().currentGroup())
     {
       closeGroup(map);
-    }
-    else if (!m_toolBox.dragging())
-    {
-      m_toolBox.toggleDefaultToolMode();
     }
   }
 }
@@ -1075,6 +1178,7 @@ ActionContext::Type MapViewBase::actionContext() const
   const auto viewContext = viewActionContext();
   const auto toolContext =
     m_toolBox.assembleBrushToolActive()  ? ActionContext::AssembleBrushTool
+    : m_toolBox.assemblePatchToolActive() ? ActionContext::AssemblePatchTool
     : m_toolBox.clipToolActive()         ? ActionContext::ClipTool
     : m_toolBox.anyVertexToolActive()    ? ActionContext::AnyVertexTool
     : m_toolBox.controlPointToolActive() ? ActionContext::ControlPointTool
@@ -1082,6 +1186,12 @@ ActionContext::Type MapViewBase::actionContext() const
     : m_toolBox.sweepToolActive()        ? ActionContext::SweepTool
     : m_toolBox.scaleToolActive()        ? ActionContext::ScaleTool
     : m_toolBox.shearToolActive()        ? ActionContext::ShearTool
+    : m_toolBox.bevelToolActive()        ? ActionContext::BevelTool
+    : m_toolBox.twistToolActive()        ? ActionContext::TwistTool
+    : m_toolBox.bendToolActive()         ? ActionContext::BendTool
+    : m_toolBox.insetToolActive()        ? ActionContext::InsetTool
+    : m_toolBox.sculptPaintToolActive()  ? ActionContext::SculptPaintTool
+    : m_toolBox.modalExtrudeToolActive() ? ActionContext::ModalExtrudeTool
                                          : ActionContext::NoTool;
   const auto selectionContext =
     m_toolBox.selectionOwnedByTool()  ? ActionContext::SelectionOwnedByTool
@@ -1563,9 +1673,9 @@ void MapViewBase::showPopupMenuLater()
     }
   }
 
-  const auto& hit = pickResult().first(type(mdl::BrushNode::BrushHitType));
-  const auto faceHandle = mdl::hitToFaceHandle(hit);
-  if (faceHandle)
+  const auto& hit =
+    pickResult().first(type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
   {
     const auto* material = faceHandle->face().material();
     menu.addAction(
@@ -1578,6 +1688,61 @@ void MapViewBase::showPopupMenuLater()
       auto* clipboard = QApplication::clipboard();
       clipboard->setText(QString::fromStdString(faceHandle->face().materialName()));
     });
+
+    menu.addSeparator();
+  }
+  else if (hit.type() == mdl::PatchNode::PatchHitType)
+  {
+    const auto& patch = hit.target<mdl::PatchNode*>()->patch();
+    const auto* material = patch.material();
+    menu.addAction(
+      tr("Reveal %1 in Material Browser")
+        .arg(QString::fromStdString(patch.materialName())),
+      mapWindow,
+      [=] { mapWindow->revealMaterial(material); });
+
+    menu.addAction(
+      tr("Copy Material Name"), mapWindow, [materialName = patch.materialName()] {
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(QString::fromStdString(materialName));
+      });
+
+    menu.addSeparator();
+  }
+
+  const auto canConvertPatches =
+    mdl::hasPatchSupport(map.worldNode().mapFormat())
+    && !map.selection().allBrushes().empty();
+  const auto canInvertPatches = !map.selection().allPatches().empty();
+  const auto canWrapUv =
+    (mdl::isParallelUvCoordSystem(map.worldNode().mapFormat())
+     && map.selection().hasAnyBrushFaces())
+    || !map.selection().allPatches().empty();
+  if (canConvertPatches || canInvertPatches || canWrapUv)
+  {
+    if (canConvertPatches)
+    {
+      addMainMenuAction("Menu/Edit/Convert and Merge Brushes to Patches");
+    }
+    if (canInvertPatches)
+    {
+      addMainMenuAction("Menu/Edit/Invert Patch Facing");
+    }
+    if (canWrapUv)
+    {
+      auto* wrapUvMenu = menu.addMenu(tr("Wrap UV"));
+      for (const auto* path : {
+             "Menu/Edit/Wrap UV/Cylindrical",
+             "Menu/Edit/Wrap UV/Spherical",
+             "Menu/Edit/Wrap UV/Planar",
+             "Menu/Edit/Wrap UV/Box",
+           })
+      {
+        auto* action = mapWindow->findAction(path);
+        contract_assert(action);
+        wrapUvMenu->addAction(action);
+      }
+    }
 
     menu.addSeparator();
   }

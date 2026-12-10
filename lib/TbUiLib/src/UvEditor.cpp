@@ -29,6 +29,8 @@
 #include "mdl/GameInfo.h" // IWYU pragma: keep
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
+#include "mdl/Map_Patches.h"
+#include "mdl/Transaction.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
 #include "ui/BitmapButton.h"
 #include "ui/MapDocument.h"
@@ -38,6 +40,36 @@
 
 namespace tb::ui
 {
+namespace
+{
+
+template <typename FaceFn, typename PatchFn>
+void applyUvAction(
+  mdl::Map& map,
+  const std::string& transactionName,
+  FaceFn&& faceFn,
+  PatchFn&& patchFn)
+{
+  const bool hasFaces = !map.selection().allBrushFaces().empty();
+  const bool hasPatches = !map.selection().allPatches().empty();
+  if (hasFaces && hasPatches)
+  {
+    auto transaction = mdl::Transaction{map, transactionName};
+    faceFn();
+    patchFn();
+    transaction.commit();
+  }
+  else if (hasFaces)
+  {
+    faceFn();
+  }
+  else if (hasPatches)
+  {
+    patchFn();
+  }
+}
+
+} // namespace
 
 UvEditor::UvEditor(AppController& appController, MapDocument& document, QWidget* parent)
   : QWidget{parent}
@@ -54,7 +86,9 @@ bool UvEditor::cancelMouseDrag()
 
 void UvEditor::updateButtons()
 {
-  const bool enabled = !m_document.map().selection().allBrushFaces().empty();
+  const auto& selection = m_document.map().selection();
+  const bool enabled =
+    !selection.allBrushFaces().empty() || !selection.allPatches().empty();
 
   m_resetUvButton->setEnabled(enabled);
   m_resetUvToWorldButton->setEnabled(enabled);
@@ -154,37 +188,70 @@ void UvEditor::connectObservers()
 void UvEditor::resetUvClicked()
 {
   auto& map = m_document.map();
-  setBrushFaceAttributes(
-    map, mdl::resetAll(map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+  applyUvAction(
+    map,
+    "Reset UV",
+    [&]() {
+      setBrushFaceAttributes(
+        map,
+        mdl::resetAll(map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    },
+    [&]() { mdl::resetPatchUv(map); });
 }
 
 void UvEditor::resetUvToWorldClicked()
 {
   auto& map = m_document.map();
-  setBrushFaceAttributes(
+  applyUvAction(
     map,
-    mdl::resetAllToParaxial(
-      map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    "Reset UV to World",
+    [&]() {
+      setBrushFaceAttributes(
+        map,
+        mdl::resetAllToParaxial(
+          map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes));
+    },
+    [&]() { mdl::resetPatchUvToWorld(map); });
 }
 
 void UvEditor::flipUvHClicked()
 {
-  setBrushFaceAttributes(m_document.map(), {.xScale = mdl::MultiplyValue{-1.0f}});
+  auto& map = m_document.map();
+  applyUvAction(
+    map,
+    "Flip UV Horizontally",
+    [&]() { setBrushFaceAttributes(map, {.xScale = mdl::MultiplyValue{-1.0f}}); },
+    [&]() { mdl::flipPatchUv(map, true, false); });
 }
 
 void UvEditor::flipUvVClicked()
 {
-  setBrushFaceAttributes(m_document.map(), {.yScale = mdl::MultiplyValue{-1.0f}});
+  auto& map = m_document.map();
+  applyUvAction(
+    map,
+    "Flip UV Vertically",
+    [&]() { setBrushFaceAttributes(map, {.yScale = mdl::MultiplyValue{-1.0f}}); },
+    [&]() { mdl::flipPatchUv(map, false, true); });
 }
 
 void UvEditor::rotateUvCCWClicked()
 {
-  setBrushFaceAttributes(m_document.map(), {.rotation = mdl::AddValue{90.0f}});
+  auto& map = m_document.map();
+  applyUvAction(
+    map,
+    "Rotate UV",
+    [&]() { setBrushFaceAttributes(map, {.rotation = mdl::AddValue{90.0f}}); },
+    [&]() { mdl::rotatePatchUv(map, 90.0f); });
 }
 
 void UvEditor::rotateUvCWClicked()
 {
-  setBrushFaceAttributes(m_document.map(), {.rotation = mdl::AddValue{-90.0f}});
+  auto& map = m_document.map();
+  applyUvAction(
+    map,
+    "Rotate UV",
+    [&]() { setBrushFaceAttributes(map, {.rotation = mdl::AddValue{-90.0f}}); },
+    [&]() { mdl::rotatePatchUv(map, -90.0f); });
 }
 
 void UvEditor::subDivisionChanged()

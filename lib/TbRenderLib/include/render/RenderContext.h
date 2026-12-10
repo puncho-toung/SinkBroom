@@ -87,6 +87,7 @@ private:
   float m_dpiScale = 1.0;
 
   bool m_hideSelection = false;
+  bool m_hideOccludedSelection = false;
   bool m_tintSelection = false;
 
   ShowSelectionGuide m_showSelectionGuide = ShowSelectionGuide::Hide;
@@ -163,6 +164,9 @@ public:
 
   bool hideSelection() const;
   void setHideSelection();
+
+  bool hideOccludedSelection() const;
+  void setHideOccludedSelection(bool hideOccludedSelection);
 
   bool tintSelection() const;
   void clearTintSelection();

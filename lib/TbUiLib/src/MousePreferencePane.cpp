@@ -20,6 +20,7 @@
 #include "ui/MousePreferencePane.h"
 
 #include <QCheckBox>
+#include <QComboBox>
 #include <QLabel>
 #include <QSignalBlocker>
 
@@ -62,6 +63,11 @@ void MousePreferencePane::createGui()
   m_flyMoveSpeedSlider = new SliderWithLabel{0, 100};
   m_flyMoveSpeedSlider->setMaximumWidth(400);
 
+  m_marqueeSelectFilterCombo = new QComboBox{};
+  m_marqueeSelectFilterCombo->setObjectName("MousePreferencePane_MarqueeSelectFilter");
+  m_marqueeSelectFilterCombo->addItem("Select everything in box", false);
+  m_marqueeSelectFilterCombo->addItem("Select visible on screen only", true);
+
   auto* layout = new FormWithSectionsLayout{};
   layout->setContentsMargins(
     LayoutConstants::DialogOuterMargin,
@@ -101,6 +107,13 @@ void MousePreferencePane::createGui()
     setInfoStyle(
       new QLabel{"Turn mouse wheel while holding right mouse button in 3D view to "
                  "adjust speed on the fly."}));
+
+  layout->addSection("Selection");
+  layout->addRow("Select-drag mode", m_marqueeSelectFilterCombo);
+  layout->addRow(
+    "",
+    setInfoStyle(new QLabel{
+      "Visible-only filters out objects occluded behind closer brushes in the 3D view."}));
 
   createScrollableContent(layout);
 }
@@ -170,6 +183,11 @@ void MousePreferencePane::bindEvents()
     &SliderWithLabel::valueChanged,
     this,
     &MousePreferencePane::flyMoveSpeedChanged);
+  connect(
+    m_marqueeSelectFilterCombo,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    &MousePreferencePane::marqueeSelectFilterChanged);
 }
 
 bool MousePreferencePane::canResetToDefaults()
@@ -195,6 +213,7 @@ void MousePreferencePane::doResetToDefaults()
   prefs.resetToDefault(Preferences::CameraMoveInCursorDir);
 
   prefs.resetToDefault(Preferences::CameraFlyMoveSpeed);
+  prefs.resetToDefault(Preferences::MarqueeSelectVisibleOnly);
 }
 
 void MousePreferencePane::updateControls()
@@ -214,6 +233,7 @@ void MousePreferencePane::updateControls()
   auto moveInCursorDirBlocker = QSignalBlocker{m_moveInCursorDirCheckBox};
 
   auto flyMoveSpeedBlocker = QSignalBlocker{m_flyMoveSpeedSlider};
+  auto marqueeSelectFilterBlocker = QSignalBlocker{m_marqueeSelectFilterCombo};
 
   auto& prefs = PreferenceManager::instance();
 
@@ -242,6 +262,8 @@ void MousePreferencePane::updateControls()
   m_flyMoveSpeedSlider->setRatio(
     prefs.getPendingValue(Preferences::CameraFlyMoveSpeed)
     / Preferences::MaxCameraFlyMoveSpeed);
+  m_marqueeSelectFilterCombo->setCurrentIndex(
+    prefs.getPendingValue(Preferences::MarqueeSelectVisibleOnly) ? 1 : 0);
 }
 
 bool MousePreferencePane::validate()
@@ -331,6 +353,13 @@ void MousePreferencePane::flyMoveSpeedChanged(const int /* value */)
   const auto ratio = Preferences::MaxCameraFlyMoveSpeed * m_flyMoveSpeedSlider->ratio();
   auto& prefs = PreferenceManager::instance();
   prefs.set(Preferences::CameraFlyMoveSpeed, ratio);
+}
+
+void MousePreferencePane::marqueeSelectFilterChanged(const int index)
+{
+  const auto visibleOnly = index == 1;
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::MarqueeSelectVisibleOnly, visibleOnly);
 }
 
 } // namespace tb::ui

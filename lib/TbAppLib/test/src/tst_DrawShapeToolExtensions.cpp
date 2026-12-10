@@ -19,6 +19,7 @@
 
 #include "Observer.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/CircleShape.h"
 #include "ui/DrawShapeToolExtensions.h"
@@ -345,6 +346,29 @@ TEST_CASE("DrawShapeToolUvSphereExtension")
   }
 }
 
+TEST_CASE("DrawShapeToolQuadSphereExtension")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto extension = DrawShapeToolQuadSphereExtension{document};
+  auto parameters = DrawShapeToolParameters{};
+
+  SECTION("Create quadsphere with 2 subdivisions produces 24 flat quad faces")
+  {
+    const auto bounds = vm::bbox3d{{-64, -64, -64}, {64, 64, 64}};
+    parameters.setQuadSphereSubdivisions(2);
+    const auto result = extension.createBrushes(bounds, parameters);
+    REQUIRE(result.is_success());
+    REQUIRE(result.value().size() == 1);
+    const auto& brush = result.value()[0];
+    CHECK(brush.faceCount() == 24u);
+    for (const auto& face : brush.faces())
+    {
+      CHECK(face.vertexCount() == 4u);
+    }
+  }
+}
+
 TEST_CASE("DrawShapeToolStairsExtension")
 {
   auto fixture = MapDocumentFixture{};
@@ -612,6 +636,18 @@ TEST_CASE("DrawShapeToolParameters")
     CHECK(parametersDidChange.notifications.size() == 1u);
 
     parameters.setAccuracy(2);
+    CHECK(parametersDidChange.notifications.size() == 1u);
+  }
+
+  SECTION("QuadSphereSubdivisions modifications")
+  {
+    auto parametersDidChange = Observer<>{parameters.parametersDidChangeNotifier};
+
+    parameters.setQuadSphereSubdivisions(2);
+    CHECK(parametersDidChange.notifications.empty());
+
+    parameters.setQuadSphereSubdivisions(3);
+    REQUIRE(parameters.quadSphereSubdivisions() == 3);
     CHECK(parametersDidChange.notifications.size() == 1u);
   }
 

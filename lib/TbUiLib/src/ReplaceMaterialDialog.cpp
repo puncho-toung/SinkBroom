@@ -25,12 +25,16 @@
 #include <QPushButton>
 
 #include "gl/Material.h"
+#include "mdl/ApplyAndSwap.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/ModelUtils.h"
 #include "mdl/NodeQueries.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PushSelection.h"
 #include "mdl/Transaction.h"
 #include "mdl/UpdateBrushFaceAttributes.h" // IWYU pragma: keep
@@ -43,7 +47,9 @@
 #include "ui/TitledPanel.h"
 
 #include "kd/contracts.h"
+#include "kd/overload.h"
 #include "kd/ranges/to.h"
+#include "kd/string_format.h"
 
 #include <fmt/format.h>
 
@@ -55,20 +61,76 @@ namespace tb::ui
 namespace
 {
 
+std::vector<mdl::PatchNode*> getApplicablePatches(
+  mdl::Map& map, const gl::Material& subject)
+{
+  auto patches = map.selection().hasAny()
+                   ? map.selection().allPatches()
+                   : mdl::collectDescendants(
+                       std::vector<mdl::Node*>{&map.worldNode()},
+                       kdl::overload(
+                         [](const mdl::WorldNode&) { return false; },
+                         [](const mdl::LayerNode&) { return false; },
+                         [](const mdl::GroupNode&) { return false; },
+                         [](const mdl::EntityNode&) { return false; },
+                         [](const mdl::BrushNode&) { return false; },
+                         [](const mdl::PatchNode&) { return true; }))
+                       | std::views::transform(
+                         [](auto* node) { return static_cast<mdl::PatchNode*>(node); })
+                       | kdl::ranges::to<std::vector>();
+
+  return patches | std::views::filter([&](const auto* patchNode) {
+           return patchNode->patch().materialName() == subject.name();
+         })
+         | kdl::ranges::to<std::vector>();
+}
+
 void replaceMaterials(
   mdl::Map& map,
   const std::vector<mdl::BrushFaceHandle>& faces,
+  const std::vector<mdl::PatchNode*>& patches,
   const std::string& materialName)
 {
   const auto pushSelection = mdl::PushSelection{map};
 
   auto transaction = mdl::Transaction{map, "Replace Materials"};
-  selectBrushFaces(map, faces);
-  if (!setBrushFaceAttributes(map, {.materialName = materialName}))
+  if (!faces.empty())
   {
-    transaction.cancel();
-    return;
+    mdl::deselectAll(map);
+    mdl::selectBrushFaces(map, faces);
+    if (!setBrushFaceAttributes(map, {.materialName = materialName}))
+    {
+      transaction.cancel();
+      return;
+    }
   }
+
+  if (!patches.empty())
+  {
+    auto changedLinkedGroups = mdl::collectContainingGroups(
+      patches
+      | std::views::transform([](auto* patchNode) -> mdl::Node* { return patchNode; })
+      | kdl::ranges::to<std::vector>());
+    if (!mdl::applyAndSwap(
+          map,
+          "Replace Materials",
+          patches,
+          std::move(changedLinkedGroups),
+          kdl::overload(
+            [](mdl::Layer&) { return false; },
+            [](mdl::Group&) { return false; },
+            [](mdl::Entity&) { return false; },
+            [](mdl::Brush&) { return false; },
+            [&](mdl::BezierPatch& patch) {
+              patch.setMaterialName(materialName);
+              return true;
+            })))
+    {
+      transaction.cancel();
+      return;
+    }
+  }
+
   transaction.commit();
 }
 
@@ -90,15 +152,27 @@ void ReplaceMaterialDialog::accept()
   const auto* replacement = m_replacementBrowser->selectedMaterial();
   contract_assert(replacement != nullptr);
 
-  if (const auto faces = getApplicableFaces(); !faces.empty())
+  const auto faces = getApplicableFaces();
+  const auto patches = getApplicablePatches(m_document.map(), *subject);
+  if (!faces.empty() || !patches.empty())
   {
-    replaceMaterials(m_document.map(), faces, replacement->name());
+    replaceMaterials(m_document.map(), faces, patches, replacement->name());
+
+    const auto faceSummary =
+      fmt::format("{} {}", faces.size(), kdl::str_plural(faces.size(), "face", "faces"));
+    const auto patchSummary = fmt::format(
+      "{} {}", patches.size(), kdl::str_plural(patches.size(), "patch", "patches"));
+
+    const auto targetSummary = (!faces.empty() && !patches.empty())
+                                 ? fmt::format("{} and {}", faceSummary, patchSummary)
+                               : !faces.empty() ? faceSummary
+                                                : patchSummary;
 
     const auto msg = fmt::format(
-      "Replaced material '{}' with '{}' on {} faces.",
+      "Replaced material '{}' with '{}' on {}.",
       subject->name(),
       replacement->name(),
-      faces.size());
+      targetSummary);
 
     QMessageBox::information(this, tr("Replace Succeeded"), QString::fromStdString(msg));
   }
@@ -107,7 +181,7 @@ void ReplaceMaterialDialog::accept()
     QMessageBox::warning(
       this,
       tr("Replace Failed"),
-      tr("None of the selected faces has the selected material"));
+      tr("None of the selected faces or patches has the selected material"));
   }
 }
 
@@ -117,11 +191,8 @@ std::vector<mdl::BrushFaceHandle> ReplaceMaterialDialog::getApplicableFaces() co
   contract_assert(subject != nullptr);
 
   auto& map = m_document.map();
-  auto faces = map.selection().allBrushFaces();
-  if (faces.empty())
-  {
-    faces = mdl::collectBrushFaces({&map.worldNode()});
-  }
+  auto faces = map.selection().hasAny() ? map.selection().allBrushFaces()
+                                        : mdl::collectBrushFaces({&map.worldNode()});
 
   return faces | std::views::filter([&](const auto& handle) {
            return handle.face().material() == subject;

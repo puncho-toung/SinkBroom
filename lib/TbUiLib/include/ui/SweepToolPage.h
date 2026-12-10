@@ -21,6 +21,8 @@
 
 #include <QWidget>
 
+#include "base/NotifierConnection.h"
+
 class QCheckBox;
 class QComboBox;
 class QPushButton;
@@ -46,11 +48,14 @@ private:
   QCheckBox* m_snapToInteger = nullptr;
   QPushButton* m_resetButton = nullptr;
 
+  NotifierConnection m_notifierConnection;
+
 public:
   explicit SweepToolPage(SweepTool& tool, QWidget* parent = nullptr);
 
 private:
   void createGui();
+  void syncFromTool();
 
   void segmentsChanged(int value);
   void pathModeChanged(int index);

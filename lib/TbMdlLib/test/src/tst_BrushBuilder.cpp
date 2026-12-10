@@ -769,6 +769,27 @@ TEST_CASE("BrushBuilder")
     }
   }
 
+  SECTION("createQuadSphere")
+  {
+    auto builder = BrushBuilder{MapFormat::Standard, worldBounds};
+    const auto bounds = vm::bbox3d{{-64, -64, -64}, {64, 64, 64}};
+
+    for (const auto subdivisions : {size_t{1u}, size_t{2u}, size_t{3u}, size_t{4u}})
+    {
+      builder.createQuadSphere(bounds, subdivisions, "someName")
+        | kdl::transform([&](const auto& sphere) {
+            CHECK(sphere.fullySpecified());
+            CHECK(vm::approx{bounds, vertexEpsilon} == sphere.bounds());
+            CHECK(sphere.faceCount() == 6u * subdivisions * subdivisions);
+            for (const auto& face : sphere.faces())
+            {
+              CHECK(face.vertexCount() == 4u);
+            }
+          })
+        | kdl::transform_error([](const auto& e) { FAIL(e); });
+    }
+  }
+
   SECTION("createBrush")
   {
     auto builder = BrushBuilder{MapFormat::Standard, worldBounds};

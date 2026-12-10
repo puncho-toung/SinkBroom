@@ -372,6 +372,11 @@ void MapRenderer::renderSelectionOpaque(
 {
   if (!renderContext.hideSelection())
   {
+    const bool showOccluded =
+      !renderContext.render3D() || !renderContext.hideOccludedSelection();
+    m_selectedFacesBrushRenderer->setShowOccludedEdges(showOccluded);
+    m_selectionRenderer->setShowOccludedObjects(showOccluded);
+
     const auto hasPartialFaces = !m_partialFaceBrushes.empty();
     if (hasPartialFaces)
     {

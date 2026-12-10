@@ -46,6 +46,9 @@
 #include "ui/AasEdgePickTool.h"
 #include "ui/AnimationManager.h"
 #include "ui/AssembleBrushToolController3D.h"
+#include "ui/AssemblePatchToolController.h"
+#include "ui/BendToolController.h"
+#include "ui/BevelToolController.h"
 #include "ui/CameraAnimation.h"
 #include "ui/CameraTool3D.h"
 #include "ui/ClipToolController.h"
@@ -53,14 +56,15 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
-#include "ui/DrawShapeToolController3D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeToolController.h"
 #include "ui/FaceTool.h" // IWYU pragma: keep
 #include "ui/MarqueeSelectToolController.h"
+#include "ui/SculptPaintToolController.h"
 #include "ui/FaceToolController.h"
 #include "ui/FlyModeHelper.h"
+#include "ui/InsetToolController.h"
 #include "ui/LightVolumeToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -71,6 +75,7 @@
 #include "ui/SetBrushFaceAttributesTool.h"
 #include "ui/ShearToolController.h"
 #include "ui/SweepToolController.h"
+#include "ui/TwistToolController.h"
 #include "ui/VertexTool.h"
 #include "ui/VertexToolController.h"
 
@@ -127,15 +132,24 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<SweepToolController3D>(toolBox.sweepTool()));
   addToolController(std::make_unique<ScaleToolController3D>(toolBox.scaleTool()));
   addToolController(std::make_unique<ShearToolController3D>(toolBox.shearTool()));
+  addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
+  addToolController(std::make_unique<TwistToolController3D>(toolBox.twistTool()));
+  addToolController(std::make_unique<BendToolController>(toolBox.bendTool()));
+  addToolController(
+    std::make_unique<InsetToolController3D>(toolBox.insetTool(), m_document));
   addToolController(std::make_unique<ExtrudeToolController3D>(toolBox.extrudeTool()));
   addToolController(
     std::make_unique<AssembleBrushToolController3D>(toolBox.assembleBrushTool()));
+  addToolController(
+    std::make_unique<AssemblePatchToolController3D>(toolBox.assemblePatchTool()));
   addToolController(std::make_unique<ClipToolController3D>(toolBox.clipTool()));
   addToolController(std::make_unique<VertexToolController>(toolBox.vertexTool()));
   addToolController(std::make_unique<EdgeToolController>(toolBox.edgeTool()));
   addToolController(std::make_unique<FaceToolController>(toolBox.faceTool()));
   addToolController(
     std::make_unique<ControlPointToolController>(toolBox.controlPointTool()));
+  addToolController(
+    std::make_unique<SculptPaintToolController>(toolBox.sculptPaintTool()));
   addToolController(
     std::make_unique<CreateEntityToolController3D>(toolBox.createEntityTool()));
   addToolController(
@@ -144,8 +158,6 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
-  addToolController(
-    std::make_unique<DrawShapeToolController3D>(toolBox.drawShapeTool(), m_document));
 }
 
 void MapView3D::connectObservers()

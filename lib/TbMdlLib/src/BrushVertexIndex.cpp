@@ -258,7 +258,9 @@ std::vector<BrushVertexIndex::VertexCluster> BrushVertexIndex::queryVerticesInBo
   }
 
   auto clusters = std::vector<VertexCluster>{};
-  const auto queryBounds = bounds.expand(std::max(epsilon, CellBoundaryPad));
+  auto clusterCells = std::unordered_map<CellCoord, std::vector<size_t>, CellCoordHash>{};
+  const auto pad = std::max(epsilon, CellBoundaryPad);
+  const auto queryBounds = bounds.expand(pad);
 
   for (auto* candidate : worldNode.nodeTree().find_intersectors(queryBounds))
   {
@@ -276,14 +278,37 @@ std::vector<BrushVertexIndex::VertexCluster> BrushVertexIndex::queryVerticesInBo
         continue;
       }
 
-      const bool alreadyClustered = std::ranges::any_of(clusters, [&](const auto& c) {
-        return vm::distance(c.position, pos) <= epsilon;
-      });
+      const auto minC = cellOf(pos - vm::vec3d::fill(pad));
+      const auto maxC = cellOf(pos + vm::vec3d::fill(pad));
+      bool alreadyClustered = false;
+      for (int64_t cx = minC.x; cx <= maxC.x && !alreadyClustered; ++cx)
+      {
+        for (int64_t cy = minC.y; cy <= maxC.y && !alreadyClustered; ++cy)
+        {
+          for (int64_t cz = minC.z; cz <= maxC.z && !alreadyClustered; ++cz)
+          {
+            if (const auto it = clusterCells.find(CellCoord{cx, cy, cz});
+                it != clusterCells.end())
+            {
+              for (const size_t idx : it->second)
+              {
+                if (vm::distance(clusters[idx].position, pos) <= epsilon)
+                {
+                  alreadyClustered = true;
+                  break;
+                }
+              }
+            }
+          }
+        }
+      }
       if (alreadyClustered)
       {
         continue;
       }
 
+      const size_t newIdx = clusters.size();
+      clusterCells[cellOf(pos)].push_back(newIdx);
       auto cluster = VertexCluster{pos, findBrushesAtVertex(pos, epsilon), false};
       cluster.sharedWithUnselected = std::ranges::any_of(
         cluster.brushes, [](const auto* b) { return !b->selected(); });

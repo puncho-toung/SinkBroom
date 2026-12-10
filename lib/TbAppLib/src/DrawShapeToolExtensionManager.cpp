@@ -46,6 +46,11 @@ DrawShapeToolParameters& DrawShapeToolExtensionManager::parameters()
   return m_parameters;
 }
 
+const DrawShapeToolParameters& DrawShapeToolExtensionManager::parameters() const
+{
+  return m_parameters;
+}
+
 const std::vector<DrawShapeToolExtension*> DrawShapeToolExtensionManager::extensions()
   const
 {

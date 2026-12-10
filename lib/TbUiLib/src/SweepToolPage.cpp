@@ -39,8 +39,19 @@ SweepToolPage::SweepToolPage(SweepTool& tool, QWidget* parent)
   , m_tool{tool}
 {
   createGui();
+  syncFromTool();
+  m_notifierConnection += m_tool.parametersDidChangeNotifier.connect([this]() {
+    syncFromTool();
+  });
+}
 
+void SweepToolPage::syncFromTool()
+{
   const auto& parameters = m_tool.parameters();
+  const QSignalBlocker b1{m_segments};
+  const QSignalBlocker b2{m_iterations};
+  const QSignalBlocker b3{m_pathMode};
+  const QSignalBlocker b4{m_snapToInteger};
   m_segments->setValue(int(parameters.segments));
   m_iterations->setValue(int(parameters.iterations));
   m_pathMode->setCurrentIndex(m_pathMode->findData(int(parameters.pathMode)));

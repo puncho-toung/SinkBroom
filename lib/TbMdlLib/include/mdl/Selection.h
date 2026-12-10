@@ -110,6 +110,7 @@ private:
   Map* m_map;
   mutable std::optional<std::vector<EntityNodeBase*>> m_cachedAllEntities;
   mutable std::optional<std::vector<BrushNode*>> m_cachedAllBrushes;
+  mutable std::optional<std::vector<PatchNode*>> m_cachedAllPatches;
   mutable std::optional<std::vector<BrushFaceHandle>> m_cachedAllBrushFaces;
 
   mutable std::unordered_map<EntityNodeBase*, size_t> m_brushEntityCounts;
@@ -187,6 +188,14 @@ public:
    * attempting to perform commands on all of them will be blocked as a conflict.
    */
   const std::vector<BrushNode*>& allBrushes() const;
+
+  /**
+   * For commands that modify patches, this returns all patches that should be acted on,
+   * based on the current selection.
+   *
+   * - selected groups and entities implicitly act on any contained patches
+   */
+  const std::vector<PatchNode*>& allPatches() const;
 
   const std::vector<BrushFaceHandle>& allBrushFaces() const;
 

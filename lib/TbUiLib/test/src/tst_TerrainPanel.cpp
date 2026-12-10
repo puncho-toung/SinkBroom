@@ -18,6 +18,7 @@
  */
 
 #include <QComboBox>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
@@ -127,8 +128,44 @@ TEST_CASE("TerrainPanel")
     choose("Landform", "Terraces");
     CHECK(spin("Levels")->isVisibleTo(&panel));
     CHECK(!spin("Height")->isVisibleTo(&panel));
+    choose("Landform", "Caldera");
+    auto* ringDecay = panel.findChild<QDoubleSpinBox*>("TerrainPanel_RingDecay");
+    REQUIRE(ringDecay != nullptr);
+    CHECK(spin("Rings")->isVisibleTo(&panel));
+    CHECK(!ringDecay->isVisibleTo(&panel));
+    spin("Rings")->setValue(3);
+    CHECK(ringDecay->isVisibleTo(&panel));
+
+    choose("Landform", "Cavern");
+    auto* speleothems = panel.findChild<QDoubleSpinBox*>("TerrainPanel_Speleothems");
+    REQUIRE(speleothems != nullptr);
+    CHECK(combo("CavernSurface")->isVisibleTo(&panel));
+    CHECK(speleothems->isVisibleTo(&panel));
+    CHECK(!spin("CavernClearance")->isVisibleTo(&panel));
+    choose("CavernSurface", "Floor & ceiling");
+    CHECK(spin("CavernClearance")->isVisibleTo(&panel));
+    choose("CavernSurface", "Ceiling (stalactites)");
+    CHECK(!spin("CavernClearance")->isVisibleTo(&panel));
+    create->click();
+    CHECK(map.selection().hasOnlyBrushes());
+    CHECK(!map.selection().brushes.empty());
+    map.undoCommand();
+
+    choose("Landform", "Fjords");
+    auto* channelWidth = panel.findChild<QDoubleSpinBox*>("TerrainPanel_ChannelWidth");
+    REQUIRE(channelWidth != nullptr);
+    CHECK(channelWidth->isVisibleTo(&panel));
+    CHECK(spin("Wind")->isVisibleTo(&panel));
+
+    choose("Landform", "River delta");
+    CHECK(channelWidth->isVisibleTo(&panel));
+    CHECK(spin("Wind")->isVisibleTo(&panel));
+
     choose("Landform", "Flat");
     CHECK(!spin("Size")->isVisibleTo(&panel));
+    CHECK(!spin("Rings")->isVisibleTo(&panel));
+    CHECK(!combo("CavernSurface")->isVisibleTo(&panel));
+    CHECK(!channelWidth->isVisibleTo(&panel));
     CHECK(spin("Ground")->isVisibleTo(&panel));
   }
 

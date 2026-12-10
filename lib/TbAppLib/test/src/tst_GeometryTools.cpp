@@ -1,0 +1,1328 @@
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "TestLogger.h"
+#include "gl/Camera.h"
+#include "gl/FontManager.h"
+#include "gl/OrthographicCamera.h"
+#include "gl/PerspectiveCamera.h"
+#include "gl/ShaderManager.h"
+#include "gl/Shaders.h"
+#include "gl/TestGl.h"
+#include "gl/VboManager.h"
+#include "mdl/BezierPatch.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushFaceHandle.h"
+#include "mdl/BrushGeometry.h"
+#include "mdl/BrushNode.h"
+#include "mdl/CatchConfig.h"
+#include "mdl/EditorContext.h"
+#include "mdl/GroupNode.h"
+#include "mdl/LayerNode.h"
+#include "mdl/Map.h"
+#include "mdl/Map_Geometry.h"
+#include "mdl/Map_Groups.h"
+#include "mdl/Map_Nodes.h"
+#include "mdl/Map_Picking.h"
+#include "mdl/Map_Selection.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PickResult.h"
+#include "mdl/TestFactory.h"
+#include "mdl/WorldNode.h"
+#include "render/RenderBatch.h"
+#include "render/RenderContext.h"
+#include "ui/AssembleBrushTool.h"
+#include "ui/AssembleBrushToolController2D.h"
+#include "ui/AssembleBrushToolController3D.h"
+#include "ui/AssemblePatchTool.h"
+#include "ui/AssemblePatchToolController.h"
+#include "ui/BendTool.h"
+#include "ui/BendToolController.h"
+#include "ui/BevelTool.h"
+#include "ui/BevelToolController.h"
+#include "ui/ExtrudeTool.h"
+#include "ui/GestureTracker.h"
+#include "ui/InputState.h"
+#include "ui/InsetTool.h"
+#include "ui/InsetToolController.h"
+#include "ui/MapDocument.h"
+#include "ui/MapDocumentFixture.h"
+#include "ui/ScaleTool.h"
+#include "ui/ShearTool.h"
+#include "ui/SweepTool.h"
+#include "ui/TwistTool.h"
+#include "ui/TwistToolController.h"
+
+#include "kd/result.h"
+
+#include "vm/approx.h"
+#include "vm/bbox.h"
+#include "vm/constants.h"
+#include "vm/segment.h"
+#include "vm/vec.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <filesystem>
+#include <vector>
+
+namespace tb::ui
+{
+namespace
+{
+
+mdl::PatchNode* makeFlatPatchNode(
+  const vm::vec3d& origin, const double width, const double depth)
+{
+  std::vector<mdl::BezierPatch::Point> cps;
+  cps.reserve(9u);
+  for (size_t r = 0u; r < 3u; ++r)
+  {
+    for (size_t c = 0u; c < 3u; ++c)
+    {
+      const double u = static_cast<double>(c) * 0.5;
+      const double v = static_cast<double>(r) * 0.5;
+      cps.emplace_back(
+        origin.x() + u * width,
+        origin.y() + (1.0 - v) * depth,
+        origin.z(),
+        u,
+        v);
+    }
+  }
+  return new mdl::PatchNode{mdl::BezierPatch{3u, 3u, std::move(cps), "patch_mat"}};
+}
+
+} // namespace
+
+TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushNode = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* patchNode = makeFlatPatchNode({128, 0, 0}, 64.0, 64.0);
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode, patchNode}}});
+  mdl::selectNodes(map, {brushNode, patchNode});
+
+  BevelTool tool{document};
+  BevelToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+  tool.selectEdge(brushNode, edge, false);
+  tool.selectPatchEdge(patchNode, mdl::PatchEdgeSide::Right, true);
+  CHECK(tool.selectedEdgeCount() == 2u);
+
+  const size_t initialFaces = brushNode->brush().faceCount();
+  const size_t initialCols = patchNode->patch().pointColumnCount();
+
+  // Drag right (+48px => +2 segments) and up (-32px in Y => larger radius)
+  InputState downState{100.0f, 100.0f};
+  downState.mouseDown(MouseButtons::Left);
+  mdl::PickResult bevPick;
+  bevPick.addHit(mdl::Hit{
+    BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{brushNode, edge}});
+  downState.setPickResult(std::move(bevPick));
+  auto tracker = controller.acceptMouseDrag(downState);
+  REQUIRE(tracker != nullptr);
+  CHECK(tool.dragging());
+
+  InputState dragState{148.0f, 68.0f};
+  dragState.mouseDown(MouseButtons::Left);
+  REQUIRE(tracker->update(dragState));
+
+  CHECK(tool.hasPreview());
+  CHECK(tool.segments() > 1);
+  CHECK(tool.radius() > 16.0);
+  // Map MUST remain untouched during drag until LMB release
+  CHECK(brushNode->brush().faceCount() == initialFaces);
+  CHECK(patchNode->patch().pointColumnCount() == initialCols);
+
+  SECTION("cancelling drag leaves map untouched")
+  {
+    tracker->cancel();
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK(brushNode->brush().faceCount() == initialFaces);
+    CHECK(patchNode->patch().pointColumnCount() == initialCols);
+  }
+
+  SECTION("releasing LMB commits bevels on both brush and patch in 1 undo step")
+  {
+    tracker->end(dragState);
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK(brushNode->brush().faceCount() > initialFaces);
+    CHECK(patchNode->patch().pointColumnCount() > initialCols);
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(brushNode->brush().faceCount() == initialFaces);
+    CHECK(patchNode->patch().pointColumnCount() == initialCols);
+  }
+}
+
+TEST_CASE("GeometryTools.TwistToolBrushesAndPatches")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushNode = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-32, -32, 0}, {32, 32, 128}}, "stone")
+    | kdl::value()};
+  auto* patchNode = makeFlatPatchNode({96, -32, 0}, 64.0, 64.0);
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode, patchNode}}});
+  mdl::selectNodes(map, {brushNode, patchNode});
+
+  TwistTool tool{document};
+  REQUIRE(tool.activate());
+  tool.setSlices(4);
+  tool.beginTwistDrag();
+  tool.applyTwistDrag(2u, vm::Cd::half_pi());
+
+  CHECK(tool.hasPreview());
+  // Map untouched during drag
+  CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+
+  REQUIRE(tool.commitTwist());
+  CHECK_FALSE(tool.hasPreview());
+  // 1 brush split into 4 slabs + 1 patch = 5 children
+  CHECK(map.worldNode().defaultLayer()->childCount() == 5u);
+
+  REQUIRE(map.canUndoCommand());
+  map.undoCommand();
+  CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+
+  SECTION("corner + face anchors spawn centered orthogonal ring and backward drag gives signed negative angle")
+  {
+    tool.reset();
+    const auto& anchors = tool.anchors();
+    CHECK(std::ranges::any_of(anchors, [](const auto& a) {
+      return a.kind == TwistAnchorKind::Corner;
+    }));
+    const auto faceIt = std::ranges::find_if(anchors, [](const auto& a) {
+      return a.kind == TwistAnchorKind::Face && a.axis.z() > 0.9;
+    });
+    REQUIRE(faceIt != anchors.end());
+
+    tool.selectAnchor(*faceIt);
+    REQUIRE(tool.selectedAnchor().has_value());
+    CHECK(tool.axisDir().z() > 0.9);
+    CHECK(tool.ringRadius() >= tool.footprintRadius());
+    CHECK(tool.widgetCenter().z() == vm::approx{faceIt->position.z() + 0.5});
+
+    // Place camera above +Z looking straight down at widgetCenter; click ring at +X and drag 5 deg CW
+    const gl::PerspectiveCamera topCam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 1000, 1000},
+      vm::vec3f{vm::vec3d{faceIt->position.x(), faceIt->position.y(), faceIt->position.z() + 400.0}},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+    const double r = tool.ringRadius();
+    const vm::vec3d ringStartPt = tool.widgetCenter() + vm::vec3d{r, 0.0, 0.0};
+    const double cwRad = -vm::to_radians(5.0);
+    const vm::vec3d ringEndPt =
+      tool.widgetCenter() + vm::vec3d{r * std::cos(cwRad), r * std::sin(cwRad), 0.0};
+
+    auto makeCamInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = topCam.project(vm::vec3f{worldPt});
+      const float topDownY =
+        static_cast<float>(topCam.viewport().height) - winPt.y();
+      const vm::ray3d ray{topCam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, topCam});
+      return st;
+    };
+
+    tool.setSnapToGrid(false);
+    InputState startInput = makeCamInput(ringStartPt);
+    startInput.mouseDown(MouseButtons::Left);
+    mdl::PickResult pr;
+    TwistToolController3D controller{tool};
+    ToolController& tc = controller;
+    tc.pick(startInput, pr);
+    startInput.setPickResult(std::move(pr));
+
+    auto tracker = tc.acceptMouseDrag(startInput);
+    REQUIRE(tracker != nullptr);
+    InputState endInput = makeCamInput(ringEndPt);
+    endInput.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(endInput));
+    CHECK(vm::to_degrees(tool.angle()) < 0.0);
+    CHECK(vm::to_degrees(tool.angle()) > -20.0);
+    tracker->cancel();
+  }
+
+  SECTION("direct click-and-hold drag on vertex anchor twists immediately without ring click")
+  {
+    tool.reset();
+    tool.setSnapToGrid(false);
+    REQUIRE_FALSE(tool.selectedAnchor().has_value());
+
+    const auto& anchors = tool.anchors();
+    const auto faceIt = std::ranges::find_if(anchors, [](const auto& a) {
+      return a.kind == TwistAnchorKind::Face && a.axis.z() > 0.9;
+    });
+    REQUIRE(faceIt != anchors.end());
+
+    // Side-elevated perspective camera looking from -Y toward the top face center
+    const gl::PerspectiveCamera sideCam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 1000, 1000},
+      vm::vec3f{vm::vec3d{faceIt->position.x(), faceIt->position.y() - 300.0, faceIt->position.z() + 120.0}},
+      vm::normalize(vm::vec3f{0.0f, 300.0f, -120.0f}),
+      vm::normalize(vm::vec3f{0.0f, 120.0f, 300.0f})};
+
+    const auto winPt = sideCam.project(vm::vec3f{faceIt->position});
+    const float topDownY = static_cast<float>(sideCam.viewport().height) - winPt.y();
+    const vm::ray3d ray{sideCam.pickRay(winPt.x(), topDownY)};
+
+    InputState startInput{winPt.x(), topDownY};
+    startInput.setPickRequest(PickRequest{ray, sideCam});
+    startInput.mouseDown(MouseButtons::Left);
+
+    mdl::PickResult pr;
+    TwistToolController3D controller{tool};
+    ToolController& tc = controller;
+    tc.pick(startInput, pr);
+    REQUIRE(pr.first(mdl::HitFilters::type(TwistTool::AnchorHitType)).isMatch());
+    startInput.setPickResult(std::move(pr));
+
+    auto tracker = tc.acceptMouseDrag(startInput);
+    REQUIRE(tracker != nullptr);
+    CHECK(tool.dragging());
+    CHECK(tool.selectedAnchor().has_value());
+
+    // Drag right -> positive twist angle
+    InputState dragRight{winPt.x() + 120.0f, topDownY};
+    dragRight.setPickRequest(PickRequest{ray, sideCam});
+    dragRight.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragRight));
+    CHECK(tool.hasPreview());
+    CHECK(vm::to_degrees(tool.angle()) > 45.0);
+
+    // Drag left past origin -> negative twist angle
+    InputState dragLeft{winPt.x() - 120.0f, topDownY};
+    dragLeft.setPickRequest(PickRequest{ray, sideCam});
+    dragLeft.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragLeft));
+    CHECK(vm::to_degrees(tool.angle()) < -45.0);
+
+    // Cancel reverts preview and clears anchor cleanly
+    tracker->cancel();
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.selectedAnchor().has_value());
+
+    // Second direct drag commits cleanly on release
+    auto tracker2 = tc.acceptMouseDrag(startInput);
+    REQUIRE(tracker2 != nullptr);
+    REQUIRE(tracker2->update(dragRight));
+    tracker2->end(dragRight);
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.selectedAnchor().has_value());
+    CHECK(map.worldNode().defaultLayer()->childCount() == 5u);
+  }
+}
+
+TEST_CASE("GeometryTools.BendToolCantileverMultiBrushAndPatch")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* bNearAnchor = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, -32, 0}, {64, 32, 64}}, "stone") | kdl::value()};
+  auto* bNearFace = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, -32, 0}, {192, 32, 64}}, "stone")
+    | kdl::value()};
+  auto* patchNode = makeFlatPatchNode({64, -32, 0}, 64.0, 64.0);
+  mdl::addNodes(
+    map, {{&mdl::parentForNodes(map), {bNearAnchor, bNearFace, patchNode}}});
+  mdl::selectNodes(map, {bNearAnchor, bNearFace, patchNode});
+
+  const vm::vec3d anchorCenterBefore = bNearAnchor->logicalBounds().center();
+  const vm::vec3d faceCenterBefore = bNearFace->logicalBounds().center();
+
+  BendTool tool{document};
+  REQUIRE(tool.activate());
+  REQUIRE(tool.beginBend(vm::vec3d{192, 0, 32}, vm::vec3d{1, 0, 0}));
+  tool.updateBend(vm::vec3d{192, 0, 96});
+  CHECK(tool.hasPreview());
+  // Map untouched before release
+  CHECK(bNearFace->logicalBounds().center() == faceCenterBefore);
+
+  REQUIRE(tool.commitBend());
+  const double dispAnchor =
+    vm::length(bNearAnchor->logicalBounds().center() - anchorCenterBefore);
+  const double dispFace =
+    vm::length(bNearFace->logicalBounds().center() - faceCenterBefore);
+  CHECK(dispFace > dispAnchor * 2.5);
+  CHECK(patchNode->logicalBounds().max.z() > 1.0);
+}
+
+TEST_CASE("GeometryTools.InsetToolDeferredSubtractAndDirectVolumeManipulation")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* wall = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone")
+    | kdl::value()};
+  auto* patchNode = makeFlatPatchNode({0, 0, 64}, 128.0, 128.0);
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {wall, patchNode}}});
+  mdl::selectNodes(map, {wall, patchNode});
+
+  InsetTool tool{document};
+  REQUIRE(tool.activate());
+  REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 32}, {96, 96, 96}}));
+  CHECK(tool.hasVolume());
+
+  // Manipulate volume face, vertex, and translate on grid without mutating map
+  mdl::Brush base = *tool.volumeBrush();
+  const size_t topFaceIdx = *base.findFace(vm::vec3d{0, 0, 1});
+  REQUIRE(tool.extrudeVolumeFace(topFaceIdx, vm::vec3d{0, 0, 16}, base));
+  CHECK(tool.volumeBrush()->bounds().max.z() == vm::approx{112.0});
+  REQUIRE(tool.moveVolume(vm::vec3d{0, 0, 0}));
+  // Map must STILL have only the 2 original children until Enter/performInset!
+  CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+
+  SECTION("Esc cancels volume without touching map")
+  {
+    CHECK(tool.cancel());
+    CHECK_FALSE(tool.hasVolume());
+    CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+  }
+
+  SECTION("performInset CSG subtracts wall into hollow pieces and insets patch")
+  {
+    REQUIRE(tool.performInset());
+    CHECK_FALSE(tool.hasVolume());
+    CHECK(map.worldNode().defaultLayer()->childCount() > 2u);
+    CHECK(patchNode->patch().bounds().min.z() == vm::approx{32.0});
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+    CHECK(patchNode->patch().bounds().min.z() == vm::approx{64.0});
+  }
+}
+
+TEST_CASE("GeometryTools.ModalExtrudePatchExtrudeShearAndSweepPatches")
+{
+  auto logger = TestLogger{};
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  document.setTargetLogger(&logger);
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  SECTION("Modal disconnected extrude pushes sloped face indefinitely without tapering")
+  {
+    mdl::Brush base =
+      builder.createCuboid(vm::bbox3d{{0, -32, 0}, {64, 32, 64}}, "rock") | kdl::value();
+    REQUIRE(base.clip(
+                  map.worldBounds(),
+                  mdl::BrushFace::createFromStandard(
+                    {0, 0, 32},
+                    {0, 32, 32},
+                    {64, 0, 96},
+                    "slope_mat",
+                    {},
+                    {},
+                    mdl::MapFormat::Standard)
+                    | kdl::value())
+              .is_success());
+    auto* sloped = new mdl::BrushNode{std::move(base)};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {sloped}}});
+    mdl::selectNodes(map, {sloped});
+
+    ExtrudeTool tool{document};
+    tool.setModalDisconnectedMode(true);
+    CHECK(tool.modalDisconnectedMode());
+
+    const vm::ray3d pickRay{vm::vec3d{-16, 0, 80}, vm::vec3d{1, 0, -1}};
+    auto pickResult = mdl::PickResult::byDistance();
+    mdl::pick(map, pickRay, pickResult);
+    const gl::PerspectiveCamera cam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 1920, 1080},
+      vm::vec3f{pickRay.origin},
+      vm::vec3f{vm::normalize(pickRay.direction)},
+      vm::vec3f{0, 0, 1}};
+    const auto hit = tool.pick3D(pickRay, cam, pickResult);
+    REQUIRE(hit.isMatch());
+    pickResult.addHit(hit);
+    tool.updateProposedDragHandles(pickResult);
+    REQUIRE_FALSE(tool.proposedDragHandles().empty());
+
+    auto dragState = ExtrudeDragState{
+      tool.proposedDragHandles(),
+      ExtrudeTool::getDragFaces(tool.proposedDragHandles()),
+      false,
+      vm::vec3d{0, 0, 0}};
+    tool.beginStamp();
+    REQUIRE(tool.stamp(vm::vec3d{0, 0, 256}, dragState));
+    tool.commit(dragState);
+
+    CHECK(map.selection().brushes.size() == 1u);
+    CHECK(map.selection().brushes.front() != sloped);
+    CHECK(map.selection().brushes.front()->brush().closed());
+  }
+
+  SECTION("ExtrudeTool expands patch outer edge along outward curve direction")
+  {
+    auto* patchNode = makeFlatPatchNode({0, 0, 0}, 64.0, 64.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
+    mdl::selectNodes(map, {patchNode});
+
+    ExtrudeTool tool{document};
+    const auto hitData = PatchExtrudeHitData{
+      patchNode,
+      mdl::PatchEdgeSide::Right,
+      patchNode->patch(),
+      vm::vec3d{1, 0, 0},
+      {},
+      vm::vec3d{64, 32, 0}};
+    tool.beginPatchExtrude();
+    REQUIRE(tool.patchExtrude(hitData, 32.0));
+    tool.commitPatchExtrude(true);
+
+    CHECK(patchNode->patch().pointColumnCount() == 5u);
+    CHECK(patchNode->patch().bounds().max.x() == vm::approx{96.0});
+  }
+
+  SECTION("ShearTool safely shears zero-thickness flat patch without NaNs")
+  {
+    auto* patchNode = makeFlatPatchNode({0, 0, 0}, 64.0, 64.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
+    mdl::selectNodes(map, {patchNode});
+
+    ShearTool tool{document};
+    REQUIRE(tool.activate());
+    const mdl::Hit hit{
+      ShearTool::ShearToolSideHitType,
+      10.0,
+      vm::vec3d{64, 32, 0},
+      BBoxSide{vm::vec3d{1, 0, 0}}};
+    tool.startShearWithHit(hit);
+    tool.shearByDelta(vm::vec3d{0, 0, 32});
+    tool.commitShear();
+
+    for (const auto& cp : patchNode->patch().controlPoints())
+    {
+      CHECK(std::isfinite(cp.x()));
+      CHECK(std::isfinite(cp.y()));
+      CHECK(std::isfinite(cp.z()));
+    }
+    CHECK(patchNode->patch().bounds().max.z() > 16.0);
+  }
+
+  SECTION("SweepTool handles deleted group parent for patch sources without UAF")
+  {
+    auto* patchNode = makeFlatPatchNode({0, 0, 0}, 64.0, 64.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
+    mdl::selectNodes(map, {patchNode});
+    auto* groupNode = mdl::groupSelectedNodes(map, "PatchGroup");
+    REQUIRE(groupNode != nullptr);
+    mdl::openGroup(map, *groupNode);
+    mdl::selectNodes(map, {patchNode});
+
+    SweepTool tool{document};
+    REQUIRE(tool.activate());
+    tool.setParameters(
+      SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Free});
+    tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{0, 0, 64});
+
+    // Simulate parent group removal before commit
+    mdl::closeGroup(map);
+    mdl::removeNodes(map, {groupNode});
+
+    tool.commitSweep();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+  }
+
+  SECTION("Regression guards: Bevel empty/unselected edge, Bend invalid click, Shear flat axis, Inset closed group")
+  {
+    auto* b = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    auto* flatPatch = makeFlatPatchNode({128, 0, 0}, 64.0, 64.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {b, flatPatch}}});
+    mdl::selectNodes(map, {b, flatPatch});
+
+    // BevelToolController ignores empty space and switches to newly dragged unselected edge
+    BevelTool bev{document};
+    BevelToolController bevCtrl{bev};
+    REQUIRE(bev.activate());
+    bev.selectEdge(b, vm::segment3d{{64, 0, 64}, {64, 64, 64}}, false);
+    InputState emptyDrag{10.0f, 10.0f};
+    emptyDrag.mouseDown(MouseButtons::Left);
+    CHECK(bevCtrl.acceptMouseDrag(emptyDrag) == nullptr);
+
+    // BendToolController refuses unbendable flat-axis start
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {flatPatch});
+    BendTool bend{document};
+    BendToolController bendCtrl{bend};
+    REQUIRE(bend.activate());
+    const gl::PerspectiveCamera cam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 1000, 1000},
+      vm::vec3f{160.0f, 32.0f, 200.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    InputState badBend{500.0f, 500.0f};
+    badBend.setPickRequest(
+      PickRequest{vm::ray3d{vm::vec3d{160, 32, 200}, vm::vec3d{0, 0, -1}}, cam});
+    badBend.mouseDown(MouseButtons::Left);
+    mdl::PickResult bendPr;
+    bendPr.addHit(mdl::Hit{
+      BendTool::FaceHandleHitType,
+      1.0,
+      vm::vec3d{160, 32, 0},
+      BendHandleData{vm::vec3d{160, 32, 0}, vm::vec3d{0, 0, 1}, {}, nullptr, flatPatch}});
+    badBend.setPickResult(std::move(bendPr));
+    CHECK(bendCtrl.acceptMouseDrag(badBend) == nullptr);
+
+    // ShearTool refuses picking flat-patch zero-thickness Z axis
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {flatPatch});
+    ShearTool shear{document};
+    REQUIRE(shear.activate());
+    const mdl::Hit badShearHit{
+      ShearTool::ShearToolSideHitType,
+      10.0,
+      vm::vec3d{160, 32, 0},
+      BBoxSide{vm::vec3d{0, 0, 1}}};
+    shear.startShearWithHit(badShearHit);
+    shear.shearByDelta(vm::vec3d{16, 0, 0});
+    CHECK(shear.bboxShearMatrix() == vm::mat4x4d::identity());
+    shear.commitShear();
+
+    // InsetTool skips brushes inside closed groups when nothing is selected
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {b});
+    auto* grp = mdl::groupSelectedNodes(map, "ClosedGrp");
+    REQUIRE(grp != nullptr);
+    mdl::deselectAll(map);
+
+    InsetTool inset{document};
+    REQUIRE(inset.activate());
+    REQUIRE(inset.setVolumeFromBounds(vm::bbox3d{{-16, -16, -16}, {80, 80, 80}}));
+    CHECK_FALSE(inset.performInset());
+  }
+}
+
+TEST_CASE("GeometryTools.BevelTwistBendInsetPreviewRenderSafe")
+{
+  const auto resourcesDir = std::filesystem::path{__FILE__}
+                              .parent_path()
+                              .parent_path()
+                              .parent_path()
+                              .parent_path()
+                              .parent_path()
+                            / "app" / "TrenchBroom" / "resources";
+  const auto fontPath = resourcesDir / "fonts" / "SourceSansPro-Regular.otf";
+  const auto shaderDir = resourcesDir / "shader";
+  REQUIRE(std::filesystem::exists(fontPath));
+  REQUIRE(std::filesystem::exists(shaderDir));
+
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushNode = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* peerBrushNode = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-128, 0, 0}, {-64, 64, 64}}, "stone") | kdl::value()};
+  auto* patchNode = makeFlatPatchNode({128, 0, 0}, 64.0, 64.0);
+  auto* peerPatchNode = makeFlatPatchNode({256, 0, 0}, 64.0, 64.0);
+  mdl::addNodes(
+    map,
+    {{&mdl::parentForNodes(map), {brushNode, peerBrushNode, patchNode, peerPatchNode}}});
+  mdl::selectNodes(map, {brushNode, peerBrushNode, patchNode, peerPatchNode});
+
+  struct RenderTestGl final : public gl::TestGl
+  {
+    GLuint m_nextProgramId = 1u;
+    GLuint m_nextShaderId = 1u;
+    GLuint m_nextBufferId = 1u;
+    GLuint m_nextTextureId = 1u;
+    GLuint m_currentProgram = 0u;
+
+    void getIntegerv(const GLenum pname, GLint* params) override
+    {
+      if (pname == GL_CURRENT_PROGRAM && params)
+      {
+        *params = static_cast<GLint>(m_currentProgram);
+      }
+    }
+
+    GLuint createProgram() override { return m_nextProgramId++; }
+
+    void getProgramiv(GLuint, const GLenum pname, GLint* params) override
+    {
+      if (params)
+      {
+        *params = (pname == GL_LINK_STATUS) ? 1 : 0;
+      }
+    }
+
+    void useProgram(const GLuint program) override { m_currentProgram = program; }
+
+    GLuint createShader(GLenum) override { return m_nextShaderId++; }
+
+    void getShaderiv(GLuint, const GLenum pname, GLint* params) override
+    {
+      if (params)
+      {
+        *params = (pname == GL_COMPILE_STATUS) ? 1 : 0;
+      }
+    }
+
+    GLint getAttribLocation(GLuint, const GLchar*) override { return 0; }
+
+    GLint getUniformLocation(GLuint, const GLchar*) override { return 0; }
+
+    void genBuffers(const GLsizei n, GLuint* buffers) override
+    {
+      for (GLsizei i = 0; i < n; ++i)
+      {
+        buffers[i] = m_nextBufferId++;
+      }
+    }
+
+    void genTextures(const GLsizei n, GLuint* textures) override
+    {
+      for (GLsizei i = 0; i < n; ++i)
+      {
+        textures[i] = m_nextTextureId++;
+      }
+    }
+  };
+
+  RenderTestGl testGl;
+  gl::ShaderManager shaderManager{[&](const auto& p) { return resourcesDir / p; }};
+  for (const auto* shaderCfg : {
+         &gl::Shaders::FaceShader,
+         &gl::Shaders::PatchShader,
+         &gl::Shaders::EdgeShader,
+         &gl::Shaders::BrushFaceShader,
+         &gl::Shaders::BrushEdgeShader,
+         &gl::Shaders::VaryingPCShader,
+         &gl::Shaders::VaryingPUniformCShader,
+         &gl::Shaders::HandleShader,
+         &gl::Shaders::ColoredHandleShader,
+         &gl::Shaders::ColoredTextShader,
+         &gl::Shaders::TextShader,
+         &gl::Shaders::TextBackgroundShader,
+         &gl::Shaders::TriangleShader,
+       })
+  {
+    REQUIRE(shaderManager.loadProgram(testGl, *shaderCfg).is_success());
+  }
+  gl::FontManager fontManager{[&](const auto&) { return fontPath; }};
+  gl::VboManager vboManager;
+  struct GlCleanupGuard
+  {
+    gl::FontManager& fontMgr;
+    gl::VboManager& vboMgr;
+    gl::Gl& gl;
+    ~GlCleanupGuard()
+    {
+      fontMgr.clearCache();
+      fontMgr.destroyPendingFonts(gl);
+      vboMgr.destroyPendingVbos(gl);
+    }
+  } glCleanupGuard{fontManager, vboManager, testGl};
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{32.0f, -200.0f, 32.0f},
+    vm::vec3f{0.0f, 1.0f, 0.0f},
+    vm::vec3f{0.0f, 0.0f, 1.0f}};
+
+  auto renderToolBatch = [&](const auto& renderFn) {
+    render::RenderContext ctx{
+      testGl, render::RenderMode::Render3D, cam, fontManager, shaderManager};
+    {
+      render::RenderBatch batch{vboManager};
+      renderFn(ctx, batch);
+      batch.render(ctx);
+    }
+    vboManager.destroyPendingVbos(testGl);
+  };
+
+  SECTION("BevelTool preview with modified + unmodified peers survives RenderBatch::render")
+  {
+    BevelTool bevel{document};
+    BevelToolController controller{bevel};
+    REQUIRE(bevel.activate());
+
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    bevel.selectEdge(brushNode, edge, false);
+    bevel.selectPatchEdge(patchNode, mdl::PatchEdgeSide::Right, true);
+
+    InputState downState{100.0f, 100.0f};
+    downState.mouseDown(MouseButtons::Left);
+    mdl::PickResult bevPick;
+    bevPick.addHit(mdl::Hit{
+      BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{brushNode, edge}});
+    downState.setPickResult(std::move(bevPick));
+    auto tracker = controller.acceptMouseDrag(downState);
+    REQUIRE(tracker != nullptr);
+
+    InputState dragState{148.0f, 68.0f};
+    dragState.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragState));
+    REQUIRE(bevel.hasPreview());
+    REQUIRE(bevel.hideOriginalSelectionForPreview());
+
+    renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+      static_cast<ToolController&>(controller).render(dragState, ctx, batch);
+    });
+
+    tracker->cancel();
+    CHECK_FALSE(bevel.hasPreview());
+    bevel.deactivate();
+  }
+
+  SECTION("TwistTool, BendTool, and InsetTool previews survive RenderBatch::render and deactivate cleanly")
+  {
+    {
+      TwistTool twist{document};
+      REQUIRE(twist.activate());
+      twist.setSlices(4);
+      twist.beginTwistDrag();
+      twist.applyTwistDrag(2u, vm::Cd::half_pi());
+      REQUIRE(twist.hasPreview());
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        twist.render(ctx, batch, mdl::PickResult{});
+      });
+      twist.deactivate();
+    }
+
+    {
+      BendTool bend{document};
+      REQUIRE(bend.activate());
+      REQUIRE(bend.beginBend(vm::vec3d{64, 32, 32}, vm::vec3d{1, 0, 0}));
+      bend.updateBend(vm::vec3d{64, 32, 96});
+      REQUIRE(bend.hasPreview());
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        bend.render(ctx, batch, mdl::PickResult{});
+      });
+      bend.deactivate();
+    }
+
+    {
+      InsetTool inset{document};
+      REQUIRE(inset.activate());
+      REQUIRE(inset.setVolumeFromBounds(vm::bbox3d{{16, 16, 16}, {48, 48, 48}}));
+      REQUIRE(inset.hasVolume());
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        inset.render(ctx, batch, mdl::PickResult{});
+      });
+      inset.deactivate();
+    }
+
+    {
+      AssemblePatchTool patchTool{document};
+      REQUIRE(patchTool.activate());
+      patchTool.setShapeKind(PatchShapeKind::QuadSphere);
+      patchTool.updateShapePreview(vm::bbox3d{{-64, -64, -64}, {64, 64, 64}});
+      REQUIRE(patchTool.hasPreviewPatches());
+      REQUIRE(patchTool.previewPatches().size() == 6u);
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        patchTool.render(ctx, batch);
+      });
+      patchTool.clearPreview();
+      patchTool.deactivate();
+    }
+  }
+}
+
+TEST_CASE("GeometryTools.AssembleBrushToolUndoHistoryAndShiftExtrudeAutoCreate")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* floorBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-128, -128, -16}, {128, 128, 0}}, "stone")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {floorBrush}}});
+
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 1.0f, -0.6f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{0.0f, -200.0f, 160.0f},
+    dir,
+    up};
+
+  auto makeInput = [&](
+                     const vm::vec3d& worldPt,
+                     const MouseButtonState btn = MouseButtons::Left,
+                     const ModifierKeyState mods = ModifierKeys::None) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    if (btn != MouseButtons::None)
+    {
+      st.mouseDown(btn);
+    }
+    st.setModifierKeys(mods);
+    auto pr = mdl::PickResult::byDistance();
+    mdl::pick(map, ray, pr);
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  AssembleBrushTool tool{document};
+  AssembleBrushToolController3D controller{tool};
+  ToolController& tc = controller;
+  REQUIRE(tool.activate());
+
+  // Click 4 vertices on top face of floorBrush to draw a 2D polygon
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, -32, 0})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{32, -32, 0})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 32, 0})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, 32, 0})));
+
+  CHECK(tool.polyhedron().polygon());
+  CHECK(tool.polyhedron().vertexCount() == 4u);
+  CHECK(tool.canUndo());
+
+  // Undo & redo drawn vertex history
+  REQUIRE(tool.undo());
+  CHECK(tool.polyhedron().vertexCount() == 3u);
+  CHECK(tool.canRedo());
+  REQUIRE(tool.redo());
+  CHECK(tool.polyhedron().vertexCount() == 4u);
+
+  SECTION("Zero-delta Shift-drag preserves 2D polygon without creating a brush")
+  {
+    auto shiftDown = makeInput(vm::vec3d{0, 0, 0}, MouseButtons::Left, ModifierKeys::Shift);
+    auto tracker = tc.acceptMouseDrag(shiftDown);
+    REQUIRE(tracker != nullptr);
+    tracker->end(shiftDown);
+    CHECK(tool.polyhedron().polygon());
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+  }
+
+  SECTION("Shift-drag extrudes 2D shape directly into a committed map brush without Enter")
+  {
+    auto shiftDown = makeInput(vm::vec3d{0, 0, 0}, MouseButtons::Left, ModifierKeys::Shift);
+    auto tracker = tc.acceptMouseDrag(shiftDown);
+    REQUIRE(tracker != nullptr);
+
+    auto shiftUp = makeInput(vm::vec3d{0, 0, 64}, MouseButtons::Left, ModifierKeys::Shift);
+    CHECK(tracker->update(shiftUp));
+    CHECK(tool.hasBrushes());
+    // Still in preview until mouse release
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+
+    tracker->end(shiftUp);
+    // Brush created immediately on release without Enter!
+    CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+    CHECK(tool.polyhedron().empty());
+    CHECK_FALSE(tool.hasBrushes());
+    CHECK_FALSE(tool.canUndo());
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+  }
+}
+
+TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* wall = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone")
+    | kdl::value()};
+  auto* bystander = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{256, 0, 0}, {320, 64, 128}}, "stone")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {wall, bystander}}});
+  mdl::selectNodes(map, {wall});
+
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 1.0f, -0.6f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{64.0f, -200.0f, 280.0f},
+    dir,
+    up};
+
+  auto makeInput = [&](
+                     const vm::vec3d& worldPt,
+                     const MouseButtonState btn = MouseButtons::Left,
+                     const ModifierKeyState mods = ModifierKeys::None) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    if (btn != MouseButtons::None)
+    {
+      st.mouseDown(btn);
+    }
+    st.setModifierKeys(mods);
+    auto pr = mdl::PickResult::byDistance();
+    mdl::pick(map, ray, pr);
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  InsetTool tool{document};
+  InsetToolController3D controller{tool, document};
+  ToolController& tc = controller;
+  REQUIRE(tool.activate());
+
+  // Step 1: Click 4 vertices like Brush Tool to draw a 2D quad on top of wall
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{96, 32, 128})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{96, 96, 128})));
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 96, 128})));
+
+  CHECK(tool.hasDrawingShape());
+  CHECK_FALSE(tool.hasVolume());
+  CHECK(tool.polyhedron().polygon());
+  CHECK(tool.polyhedron().vertexCount() == 4u);
+  REQUIRE(tool.undo());
+  CHECK(tool.polyhedron().vertexCount() == 3u);
+  REQUIRE(tool.redo());
+  CHECK(tool.polyhedron().vertexCount() == 4u);
+
+  // Step 2: Shift+drag extrudes the 2D shape down into a 3D subtraction volume
+  auto shiftDown =
+    makeInput(vm::vec3d{64, 64, 128}, MouseButtons::Left, ModifierKeys::Shift);
+  auto extrudeTracker = tc.acceptMouseDrag(shiftDown);
+  REQUIRE(extrudeTracker != nullptr);
+  auto shiftDrag =
+    makeInput(vm::vec3d{64, 64, 64}, MouseButtons::Left, ModifierKeys::Shift);
+  CHECK(extrudeTracker->update(shiftDrag));
+  extrudeTracker->end(shiftDrag);
+
+  REQUIRE(tool.hasVolume());
+  CHECK_FALSE(tool.hasDrawingShape());
+  CHECK(tool.volumeBrush()->bounds() == vm::bbox3d{{32, 32, 64}, {96, 96, 128}});
+  // Nothing mutated in the map yet
+  CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+
+  // Step 3: Volume retains tool attention (empty space / bystander clicks & drags do not restart shape)
+  CHECK(tc.acceptMouseDrag(makeInput(vm::vec3d{-300, -300, 128})) == nullptr);
+  CHECK(tc.acceptMouseDrag(makeInput(vm::vec3d{288, 32, 128})) == nullptr);
+  CHECK(tc.mouseClick(makeInput(vm::vec3d{288, 32, 128})));
+  CHECK(tool.volumeBrush()->bounds() == vm::bbox3d{{32, 32, 64}, {96, 96, 128}});
+
+  // Extrude top face of volume upward by +32u (Z = 128 -> 160)
+  auto faceDown = makeInput(vm::vec3d{64, 64, 128});
+  mdl::PickResult volumePick;
+  tc.pick(faceDown, volumePick);
+  faceDown.setPickResult(std::move(volumePick));
+  auto faceTracker = tc.acceptMouseDrag(faceDown);
+  REQUIRE(faceTracker != nullptr);
+  auto faceUp = makeInput(vm::vec3d{64, 64, 160});
+  CHECK(faceTracker->update(faceUp));
+  faceTracker->end(faceUp);
+  CHECK(tool.volumeBrush()->bounds().max.z() == vm::approx{160.0});
+
+  // Undo restores Z = 128, Redo restores Z = 160, Undo x2 steps back to 2D polygon!
+  REQUIRE(tool.undo());
+  CHECK(tool.volumeBrush()->bounds().max.z() == vm::approx{128.0});
+  REQUIRE(tool.redo());
+  CHECK(tool.volumeBrush()->bounds().max.z() == vm::approx{160.0});
+  REQUIRE(tool.undo());
+  REQUIRE(tool.undo());
+  CHECK_FALSE(tool.hasVolume());
+  CHECK(tool.hasDrawingShape());
+  CHECK(tool.polyhedron().polygon());
+
+  // Re-redo both back to full volume and verify backing out clears pseudo-volume
+  REQUIRE(tool.redo());
+  REQUIRE(tool.redo());
+  REQUIRE(tool.hasVolume());
+  REQUIRE(tool.deactivate());
+  CHECK_FALSE(tool.hasVolume());
+  CHECK_FALSE(tool.hasDrawingShape());
+  CHECK_FALSE(tool.canUndo());
+
+  // Reactivate, recreate volume, and verify Enter (performInset) subtracts cleanly
+  REQUIRE(tool.activate());
+  REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 64}, {96, 96, 128}}));
+  REQUIRE(tool.performInset());
+  CHECK_FALSE(tool.hasVolume());
+  CHECK_FALSE(tool.canUndo());
+  CHECK(map.worldNode().defaultLayer()->childCount() > 2u);
+}
+
+TEST_CASE("GeometryTools.BrushToolPrimitiveShapesDrawAndApplyToSelection")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* targetBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {targetBrush}}});
+
+  AssembleBrushTool tool{document};
+  REQUIRE(tool.activate());
+
+  // 1. Drawing native QuadSphere in 2D via AssembleBrushToolController2D
+  tool.setShapeKind(DrawShapeToolExtensionKind::QuadSphere);
+  tool.extensionManager().parameters().setQuadSphereSubdivisions(2);
+
+  AssembleBrushToolController2D controller2d{tool};
+  ToolController& tc2d = controller2d;
+  const gl::OrthographicCamera orthoCam{
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{0.0f, 0.0f, 1000.0f},
+    vm::vec3f{0.0f, 0.0f, -1.0f},
+    vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+  auto make2DInput = [&](const vm::vec3d& pt) {
+    const auto winPt = orthoCam.project(vm::vec3f{pt});
+    const float topDownY = static_cast<float>(orthoCam.viewport().height) - winPt.y();
+    const vm::ray3d ray{orthoCam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, orthoCam});
+    st.mouseDown(MouseButtons::Left);
+    return st;
+  };
+
+  auto dragStart = make2DInput(vm::vec3d{-64, -64, 0});
+  auto tracker2d = tc2d.acceptMouseDrag(dragStart);
+  REQUIRE(tracker2d != nullptr);
+  auto dragEnd = make2DInput(vm::vec3d{64, 64, 0});
+  CHECK(tracker2d->update(dragEnd));
+  CHECK(tool.hasBrushes());
+  tracker2d->end(dragEnd);
+  CHECK_FALSE(tool.hasBrushes());
+  REQUIRE(map.selection().brushes.size() == 1u);
+  CHECK(map.selection().brushes.front()->brush().faceCount() == 24u);
+  for (const auto& face : map.selection().brushes.front()->brush().faces())
+  {
+    CHECK(face.vertexCount() == 4u);
+  }
+
+  // 2. Apply Cylinder primitive directly to targetBrush in 3D & verify native geometry ops
+  mdl::deselectAll(map);
+  mdl::selectNodes(map, {targetBrush});
+  tool.setShapeKind(DrawShapeToolExtensionKind::Cylinder);
+  REQUIRE(tool.applyShapeToSelection());
+  REQUIRE(map.selection().brushes.size() == 1u);
+  auto* reshapedBrush = map.selection().brushes.front();
+  CHECK(reshapedBrush->brush().faceCount() == 10u);
+
+  // Verify the reshaped native brush works with TwistTool
+  TwistTool twist{document};
+  REQUIRE(twist.activate());
+  twist.setSlices(3);
+  twist.beginTwistDrag();
+  twist.applyTwistDrag(2u, 0.25);
+  CHECK(twist.hasPreview());
+  twist.commitTwist();
+  twist.deactivate();
+}
+
+TEST_CASE("GeometryTools.AssemblePatchToolFreeformShapesApplyAndUndo")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* floorBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-128, -128, -16}, {128, 128, 0}}, "stone")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {floorBrush}}});
+
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 1.0f, -0.6f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{0.0f, -200.0f, 160.0f},
+    dir,
+    up};
+
+  auto makeInput = [&](
+                     const vm::vec3d& worldPt,
+                     const MouseButtonState btn = MouseButtons::Left,
+                     const ModifierKeyState mods = ModifierKeys::None) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    if (btn != MouseButtons::None)
+    {
+      st.mouseDown(btn);
+    }
+    st.setModifierKeys(mods);
+    auto pr = mdl::PickResult::byDistance();
+    mdl::pick(map, ray, pr);
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  AssemblePatchTool tool{document};
+  AssemblePatchToolController3D controller{tool};
+  ToolController& tc = controller;
+  REQUIRE(tool.activate());
+  CHECK_FALSE(tool.groupCreatedPatches());
+
+  SECTION("Freeform click vertices, tool undo/redo, and Enter creates flat patch")
+  {
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, -32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{32, -32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, 32, 0})));
+    CHECK(tool.polyhedron().polygon());
+    CHECK(tool.polyhedron().vertexCount() == 4u);
+
+    REQUIRE(tool.undo());
+    CHECK(tool.polyhedron().vertexCount() == 3u);
+    REQUIRE(tool.redo());
+    CHECK(tool.polyhedron().vertexCount() == 4u);
+
+    REQUIRE(tool.createFlatPatchesFromPolyhedron());
+    CHECK(tool.polyhedron().empty());
+    CHECK(map.selection().patches.size() == 1u);
+    CHECK(map.selection().groups.empty());
+  }
+
+  SECTION("Freeform Shift-drag extrudes a 3D multi-face separable patch shell")
+  {
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, -32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{32, -32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 32, 0})));
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{-32, 32, 0})));
+
+    auto shiftDown = makeInput(vm::vec3d{0, 0, 0}, MouseButtons::Left, ModifierKeys::Shift);
+    auto tracker = tc.acceptMouseDrag(shiftDown);
+    REQUIRE(tracker != nullptr);
+    auto shiftUp = makeInput(vm::vec3d{0, 0, 64}, MouseButtons::Left, ModifierKeys::Shift);
+    CHECK(tracker->update(shiftUp));
+    CHECK(tool.hasPreviewPatches());
+    tracker->end(shiftUp);
+
+    CHECK_FALSE(tool.hasPreviewPatches());
+    CHECK(tool.polyhedron().empty());
+    REQUIRE(map.selection().patches.size() == 6u);
+    CHECK(map.selection().groups.empty());
+  }
+
+  SECTION("3D Drag draws Sheet & QuadSphere patches, and Apply to Selection separates brush faces cleanly")
+  {
+    tool.setShapeKind(PatchShapeKind::Sheet);
+    auto sDown = makeInput(vm::vec3d{-32, -32, 0});
+    auto sTracker = tc.acceptMouseDrag(sDown);
+    REQUIRE(sTracker != nullptr);
+    auto sUp = makeInput(vm::vec3d{32, 32, 0});
+    CHECK(sTracker->update(sUp));
+    sTracker->end(sUp);
+    REQUIRE(map.selection().patches.size() == 1u);
+
+    // Apply Cuboid patch to floorBrush -> 6 ungrouped separable PatchNodes
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {floorBrush});
+    tool.setShapeKind(PatchShapeKind::Cuboid);
+    REQUIRE(tool.applyShapeToSelection());
+    CHECK(map.selection().groups.empty());
+    REQUIRE(map.selection().patches.size() == 6u);
+
+    // Individual face can be selected, translated, or deleted independently!
+    auto* firstFace = map.selection().patches.front();
+    auto* secondFace = map.selection().patches[1];
+    const auto originalSecondPos = secondFace->patch().controlPoint(0u, 0u).xyz();
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {firstFace});
+    REQUIRE(mdl::translateSelection(map, vm::vec3d{0, 0, 128}));
+    CHECK(secondFace->patch().controlPoint(0u, 0u).xyz() == originalSecondPos);
+    mdl::removeSelectedNodes(map);
+    CHECK(secondFace->parent() != nullptr);
+
+    // Remaining faces work with BendTool without errors
+    mdl::selectNodes(map, {secondFace});
+    BendTool bend{document};
+    REQUIRE(bend.activate());
+    CHECK(bend.slices() >= BendTool::MinSlices);
+    const auto faceBounds = secondFace->logicalBounds();
+    if (bend.beginBend(faceBounds.max, vm::vec3d{0, 0, 1}))
+    {
+      bend.updateBend(faceBounds.max + vm::vec3d{0, 0, 32});
+      bend.commitBend();
+    }
+    bend.deactivate();
+  }
+}
+
+} // namespace tb::ui

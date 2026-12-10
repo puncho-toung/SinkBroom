@@ -32,6 +32,11 @@ class QWidget;
 
 namespace tb
 {
+namespace mdl
+{
+class PatchNode;
+} // namespace mdl
+
 namespace render
 {
 class ActiveShader;
@@ -66,6 +71,7 @@ private:
 
   gl::OrthographicCamera m_camera;
   UvViewHelper m_helper;
+  const mdl::PatchNode* m_previewPatch = nullptr;
 
   ToolBox m_toolBox;
 
@@ -100,6 +106,9 @@ private:
     render::RenderContext& renderContext, render::RenderBatch& renderBatch);
   void renderToolBox(
     render::RenderContext& renderContext, render::RenderBatch& renderBatch);
+  void renderPatchPreview(
+    render::RenderContext& renderContext, render::RenderBatch& renderBatch);
+  void framePatchPreviewCamera();
 
 public: // implement InputEventProcessor interface
   void processEvent(const KeyEvent& event) override;

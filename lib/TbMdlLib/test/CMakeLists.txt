@@ -12,7 +12,9 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushEntityModelValidator.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushFace.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushNode.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushSculpt.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushStrokeCommand.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushToPatchMerge.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushVertexIndex.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CommandProcessor.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompareHits.cpp
@@ -41,6 +43,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FgdParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GameFileSystem.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GameManager.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GeometryDeformOps.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Grid.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Group.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GroupNode.cpp
@@ -120,8 +123,11 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseCompilationConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseGameConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ParseGameEngineConfig.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchGeometryOps.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchNode.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchPrimitives.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchUtils.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchUv.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PickResult.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PointTrace.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Polyhedron.cpp
@@ -141,6 +147,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvAttributes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvCoordSystem.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvUtils.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvWrap.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Validation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_WadPropertyUtils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_WorldNode.cpp

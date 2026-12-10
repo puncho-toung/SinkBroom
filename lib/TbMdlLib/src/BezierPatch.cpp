@@ -262,6 +262,20 @@ void BezierPatch::transformControlPoints(
   }
 }
 
+void BezierPatch::invert()
+{
+  using std::swap;
+
+  for (size_t c = 0; c < m_pointColumnCount / 2; ++c)
+  {
+    const auto d = m_pointColumnCount - c - 1;
+    for (size_t r = 0; r < m_pointRowCount; ++r)
+    {
+      swap(controlPoint(r, c), controlPoint(r, d));
+    }
+  }
+}
+
 using SurfaceControlPoints = std::array<std::array<BezierPatch::Point, 3u>, 3u>;
 static SurfaceControlPoints collectSurfaceControlPoints(
   const std::vector<BezierPatch::Point>& controlPoints,

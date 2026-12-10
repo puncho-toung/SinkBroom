@@ -20,13 +20,17 @@
 
 #pragma once
 
+#include "base/Notifier.h"
 #include "base/NotifierConnection.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Hit.h"
 #include "mdl/HitType.h"
 #include "ui/RotateHandle.h"
 #include "ui/RotateHandleController.h"
 #include "ui/SweepToolUtils.h"
 #include "ui/Tool.h"
+
+#include "kd/flat_map.h"
 
 #include "vm/ray.h"
 #include "vm/vec.h"
@@ -45,11 +49,13 @@ namespace mdl
 {
 class Grid;
 class Node;
+class PatchNode;
 } // namespace mdl
 
 namespace render
 {
 class BrushRenderer;
+class PatchRenderer;
 class RenderBatch;
 class RenderContext;
 } // namespace render
@@ -75,13 +81,19 @@ private:
   RotateHandle m_handle;
 
   SweepSource m_source;
+  std::vector<std::pair<mdl::Node*, mdl::BezierPatch>> m_sourcePatches;
   SweepTransform m_transform;
   SweepParameters m_parameters;
 
   SweepResult m_preview;
+  kdl::flat_map<mdl::Node*, std::vector<std::unique_ptr<mdl::PatchNode>>> m_previewPatches;
   std::unique_ptr<render::BrushRenderer> m_brushRenderer;
+  std::unique_ptr<render::PatchRenderer> m_patchRenderer;
 
   NotifierConnection m_notifierConnection;
+
+public:
+  Notifier<> parametersDidChangeNotifier;
 
 public:
   explicit SweepTool(MapDocument& document);

@@ -111,6 +111,10 @@ std::string actionContextName(const ActionContext::Type actionContext)
     {
       actionContexts.emplace_back("brush tool");
     }
+    if (actionContext & ActionContext::AssemblePatchTool)
+    {
+      actionContexts.emplace_back("bezier patch tool");
+    }
     if (actionContext & ActionContext::ClipTool)
     {
       actionContexts.emplace_back("clip tool");
@@ -118,6 +122,14 @@ std::string actionContextName(const ActionContext::Type actionContext)
     if (actionContext & ActionContext::RotateTool)
     {
       actionContexts.emplace_back("rotate tool");
+    }
+    if (actionContext & ActionContext::ScaleTool)
+    {
+      actionContexts.emplace_back("scale tool");
+    }
+    if (actionContext & ActionContext::ShearTool)
+    {
+      actionContexts.emplace_back("shear tool");
     }
     if (actionContext & ActionContext::AnyVertexTool)
     {
@@ -130,6 +142,30 @@ std::string actionContextName(const ActionContext::Type actionContext)
     if (actionContext & ActionContext::SweepTool)
     {
       actionContexts.emplace_back("sweep tool");
+    }
+    if (actionContext & ActionContext::SculptPaintTool)
+    {
+      actionContexts.emplace_back("sculpt/paint tool");
+    }
+    if (actionContext & ActionContext::BevelTool)
+    {
+      actionContexts.emplace_back("bevel tool");
+    }
+    if (actionContext & ActionContext::TwistTool)
+    {
+      actionContexts.emplace_back("twist tool");
+    }
+    if (actionContext & ActionContext::BendTool)
+    {
+      actionContexts.emplace_back("bend tool");
+    }
+    if (actionContext & ActionContext::InsetTool)
+    {
+      actionContexts.emplace_back("inset tool");
+    }
+    if (actionContext & ActionContext::ModalExtrudeTool)
+    {
+      actionContexts.emplace_back("modal extrude tool");
     }
   }
 

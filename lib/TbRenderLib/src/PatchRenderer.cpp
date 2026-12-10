@@ -105,16 +105,27 @@ gl::MaterialIndexArrayRenderer buildMeshRenderer(
           const auto i2 = vertexOffset + (row + 1u) * pointsPerRow + col + 1u;
           const auto i3 = vertexOffset + (row + 1u) * pointsPerRow + col;
 
-          indexArrayMapBuilder.addTriangle(
-            material,
-            static_cast<Index>(i0),
-            static_cast<Index>(i1),
-            static_cast<Index>(i2));
-          indexArrayMapBuilder.addTriangle(
-            material,
-            static_cast<Index>(i2),
-            static_cast<Index>(i3),
-            static_cast<Index>(i0));
+          const auto& p0 = grid.point(row, col).position;
+          const auto& p1 = grid.point(row, col + 1u).position;
+          const auto& p2 = grid.point(row + 1u, col + 1u).position;
+          const auto& p3 = grid.point(row + 1u, col).position;
+
+          if (vm::squared_length(vm::cross(p1 - p0, p2 - p0)) > 1e-10)
+          {
+            indexArrayMapBuilder.addTriangle(
+              material,
+              static_cast<Index>(i0),
+              static_cast<Index>(i1),
+              static_cast<Index>(i2));
+          }
+          if (vm::squared_length(vm::cross(p3 - p2, p0 - p2)) > 1e-10)
+          {
+            indexArrayMapBuilder.addTriangle(
+              material,
+              static_cast<Index>(i2),
+              static_cast<Index>(i3),
+              static_cast<Index>(i0));
+          }
         }
       }
     }
@@ -139,9 +150,10 @@ DirectEdgeRenderer buildEdgeRenderer(
   {
     if (editorContext.visible(*patchNode))
     {
-      vertexCount +=
+      const auto loopVertCount =
         (patchNode->grid().pointRowCount + patchNode->grid().pointColumnCount - 2u) * 2u;
-      indexRangeMapSize.inc(gl::PrimType::LineLoop, vertexCount);
+      vertexCount += loopVertCount;
+      indexRangeMapSize.inc(gl::PrimType::LineLoop, loopVertCount);
     }
   }
 
@@ -212,9 +224,12 @@ bool isRealBlend(const mdl::PatchNode* patchNode)
 } // namespace
 
 PatchRenderer::MeshPass::MeshPass(
-  PatchRenderer& owner, gl::MaterialIndexArrayRenderer& meshRenderer)
+  PatchRenderer& owner,
+  gl::MaterialIndexArrayRenderer& meshRenderer,
+  const bool isTransparent)
   : m_owner{owner}
   , m_meshRenderer{meshRenderer}
+  , m_isTransparent{isTransparent}
 {
 }
 
@@ -225,13 +240,13 @@ void PatchRenderer::MeshPass::prepare(gl::Gl& gl, gl::VboManager& vboManager)
 
 void PatchRenderer::MeshPass::render(RenderContext& context)
 {
-  m_owner.renderMesh(context, m_meshRenderer);
+  m_owner.renderMesh(context, m_meshRenderer, m_isTransparent);
 }
 
 PatchRenderer::PatchRenderer(const mdl::EditorContext& editorContext)
   : m_editorContext{editorContext}
-  , m_opaquePass{*this, m_opaqueMeshRenderer}
-  , m_transparentPass{*this, m_transparentMeshRenderer}
+  , m_opaquePass{*this, m_opaqueMeshRenderer, false}
+  , m_transparentPass{*this, m_transparentMeshRenderer, true}
 {
 }
 
@@ -257,6 +272,10 @@ void PatchRenderer::setTintColor(const Color& color)
 
 void PatchRenderer::setTransparencyAlpha(const float alpha)
 {
+  if ((m_alpha < 1.0f) != (alpha < 1.0f))
+  {
+    invalidate();
+  }
   m_alpha = alpha;
 }
 
@@ -325,7 +344,7 @@ void PatchRenderer::renderOpaque(RenderContext& renderContext, RenderBatch& rend
     renderBatch.add(&m_opaquePass);
   }
 
-  if (renderContext.showEdges())
+  if (renderContext.showEdges() || m_showEdges)
   {
     if (m_showOccludedEdges)
     {
@@ -357,7 +376,9 @@ void PatchRenderer::validate()
     auto transparentPatchNodes = std::vector<const mdl::PatchNode*>{};
     for (const auto* patchNode : m_patchNodes)
     {
-      (isRealBlend(patchNode) ? transparentPatchNodes : opaquePatchNodes)
+      ((isRealBlend(patchNode) || m_alpha < 1.0f)
+         ? transparentPatchNodes
+         : opaquePatchNodes)
         .push_back(patchNode);
     }
 
@@ -432,7 +453,9 @@ struct RenderFunc : public gl::MaterialRenderFunc
 } // namespace
 
 void PatchRenderer::renderMesh(
-  RenderContext& context, gl::MaterialIndexArrayRenderer& meshRenderer)
+  RenderContext& context,
+  gl::MaterialIndexArrayRenderer& meshRenderer,
+  const bool isTransparent)
 {
   auto& gl = context.gl();
 
@@ -480,7 +503,17 @@ void PatchRenderer::renderMesh(
     context.magFilterMode(),
     m_alpha};
 
+  if (isTransparent)
+  {
+    gl.depthMask(GL_FALSE);
+  }
+
   meshRenderer.render(gl, shader.program(), func);
+
+  if (isTransparent)
+  {
+    gl.depthMask(GL_TRUE);
+  }
 }
 
 } // namespace tb::render

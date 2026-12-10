@@ -404,6 +404,18 @@ private:
     const BrushGeometry& geometry,
     const std::vector<const Brush*>& subtrahends) const;
 
+public: // Sculpting & convex piece decomposition (TW2)
+  Result<void> sculptVertices(
+    const vm::bbox3d& worldBounds,
+    const std::vector<std::pair<vm::vec3d, vm::vec3d>>& oldToNewVertices,
+    bool uvLock);
+
+  Result<Brush> createPieceFromGeometry(
+    MapFormat mapFormat,
+    const vm::bbox3d& worldBounds,
+    const std::string& defaultMaterialName,
+    const BrushGeometry& geometry) const;
+
 public: // UV format conversion
   Result<Brush> convertToParaxial() const;
   Result<Brush> convertToParallel() const;

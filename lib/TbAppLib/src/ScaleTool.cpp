@@ -357,6 +357,10 @@ vm::bbox3d moveBBoxSide(
 
   const auto axis = vm::find_abs_max_component(side.normal);
   const auto inSideLenth = in.max[axis] - in.min[axis];
+  if (inSideLenth <= 1e-4)
+  {
+    return vm::bbox3d{};
+  }
   const auto sideLength = inSideLenth + sideLengthDelta;
 
   if (sideLength <= 0)
@@ -369,28 +373,48 @@ vm::bbox3d moveBBoxSide(
   const auto axis2 = vm::find_abs_max_component(n, 1u);
   const auto axis3 = vm::find_abs_max_component(n, 2u);
 
+  auto safeIn = in;
   auto newSize = in.size();
+  for (size_t i = 0; i < 3; ++i)
+  {
+    if (safeIn.max[i] - safeIn.min[i] <= 1e-4)
+    {
+      const double mid = 0.5 * (safeIn.min[i] + safeIn.max[i]);
+      safeIn.min[i] = mid - 0.5;
+      safeIn.max[i] = mid + 0.5;
+      newSize[i] = 1.0;
+    }
+  }
 
   newSize[axis1] = sideLength;
 
   // optionally apply proportional scaling to axis2/axis3
-  const auto ratio = sideLength / in.size()[axis1];
-  if (proportional.isAxisProportional(axis2))
+  const auto ratio = sideLength / inSideLenth;
+  if (proportional.isAxisProportional(axis2) && in.size()[axis2] > 1e-4)
   {
     newSize[axis2] *= ratio;
   }
-  if (proportional.isAxisProportional(axis3))
+  if (proportional.isAxisProportional(axis3) && in.size()[axis3] > 1e-4)
   {
     newSize[axis3] *= ratio;
   }
 
   const auto anchor = (anchorType == AnchorPos::Center)
-                        ? in.center()
-                        : centerForBBoxSide(in, oppositeSide(side));
+                        ? safeIn.center()
+                        : centerForBBoxSide(safeIn, oppositeSide(side));
 
-  const auto matrix = vm::scale_bbox_matrix_with_anchor(in, newSize, anchor);
+  const auto matrix = vm::scale_bbox_matrix_with_anchor(safeIn, newSize, anchor);
 
-  return vm::bbox3d{matrix * in.min, matrix * in.max};
+  auto out = vm::bbox3d{matrix * in.min, matrix * in.max};
+  for (size_t i = 0; i < 3; ++i)
+  {
+    if (in.size()[i] <= 1e-4)
+    {
+      out.min[i] = in.min[i];
+      out.max[i] = in.max[i];
+    }
+  }
+  return out;
 }
 
 vm::bbox3d moveBBoxCorner(
@@ -404,11 +428,16 @@ vm::bbox3d moveBBoxCorner(
   const auto oppositePoint = pointForBBoxCorner(in, opposite);
   const auto anchor = (anchorType == AnchorPos::Center) ? in.center() : oppositePoint;
   const auto oldCorner = pointForBBoxCorner(in, corner);
-  const auto newCorner = oldCorner + delta;
+  auto newCorner = oldCorner + delta;
 
-  // check for inverting the box
+  // check for inverting the box (skip zero-thickness planar axes)
   for (size_t i = 0; i < 3; ++i)
   {
+    if (in.size()[i] <= 1e-4)
+    {
+      newCorner[i] = in.min[i];
+      continue;
+    }
     if (newCorner[i] == anchor[i])
     {
       return vm::bbox3d{};
@@ -474,9 +503,13 @@ vm::bbox3d moveBBoxEdge(
 
   // the only type of proportional scaling we support is optionally
   // scaling the nonMovingAxis.
-  if (proportional.isAxisProportional(nonMovingAxis))
+  if (proportional.isAxisProportional(nonMovingAxis) && in.size()[nonMovingAxis] > 1e-4)
   {
     const auto axis1 = vm::find_abs_max_component(oldAnchorDist);
+    if (in.size()[axis1] <= 1e-4)
+    {
+      return vm::bbox3d{};
+    }
     const auto ratio = (p2 - p1)[axis1] / in.size()[axis1];
 
     p1[nonMovingAxis] = anchor[nonMovingAxis] - (in.size()[nonMovingAxis] * ratio * 0.5);
@@ -488,10 +521,19 @@ vm::bbox3d moveBBoxEdge(
     p2[nonMovingAxis] = in.max[nonMovingAxis];
   }
 
+  for (size_t i = 0; i < 3; ++i)
+  {
+    if (in.size()[i] <= 1e-4)
+    {
+      p1[i] = in.min[i];
+      p2[i] = in.max[i];
+    }
+  }
+
   const auto result = vm::bbox3d{vm::min(p1, p2), vm::max(p1, p2)};
 
   // check for zero size
-  return !result.is_empty() ? result : vm::bbox3d{};
+  return ScaleTool::hasScalableBounds(result) ? result : vm::bbox3d{};
 }
 
 vm::line3d handleLineForHit(const vm::bbox3d& bboxAtDragStart, const mdl::Hit& hit)
@@ -877,9 +919,39 @@ vm::vec3f ScaleTool::dragCorner() const
   return vm::vec3f{pointForBBoxCorner(bounds(), whichCorner)};
 }
 
+bool ScaleTool::hasScalableBounds(const vm::bbox3d& b)
+{
+  if (b.min.x() > b.max.x() || b.min.y() > b.max.y() || b.min.z() > b.max.z())
+  {
+    return false;
+  }
+  const auto sz = b.size();
+  return sz.x() > 1e-4 || sz.y() > 1e-4 || sz.z() > 1e-4;
+}
+
+vm::mat4x4d ScaleTool::safeScaleBBoxMatrix(
+  const vm::bbox3d& oldBBox, const vm::bbox3d& newBBox)
+{
+  auto safeOld = oldBBox;
+  auto safeNew = newBBox;
+  for (size_t i = 0; i < 3; ++i)
+  {
+    if (safeOld.max[i] - safeOld.min[i] <= 1e-4)
+    {
+      const double oldMid = 0.5 * (safeOld.min[i] + safeOld.max[i]);
+      const double newMid = 0.5 * (safeNew.min[i] + safeNew.max[i]);
+      safeOld.min[i] = oldMid - 0.5;
+      safeOld.max[i] = oldMid + 0.5;
+      safeNew.min[i] = newMid - 0.5;
+      safeNew.max[i] = newMid + 0.5;
+    }
+  }
+  return vm::scale_bbox_matrix(safeOld, safeNew);
+}
+
 bool ScaleTool::hasDragAnchor() const
 {
-  if (bounds().is_empty())
+  if (!hasScalableBounds(bounds()))
   {
     return false;
   }
@@ -1038,13 +1110,12 @@ void ScaleTool::scaleByDelta(const vm::vec3d& delta)
     m_proportionalAxes,
     m_anchorPos);
 
-  if (!newBox.is_empty())
+  if (hasScalableBounds(newBox))
   {
     if (m_pictureMode)
     {
       m_pictureNewBox = newBox;
-      m_document.map().updateDragPreview(
-        vm::scale_bbox_matrix(m_bboxAtDragStart, newBox));
+      m_document.map().updateDragPreview(safeScaleBBoxMatrix(m_bboxAtDragStart, newBox));
       // repaint every pane: the preview matrix is not a document change.
       refreshViews();
     }
@@ -1075,7 +1146,7 @@ void ScaleTool::commitScale()
       // drop the preview, then run the one real scale of the drag-start box to its final
       // size inside the still-open transaction (compact undo via D16).
       map.endDragPreview();
-      if (m_pictureNewBox.is_empty() || m_pictureNewBox == m_bboxAtDragStart)
+      if (!hasScalableBounds(m_pictureNewBox) || m_pictureNewBox == m_bboxAtDragStart)
       {
         map.cancelTransaction();
         m_resizing = false;

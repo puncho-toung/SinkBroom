@@ -33,6 +33,7 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
 #include "mdl/Node.h"
+#include "mdl/PatchNode.h"
 #include "mdl/Transaction.h"
 #include "mdl/TransactionScope.h"
 #include "mdl/WorldNode.h"
@@ -292,8 +293,35 @@ bool SelectionTool::mouseClick(const InputState& inputState)
   if (isFaceClick(inputState))
   {
     const auto hit = firstHit(
-      inputState, type(mdl::BrushNode::BrushHitType) && isNodeSelectable(editorContext));
-    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+      inputState,
+      (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
+        && isNodeSelectable(editorContext));
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      auto* patchNode = hit.target<mdl::PatchNode*>();
+      if (patchNode && editorContext.selectable(*patchNode))
+      {
+        if (isMultiClick(inputState))
+        {
+          if (patchNode->selected())
+          {
+            deselectNodes(map, {patchNode});
+          }
+          else
+          {
+            selectNodes(map, {patchNode});
+          }
+        }
+        else
+        {
+          auto transaction = mdl::Transaction{map, "Select Patch"};
+          deselectAll(map);
+          selectNodes(map, {patchNode});
+          transaction.commit();
+        }
+      }
+    }
+    else if (const auto faceHandle = mdl::hitToFaceHandle(hit))
     {
       const auto* brushNode = faceHandle->node();
       const auto& face = faceHandle->face();

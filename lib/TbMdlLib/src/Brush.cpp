@@ -54,6 +54,7 @@
 #include <ranges>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tb::mdl
@@ -1042,6 +1043,185 @@ Result<void> Brush::doTransformVertices(
   const auto matcher =
     PolyhedronMatcher<BrushGeometry>{*m_geometry, newGeometry, vertexMapping};
   return updateFacesFromGeometry(worldBounds, matcher, newGeometry, uvLock);
+}
+
+Result<void> Brush::sculptVertices(
+  const vm::bbox3d& worldBounds,
+  const std::vector<std::pair<vm::vec3d, vm::vec3d>>& oldToNewVertices,
+  const bool uvLock)
+{
+  contract_pre(m_geometry != nullptr);
+
+  constexpr double MinVertexDistance = 0.5;
+  constexpr double MinSpanEpsilon = 0.5;
+  constexpr double MinFaceArea = 0.25;
+
+  const size_t origVertexCount = vertexCount();
+  if (origVertexCount < 4u)
+  {
+    return Error{"Brush has fewer than 4 vertices"};
+  }
+
+  auto newVertices = std::vector<vm::vec3d>{};
+  newVertices.reserve(origVertexCount);
+
+  for (const auto* vertex : m_geometry->vertices())
+  {
+    const auto& oldPos = vertex->position();
+    vm::vec3d targetPos = oldPos;
+    for (const auto& [src, dst] : oldToNewVertices)
+    {
+      if (vm::is_equal(oldPos, src, 1e-6))
+      {
+        targetPos = dst;
+        break;
+      }
+    }
+    if (
+      !std::isfinite(targetPos.x()) || !std::isfinite(targetPos.y())
+      || !std::isfinite(targetPos.z()) || !worldBounds.contains(targetPos))
+    {
+      return Error{"Sculpted vertex is non-finite or outside world bounds"};
+    }
+    newVertices.push_back(targetPos);
+  }
+
+  // Ensure all vertices remain distinct and non-collapsed
+  for (size_t i = 0u; i < newVertices.size(); ++i)
+  {
+    for (size_t j = i + 1u; j < newVertices.size(); ++j)
+    {
+      if (vm::distance(newVertices[i], newVertices[j]) < MinVertexDistance)
+      {
+        return Error{"Sculpted vertices would collapse a brush edge or face"};
+      }
+    }
+  }
+
+  // Ensure newVertices spans 3D volume (no coplanar / collinear collapse)
+  const auto& p0 = newVertices[0];
+  size_t i1 = 0u;
+  double maxDist1 = 0.0;
+  for (size_t i = 1u; i < newVertices.size(); ++i)
+  {
+    const double d = vm::distance(p0, newVertices[i]);
+    if (d > maxDist1)
+    {
+      maxDist1 = d;
+      i1 = i;
+    }
+  }
+  if (maxDist1 < MinSpanEpsilon)
+  {
+    return Error{"Sculpted vertices do not form a valid 3D brush"};
+  }
+
+  const auto e1 = newVertices[i1] - p0;
+  const double lenE1 = vm::length(e1);
+  size_t i2 = 0u;
+  double maxCross = 0.0;
+  for (size_t i = 1u; i < newVertices.size(); ++i)
+  {
+    const double lineDist = vm::length(vm::cross(e1, newVertices[i] - p0)) / lenE1;
+    if (lineDist > maxCross)
+    {
+      maxCross = lineDist;
+      i2 = i;
+    }
+  }
+  if (maxCross < MinSpanEpsilon)
+  {
+    return Error{"Sculpted vertices are collinear"};
+  }
+
+  const auto n = vm::normalize(vm::cross(e1, newVertices[i2] - p0));
+  double maxPlaneDist = 0.0;
+  for (size_t i = 1u; i < newVertices.size(); ++i)
+  {
+    maxPlaneDist =
+      std::max(maxPlaneDist, std::abs(vm::dot(newVertices[i] - p0, n)));
+  }
+  if (maxPlaneDist < MinSpanEpsilon)
+  {
+    return Error{"Sculpted vertices are coplanar"};
+  }
+
+  auto newGeometry = BrushGeometry{newVertices};
+  if (
+    !newGeometry.polyhedron() || !worldBounds.contains(newGeometry.bounds())
+    || newGeometry.vertexCount() != origVertexCount || newGeometry.faceCount() < 4u)
+  {
+    return Error{"Sculpted brush would be non-convex or invalid"};
+  }
+
+  for (const auto* face : newGeometry.faces())
+  {
+    if (face->vertexCount() < 3u || vm::is_zero(face->normal(), 1e-6))
+    {
+      return Error{"Sculpted brush has a degenerate face"};
+    }
+    const auto pts = face->vertexPositions();
+    double area2 = 0.0;
+    for (size_t k = 2u; k < pts.size(); ++k)
+    {
+      area2 += vm::length(vm::cross(pts[k - 1u] - pts[0], pts[k] - pts[0]));
+    }
+    if (area2 * 0.5 < MinFaceArea)
+    {
+      return Error{"Sculpted brush has a zero-area face"};
+    }
+  }
+
+  auto vertexMapping = kdl::flat_map<vm::vec3d, vm::vec3d>{};
+  std::unordered_set<const BrushVertex*> matchedRightVerts;
+  for (const auto* oldVertex : m_geometry->vertices())
+  {
+    const auto& oldPos = oldVertex->position();
+    vm::vec3d targetPos = oldPos;
+    for (const auto& [src, dst] : oldToNewVertices)
+    {
+      if (vm::is_equal(oldPos, src, 1e-6))
+      {
+        targetPos = dst;
+        break;
+      }
+    }
+    if (const auto* newVertex = newGeometry.findClosestVertex(targetPos, CloseVertexEpsilon))
+    {
+      vertexMapping.insert(std::make_pair(oldPos, newVertex->position()));
+      matchedRightVerts.insert(newVertex);
+    }
+  }
+
+  if (
+    vertexMapping.size() != origVertexCount
+    || matchedRightVerts.size() != newGeometry.vertexCount())
+  {
+    return Error{"Sculpted vertices could not preserve brush convexity"};
+  }
+
+  Brush probe{*this};
+  const auto matcher =
+    PolyhedronMatcher<BrushGeometry>{*m_geometry, newGeometry, vertexMapping};
+  auto res = probe.updateFacesFromGeometry(worldBounds, matcher, newGeometry, uvLock);
+  if (
+    !res.is_success() || probe.faceCount() < 4u || probe.vertexCount() != origVertexCount
+    || !worldBounds.contains(probe.bounds()))
+  {
+    return Error{"Sculpted brush would be non-convex or invalid"};
+  }
+
+  *this = std::move(probe);
+  return kdl::void_success;
+}
+
+Result<Brush> Brush::createPieceFromGeometry(
+  const MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  const std::string& defaultMaterialName,
+  const BrushGeometry& geometry) const
+{
+  return createBrush(mapFormat, worldBounds, defaultMaterialName, geometry, {});
 }
 
 std::optional<vm::mat4x4d> Brush::findTransformForUvLock(

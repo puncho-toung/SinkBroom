@@ -250,6 +250,16 @@ void RenderContext::setHideSelection()
   m_hideSelection = true;
 }
 
+bool RenderContext::hideOccludedSelection() const
+{
+  return m_hideOccludedSelection;
+}
+
+void RenderContext::setHideOccludedSelection(const bool hideOccludedSelection)
+{
+  m_hideOccludedSelection = hideOccludedSelection;
+}
+
 bool RenderContext::tintSelection() const
 {
   return m_tintSelection;

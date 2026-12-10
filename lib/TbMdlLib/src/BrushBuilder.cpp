@@ -31,12 +31,14 @@
 #include "kd/result_fold.h"
 #include "kd/vector_utils.h"
 
+#include "vm/constants.h"
 #include "vm/intersection.h"
 #include "vm/line.h"
 #include "vm/mat.h"
 #include "vm/mat_ext.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
 #include <ranges>
@@ -963,6 +965,95 @@ Result<Brush> BrushBuilder::createIcoSphere(
                                     * vm::scaling_matrix(bounds.size())
                                     * vm::scaling_matrix(vm::vec3d{0.5, 0.5, 0.5})
                                     * vm::translation_matrix(vm::vec3d{1, 1, 1});
+             return b.transform(m_worldBounds, transform, false)
+                    | kdl::transform([&]() { return std::move(b); });
+           });
+}
+
+Result<Brush> BrushBuilder::createQuadSphere(
+  const vm::bbox3d& bounds,
+  const size_t subdivisions,
+  const std::string& textureName) const
+{
+  const auto boundsSize = bounds.size();
+  if (
+    bounds.is_empty() || boundsSize.x() <= 1e-4 || boundsSize.y() <= 1e-4
+    || boundsSize.z() <= 1e-4)
+  {
+    return Error{"Cannot create quad sphere from empty or degenerate bounds"};
+  }
+
+  const size_t nSegs = std::clamp(subdivisions, size_t{1u}, size_t{6u});
+  std::vector<double> u(nSegs);
+  for (size_t k = 0u; k < nSegs; ++k)
+  {
+    const double frac =
+      (2.0 * static_cast<double>(k) + 1.0 - static_cast<double>(nSegs))
+      / static_cast<double>(nSegs);
+    u[k] = std::tan(vm::Cd::pi() * 0.25 * frac);
+  }
+
+  const auto f = [](const double val) {
+    return 0.5 + 0.75 * (std::sqrt(1.0 + val * val) - 1.0);
+  };
+
+  struct CubeFaceFrame
+  {
+    vm::vec3d mainAxis;
+    vm::vec3d uAxis;
+    vm::vec3d vAxis;
+  };
+  static constexpr auto faceFrames = std::array<CubeFaceFrame, 6>{{
+    {{0, 0, 1}, {1, 0, 0}, {0, 1, 0}},
+    {{0, 0, -1}, {1, 0, 0}, {0, -1, 0}},
+    {{1, 0, 0}, {0, 1, 0}, {0, 0, 1}},
+    {{-1, 0, 0}, {0, -1, 0}, {0, 0, 1}},
+    {{0, 1, 0}, {-1, 0, 0}, {0, 0, 1}},
+    {{0, -1, 0}, {1, 0, 0}, {0, 0, 1}},
+  }};
+
+  constexpr double BaseRadius = 128.0;
+  std::vector<Result<BrushFace>> faceResults;
+  faceResults.reserve(6u * nSegs * nSegs);
+
+  for (const auto& frame : faceFrames)
+  {
+    for (size_t i = 0u; i < nSegs; ++i)
+    {
+      for (size_t j = 0u; j < nSegs; ++j)
+      {
+        const vm::vec3d rawN = frame.mainAxis + frame.uAxis * u[i] + frame.vAxis * u[j];
+        const double len = vm::length(rawN);
+        const vm::vec3d n = rawN / len;
+        const double dist = BaseRadius * (f(u[i]) + f(u[j])) / len;
+
+        const vm::vec3d ref =
+          std::abs(n.z()) < 0.9 ? vm::vec3d{0, 0, 1} : vm::vec3d{0, 1, 0};
+        const vm::vec3d t1 = vm::normalize(vm::cross(ref, n));
+        const vm::vec3d t2 = vm::cross(n, t1);
+        const vm::vec3d anchor = n * dist;
+
+        faceResults.push_back(BrushFace::create(
+          anchor,
+          anchor + t2 * 16.0,
+          anchor + t1 * 16.0,
+          textureName,
+          m_defaultUvAttributes,
+          m_defaultSurfaceAttributes,
+          m_mapFormat));
+      }
+    }
+  }
+
+  return faceResults | kdl::fold | kdl::and_then([&](auto faces) {
+           return Brush::create(m_worldBounds, std::move(faces));
+         })
+         | kdl::and_then([&](auto b) {
+             const auto srcBounds = b.bounds();
+             const auto scale = bounds.size() / srcBounds.size();
+             const auto transform =
+               vm::translation_matrix(bounds.center()) * vm::scaling_matrix(scale)
+               * vm::translation_matrix(-srcBounds.center());
              return b.transform(m_worldBounds, transform, false)
                     | kdl::transform([&]() { return std::move(b); });
            });

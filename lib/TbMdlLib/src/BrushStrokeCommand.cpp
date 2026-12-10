@@ -24,6 +24,7 @@
 #include "mdl/BrushNode.h"
 #include "mdl/Map.h"
 #include "mdl/Node.h"
+#include "mdl/PatchNode.h"
 
 #include "kd/contracts.h"
 #include "kd/result_fold.h"
@@ -47,6 +48,13 @@ std::vector<BrushFace> snapshotDetachedFaces(const Brush& brush)
     face.clearTags();
   }
   return faces;
+}
+
+BezierPatch snapshotDetachedPatch(const BezierPatch& patch)
+{
+  auto copy = patch;
+  copy.setMaterial(nullptr);
+  return copy;
 }
 
 bool brushMaterialNamesMatch(const Brush& lhs, const Brush& rhs)
@@ -89,7 +97,8 @@ bool brushMaterialNamesMatch(const Brush& lhs, const Brush& rhs)
 BrushStrokeCommand::BrushStrokeCommand(
   std::string name,
   const uint64_t strokeId,
-  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes)
+  std::vector<std::pair<BrushNode*, Brush>> updatedBrushes,
+  std::vector<std::pair<PatchNode*, BezierPatch>> updatedPatches)
   : UpdateLinkedGroupsCommandBase{std::move(name), true}
   , m_strokeId{strokeId}
 {
@@ -101,6 +110,17 @@ BrushStrokeCommand::BrushStrokeCommand(
     const size_t idx = m_entries.size();
     m_entryIndex.emplace(brushNode, idx);
     m_entries.push_back(StrokeEntry{brushNode, {}, std::move(newBrush)});
+  }
+
+  m_patchEntries.reserve(updatedPatches.size());
+  m_patchEntryIndex.reserve(updatedPatches.size());
+  for (auto& [patchNode, newPatch] : updatedPatches)
+  {
+    contract_pre(patchNode != nullptr);
+    const size_t idx = m_patchEntries.size();
+    m_patchEntryIndex.emplace(patchNode, idx);
+    m_patchEntries.push_back(
+      PatchStrokeEntry{patchNode, std::nullopt, std::move(newPatch)});
   }
 }
 
@@ -116,17 +136,26 @@ size_t BrushStrokeCommand::entryCount() const
   return m_entries.size();
 }
 
+size_t BrushStrokeCommand::patchEntryCount() const
+{
+  return m_patchEntries.size();
+}
+
 bool BrushStrokeCommand::doPerformDo(Map& map)
 {
-  if (m_entries.empty())
+  if (m_entries.empty() && m_patchEntries.empty())
   {
     return true;
   }
 
-  if (m_entries.front().pendingBrush.has_value())
+  const bool hasPending =
+    (!m_entries.empty() && m_entries.front().pendingBrush.has_value())
+    || (!m_patchEntries.empty() && m_patchEntries.front().pendingPatch.has_value());
+
+  if (hasPending)
   {
     std::vector<Node*> nodes;
-    nodes.reserve(m_entries.size());
+    nodes.reserve(m_entries.size() + m_patchEntries.size());
     bool preserveNodeIndex = true;
     for (const auto& entry : m_entries)
     {
@@ -134,6 +163,16 @@ bool BrushStrokeCommand::doPerformDo(Map& map)
       nodes.push_back(entry.brushNode);
       if (preserveNodeIndex
           && !brushMaterialNamesMatch(entry.brushNode->brush(), *entry.pendingBrush))
+      {
+        preserveNodeIndex = false;
+      }
+    }
+    for (const auto& pEntry : m_patchEntries)
+    {
+      contract_pre(pEntry.pendingPatch.has_value());
+      nodes.push_back(pEntry.patchNode);
+      if (preserveNodeIndex
+          && pEntry.patchNode->patch().materialName() != pEntry.pendingPatch->materialName())
       {
         preserveNodeIndex = false;
       }
@@ -148,6 +187,12 @@ bool BrushStrokeCommand::doPerformDo(Map& map)
       entry.storedFaces = snapshotDetachedFaces(entry.brushNode->brush());
       (void)entry.brushNode->setBrush(std::move(*entry.pendingBrush));
       entry.pendingBrush.reset();
+    }
+    for (auto& pEntry : m_patchEntries)
+    {
+      pEntry.storedPatch = snapshotDetachedPatch(
+        pEntry.patchNode->setPatch(std::move(*pEntry.pendingPatch)));
+      pEntry.pendingPatch.reset();
     }
     return true;
   }
@@ -168,8 +213,8 @@ bool BrushStrokeCommand::doCollateWith(UndoableCommand& command)
     return false;
   }
 
-  // First-seen storedFaces for an already-touched brush already record its pre-stroke
-  // state; only brushes touched for the first time in `other` need appending.
+  // First-seen stored state for already-touched nodes already records their pre-stroke
+  // state; only nodes touched for the first time in `other` need appending.
   for (auto& otherEntry : other->m_entries)
   {
     if (!m_entryIndex.contains(otherEntry.brushNode))
@@ -179,49 +224,72 @@ bool BrushStrokeCommand::doCollateWith(UndoableCommand& command)
       m_entries.push_back(std::move(otherEntry));
     }
   }
+  for (auto& otherPatchEntry : other->m_patchEntries)
+  {
+    if (!m_patchEntryIndex.contains(otherPatchEntry.patchNode))
+    {
+      const size_t idx = m_patchEntries.size();
+      m_patchEntryIndex.emplace(otherPatchEntry.patchNode, idx);
+      m_patchEntries.push_back(std::move(otherPatchEntry));
+    }
+  }
   return true;
 }
 
 bool BrushStrokeCommand::doSwapFaces(Map& map)
 {
-  if (m_entries.empty())
+  if (m_entries.empty() && m_patchEntries.empty())
   {
     return true;
   }
 
-  const auto& worldBounds = map.worldBounds();
-  auto tasks = std::vector<std::function<Result<Brush>()>>{};
-  tasks.reserve(m_entries.size());
-  for (const auto& entry : m_entries)
+  std::vector<Brush> rebuiltBrushes;
+  if (!m_entries.empty())
   {
-    const auto* entryPtr = &entry;
-    tasks.emplace_back([entryPtr, worldBounds]() {
-      return Brush::create(worldBounds, entryPtr->storedFaces);
-    });
-  }
+    const auto& worldBounds = map.worldBounds();
+    auto tasks = std::vector<std::function<Result<Brush>()>>{};
+    tasks.reserve(m_entries.size());
+    for (const auto& entry : m_entries)
+    {
+      const auto* entryPtr = &entry;
+      tasks.emplace_back([entryPtr, worldBounds]() {
+        return Brush::create(worldBounds, entryPtr->storedFaces);
+      });
+    }
 
-  auto rebuilt = map.taskManager().run_tasks_and_wait(std::move(tasks)) | kdl::fold;
-  if (rebuilt.is_error())
-  {
-    std::visit(
-      [&](const auto& err) {
-        map.logger().error() << "BrushStrokeCommand rebuild failed: " << err.msg;
-      },
-      rebuilt.error());
-    return false;
-  }
+    auto rebuilt = map.taskManager().run_tasks_and_wait(std::move(tasks)) | kdl::fold;
+    if (rebuilt.is_error())
+    {
+      std::visit(
+        [&](const auto& err) {
+          map.logger().error() << "BrushStrokeCommand rebuild failed: " << err.msg;
+        },
+        rebuilt.error());
+      return false;
+    }
 
-  auto rebuiltBrushes = std::move(rebuilt.value());
-  contract_assert(rebuiltBrushes.size() == m_entries.size());
+    rebuiltBrushes = std::move(rebuilt.value());
+    contract_assert(rebuiltBrushes.size() == m_entries.size());
+  }
 
   std::vector<Node*> nodes;
-  nodes.reserve(m_entries.size());
+  nodes.reserve(m_entries.size() + m_patchEntries.size());
   bool preserveNodeIndex = true;
   for (size_t i = 0u; i < m_entries.size(); ++i)
   {
     nodes.push_back(m_entries[i].brushNode);
     if (preserveNodeIndex
         && !brushMaterialNamesMatch(m_entries[i].brushNode->brush(), rebuiltBrushes[i]))
+    {
+      preserveNodeIndex = false;
+    }
+  }
+  for (const auto& pEntry : m_patchEntries)
+  {
+    contract_pre(pEntry.storedPatch.has_value());
+    nodes.push_back(pEntry.patchNode);
+    if (preserveNodeIndex
+        && pEntry.patchNode->patch().materialName() != pEntry.storedPatch->materialName())
     {
       preserveNodeIndex = false;
     }
@@ -235,6 +303,11 @@ bool BrushStrokeCommand::doSwapFaces(Map& map)
   {
     m_entries[i].storedFaces = snapshotDetachedFaces(m_entries[i].brushNode->brush());
     (void)m_entries[i].brushNode->setBrush(std::move(rebuiltBrushes[i]));
+  }
+  for (auto& pEntry : m_patchEntries)
+  {
+    auto prevPatch = pEntry.patchNode->setPatch(std::move(*pEntry.storedPatch));
+    pEntry.storedPatch = snapshotDetachedPatch(prevPatch);
   }
   return true;
 }

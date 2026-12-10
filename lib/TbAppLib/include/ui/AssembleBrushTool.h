@@ -19,8 +19,19 @@
 
 #pragma once
 
+#include "base/Notifier.h"
+#include "base/NotifierConnection.h"
 #include "mdl/Polyhedron3.h"
 #include "ui/CreateBrushesToolBase.h"
+#include "ui/DrawShapeToolExtensionKind.h"
+#include "ui/DrawShapeToolExtensionManager.h"
+
+#include "vm/bbox.h"
+
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
 
 namespace tb::ui
 {
@@ -29,13 +40,55 @@ class MapDocument;
 class AssembleBrushTool : public CreateBrushesToolBase
 {
 private:
+  struct HistoryEntry
+  {
+    std::string name;
+    mdl::Polyhedron3 polyhedron;
+  };
+
+  DrawShapeToolExtensionManager m_extensionManager;
+  std::optional<DrawShapeToolExtensionKind> m_shapeKind;
   std::unique_ptr<mdl::Polyhedron3> m_polyhedron;
+  std::vector<HistoryEntry> m_undoStack;
+  std::vector<HistoryEntry> m_redoStack;
+  NotifierConnection m_notifierConnection;
+
+public:
+  Notifier<> undoStateDidChangeNotifier;
+  Notifier<> modeDidChangeNotifier;
 
 public:
   explicit AssembleBrushTool(MapDocument& document);
 
+  MapDocument& document();
+  const MapDocument& document() const;
+
+  std::optional<DrawShapeToolExtensionKind> shapeKind() const;
+  void setShapeKind(std::optional<DrawShapeToolExtensionKind> kind);
+
+  DrawShapeToolExtensionManager& extensionManager();
+  const DrawShapeToolExtensionManager& extensionManager() const;
+
+  void updateShapePreview(const vm::bbox3d& bounds);
+  std::optional<std::string> groupNameForCreatedBrushes() const;
+  bool applyShapeToSelection();
+
   const mdl::Polyhedron3& polyhedron() const;
   void update(const mdl::Polyhedron3& polyhedron);
+
+  void commitPolyhedronChange(
+    const mdl::Polyhedron3& previousPolyhedron,
+    const mdl::Polyhedron3& newPolyhedron,
+    std::string actionName);
+
+  bool canUndo() const;
+  bool canRedo() const;
+  const std::string* undoName() const;
+  const std::string* redoName() const;
+  bool undo();
+  bool redo();
+  void clearHistory();
+  void clearRedoHistory();
 
 private:
   bool doActivate() override;

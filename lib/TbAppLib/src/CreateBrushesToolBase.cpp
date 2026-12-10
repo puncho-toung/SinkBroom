@@ -47,11 +47,19 @@ CreateBrushesToolBase::CreateBrushesToolBase(
 {
 }
 
-CreateBrushesToolBase::~CreateBrushesToolBase() = default;
+CreateBrushesToolBase::~CreateBrushesToolBase()
+{
+  clearBrushes();
+}
 
 const mdl::Grid& CreateBrushesToolBase::grid() const
 {
   return m_document.map().grid();
+}
+
+bool CreateBrushesToolBase::hasBrushes() const
+{
+  return !m_brushNodes.empty();
 }
 
 void CreateBrushesToolBase::createBrushes(std::optional<std::string> groupName)
@@ -81,6 +89,7 @@ void CreateBrushesToolBase::createBrushes(std::optional<std::string> groupName)
 
 void CreateBrushesToolBase::clearBrushes()
 {
+  m_brushRenderer->clear();
   m_brushNodes.clear();
 }
 

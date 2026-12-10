@@ -22,6 +22,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Es5Ui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FaceInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GamesPreferencePane.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GeometryToolsPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_InputEvent.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_IssueBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LaunchGameEngine.cpp
@@ -39,6 +40,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QStringUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QVecUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_RecentDocuments.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SculptPaintPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SelectionHitchBenchmark.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarPanel.cpp

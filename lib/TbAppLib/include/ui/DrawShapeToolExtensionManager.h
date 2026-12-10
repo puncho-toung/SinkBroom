@@ -46,6 +46,7 @@ public:
 
   MapDocument& document() const;
   DrawShapeToolParameters& parameters();
+  const DrawShapeToolParameters& parameters() const;
 
   const std::vector<DrawShapeToolExtension*> extensions() const;
 

@@ -35,6 +35,8 @@
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/Grid.h"
 #include "mdl/Map.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PatchUv.h"
 #include "prefs/Preferences.h"
 #include "render/EdgeRenderer.h"
 #include "render/FaceRenderer.h"
@@ -52,6 +54,8 @@
 #include "kd/contracts.h"
 #include "kd/ranges/to.h"
 
+#include <algorithm>
+#include <limits>
 #include <memory>
 #include <ranges>
 #include <vector>
@@ -153,6 +157,104 @@ private:
   }
 };
 
+class RenderPatchMaterial : public render::DirectRenderable
+{
+private:
+  using Vertex = gl::VertexTypes::P3NT2::Vertex;
+
+  const gl::OrthographicCamera& m_camera;
+  const gl::Material* m_material;
+  vm::vec2f m_texSize;
+  vm::vec2i m_subDivisions;
+  gl::VertexArray m_vertexArray;
+
+public:
+  RenderPatchMaterial(
+    const gl::OrthographicCamera& camera,
+    const gl::Material* material,
+    const vm::vec2f& texSize,
+    const vm::vec2i& subDivisions)
+    : m_camera{camera}
+    , m_material{material}
+    , m_texSize{texSize}
+    , m_subDivisions{subDivisions}
+    , m_vertexArray{gl::VertexArray::move(getVertices())}
+  {
+  }
+
+private:
+  std::vector<Vertex> getVertices() const
+  {
+    const auto normal = vm::vec3f{0.0f, 0.0f, 1.0f};
+    const auto& v = m_camera.zoomedViewport();
+    const auto w2 = float(v.width) / 2.0f;
+    const auto h2 = float(v.height) / 2.0f;
+
+    const auto& p = m_camera.position();
+    const auto& r = m_camera.right();
+    const auto& u = m_camera.up();
+
+    const auto pos1 = -w2 * r + h2 * u + p;
+    const auto pos2 = +w2 * r + h2 * u + p;
+    const auto pos3 = +w2 * r - h2 * u + p;
+    const auto pos4 = -w2 * r - h2 * u + p;
+
+    const auto toUv = [&](const vm::vec3f& pos) {
+      return vm::vec2f{pos.x() / m_texSize.x(), -pos.y() / m_texSize.y()};
+    };
+
+    return {
+      Vertex{pos1, normal, toUv(pos1)},
+      Vertex{pos2, normal, toUv(pos2)},
+      Vertex{pos3, normal, toUv(pos3)},
+      Vertex{pos4, normal, toUv(pos4)},
+    };
+  }
+
+  void prepare(gl::Gl& gl, gl::VboManager& vboManager) override
+  {
+    m_vertexArray.prepare(gl, vboManager);
+  }
+
+  void render(render::RenderContext& renderContext) override
+  {
+    auto& gl = renderContext.gl();
+    const auto* texture = getTexture(m_material);
+    if (!texture)
+    {
+      return;
+    }
+
+    auto shader =
+      gl::ActiveShader{gl, renderContext.shaderManager(), gl::Shaders::UvViewShader};
+    shader.set("ApplyMaterial", true);
+    shader.set("Color", texture->averageColor());
+    shader.set("Brightness", pref(Preferences::Brightness));
+    shader.set("RenderGrid", true);
+    shader.set("GridSizes", m_texSize);
+    shader.set("GridAlpha", pref(Preferences::GridAlpha));
+    shader.set("DpiScale", renderContext.dpiScale());
+    shader.set("GridScales", vm::vec2f{1.0f, 1.0f});
+    shader.set("GridMatrix", vm::mat4x4f::identity());
+    shader.set("GridDivider", vm::vec2f{m_subDivisions});
+    shader.set("CameraZoom", m_camera.zoom());
+    shader.set("Material", 0);
+
+    gl::setAlphaFuncUniforms(shader, m_material);
+
+    if (m_vertexArray.setup(gl, shader.program()))
+    {
+      m_material->activate(
+        gl, renderContext.minFilterMode(), renderContext.magFilterMode());
+
+      m_vertexArray.render(gl, gl::PrimType::Quads);
+      m_vertexArray.cleanup(gl, shader.program());
+
+      m_material->deactivate(gl);
+    }
+  }
+};
+
 // Chooses a light overlay color on dark textures and a dark one on bright textures, so UV
 // view overlays stay visible on any texture (mirrors the adaptive grid). The UV view
 // shows a single face, so a per-texture decision from its average color is stable.
@@ -229,10 +331,19 @@ void UvView::connectObservers()
 
 void UvView::reload()
 {
-  const auto faces = m_document.map().selection().brushFaces;
+  const auto& selection = m_document.map().selection();
+  const auto faces = selection.brushFaces;
+  m_previewPatch = nullptr;
+
   if (faces.size() != 1)
   {
     m_helper.setFaceHandle(std::nullopt);
+    const auto patches = selection.allPatches();
+    if (faces.empty() && patches.size() == 1u)
+    {
+      m_previewPatch = patches.front();
+      framePatchPreviewCamera();
+    }
   }
   else
   {
@@ -255,7 +366,14 @@ void UvView::updateViewport(int x, int y, int width, int height)
 {
   if (m_camera.setViewport({x, y, width, height}))
   {
-    m_helper.cameraViewportChanged();
+    if (m_helper.valid())
+    {
+      m_helper.cameraViewportChanged();
+    }
+    else if (m_previewPatch)
+    {
+      framePatchPreviewCamera();
+    }
   }
 }
 
@@ -276,6 +394,21 @@ void UvView::renderContents(gl::Gl& gl)
     renderFace(renderContext, renderBatch);
     renderToolBox(renderContext, renderBatch);
     renderUvAxes(renderContext, renderBatch);
+
+    renderBatch.render(renderContext);
+  }
+  else if (m_previewPatch)
+  {
+    auto renderContext = render::RenderContext{
+      gl, render::RenderMode::Render2D, m_camera, fontManager(), shaderManager()};
+    renderContext.setFilterMode(
+      pref(Preferences::TextureMinFilter), pref(Preferences::TextureMagFilter));
+
+    auto renderBatch = render::RenderBatch{vboManager()};
+    renderContext.setDpiScale(float(window()->devicePixelRatioF()));
+
+    setupGL(renderContext);
+    renderPatchPreview(renderContext, renderBatch);
 
     renderBatch.render(renderContext);
   }
@@ -378,6 +511,145 @@ void UvView::renderToolBox(
   render::RenderContext& renderContext, render::RenderBatch& renderBatch)
 {
   renderTools(renderContext, renderBatch);
+}
+
+void UvView::framePatchPreviewCamera()
+{
+  if (!m_previewPatch)
+  {
+    return;
+  }
+
+  const auto& patch = m_previewPatch->patch();
+  const auto& grid = m_previewPatch->grid();
+  const auto texSize = mdl::patchTextureSize(patch);
+
+  auto minX = std::numeric_limits<float>::max();
+  auto maxX = std::numeric_limits<float>::lowest();
+  auto minY = std::numeric_limits<float>::max();
+  auto maxY = std::numeric_limits<float>::lowest();
+  for (const auto& pt : grid.points)
+  {
+    const float x = static_cast<float>(pt.uvCoords.x()) * texSize.x();
+    const float y = -static_cast<float>(pt.uvCoords.y()) * texSize.y();
+    minX = std::min(minX, x);
+    maxX = std::max(maxX, x);
+    minY = std::min(minY, y);
+    maxY = std::max(maxY, y);
+  }
+  if (minX > maxX || minY > maxY)
+  {
+    minX = 0.0f;
+    maxX = texSize.x();
+    minY = -texSize.y();
+    maxY = 0.0f;
+  }
+
+  const float spanX = std::max(maxX - minX, texSize.x());
+  const float spanY = std::max(maxY - minY, texSize.y());
+  const float centerX = 0.5f * (minX + maxX);
+  const float centerY = 0.5f * (minY + maxY);
+
+  m_camera.moveTo(vm::vec3f{centerX, centerY, 1.0f});
+  m_camera.setDirection(vm::vec3f{0.0f, 0.0f, -1.0f}, vm::vec3f{0.0f, 1.0f, 0.0f});
+
+  const auto& viewport = m_camera.viewport();
+  if (viewport.width > 0 && viewport.height > 0)
+  {
+    const float zoomX = float(viewport.width) / (spanX * 1.25f);
+    const float zoomY = float(viewport.height) / (spanY * 1.25f);
+    const float zoom = std::clamp(std::min(zoomX, zoomY), 0.01f, 32.0f);
+    m_camera.setZoom(zoom);
+  }
+}
+
+void UvView::renderPatchPreview(
+  render::RenderContext&, render::RenderBatch& renderBatch)
+{
+  if (!m_previewPatch)
+  {
+    return;
+  }
+
+  const auto& patch = m_previewPatch->patch();
+  const auto& grid = m_previewPatch->grid();
+  const auto* material = patch.material();
+  const auto texSize = mdl::patchTextureSize(patch);
+
+  if (getTexture(material))
+  {
+    renderBatch.addOneShot(
+      new RenderPatchMaterial{m_camera, material, texSize, m_helper.subDivisions()});
+  }
+
+  using Vertex = gl::VertexTypes::P3::Vertex;
+  const auto uvToPos = [&](const vm::vec2d& uv) {
+    return vm::vec3f{
+      static_cast<float>(uv.x()) * texSize.x(),
+      -static_cast<float>(uv.y()) * texSize.y(),
+      0.0f};
+  };
+
+  // Draw evaluated UV mesh interior wireframe
+  auto interiorLines = std::vector<Vertex>{};
+  interiorLines.reserve(
+    (grid.pointRowCount * (grid.pointColumnCount - 1u)
+     + (grid.pointRowCount - 1u) * grid.pointColumnCount)
+    * 2u);
+  for (size_t r = 0u; r < grid.pointRowCount; ++r)
+  {
+    for (size_t c = 0u; c < grid.pointColumnCount; ++c)
+    {
+      const auto p = uvToPos(grid.point(r, c).uvCoords);
+      if (c + 1u < grid.pointColumnCount)
+      {
+        interiorLines.emplace_back(p);
+        interiorLines.emplace_back(uvToPos(grid.point(r, c + 1u).uvCoords));
+      }
+      if (r + 1u < grid.pointRowCount)
+      {
+        interiorLines.emplace_back(p);
+        interiorLines.emplace_back(uvToPos(grid.point(r + 1u, c).uvCoords));
+      }
+    }
+  }
+
+  const auto* texture = getTexture(material);
+  if (!interiorLines.empty())
+  {
+    auto meshRenderer = render::DirectEdgeRenderer{
+      gl::VertexArray::move(std::move(interiorLines)), gl::PrimType::Lines};
+    meshRenderer.renderOnTop(renderBatch, adaptiveOverlayColor(texture, 0.45f), 1.0f);
+  }
+
+  // Highlight outer UV perimeter
+  auto borderVerts = std::vector<Vertex>{};
+  const size_t t = 0u;
+  const size_t b = grid.pointRowCount - 1u;
+  const size_t l = 0u;
+  const size_t r = grid.pointColumnCount - 1u;
+  for (size_t col = l; col < r; ++col)
+  {
+    borderVerts.emplace_back(uvToPos(grid.point(t, col).uvCoords));
+  }
+  for (size_t row = t; row < b; ++row)
+  {
+    borderVerts.emplace_back(uvToPos(grid.point(row, r).uvCoords));
+  }
+  for (size_t col = r; col > l; --col)
+  {
+    borderVerts.emplace_back(uvToPos(grid.point(b, col).uvCoords));
+  }
+  for (size_t row = b; row > t; --row)
+  {
+    borderVerts.emplace_back(uvToPos(grid.point(row, l).uvCoords));
+  }
+  if (!borderVerts.empty())
+  {
+    auto borderRenderer = render::DirectEdgeRenderer{
+      gl::VertexArray::move(std::move(borderVerts)), gl::PrimType::LineLoop};
+    borderRenderer.renderOnTop(renderBatch, adaptiveOverlayColor(texture, 1.0f), 2.5f);
+  }
 }
 
 void UvView::processEvent(const KeyEvent& event)

@@ -280,6 +280,10 @@ public:
   bool hasDragCorner() const;
   vm::vec3f dragCorner() const;
 
+  static bool hasScalableBounds(const vm::bbox3d& bounds);
+  static vm::mat4x4d safeScaleBBoxMatrix(
+    const vm::bbox3d& oldBBox, const vm::bbox3d& newBBox);
+
   bool hasDragAnchor() const;
   vm::vec3f dragAnchor() const;
 

@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "render/PointGuideRenderer.h"
 #include "ui/NodeHandleToolBase.h"
 
 #include <string>
@@ -30,6 +31,9 @@ class MapDocument;
 
 class ControlPointTool : public NodeHandleToolBase<mdl::ControlPointHandle>
 {
+private:
+  mutable render::PointGuideRenderer m_guideRenderer;
+
 public:
   explicit ControlPointTool(MapDocument& document);
 
@@ -41,13 +45,26 @@ public:
     double handleRadius,
     mdl::PickResult& pickResult) const override;
 
+  std::vector<mdl::Hit> collectDraggableHandles(
+    const InputState& inputState, mdl::HitType::Type hitType) const override;
+
 public:
   std::tuple<vm::vec3d, vm::vec3d> handlePositionAndHitPoint(
     const std::vector<mdl::Hit>& hits) const override;
 
   MoveResult move(const vm::vec3d& delta) override;
 
+  bool allowAbsoluteSnapping() const override;
+
   std::string actionName() const override;
+
+  void renderLattice(
+    render::RenderContext& renderContext, render::RenderBatch& renderBatch) const;
+
+  void renderGuide(
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch,
+    const vm::vec3d& position) const override;
 
 private:
   void addHandles(const std::vector<mdl::Node*>& nodes) override;

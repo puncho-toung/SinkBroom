@@ -1,0 +1,677 @@
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "ui/GeometryToolsPalette.h"
+
+#include <QAbstractSpinBox>
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QDoubleSpinBox>
+#include <QEvent>
+#include <QFormLayout>
+#include <QGridLayout>
+#include <QGroupBox>
+#include <QHBoxLayout>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QSignalBlocker>
+#include <QSize>
+#include <QSpinBox>
+#include <QStackedWidget>
+#include <QTimer>
+#include <QToolButton>
+#include <QVBoxLayout>
+
+#include "ui/BendTool.h"
+#include "ui/BevelTool.h"
+#include "ui/ImageUtils.h"
+#include "ui/InsetTool.h"
+#include "ui/MapDocument.h"
+#include "ui/MapViewToolBox.h"
+#include "ui/SweepTool.h"
+#include "ui/TwistTool.h"
+#include "ui/ViewConstants.h"
+
+#include "vm/scalar.h"
+
+#include <filesystem>
+
+namespace tb::ui
+{
+namespace
+{
+
+struct GeometryToolSpec
+{
+  GeometryToolsPalette::ToolSlot slot;
+  const char* label;
+  const char* iconFile;
+  const char* tooltip;
+};
+
+constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
+  {GeometryToolsPalette::ToolSlot::Shear, "Shear", "ShearTool.svg", "Shear selected objects and patches (G)"},
+  {GeometryToolsPalette::ToolSlot::Sweep, "Sweep", "SweepTool.svg", "Sweep selected brush faces or patches (Y)"},
+  {GeometryToolsPalette::ToolSlot::Bevel, "Bevel", "BevelTool.svg", "Select edges, then hold LMB and drag Right/Left = segments, Up/Down = radius"},
+  {GeometryToolsPalette::ToolSlot::Twist,
+   "Twist",
+   "TwistTool.svg",
+   "Click and hold any corner vertex or face center, then drag to twist around its "
+   "orthogonal axis"},
+  {GeometryToolsPalette::ToolSlot::Bend, "Bend", "BendTool.svg", "Drag a face handle to bend selected brushes/patches in a cantilever arc"},
+  {GeometryToolsPalette::ToolSlot::Inset, "Inset", "InsetTool.svg", "Draw and sculpt a transparent subtraction volume; Enter subtracts, Esc cancels"},
+}};
+
+class SpinBoxFocusReturnFilter : public QObject
+{
+private:
+  QAbstractSpinBox& m_spinBox;
+  std::function<void()> m_returnFocus;
+
+public:
+  SpinBoxFocusReturnFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
+    : QObject{&spinBox}
+    , m_spinBox{spinBox}
+    , m_returnFocus{std::move(returnFocus)}
+  {
+    m_spinBox.setFocusPolicy(Qt::ClickFocus);
+    m_spinBox.installEventFilter(this);
+    if (auto* edit = m_spinBox.findChild<QLineEdit*>())
+    {
+      edit->installEventFilter(this);
+    }
+    QObject::connect(
+      &m_spinBox, &QAbstractSpinBox::editingFinished, &m_spinBox, [this]() {
+        m_spinBox.clearFocus();
+        m_returnFocus();
+      });
+  }
+
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if (event->type() == QEvent::KeyPress)
+    {
+      auto* keyEvent = static_cast<QKeyEvent*>(event);
+      if (keyEvent->key() == Qt::Key_Escape)
+      {
+        m_spinBox.clearFocus();
+        m_returnFocus();
+        return true;
+      }
+    }
+    else if (watched == &m_spinBox && event->type() == QEvent::MouseButtonRelease)
+    {
+      QTimer::singleShot(0, &m_spinBox, [this]() {
+        m_spinBox.clearFocus();
+        m_returnFocus();
+      });
+    }
+    return QObject::eventFilter(watched, event);
+  }
+};
+
+enum StackPage
+{
+  PageEmpty = 0,
+  PageShear = 1,
+  PageSweep = 2,
+  PageBevel = 3,
+  PageTwist = 4,
+  PageBend = 5,
+  PageInset = 6
+};
+
+} // namespace
+
+GeometryToolsPalette::GeometryToolsPalette(
+  MapDocument& document, MapViewToolBox& toolBox, QWidget* parent)
+  : QWidget{parent}
+  , m_document{document}
+  , m_toolBox{toolBox}
+{
+  createGui();
+  connectObservers();
+  syncFromTools();
+}
+
+QToolButton* GeometryToolsPalette::toolButton(const ToolSlot slot) const
+{
+  return m_toolButtons[static_cast<size_t>(slot)];
+}
+
+int GeometryToolsPalette::currentPageIndex() const
+{
+  return m_paramStack ? m_paramStack->currentIndex() : 0;
+}
+
+void GeometryToolsPalette::createGui()
+{
+  setMinimumWidth(252);
+
+  auto* rootLayout = new QVBoxLayout{};
+  rootLayout->setContentsMargins(
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin,
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin);
+  rootLayout->setSpacing(LayoutConstants::NarrowVMargin);
+
+  auto* toolBoxGroup = new QGroupBox{tr("Geometry & Patch Tools"), this};
+  auto* gridLayout = new QGridLayout{};
+  gridLayout->setContentsMargins(6, 6, 6, 6);
+  gridLayout->setSpacing(4);
+
+  for (size_t i = 0u; i < ToolSpecs.size(); ++i)
+  {
+    const auto& spec = ToolSpecs[i];
+    auto* btn = new QToolButton{toolBoxGroup};
+    btn->setText(tr(spec.label));
+    btn->setIcon(loadSVGIcon(std::filesystem::path{spec.iconFile}));
+    btn->setIconSize(QSize{20, 20});
+    btn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    btn->setCheckable(true);
+    btn->setFocusPolicy(Qt::NoFocus);
+    btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    btn->setToolTip(tr(spec.tooltip));
+    connect(btn, &QToolButton::clicked, this, [this, slot = spec.slot]() {
+      toggleToolSlot(slot);
+      emit requestMapViewFocus();
+    });
+    m_toolButtons[i] = btn;
+    gridLayout->addWidget(btn, static_cast<int>(i / 3u), static_cast<int>(i % 3u));
+  }
+  toolBoxGroup->setLayout(gridLayout);
+
+  m_paramStack = new QStackedWidget{this};
+
+  // Page 0: None active
+  auto* emptyPage = new QWidget{m_paramStack};
+  auto* emptyLayout = new QVBoxLayout{emptyPage};
+  auto* emptyLabel = new QLabel{
+    tr("Select Shear, Sweep, Bevel, Twist, Bend, or Inset above to edit brushes or "
+       "patches."),
+    emptyPage};
+  emptyLabel->setWordWrap(true);
+  emptyLayout->addWidget(emptyLabel);
+  emptyLayout->addStretch(1);
+  m_paramStack->addWidget(emptyPage);
+
+  // Page 1: Shear
+  auto* shearPage = new QGroupBox{tr("Shear"), m_paramStack};
+  auto* shearLayout = new QVBoxLayout{shearPage};
+  auto* shearHint = new QLabel{
+    tr("Drag any side face or edge of the selection bounding box to shear brushes and "
+       "patches on grid."),
+    shearPage};
+  shearHint->setWordWrap(true);
+  shearLayout->addWidget(shearHint);
+  shearLayout->addStretch(1);
+  m_paramStack->addWidget(shearPage);
+
+  // Page 2: Sweep
+  auto* sweepPage = new QGroupBox{tr("Sweep"), m_paramStack};
+  auto* sweepForm = new QFormLayout{sweepPage};
+  m_sweepSegmentsSpin = new QSpinBox{sweepPage};
+  m_sweepSegmentsSpin->setRange(1, 64);
+  m_sweepCommitBtn = new QPushButton{tr("Commit (Enter)"), sweepPage};
+  m_sweepCommitBtn->setFocusPolicy(Qt::NoFocus);
+  m_sweepResetBtn = new QPushButton{tr("Reset"), sweepPage};
+  m_sweepResetBtn->setFocusPolicy(Qt::NoFocus);
+  auto* sweepBtnRow = new QHBoxLayout{};
+  sweepBtnRow->addWidget(m_sweepCommitBtn);
+  sweepBtnRow->addWidget(m_sweepResetBtn);
+  sweepForm->addRow(tr("Segments"), m_sweepSegmentsSpin);
+  sweepForm->addRow(sweepBtnRow);
+  m_paramStack->addWidget(sweepPage);
+
+  connect(
+    m_sweepSegmentsSpin,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this](const int val) {
+      auto params = m_toolBox.sweepTool().parameters();
+      params.segments = static_cast<size_t>(std::max(1, val));
+      m_toolBox.sweepTool().setParameters(params);
+    });
+  new SpinBoxFocusReturnFilter{*m_sweepSegmentsSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_sweepCommitBtn, &QPushButton::clicked, this, [this]() {
+    if (m_toolBox.sweepToolActive())
+    {
+      m_toolBox.performSweep();
+      emit requestMapViewFocus();
+    }
+  });
+  connect(m_sweepResetBtn, &QPushButton::clicked, this, [this]() {
+    if (m_toolBox.sweepToolActive())
+    {
+      m_toolBox.sweepTool().reset();
+      emit requestMapViewFocus();
+    }
+  });
+
+  // Page 3: Bevel
+  auto* bevelPage = new QGroupBox{tr("Bevel / Rounding"), m_paramStack};
+  auto* bevelForm = new QFormLayout{bevelPage};
+  m_bevelSegmentsSpin = new QSpinBox{bevelPage};
+  m_bevelSegmentsSpin->setRange(BevelTool::MinSegments, BevelTool::MaxSegments);
+  m_bevelRadiusSpin = new QDoubleSpinBox{bevelPage};
+  m_bevelRadiusSpin->setRange(0.0, 4096.0);
+  m_bevelRadiusSpin->setDecimals(1);
+  m_bevelRadiusSpin->setSingleStep(4.0);
+  m_bevelRadiusSpin->setSuffix(" u");
+  m_bevelSnapCheck = new QCheckBox{tr("Snap to Grid"), bevelPage};
+  m_bevelSnapCheck->setFocusPolicy(Qt::NoFocus);
+  m_bevelApplyBtn = new QPushButton{tr("Apply"), bevelPage};
+  m_bevelApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_bevelClearBtn = new QPushButton{tr("Clear Edges"), bevelPage};
+  m_bevelClearBtn->setFocusPolicy(Qt::NoFocus);
+  auto* bevelBtnRow = new QHBoxLayout{};
+  bevelBtnRow->addWidget(m_bevelApplyBtn);
+  bevelBtnRow->addWidget(m_bevelClearBtn);
+  auto* bevelHint = new QLabel{
+    tr("Click / Ctrl+Click edges, then hold LMB and drag:\nLeft/Right = Segments, "
+       "Up/Down = Radius.\nApplies on LMB release."),
+    bevelPage};
+  bevelHint->setWordWrap(true);
+  bevelForm->addRow(tr("Segments"), m_bevelSegmentsSpin);
+  bevelForm->addRow(tr("Radius"), m_bevelRadiusSpin);
+  bevelForm->addRow(m_bevelSnapCheck);
+  bevelForm->addRow(bevelBtnRow);
+  bevelForm->addRow(bevelHint);
+  m_paramStack->addWidget(bevelPage);
+
+  connect(
+    m_bevelSegmentsSpin,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this](const int val) { m_toolBox.bevelTool().setSegments(val); });
+  connect(
+    m_bevelRadiusSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double val) { m_toolBox.bevelTool().setRadius(val); });
+  new SpinBoxFocusReturnFilter{*m_bevelSegmentsSpin, [this]() { emit requestMapViewFocus(); }};
+  new SpinBoxFocusReturnFilter{*m_bevelRadiusSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_bevelSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.bevelTool().setSnapToGrid(checked);
+    emit requestMapViewFocus();
+  });
+  connect(m_bevelApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.bevelTool().applyBevel();
+    emit requestMapViewFocus();
+  });
+  connect(m_bevelClearBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.bevelTool().clearSelection();
+    emit requestMapViewFocus();
+  });
+
+  // Page 4: Twist
+  auto* twistPage = new QGroupBox{tr("Twist"), m_paramStack};
+  auto* twistForm = new QFormLayout{twistPage};
+  auto* axisRow = new QHBoxLayout{};
+  const char* axisLabels[3] = {"X", "Y", "Z"};
+  for (size_t ax = 0u; ax < 3u; ++ax)
+  {
+    auto* axBtn = new QToolButton{twistPage};
+    axBtn->setText(axisLabels[ax]);
+    axBtn->setCheckable(true);
+    axBtn->setFocusPolicy(Qt::NoFocus);
+    axBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    connect(axBtn, &QToolButton::clicked, this, [this, ax]() {
+      m_toolBox.twistTool().setAxis(ax);
+      syncFromTools();
+      emit requestMapViewFocus();
+    });
+    m_twistAxisButtons[ax] = axBtn;
+    axisRow->addWidget(axBtn);
+  }
+  m_twistAngleSpin = new QDoubleSpinBox{twistPage};
+  m_twistAngleSpin->setRange(-720.0, 720.0);
+  m_twistAngleSpin->setDecimals(1);
+  m_twistAngleSpin->setSingleStep(15.0);
+  m_twistAngleSpin->setSuffix(" deg");
+  m_twistSlicesSpin = new QSpinBox{twistPage};
+  m_twistSlicesSpin->setRange(TwistTool::MinSlices, TwistTool::MaxSlices);
+  m_twistCenteredCheck = new QCheckBox{tr("Centered"), twistPage};
+  m_twistCenteredCheck->setFocusPolicy(Qt::NoFocus);
+  m_twistSnapCheck = new QCheckBox{tr("Snap to Grid"), twistPage};
+  m_twistSnapCheck->setFocusPolicy(Qt::NoFocus);
+  m_twistApplyBtn = new QPushButton{tr("Apply (Enter)"), twistPage};
+  m_twistApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_twistResetBtn = new QPushButton{tr("Reset"), twistPage};
+  m_twistResetBtn->setFocusPolicy(Qt::NoFocus);
+  auto* twistBtnRow = new QHBoxLayout{};
+  twistBtnRow->addWidget(m_twistApplyBtn);
+  twistBtnRow->addWidget(m_twistResetBtn);
+  auto* twistHint = new QLabel{
+    tr("Click and hold any corner vertex or face center, then drag to twist around its "
+       "orthogonal axis."),
+    twistPage};
+  twistHint->setWordWrap(true);
+  twistForm->addRow(tr("Axis"), axisRow);
+  twistForm->addRow(tr("Angle"), m_twistAngleSpin);
+  twistForm->addRow(tr("Slices"), m_twistSlicesSpin);
+  twistForm->addRow(m_twistCenteredCheck);
+  twistForm->addRow(m_twistSnapCheck);
+  twistForm->addRow(twistBtnRow);
+  twistForm->addRow(twistHint);
+  m_paramStack->addWidget(twistPage);
+
+  connect(
+    m_twistAngleSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double deg) { m_toolBox.twistTool().setAngle(vm::to_radians(deg)); });
+  connect(
+    m_twistSlicesSpin,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this](const int val) { m_toolBox.twistTool().setSlices(val); });
+  new SpinBoxFocusReturnFilter{*m_twistAngleSpin, [this]() { emit requestMapViewFocus(); }};
+  new SpinBoxFocusReturnFilter{*m_twistSlicesSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_twistCenteredCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.twistTool().setCentered(checked);
+    emit requestMapViewFocus();
+  });
+  connect(m_twistSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.twistTool().setSnapToGrid(checked);
+    emit requestMapViewFocus();
+  });
+  connect(m_twistApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.twistTool().commitTwist();
+    emit requestMapViewFocus();
+  });
+  connect(m_twistResetBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.twistTool().reset();
+    emit requestMapViewFocus();
+  });
+
+  // Page 5: Bend
+  auto* bendPage = new QGroupBox{tr("Cantilever Bend"), m_paramStack};
+  auto* bendForm = new QFormLayout{bendPage};
+  m_bendSlicesSpin = new QSpinBox{bendPage};
+  m_bendSlicesSpin->setRange(BendTool::MinSlices, BendTool::MaxSlices);
+  m_bendSnapCheck = new QCheckBox{tr("Snap to Grid"), bendPage};
+  m_bendSnapCheck->setFocusPolicy(Qt::NoFocus);
+  auto* bendHint = new QLabel{
+    tr("Drag any highlighted face handle to arc the selection. Brushes closer to the "
+       "handle move furthest with minimal internal distortion."),
+    bendPage};
+  bendHint->setWordWrap(true);
+  bendForm->addRow(tr("Slices"), m_bendSlicesSpin);
+  bendForm->addRow(m_bendSnapCheck);
+  bendForm->addRow(bendHint);
+  m_paramStack->addWidget(bendPage);
+
+  connect(
+    m_bendSlicesSpin,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this](const int val) { m_toolBox.bendTool().setSlices(val); });
+  new SpinBoxFocusReturnFilter{*m_bendSlicesSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_bendSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.bendTool().setSnapToGrid(checked);
+    emit requestMapViewFocus();
+  });
+
+  // Page 6: Inset
+  auto* insetPage = new QGroupBox{tr("Inset Subtract"), m_paramStack};
+  auto* insetForm = new QFormLayout{insetPage};
+  m_insetSnapCheck = new QCheckBox{tr("Snap to Grid"), insetPage};
+  m_insetSnapCheck->setFocusPolicy(Qt::NoFocus);
+  m_insetVolumeLabel = new QLabel{tr("No active volume"), insetPage};
+  m_insetSubtractBtn = new QPushButton{tr("Subtract (Enter)"), insetPage};
+  m_insetSubtractBtn->setFocusPolicy(Qt::NoFocus);
+  m_insetClearBtn = new QPushButton{tr("Clear (Esc)"), insetPage};
+  m_insetClearBtn->setFocusPolicy(Qt::NoFocus);
+  auto* insetBtnRow = new QHBoxLayout{};
+  insetBtnRow->addWidget(m_insetSubtractBtn);
+  insetBtnRow->addWidget(m_insetClearBtn);
+  auto* insetHint = new QLabel{
+    tr("Click/drag to draw a 2D shape (Ctrl+Z undoes vertices), Shift+Drag to extrude "
+       "volume, then drag faces, edges, or vertices (Alt+Drag moves volume). Press Enter "
+       "to subtract or Esc/exit tool to clear."),
+    insetPage};
+  insetHint->setWordWrap(true);
+  insetForm->addRow(tr("Volume"), m_insetVolumeLabel);
+  insetForm->addRow(m_insetSnapCheck);
+  insetForm->addRow(insetBtnRow);
+  insetForm->addRow(insetHint);
+  m_paramStack->addWidget(insetPage);
+
+  connect(m_insetSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.insetTool().setSnapToGrid(checked);
+    emit requestMapViewFocus();
+  });
+  connect(m_insetSubtractBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.insetTool().performInset();
+    emit requestMapViewFocus();
+  });
+  connect(m_insetClearBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.insetTool().clearVolume();
+    emit requestMapViewFocus();
+  });
+
+  rootLayout->addWidget(toolBoxGroup);
+  rootLayout->addWidget(m_paramStack);
+  rootLayout->addStretch(1);
+  setLayout(rootLayout);
+}
+
+void GeometryToolsPalette::connectObservers()
+{
+  m_notifierConnection += m_toolBox.toolActivatedNotifier.connect([this](Tool&) {
+    syncFromTools();
+  });
+  m_notifierConnection += m_toolBox.toolDeactivatedNotifier.connect([this](Tool&) {
+    syncFromTools();
+  });
+  m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
+    [this](const mdl::SelectionChange&) { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.bevelTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.bevelTool().selectionDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.sweepTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.twistTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.bendTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.insetTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
+  m_notifierConnection +=
+    m_toolBox.insetTool().volumeDidChangeNotifier.connect([this]() { syncFromTools(); });
+}
+
+void GeometryToolsPalette::syncFromTools()
+{
+  const auto updateBtn = [](QToolButton* btn, const bool enabled, const bool active) {
+    const QSignalBlocker block{btn};
+    btn->setEnabled(enabled);
+    btn->setChecked(active);
+  };
+
+  updateBtn(
+    m_toolButtons[0], m_toolBox.canToggleShearTool(), m_toolBox.shearToolActive());
+  updateBtn(
+    m_toolButtons[1], m_toolBox.canToggleSweepTool(), m_toolBox.sweepToolActive());
+  updateBtn(
+    m_toolButtons[2], m_toolBox.canToggleBevelTool(), m_toolBox.bevelToolActive());
+  updateBtn(
+    m_toolButtons[3], m_toolBox.canToggleTwistTool(), m_toolBox.twistToolActive());
+  updateBtn(
+    m_toolButtons[4], m_toolBox.canToggleBendTool(), m_toolBox.bendToolActive());
+  updateBtn(
+    m_toolButtons[5], m_toolBox.canToggleInsetTool(), m_toolBox.insetToolActive());
+
+  int page = PageEmpty;
+  if (m_toolBox.shearToolActive())
+  {
+    page = PageShear;
+  }
+  else if (m_toolBox.sweepToolActive())
+  {
+    page = PageSweep;
+  }
+  else if (m_toolBox.bevelToolActive())
+  {
+    page = PageBevel;
+  }
+  else if (m_toolBox.twistToolActive())
+  {
+    page = PageTwist;
+  }
+  else if (m_toolBox.bendToolActive())
+  {
+    page = PageBend;
+  }
+  else if (m_toolBox.insetToolActive())
+  {
+    page = PageInset;
+  }
+  m_paramStack->setCurrentIndex(page);
+
+  {
+    const QSignalBlocker b{m_sweepSegmentsSpin};
+    m_sweepSegmentsSpin->setValue(
+      static_cast<int>(m_toolBox.sweepTool().parameters().segments));
+  }
+
+  {
+    const QSignalBlocker b1{m_bevelSegmentsSpin};
+    const QSignalBlocker b2{m_bevelRadiusSpin};
+    const QSignalBlocker b3{m_bevelSnapCheck};
+    const auto& bevel = m_toolBox.bevelTool();
+    m_bevelSegmentsSpin->setValue(bevel.segments());
+    m_bevelRadiusSpin->setValue(bevel.radius());
+    m_bevelSnapCheck->setChecked(bevel.snapToGrid());
+    m_bevelApplyBtn->setEnabled(bevel.hasSelectedEdges() && bevel.radius() > 0.0);
+    m_bevelClearBtn->setEnabled(bevel.hasSelectedEdges());
+  }
+
+  {
+    const QSignalBlocker b1{m_twistAngleSpin};
+    const QSignalBlocker b2{m_twistSlicesSpin};
+    const QSignalBlocker b3{m_twistCenteredCheck};
+    const QSignalBlocker b4{m_twistSnapCheck};
+    const auto& twist = m_toolBox.twistTool();
+    for (size_t ax = 0u; ax < 3u; ++ax)
+    {
+      const QSignalBlocker ab{m_twistAxisButtons[ax]};
+      m_twistAxisButtons[ax]->setChecked(twist.axis() == ax);
+    }
+    m_twistAngleSpin->setValue(vm::to_degrees(twist.angle()));
+    m_twistSlicesSpin->setValue(twist.slices());
+    m_twistCenteredCheck->setChecked(twist.centered());
+    m_twistSnapCheck->setChecked(twist.snapToGrid());
+  }
+
+  {
+    const QSignalBlocker b1{m_bendSlicesSpin};
+    const QSignalBlocker b2{m_bendSnapCheck};
+    const auto& bend = m_toolBox.bendTool();
+    m_bendSlicesSpin->setValue(bend.slices());
+    m_bendSnapCheck->setChecked(bend.snapToGrid());
+  }
+
+  {
+    const QSignalBlocker b1{m_insetSnapCheck};
+    const auto& inset = m_toolBox.insetTool();
+    m_insetSnapCheck->setChecked(inset.snapToGrid());
+    if (inset.hasVolume() && inset.volumeBrush())
+    {
+      const auto sz = inset.volumeBrush()->bounds().size();
+      m_insetVolumeLabel->setText(QString::number(sz.x(), 'f', 0) + " x "
+                                  + QString::number(sz.y(), 'f', 0) + " x "
+                                  + QString::number(sz.z(), 'f', 0) + " u");
+      m_insetSubtractBtn->setEnabled(true);
+      m_insetClearBtn->setEnabled(true);
+    }
+    else if (inset.hasDrawingShape())
+    {
+      m_insetVolumeLabel->setText(
+        tr("Drawing shape (%1 vertices) \u2014 Shift+Drag to extrude")
+          .arg(static_cast<int>(inset.polyhedron().vertexCount())));
+      m_insetSubtractBtn->setEnabled(false);
+      m_insetClearBtn->setEnabled(true);
+    }
+    else
+    {
+      m_insetVolumeLabel->setText(tr("No active volume"));
+      m_insetSubtractBtn->setEnabled(false);
+      m_insetClearBtn->setEnabled(false);
+    }
+  }
+}
+
+void GeometryToolsPalette::toggleToolSlot(const ToolSlot slot)
+{
+  switch (slot)
+  {
+  case ToolSlot::Shear:
+    m_toolBox.toggleShearTool();
+    break;
+  case ToolSlot::Sweep:
+    m_toolBox.toggleSweepTool();
+    break;
+  case ToolSlot::Bevel:
+    m_toolBox.toggleBevelTool();
+    break;
+  case ToolSlot::Twist:
+    m_toolBox.toggleTwistTool();
+    break;
+  case ToolSlot::Bend:
+    m_toolBox.toggleBendTool();
+    break;
+  case ToolSlot::Inset:
+    m_toolBox.toggleInsetTool();
+    break;
+  }
+}
+
+GeometryToolsDockWidget::GeometryToolsDockWidget(QWidget* parent)
+  : QDockWidget{tr("Geometry Tools"), parent}
+{
+  setObjectName("GeometryToolsDockWidget");
+  setAllowedAreas(Qt::AllDockWidgetAreas);
+  setFeatures(
+    QDockWidget::DockWidgetClosable | QDockWidget::DockWidgetMovable
+    | QDockWidget::DockWidgetFloatable);
+}
+
+void GeometryToolsDockWidget::hideFromTool()
+{
+  m_suppressCloseSignal = true;
+  hide();
+  m_suppressCloseSignal = false;
+}
+
+void GeometryToolsDockWidget::closeEvent(QCloseEvent* event)
+{
+  QDockWidget::closeEvent(event);
+  if (!m_suppressCloseSignal)
+  {
+    emit closedByUser();
+  }
+}
+
+} // namespace tb::ui

@@ -24,8 +24,10 @@
 #include "gl/ShaderManager.h"
 #include "gl/TestGl.h"
 #include "gl/VboManager.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
+#include "mdl/PatchNode.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GroupNode.h"
@@ -35,6 +37,7 @@
 #include "mdl/Map_Groups.h"
 #include "mdl/Map_NodeVisibility.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/Map_Picking.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/NodeTree.h"
 #include "mdl/PickResult.h"
@@ -50,6 +53,7 @@
 #include "ui/MapDocumentFixture.h"
 #include "ui/MarqueeSelectTool.h"
 #include "ui/MarqueeSelectToolController.h"
+#include "ui/SelectionTool.h"
 
 #include "kd/result.h"
 
@@ -263,12 +267,17 @@ TEST_CASE("MarqueeSelectTool")
     const auto p1 = toWindowPos(ortho, {24.0, 32.0, 0.0});
     const auto pRight0 = toWindowPos(ortho, {72.0, -32.0, 0.0});
     const auto pRight1 = toWindowPos(ortho, {120.0, 32.0, 0.0});
+    const auto overRight = toWindowPos(ortho, {96.0, 0.0, 0.0});
 
-    // Shift+Ctrl falls through to SelectionTool paint-select
-    CHECK(
-      controller.acceptMouseDrag(
-        makeDragInput(ortho, p0, ModifierKeys::Shift | ModifierKeys::CtrlCmd))
-      == nullptr);
+    // Holding Ctrl turns off marquee drag-selection for all combinations (including Shift+Ctrl, Alt+Ctrl)
+    for (const auto mod :
+         {ModifierKeys::CtrlCmd,
+          ModifierKeys::Shift | ModifierKeys::CtrlCmd,
+          ModifierKeys::Alt | ModifierKeys::CtrlCmd})
+    {
+      CHECK(controller.acceptMouseDrag(makeDragInput(ortho, p0, mod)) == nullptr);
+      CHECK(controller.acceptMouseDrag(makeDragInput(ortho, overRight, mod)) == nullptr);
+    }
 
     // Drag starting directly on an unselected brush succeeds (A2)
     const auto overCenter = toWindowPos(ortho, {0.0, 0.0, 0.0});
@@ -284,6 +293,19 @@ TEST_CASE("MarqueeSelectTool")
     CHECK(map.canUndoCommand());
     map.undoCommand();
     CHECK(map.selection().nodes.empty());
+
+    // Pressing Ctrl mid-drag on an active marquee does not switch Replace to Subtract
+    {
+      auto midCtrlTracker = controller.acceptMouseDrag(makeDragInput(ortho, p0));
+      REQUIRE(midCtrlTracker != nullptr);
+      midCtrlTracker->update(makeDragInput(ortho, p1));
+      midCtrlTracker->modifierKeyChange(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd));
+      midCtrlTracker->end(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd));
+      CHECK_THAT(
+        map.selection().nodes,
+        UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush}));
+      mdl::deselectAll(map);
+    }
 
     // Plain marquee replaces selection
     auto tracker1 = controller.acceptMouseDrag(makeDragInput(ortho, p0));
@@ -304,15 +326,38 @@ TEST_CASE("MarqueeSelectTool")
       map.selection().nodes,
       UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
 
-    // Ctrl+drag subtracts rightBrush cleanly
+    // Alt+drag subtracts rightBrush cleanly
     auto subTracker =
-      controller.acceptMouseDrag(makeDragInput(ortho, pRight0, ModifierKeys::CtrlCmd));
+      controller.acceptMouseDrag(makeDragInput(ortho, pRight0, ModifierKeys::Alt));
     REQUIRE(subTracker != nullptr);
-    subTracker->update(makeDragInput(ortho, pRight1, ModifierKeys::CtrlCmd));
-    subTracker->end(makeDragInput(ortho, pRight1, ModifierKeys::CtrlCmd));
+    subTracker->update(makeDragInput(ortho, pRight1, ModifierKeys::Alt));
+    subTracker->end(makeDragInput(ortho, pRight1, ModifierKeys::Alt));
     CHECK_THAT(
       map.selection().nodes,
       UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush}));
+
+    // Holding Ctrl falls through to original SelectionTool click/paint selection
+    {
+      SelectionTool selectionTool{document};
+      auto ctrlInput = makeDragInput(ortho, overRight, ModifierKeys::CtrlCmd);
+      auto pr = mdl::PickResult::byDistance();
+      mdl::pick(map, ctrlInput.pickRay(), pr);
+      ctrlInput.setPickResult(std::move(pr));
+
+      CHECK(controller.acceptMouseDrag(ctrlInput) == nullptr);
+      auto paintTracker = selectionTool.acceptMouseDrag(ctrlInput);
+      REQUIRE(paintTracker != nullptr);
+      paintTracker->end(ctrlInput);
+      CHECK_THAT(
+        map.selection().nodes,
+        UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
+
+      // Ctrl-click toggles rightBrush back off
+      CHECK(selectionTool.mouseClick(ctrlInput));
+      CHECK_THAT(
+        map.selection().nodes,
+        UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush}));
+    }
 
     // Cancel leaves selection and undo stack untouched
     const auto* undoNameBeforeCancel = map.undoCommandName();
@@ -479,6 +524,77 @@ TEST_CASE("MarqueeSelectTool")
     }
 
     vboManager.destroyPendingVbos(testGl);
+  }
+
+  SECTION("Visible-only mode excludes occluded brushes in 3D while keeping 2D and partial/full-cover visibility")
+  {
+    auto persp = gl::PerspectiveCamera{};
+    initTestPerspectiveCamera(persp);
+    auto ortho = gl::OrthographicCamera{};
+    initTestOrthoCamera(ortho);
+
+    tool.setEnclose(false);
+    tool.setVisibleOnly(true);
+
+    const auto p0Persp = toWindowPos(persp, {-120.0, 0.0, -32.0});
+    const auto p1Persp = toWindowPos(persp, {24.0, 0.0, 32.0});
+
+    // centerBrush (y=[-16..16]) occludes occludedBackBrush (y=[64..96]) from camera at y=-256
+    const auto visiblePersp = tool.evaluateNodes(persp, p0Persp, p1Persp);
+    CHECK_THAT(
+      visiblePersp, UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush}));
+
+    // Controller drag also commits only visible brushes in 3D
+    auto dragTracker = controller.acceptMouseDrag(makeDragInput(persp, p0Persp));
+    REQUIRE(dragTracker != nullptr);
+    dragTracker->update(makeDragInput(persp, p1Persp));
+    dragTracker->end(makeDragInput(persp, p1Persp));
+    CHECK_THAT(
+      map.selection().nodes,
+      UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush}));
+
+    // Giant brush whose corners lie outside a small marquee centered over its visible face
+    auto* giantWall = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-512, 200, -512}, {512, 232, 512}}, "mat")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {giantWall}}});
+
+    const auto small0 = toWindowPos(persp, {36.0, 200.0, -4.0});
+    const auto small1 = toWindowPos(persp, {44.0, 200.0, 4.0});
+    const auto giantVisible = tool.evaluateNodes(persp, small0, small1);
+    CHECK_THAT(giantVisible, UnorderedEquals(std::vector<mdl::Node*>{giantWall}));
+
+    // 2D orthographic view ignores 3D occlusion filtering
+    const auto p0Ortho = toWindowPos(ortho, {-120.0, -32.0, 0.0});
+    const auto p1Ortho = toWindowPos(ortho, {24.0, 112.0, 0.0});
+    const auto visibleOrtho = tool.evaluateNodes(ortho, p0Ortho, p1Ortho);
+    CHECK_THAT(
+      visibleOrtho,
+      UnorderedEquals(
+        std::vector<mdl::Node*>{leftBrush, centerBrush, occludedBackBrush}));
+
+    // Visible-only also treats PatchNode walls as opaque occluders in 3D
+    std::vector<mdl::BezierPatch::Point> wallCps;
+    for (size_t r = 0u; r < 3u; ++r)
+    {
+      for (size_t c = 0u; c < 3u; ++c)
+      {
+        wallCps.emplace_back(
+          -64.0 + static_cast<double>(c) * 64.0,
+          24.0,
+          -64.0 + static_cast<double>(r) * 64.0,
+          0.0,
+          0.0);
+      }
+    }
+    auto* occPatch = new mdl::PatchNode{mdl::BezierPatch{3u, 3u, std::move(wallCps), "wall"}};
+    mdl::removeNodes(map, {centerBrush});
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {occPatch}}});
+    const auto visibleWithPatch = tool.evaluateNodes(persp, p0Persp, p1Persp);
+    CHECK(std::ranges::find(visibleWithPatch, occludedBackBrush) == visibleWithPatch.end());
+
+    PreferenceManager::instance().resetToDefault(Preferences::MarqueeSelectVisibleOnly);
+    PreferenceManager::instance().resetToDefault(Preferences::MarqueeSelectEnclose);
   }
 }
 

@@ -56,6 +56,9 @@ private:
   // For ICO sphere
   size_t m_accuracy = 1;
 
+  // For Quad sphere
+  size_t m_quadSphereSubdivisions = 2;
+
   // For stair shapes
   double m_stepHeight = 16.0;
   StairDirection m_stairDirection = StairDirection::PosX;
@@ -83,6 +86,9 @@ public:
 
   size_t accuracy() const;
   void setAccuracy(size_t accuracy);
+
+  size_t quadSphereSubdivisions() const;
+  void setQuadSphereSubdivisions(size_t subdivisions);
 
   double stepHeight() const;
   void setStepHeight(double stepHeight);

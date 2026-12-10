@@ -21,6 +21,7 @@
 
 #include <QBoxLayout>
 #include <QLabel>
+#include <QSignalBlocker>
 #include <QSpinBox>
 #include <QValidator>
 
@@ -70,8 +71,10 @@ ControlPointToolPage::ControlPointToolPage(MapDocument& document, QWidget* paren
   , m_cols{new OddSpinBox{this}}
 {
   m_rows->setMinimum(3);
+  m_rows->setMaximum(31);
   m_rows->setSingleStep(2);
   m_cols->setMinimum(3);
+  m_cols->setMaximum(31);
   m_cols->setSingleStep(2);
 
   auto* layout = new QHBoxLayout{};
@@ -87,6 +90,9 @@ ControlPointToolPage::ControlPointToolPage(MapDocument& document, QWidget* paren
 
   connect(m_rows, &QSpinBox::valueChanged, this, [this](auto) { updateControlPoints(); });
   connect(m_cols, &QSpinBox::valueChanged, this, [this](auto) { updateControlPoints(); });
+
+  connectObservers();
+  updateControls();
 }
 
 void ControlPointToolPage::connectObservers()
@@ -99,20 +105,24 @@ void ControlPointToolPage::connectObservers()
 
 void ControlPointToolPage::updateControls()
 {
+  const QSignalBlocker blockRows{m_rows};
+  const QSignalBlocker blockCols{m_cols};
+
   const auto& map = m_document.map();
-  if (map.selection().hasPatches())
+  const auto patches = map.selection().allPatches();
+  if (!patches.empty())
   {
     const auto returnIfEqual = [](const auto& lhs, const auto& rhs) {
       return lhs && *lhs == rhs ? lhs : std::nullopt;
     };
 
-    const auto& rowCounts =
-      map.selection().patches | std::views::transform([](const auto* patchNode) {
+    const auto rowCounts =
+      patches | std::views::transform([](const auto* patchNode) {
         return patchNode->patch().pointRowCount();
       });
 
-    const auto& colCounts =
-      map.selection().patches | std::views::transform([](const auto* patchNode) {
+    const auto colCounts =
+      patches | std::views::transform([](const auto* patchNode) {
         return patchNode->patch().pointColumnCount();
       });
 

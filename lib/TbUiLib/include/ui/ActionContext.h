@@ -39,13 +39,22 @@ constexpr Type ShearTool = 1u << 7u;
 constexpr Type AnyVertexTool = 1u << 8u;
 constexpr Type ControlPointTool = 1u << 9u;
 constexpr Type SweepTool = 1u << 10u;
+constexpr Type SculptPaintTool = 1u << 15u;
+constexpr Type BevelTool = 1u << 16u;
+constexpr Type TwistTool = 1u << 17u;
+constexpr Type BendTool = 1u << 18u;
+constexpr Type InsetTool = 1u << 19u;
+constexpr Type ModalExtrudeTool = 1u << 20u;
+constexpr Type AssemblePatchTool = 1u << 21u;
 constexpr Type AnyNodeHandleTool = AnyVertexTool | ControlPointTool;
 constexpr Type NoSelection = 1u << 11u;
 constexpr Type NodeSelection = 1u << 12u;
 constexpr Type FaceSelection = 1u << 13u;
 constexpr Type SelectionOwnedByTool = 1u << 14u;
-constexpr Type AnyTool = AnyNodeHandleTool | AssembleBrushTool | ClipTool | RotateTool
-                         | ScaleTool | ShearTool | SweepTool;
+constexpr Type AnyTool = AnyNodeHandleTool | AssembleBrushTool | AssemblePatchTool | ClipTool
+                         | RotateTool | ScaleTool | ShearTool | SweepTool
+                         | SculptPaintTool | BevelTool | TwistTool | BendTool | InsetTool
+                         | ModalExtrudeTool;
 constexpr Type AnyOrNoTool = AnyTool | NoTool;
 constexpr Type AnySelection = NodeSelection | FaceSelection;
 constexpr Type AnyOrNoSelection = AnySelection | NoSelection | SelectionOwnedByTool;

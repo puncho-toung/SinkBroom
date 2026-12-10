@@ -31,9 +31,12 @@
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Node.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/Transaction.h"
 #include "prefs/Preferences.h"
 #include "render/BrushRenderer.h"
+#include "render/PatchRenderer.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
 #include "render/RenderService.h"
@@ -203,6 +206,7 @@ SweepTool::SweepTool(MapDocument& document)
   : Tool{false}
   , m_document{document}
   , m_brushRenderer{std::make_unique<render::BrushRenderer>()}
+  , m_patchRenderer{std::make_unique<render::PatchRenderer>(document.map().editorContext())}
 {
 }
 
@@ -217,12 +221,44 @@ bool SweepTool::doActivate()
 {
   auto& map = m_document.map();
   const auto& faces = map.selection().brushFaces;
-  if (faces.empty())
+  const auto& patches = map.selection().patches;
+  if (faces.empty() && patches.empty())
   {
     return false;
   }
 
-  m_source = initializeSweepSource(faces);
+  m_sourcePatches.clear();
+  if (!faces.empty())
+  {
+    m_source = initializeSweepSource(faces);
+  }
+  else
+  {
+    m_source = SweepSource{};
+    std::optional<vm::bbox3d> mergedBounds;
+    for (auto* patchNode : patches)
+    {
+      if (!patchNode)
+      {
+        continue;
+      }
+      auto* parent = patchNode->parent() ? patchNode->parent() : &mdl::parentForNodes(map);
+      m_sourcePatches.emplace_back(parent, patchNode->patch());
+      const auto b = patchNode->logicalBounds();
+      mergedBounds = mergedBounds ? vm::merge(*mergedBounds, b) : b;
+    }
+    if (m_sourcePatches.empty() || !mergedBounds)
+    {
+      return false;
+    }
+    m_source.center = mergedBounds->center();
+    m_source.normal = mdl::patchDominantNormal(m_sourcePatches.front().second);
+    const vm::vec3d size = mergedBounds->size();
+    const double armLen = std::max(16.0, 0.5 * std::max({size.x(), size.y(), size.z()}));
+    const vm::vec3d ref =
+      std::abs(m_source.normal.z()) < 0.9 ? vm::vec3d{0, 0, 1} : vm::vec3d{1, 0, 0};
+    m_source.scaleBaseVector = vm::normalize(vm::cross(ref, m_source.normal)) * armLen;
+  }
 
   connectObservers();
   reset();
@@ -234,9 +270,12 @@ bool SweepTool::doDeactivate()
 {
   m_notifierConnection.disconnect();
   m_source = SweepSource{};
+  m_sourcePatches.clear();
 
   m_preview = SweepResult{};
+  m_previewPatches.clear();
   m_brushRenderer->clear();
+  m_patchRenderer->clear();
 
   refreshViews();
 
@@ -245,7 +284,8 @@ bool SweepTool::doDeactivate()
 
 bool SweepTool::applies() const
 {
-  return m_document.map().selection().hasBrushFaces();
+  const auto& sel = m_document.map().selection();
+  return sel.hasBrushFaces() || sel.hasPatches();
 }
 
 const SweepTransform& SweepTool::transform() const
@@ -269,6 +309,7 @@ void SweepTool::setParameters(const SweepParameters& parameters)
 {
   m_parameters = parameters;
   updateBrushes();
+  parametersDidChangeNotifier();
 }
 
 vm::vec3d SweepTool::destinationCenter() const
@@ -316,7 +357,9 @@ void SweepTool::updateBrushes()
   if (active())
   {
     m_preview = SweepResult{};
+    m_previewPatches.clear();
     m_brushRenderer->clear();
+    m_patchRenderer->clear();
 
     if (!m_source.faces.empty() && m_parameters.segments > 0 && !m_transform.isNoOp())
     {
@@ -328,6 +371,39 @@ void SweepTool::updateBrushes()
         for (auto& brushNode : brushNodes)
         {
           m_brushRenderer->addBrush(*brushNode);
+        }
+      }
+    }
+    else if (
+      !m_sourcePatches.empty() && m_parameters.segments > 0 && !m_transform.isNoOp())
+    {
+      const double gridStep = mdl::Grid::actualSize(m_document.map().grid().size());
+      const auto fullRot = m_transform.effectiveRotation();
+      const auto capTransform =
+        stationTransform(m_source, m_transform, m_parameters, 1.0, fullRot);
+
+      for (const auto& [parent, srcPatch] : m_sourcePatches)
+      {
+        vm::mat4x4d acc = vm::mat4x4d::identity();
+        for (size_t r = 0u; r < m_parameters.iterations; ++r)
+        {
+          for (size_t s = 1u; s <= m_parameters.segments; ++s)
+          {
+            const double t =
+              static_cast<double>(s) / static_cast<double>(m_parameters.segments);
+            const vm::mat4x4d M =
+              acc * stationTransform(m_source, m_transform, m_parameters, t, fullRot);
+            mdl::BezierPatch swept = srcPatch;
+            swept.transform(M);
+            if (m_parameters.alignment == SweepAlignment::Integer)
+            {
+              swept = mdl::snapPatchControlPointsToGrid(swept, std::min(1.0, gridStep));
+            }
+            auto node = std::make_unique<mdl::PatchNode>(std::move(swept));
+            m_patchRenderer->addPatch(*node);
+            m_previewPatches[parent].push_back(std::move(node));
+          }
+          acc = acc * capTransform;
         }
       }
     }
@@ -347,11 +423,11 @@ void SweepTool::commitSweep()
                            "the engine to build; move the cap or widen it";
   }
 
-  if (!m_preview.brushes.empty())
+  if (!m_preview.brushes.empty() || !m_previewPatches.empty())
   {
     // integer alignment rounds every station but the source face itself
     if (
-      m_parameters.alignment == SweepAlignment::Integer
+      !m_preview.brushes.empty() && m_parameters.alignment == SweepAlignment::Integer
       && hasNonIntegerVertices(m_source))
     {
       map.logger().warn()
@@ -368,9 +444,20 @@ void SweepTool::commitSweep()
                          | kdl::ranges::to<std::vector>();
       nodesToAdd.insert({parent, std::move(childrenRaw)});
     }
+    for (auto&& [parent, patchPtrs] : m_previewPatches)
+    {
+      auto* resolvedParent = parent ? parent : &mdl::parentForNodes(map);
+      auto& dest = nodesToAdd[resolvedParent];
+      for (auto& pPtr : patchPtrs)
+      {
+        dest.push_back(static_cast<mdl::Node*>(pPtr.release()));
+      }
+    }
 
     m_preview = SweepResult{};
+    m_previewPatches.clear();
     m_brushRenderer->clear();
+    m_patchRenderer->clear();
 
     auto transaction = mdl::Transaction{map, "Sweep"};
     const auto addedNodes = mdl::addNodes(map, nodesToAdd);
@@ -385,7 +472,7 @@ void SweepTool::commitSweep()
 void SweepTool::renderDestinationGhost(
   render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
 {
-  if (m_source.faces.empty())
+  if (m_source.faces.empty() && m_sourcePatches.empty())
   {
     return;
   }
@@ -408,6 +495,35 @@ void SweepTool::renderDestinationGhost(
         | kdl::ranges::to<std::vector>();
 
       renderService.renderLineStrip(loop);
+    }
+
+    for (const auto& [parent, patch] : m_sourcePatches)
+    {
+      unused(parent);
+      const size_t rows = patch.pointRowCount();
+      const size_t cols = patch.pointColumnCount();
+      std::vector<vm::vec3f> outline;
+      outline.reserve((rows + cols) * 2u);
+      for (size_t c = 0u; c < cols; ++c)
+      {
+        outline.emplace_back(transform * patch.controlPoint(0u, c).xyz());
+      }
+      for (size_t r = 1u; r < rows; ++r)
+      {
+        outline.emplace_back(transform * patch.controlPoint(r, cols - 1u).xyz());
+      }
+      for (size_t c = cols - 1u; c > 0u; --c)
+      {
+        outline.emplace_back(transform * patch.controlPoint(rows - 1u, c - 1u).xyz());
+      }
+      for (size_t r = rows - 1u; r > 0u; --r)
+      {
+        outline.emplace_back(transform * patch.controlPoint(r - 1u, 0u).xyz());
+      }
+      if (outline.size() >= 2u)
+      {
+        renderService.renderLineStrip(outline);
+      }
     }
   };
 
@@ -439,11 +555,26 @@ void SweepTool::renderPreview(
   m_brushRenderer->setTint(true);
   m_brushRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
   m_brushRenderer->render(renderContext, renderBatch);
+
+  if (m_patchRenderer)
+  {
+    m_patchRenderer->setDefaultColor(pref(Preferences::FaceColor));
+    m_patchRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
+    m_patchRenderer->setShowEdges(true);
+    m_patchRenderer->setShowOccludedEdges(true);
+    m_patchRenderer->setOccludedEdgeColor(RgbaF{
+      pref(Preferences::SelectedEdgeColor).to<RgbF>(),
+      pref(Preferences::OccludedSelectedEdgeAlpha)});
+    m_patchRenderer->setTint(true);
+    m_patchRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
+    m_patchRenderer->renderOpaque(renderContext, renderBatch);
+    m_patchRenderer->renderTransparent(renderContext, renderBatch);
+  }
 }
 
 bool SweepTool::hasScaleHandle() const
 {
-  return !m_source.faces.empty()
+  return (!m_source.faces.empty() || !m_sourcePatches.empty())
          && vm::squared_length(m_source.scaleBaseVector) > vm::Cd::almost_zero();
 }
 
@@ -607,8 +738,8 @@ void SweepTool::connectObservers()
 
 void SweepTool::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
 {
-  // a source face's parent may be deleted while the tool is active; null it so the commit
-  // falls back to the default parent
+  // a source face or patch's parent may be deleted while the tool is active; null it so
+  // the commit falls back to the default parent
   auto mustRebuild = false;
   for (auto& sourceFace : m_source.faces)
   {
@@ -617,6 +748,16 @@ void SweepTool::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
       && (kdl::ranges::contains(nodes, sourceFace.parent) || sourceFace.parent->isDescendantOf(nodes)))
     {
       sourceFace.parent = nullptr;
+      mustRebuild = true;
+    }
+  }
+  for (auto& sourcePatch : m_sourcePatches)
+  {
+    if (
+      sourcePatch.first
+      && (kdl::ranges::contains(nodes, sourcePatch.first) || sourcePatch.first->isDescendantOf(nodes)))
+    {
+      sourcePatch.first = nullptr;
       mustRebuild = true;
     }
   }

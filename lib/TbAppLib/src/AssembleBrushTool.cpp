@@ -21,25 +21,154 @@
 
 #include "base/Error.h" // IWYU pragma: keep
 #include "base/Logger.h"
+#include "base/PreferenceManager.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Groups.h"
+#include "mdl/Map_Nodes.h"
+#include "mdl/Map_Selection.h"
 #include "mdl/Polyhedron3.h"
+#include "mdl/Transaction.h"
 #include "mdl/WorldNode.h"
+#include "prefs/Preferences.h"
 #include "ui/MapDocument.h"
 
+#include "kd/ranges/to.h"
 #include "kd/result.h"
 #include "kd/vector_utils.h"
+
+#include <ranges>
 
 namespace tb::ui
 {
 
 AssembleBrushTool::AssembleBrushTool(MapDocument& document)
   : CreateBrushesToolBase{false, document}
+  , m_extensionManager{document}
   , m_polyhedron{std::make_unique<mdl::Polyhedron3>()}
 {
+  m_notifierConnection += m_extensionManager.applyParametersNotifier.connect([this]() {
+    applyShapeToSelection();
+  });
+}
+
+MapDocument& AssembleBrushTool::document()
+{
+  return m_document;
+}
+
+const MapDocument& AssembleBrushTool::document() const
+{
+  return m_document;
+}
+
+std::optional<DrawShapeToolExtensionKind> AssembleBrushTool::shapeKind() const
+{
+  return m_shapeKind;
+}
+
+void AssembleBrushTool::setShapeKind(const std::optional<DrawShapeToolExtensionKind> kind)
+{
+  if (m_shapeKind == kind)
+  {
+    return;
+  }
+
+  m_shapeKind = kind;
+  if (m_shapeKind)
+  {
+    m_extensionManager.setCurrentExtensionIndex(static_cast<size_t>(*m_shapeKind));
+  }
+  clearHistory();
+  update(mdl::Polyhedron3{});
+  modeDidChangeNotifier();
+  refreshViews();
+}
+
+DrawShapeToolExtensionManager& AssembleBrushTool::extensionManager()
+{
+  return m_extensionManager;
+}
+
+const DrawShapeToolExtensionManager& AssembleBrushTool::extensionManager() const
+{
+  return m_extensionManager;
+}
+
+void AssembleBrushTool::updateShapePreview(const vm::bbox3d& bounds)
+{
+  m_extensionManager.createBrushes(bounds) | kdl::transform([&](auto brushes) {
+    updateBrushes(
+      brushes | std::views::transform([](auto brush) {
+        return std::make_unique<mdl::BrushNode>(std::move(brush));
+      })
+      | kdl::ranges::to<std::vector>());
+  }) | kdl::transform_error([&](auto e) {
+    clearBrushes();
+    m_document.logger().error() << "Could not update shape brushes: " << e;
+  });
+}
+
+std::optional<std::string> AssembleBrushTool::groupNameForCreatedBrushes() const
+{
+  return m_shapeKind && pref(Preferences::GroupBrushesCreatedByShapeTool)
+           ? std::optional{m_extensionManager.currentExtension().name()}
+           : std::nullopt;
+}
+
+bool AssembleBrushTool::applyShapeToSelection()
+{
+  auto& map = m_document.map();
+  if (!map.selection().hasNodes())
+  {
+    return false;
+  }
+
+  const auto selectionBounds = map.selectionBounds();
+  if (!selectionBounds)
+  {
+    return false;
+  }
+
+  m_extensionManager.setCurrentExtensionIndex(
+    static_cast<size_t>(m_shapeKind.value_or(DrawShapeToolExtensionKind::Cuboid)));
+
+  bool ok = false;
+  m_extensionManager.createBrushes(*selectionBounds)
+    | kdl::transform([](auto brushes) {
+        return brushes | std::views::transform([](auto brush) {
+                 return std::make_unique<mdl::BrushNode>(std::move(brush));
+               })
+               | kdl::ranges::to<std::vector>();
+      })
+    | kdl::transform([&](auto brushNodes) {
+        auto transaction = mdl::Transaction{map, "Apply Brush Shape"};
+        mdl::removeSelectedNodes(map);
+        const auto addedNodes = mdl::addNodes(
+          map,
+          {{&mdl::parentForNodes(map),
+            brushNodes | std::views::transform([](auto& node) {
+              return static_cast<mdl::Node*>(node.release());
+            }) | kdl::ranges::to<std::vector>()}});
+        mdl::selectNodes(map, addedNodes);
+        if (pref(Preferences::GroupBrushesCreatedByShapeTool) && addedNodes.size() > 1u)
+        {
+          mdl::groupSelectedNodes(map, m_extensionManager.currentExtension().name());
+        }
+        ok = transaction.commit();
+      })
+    | kdl::transform_error([&](auto e) {
+        m_document.logger().error() << "Could not apply brush shape: " << e;
+      });
+
+  if (ok)
+  {
+    refreshViews();
+  }
+  return ok;
 }
 
 const mdl::Polyhedron3& AssembleBrushTool::polyhedron() const
@@ -73,20 +202,114 @@ void AssembleBrushTool::update(const mdl::Polyhedron3& polyhedron)
   }
 }
 
+void AssembleBrushTool::commitPolyhedronChange(
+  const mdl::Polyhedron3& previousPolyhedron,
+  const mdl::Polyhedron3& newPolyhedron,
+  std::string actionName)
+{
+  update(newPolyhedron);
+  if (previousPolyhedron == newPolyhedron)
+  {
+    return;
+  }
+
+  m_undoStack.push_back(HistoryEntry{std::move(actionName), previousPolyhedron});
+  m_redoStack.clear();
+  refreshViews();
+  undoStateDidChangeNotifier();
+}
+
+bool AssembleBrushTool::canUndo() const
+{
+  return !m_undoStack.empty();
+}
+
+bool AssembleBrushTool::canRedo() const
+{
+  return !m_redoStack.empty();
+}
+
+const std::string* AssembleBrushTool::undoName() const
+{
+  return m_undoStack.empty() ? nullptr : &m_undoStack.back().name;
+}
+
+const std::string* AssembleBrushTool::redoName() const
+{
+  return m_redoStack.empty() ? nullptr : &m_redoStack.back().name;
+}
+
+bool AssembleBrushTool::undo()
+{
+  if (m_undoStack.empty())
+  {
+    return false;
+  }
+
+  auto entry = std::move(m_undoStack.back());
+  m_undoStack.pop_back();
+  m_redoStack.push_back(HistoryEntry{entry.name, *m_polyhedron});
+
+  update(entry.polyhedron);
+  refreshViews();
+  undoStateDidChangeNotifier();
+  return true;
+}
+
+bool AssembleBrushTool::redo()
+{
+  if (m_redoStack.empty())
+  {
+    return false;
+  }
+
+  auto entry = std::move(m_redoStack.back());
+  m_redoStack.pop_back();
+  m_undoStack.push_back(HistoryEntry{entry.name, *m_polyhedron});
+
+  update(entry.polyhedron);
+  refreshViews();
+  undoStateDidChangeNotifier();
+  return true;
+}
+
+void AssembleBrushTool::clearHistory()
+{
+  const bool hadHistory = !m_undoStack.empty() || !m_redoStack.empty();
+  m_undoStack.clear();
+  m_redoStack.clear();
+  if (hadHistory)
+  {
+    undoStateDidChangeNotifier();
+  }
+}
+
+void AssembleBrushTool::clearRedoHistory()
+{
+  if (!m_redoStack.empty())
+  {
+    m_redoStack.clear();
+    undoStateDidChangeNotifier();
+  }
+}
+
 bool AssembleBrushTool::doActivate()
 {
+  clearHistory();
   update(mdl::Polyhedron3{});
   return true;
 }
 
 bool AssembleBrushTool::doDeactivate()
 {
+  clearHistory();
   update(mdl::Polyhedron3{});
   return true;
 }
 
 void AssembleBrushTool::doBrushesWereCreated()
 {
+  clearHistory();
   update(mdl::Polyhedron3{});
 }
 

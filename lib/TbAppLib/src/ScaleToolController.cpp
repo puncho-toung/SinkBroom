@@ -401,7 +401,7 @@ void ScaleToolController::render(
 {
   if (m_tool.applies())
   {
-    if (!m_tool.bounds().is_empty())
+    if (ScaleTool::hasScalableBounds(m_tool.bounds()))
     {
       renderBounds(renderContext, renderBatch, m_tool.bounds());
       renderCornerHandles(

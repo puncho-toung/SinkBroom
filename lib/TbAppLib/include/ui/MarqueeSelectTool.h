@@ -43,6 +43,7 @@ namespace mdl
 class EditorContext;
 class GroupNode;
 class Node;
+class WorldNode;
 } // namespace mdl
 
 namespace ui
@@ -85,9 +86,25 @@ public:
     const vm::vec2f& toWindow);
 
   bool valid() const;
+  double ndcMinX() const;
+  double ndcMaxX() const;
+  double ndcMinY() const;
+  double ndcMaxY() const;
   mdl::TreeOverlap classifyBounds(const vm::bbox3d& bounds) const;
   bool matchesBounds(const vm::bbox3d& bounds, MarqueeMode mode) const;
+  bool containsProjectedPoint(const vm::vec3d& worldPoint) const;
 };
+
+/**
+ * Checks whether `target` has at least one visible (unoccluded) sample point inside the
+ * 3D marquee frustum. Always returns true in orthographic (2D) views.
+ */
+bool isNodeVisibleInMarquee(
+  const mdl::Node& target,
+  const gl::Camera& camera,
+  const ScreenMarqueeFrustum& frustum,
+  const mdl::WorldNode& worldNode,
+  const mdl::EditorContext& editorContext);
 
 /**
  * Resolves a BVH leaf to its selectable outermost target (closed GroupNode or node)
@@ -122,6 +139,9 @@ public:
   void setEnclose(bool enclose);
   void toggleEnclose();
   MarqueeMode mode() const;
+
+  bool visibleOnly() const;
+  void setVisibleOnly(bool visibleOnly);
 
   std::vector<mdl::Node*> evaluateNodes(
     const gl::Camera& camera,

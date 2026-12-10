@@ -172,6 +172,7 @@ class Landform
 {
 private:
   const TerrainSettings& m_s;
+  int32_t m_seed = 0;
   int32_t m_facet = 1; // heights are read on every m_facet-th vertex
   int64_t m_quantum = 16;
   int64_t m_lowest = 0;
@@ -180,8 +181,9 @@ private:
   double m_cut = 1.0; // the mesa mask's threshold
 
 public:
-  explicit Landform(const TerrainSettings& settings)
+  explicit Landform(const TerrainSettings& settings, const int32_t seedOffset = 0)
     : m_s{settings}
+    , m_seed{settings.seed + seedOffset}
   {
     m_facet = m_s.detail == TerrainDetail::Coarse && m_s.cellSize == 128 ? 2 : 1;
     m_quantum = m_s.detail == TerrainDetail::Fine ? 8 : 16;
@@ -219,7 +221,27 @@ public:
     const auto x = double(i) * m_s.cellSize;
     const auto y = double(j) * m_s.cellSize;
     auto result = Vertex{};
-    result.field = m_s.kind == TerrainKind::Dunes ? dunes(x, y) : noise(x, y);
+    switch (m_s.kind)
+    {
+    case TerrainKind::Dunes:
+      result.field = dunes(x, y);
+      break;
+    case TerrainKind::Caldera:
+      result.field = caldera(x, y);
+      break;
+    case TerrainKind::Cavern:
+      result.field = cavern(x, y);
+      break;
+    case TerrainKind::Fjords:
+      result.field = fjords(x, y);
+      break;
+    case TerrainKind::Delta:
+      result.field = delta(x, y);
+      break;
+    default:
+      result.field = noise(x, y);
+      break;
+    }
     if (!hasLevels())
     {
       return result;
@@ -246,7 +268,7 @@ public:
     const auto wave = 14.0 * m_s.cellSize;
     const auto open =
       m_s.ramps
-      || (m_s.breaks > 0.0 && gradientNoise(x / wave, y / wave, m_s.seed + 77) > 1.0 - 2.0 * m_s.breaks);
+      || (m_s.breaks > 0.0 && gradientNoise(x / wave, y / wave, m_seed + 77) > 1.0 - 2.0 * m_s.breaks);
     result.level = open ? 0 : 1 + wall;
     return result;
   }
@@ -257,6 +279,19 @@ public:
     const auto z = int64_t(std::floor(exactTop(vertex, level) / double(m_quantum) + 0.5))
                    * m_quantum;
     return std::max(z, m_lowest);
+  }
+
+  /** The underside Z of a hanging ceiling vertex below the flat roof plane. */
+  int64_t ceilingTip(const Vertex& vertex, const int32_t ceilingTop) const
+  {
+    const auto thickness = int64_t(m_s.ground) - int64_t(m_s.bottom);
+    const auto exact =
+      double(int64_t(ceilingTop) - thickness) - double(m_s.height) * vertex.field;
+    const auto z =
+      int64_t(std::floor(exact / double(m_quantum) + 0.5)) * m_quantum;
+    const auto highest =
+      floorDiv(int64_t(ceilingTop) - MinThickness, m_quantum) * m_quantum;
+    return std::min(z, highest);
   }
 
 private:
@@ -277,8 +312,8 @@ private:
     if (sharpness > 0.0)
     {
       const auto wave = 1.5 * m_s.size, amount = 0.25 * sharpness * m_s.size;
-      wx = x + amount * gradientNoise(x / wave, y / wave, m_s.seed + 5);
-      wy = y + amount * gradientNoise(x / wave, y / wave, m_s.seed + 6);
+      wx = x + amount * gradientNoise(x / wave, y / wave, m_seed + 5);
+      wy = y + amount * gradientNoise(x / wave, y / wave, m_seed + 6);
     }
     const auto gain = 0.75 * m_s.roughness, erode = 6.0 * m_s.erosion;
     const auto shortest = 4.0 * m_s.cellSize, shortestRidge = 8.0 * m_s.cellSize;
@@ -290,7 +325,7 @@ private:
       const auto n = gradientNoise(
         wx / wave,
         wy / wave,
-        m_s.seed + o * 131,
+        m_seed + o * 131,
         erode > 0.0 ? &dnx : nullptr,
         erode > 0.0 ? &dny : nullptr);
       const auto r = 1.0 - std::fabs(n);
@@ -318,7 +353,7 @@ private:
   {
     const double size = m_s.size;
     const auto warp =
-      0.45 * gradientNoise(x * 5.0 / (12.0 * size), y * 5.0 / (12.0 * size), m_s.seed + 7);
+      0.45 * gradientNoise(x * 5.0 / (12.0 * size), y * 5.0 / (12.0 * size), m_seed + 7);
     const auto phase = (x * m_windX + y * m_windY) / size + warp;
     const auto t = phase - std::floor(phase);
     const auto rise = 0.72;
@@ -326,16 +361,285 @@ private:
     return (0.55
             + 0.45
                 * gradientNoise(
-                  x * 5.0 / (16.0 * size), y * 5.0 / (16.0 * size), m_s.seed + 19))
+                  x * 5.0 / (16.0 * size), y * 5.0 / (16.0 * size), m_seed + 19))
            * profile;
   }
 
   double mesaMask(const double x, const double y) const
   {
     const auto wave = 1.5 * m_s.size;
-    const auto a = 0.5 + 0.5 * gradientNoise(x / wave, y / wave, m_s.seed + 3001);
-    const auto b = 0.5 + 0.5 * gradientNoise(2.0 * x / wave, 2.0 * y / wave, m_s.seed + 3132);
+    const auto a = 0.5 + 0.5 * gradientNoise(x / wave, y / wave, m_seed + 3001);
+    const auto b = 0.5 + 0.5 * gradientNoise(2.0 * x / wave, 2.0 * y / wave, m_seed + 3132);
     return (a + 0.5 * b) / 1.5;
+  }
+
+  /**
+   * Volcanic caldera: sunken basin surrounded by one main rim or multiple concentric ripple
+   * ridges. Pure function of world coordinates so adjoining areas meet with zero seams.
+   */
+  double caldera(const double x, const double y) const
+  {
+    const auto spacing =
+      std::max(double(m_s.size), double(terrainMinSize(TerrainKind::Caldera, m_s.cellSize)));
+    const auto radius = 0.48 * spacing;
+    const auto cellX = int32_t(std::floor(x / spacing + 0.5));
+    const auto cellY = int32_t(std::floor(y / spacing + 0.5));
+
+    constexpr auto baseLevel = 0.22;
+    constexpr auto floorLevel = 0.04;
+    const auto ringCount = std::clamp(m_s.rings, 1, 8);
+    const auto decay = std::clamp(m_s.ringDecay, 0.0, 1.0);
+
+    const auto warpWave = 0.75 * radius;
+    const auto warpAmp =
+      0.09 * radius * (0.35 + 0.65 * std::clamp(m_s.roughness, 0.0, 1.0));
+    const auto wx = x + warpAmp * gradientNoise(x / warpWave, y / warpWave, m_seed + 41);
+    const auto wy = y + warpAmp * gradientNoise(x / warpWave, y / warpWave, m_seed + 43);
+
+    auto posDelta = 0.0;
+    auto negDelta = 0.0;
+    for (int32_t cy = cellY - 1; cy <= cellY + 1; ++cy)
+    {
+      for (int32_t cx = cellX - 1; cx <= cellX + 1; ++cx)
+      {
+        const auto jitterScale = (cx == 0 && cy == 0) ? 0.08 : 0.26;
+        const auto cxWorld =
+          (double(cx) + (hash01(cx, cy, m_seed, 0x3141u) - 0.5) * jitterScale)
+          * spacing;
+        const auto cyWorld =
+          (double(cy) + (hash01(cx, cy, m_seed, 0x5926u) - 0.5) * jitterScale)
+          * spacing;
+        const auto dx = wx - cxWorld;
+        const auto dy = wy - cyWorld;
+        const auto r = std::sqrt(dx * dx + dy * dy) / radius;
+        if (r >= 1.0)
+        {
+          continue;
+        }
+
+        auto h = baseLevel;
+        if (ringCount == 1)
+        {
+          if (r < 0.28)
+          {
+            h = floorLevel + 0.02 * (1.0 - smooth(0.0, 0.28, r));
+          }
+          else if (r < 0.48)
+          {
+            h = floorLevel + (1.0 - floorLevel) * smooth(0.28, 0.48, r);
+          }
+          else
+          {
+            h = baseLevel
+                + (1.0 - baseLevel) * std::pow(1.0 - smooth(0.48, 1.0, r), 1.35);
+          }
+        }
+        else
+        {
+          constexpr auto rInner = 0.14;
+          constexpr auto rOuter = 0.94;
+          if (r < rInner)
+          {
+            h = floorLevel;
+          }
+          else if (r < rOuter)
+          {
+            const auto u = (r - rInner) / (rOuter - rInner);
+            const auto phase = u * double(ringCount);
+            const auto ringIdx =
+              std::clamp(int32_t(std::floor(phase)), 0, ringCount - 1);
+            const auto f = phase - double(ringIdx);
+            const auto rawWave =
+              f < 0.36 ? smooth(0.0, 0.36, f) : 1.0 - smooth(0.36, 1.0, f);
+            const auto wave =
+              std::pow(std::max(0.0, rawWave), 1.0 + 0.8 * m_s.sharpness);
+            const auto amp = std::pow(1.0 - 0.65 * decay, double(ringIdx));
+            const auto trough =
+              floorLevel + (baseLevel - floorLevel) * smooth(0.0, 0.85, u);
+            const auto hRing = trough + (1.0 - trough) * amp * wave;
+            const auto outerFade = 1.0 - smooth(0.88, rOuter, r);
+            h = baseLevel + (hRing - baseLevel) * outerFade;
+          }
+        }
+
+        const auto delta = h - baseLevel;
+        posDelta = std::max(posDelta, std::max(0.0, delta));
+        negDelta = std::min(negDelta, std::min(0.0, delta));
+      }
+    }
+
+    const auto combined = baseLevel + posDelta + negDelta;
+    const auto detailWeight = 0.16 * std::clamp(m_s.roughness, 0.0, 1.0);
+    const auto detailOffset =
+      detailWeight > 0.0 ? (noise(x, y) - 0.5) * 2.0 * detailWeight : 0.0;
+    return std::clamp(combined + detailOffset, 0.0, 1.0);
+  }
+
+  /**
+   * Cavern floor / ceiling: undulating rocky base with clustered tapered stalagmites or
+   * stalactites.
+   */
+  double cavern(const double x, const double y) const
+  {
+    const auto base = 0.05 + 0.28 * noise(x, y);
+    const auto density = std::clamp(m_s.speleothems, 0.0, 1.0);
+    if (density <= 0.0)
+    {
+      return std::clamp(base, 0.0, 1.0);
+    }
+
+    const auto spacing =
+      std::max(double(m_s.size), double(terrainMinSize(TerrainKind::Cavern, m_s.cellSize)));
+    const auto warpWave = 0.45 * spacing;
+    const auto warpAmp =
+      0.06 * spacing * (0.3 + 0.7 * std::clamp(m_s.roughness, 0.0, 1.0));
+    const auto wx = x + warpAmp * gradientNoise(x / warpWave, y / warpWave, m_seed + 103);
+    const auto wy = y + warpAmp * gradientNoise(x / warpWave, y / warpWave, m_seed + 107);
+    const auto taper = 1.45 + 0.95 * std::clamp(m_s.sharpness, 0.0, 1.0);
+
+    const auto sampleSpeleothemLayer = [&](
+                                         const double layerSpacing,
+                                         const uint32_t salt,
+                                         const double baseSpawnBias,
+                                         const double maxHeightScale) {
+      const auto cx0 = int32_t(std::floor(wx / layerSpacing));
+      const auto cy0 = int32_t(std::floor(wy / layerSpacing));
+      auto best = 0.0;
+      for (int32_t cy = cy0 - 1; cy <= cy0 + 1; ++cy)
+      {
+        for (int32_t cx = cx0 - 1; cx <= cx0 + 1; ++cx)
+        {
+          const auto px =
+            (double(cx) + 0.15 + 0.70 * hash01(cx, cy, m_seed, salt)) * layerSpacing;
+          const auto py =
+            (double(cy) + 0.15 + 0.70 * hash01(cx, cy, m_seed, salt ^ 0x51a7u))
+            * layerSpacing;
+          const auto cluster =
+            0.5 + 0.5 * gradientNoise(px / spacing, py / spacing, m_seed + 113);
+          const auto spawnRoll = hash01(cx, cy, m_seed, salt ^ 0x9e37u);
+          const auto spawnProb =
+            std::clamp(density * (0.45 + 0.85 * cluster) * baseSpawnBias, 0.0, 0.96);
+          if (spawnRoll > spawnProb)
+          {
+            continue;
+          }
+          const auto rad =
+            layerSpacing * (0.28 + 0.24 * hash01(cx, cy, m_seed, salt ^ 0x2468u));
+          const auto r = std::hypot(wx - px, wy - py) / rad;
+          if (r >= 1.0)
+          {
+            continue;
+          }
+          const auto spire = std::pow(1.0 - r, taper);
+          const auto amp = maxHeightScale
+                           * (0.45 + 0.55 * hash01(cx, cy, m_seed, salt ^ 0x7319u))
+                           * (0.45 + 0.55 * density);
+          best = std::max(best, spire * amp);
+        }
+      }
+      return best;
+    };
+
+    const auto s1 = std::max(4.0 * m_s.cellSize, 0.36 * spacing);
+    const auto s2 = std::max(2.5 * m_s.cellSize, 0.21 * spacing);
+    const auto layer1 = sampleSpeleothemLayer(s1, 0x1357u, 1.0, 1.0);
+    const auto layer2 = sampleSpeleothemLayer(s2, 0x2469u, 0.75, 0.65);
+    const auto spires = std::max(layer1, layer2);
+    return std::clamp(base + spires * (1.0 - 0.55 * base), 0.0, 1.0);
+  }
+
+  /**
+   * Glacial fjords: deep flat-bottomed meandering inlets with branching arms between steep
+   * walls and high undulating alpine headlands.
+   */
+  double fjords(const double x, const double y) const
+  {
+    const auto spacing =
+      std::max(double(m_s.size), double(terrainMinSize(TerrainKind::Fjords, m_s.cellSize)));
+    const auto along = x * m_windX + y * m_windY;
+    const auto across = -x * m_windY + y * m_windX;
+
+    const auto w1 = gradientNoise(x / (1.3 * spacing), y / (1.3 * spacing), m_seed + 211);
+    const auto w2 = gradientNoise(x / (0.55 * spacing), y / (0.55 * spacing), m_seed + 223);
+    const auto mAcross = across + spacing * (0.42 * w1 + 0.14 * w2);
+    const auto mAlong =
+      along
+      + spacing * 0.28
+          * gradientNoise(x / (1.1 * spacing), y / (1.1 * spacing), m_seed + 227);
+
+    const auto dMain = std::fabs(
+      gradientNoise(mAcross / (0.85 * spacing), mAlong / (2.4 * spacing), m_seed + 233));
+    const auto tx = 0.70710678 * (mAlong + mAcross);
+    const auto ty = 0.70710678 * (mAlong - mAcross);
+    const auto dBranch =
+      std::fabs(gradientNoise(tx / (0.70 * spacing), ty / (1.60 * spacing), m_seed + 241));
+    const auto dChannel = std::min(dMain, dBranch * 1.35 + 0.04);
+
+    const auto cw = std::clamp(m_s.channelWidth, 0.0, 1.0);
+    const auto floorHalf = 0.04 + 0.18 * cw;
+    const auto wallTop =
+      floorHalf + 0.09 + 0.12 * (1.0 - std::clamp(m_s.sharpness, 0.0, 1.0));
+    const auto wall = smooth(floorHalf, wallTop, dChannel);
+    const auto uProfile = std::pow(wall, 0.72);
+
+    const auto plateau = 0.58 + 0.42 * noise(x, y);
+    const auto seabed =
+      0.02
+      * (0.5
+         + 0.5 * gradientNoise(x / (0.4 * spacing), y / (0.4 * spacing), m_seed + 251));
+    return std::clamp(seabed * (1.0 - uProfile) + uProfile * plateau, 0.0, 1.0);
+  }
+
+  /**
+   * River delta: multi-scale braided distributary channels with subtle raised natural banks
+   * winding across low alluvial islands and sandbars.
+   */
+  double delta(const double x, const double y) const
+  {
+    const auto spacing =
+      std::max(double(m_s.size), double(terrainMinSize(TerrainKind::Delta, m_s.cellSize)));
+    const auto along = x * m_windX + y * m_windY;
+    const auto across = -x * m_windY + y * m_windX;
+
+    const auto wx1 =
+      across
+      + 0.36 * spacing
+          * gradientNoise(x / (0.9 * spacing), y / (0.9 * spacing), m_seed + 307);
+    const auto wy1 =
+      along
+      + 0.22 * spacing
+          * gradientNoise(x / (1.1 * spacing), y / (1.1 * spacing), m_seed + 311);
+    const auto d1 =
+      std::fabs(gradientNoise(wx1 / (0.55 * spacing), wy1 / (1.65 * spacing), m_seed + 313));
+
+    const auto wx2 =
+      across
+      + 0.25 * spacing
+          * gradientNoise(x / (0.5 * spacing), y / (0.5 * spacing), m_seed + 317);
+    const auto wy2 =
+      along
+      + 0.16 * spacing
+          * gradientNoise(x / (0.65 * spacing), y / (0.65 * spacing), m_seed + 331);
+    const auto d2 =
+      std::fabs(gradientNoise(wx2 / (0.34 * spacing), wy2 / (1.05 * spacing), m_seed + 337));
+    const auto d3 =
+      std::fabs(gradientNoise(wx2 / (0.20 * spacing), wy2 / (0.55 * spacing), m_seed + 347));
+
+    const auto cw = std::clamp(m_s.channelWidth, 0.0, 1.0);
+    const auto w1 = 0.05 + 0.17 * cw;
+    const auto w2 = 0.03 + 0.12 * cw;
+    const auto w3 = 0.02 + 0.07 * cw;
+    const auto bank1 = smooth(w1 * 0.45, w1 * 1.45, d1);
+    const auto bank2 = smooth(w2 * 0.40, w2 * 1.45, d2);
+    const auto bank3 = 0.35 + 0.65 * smooth(w3 * 0.35, w3 * 1.50, d3);
+    const auto land = std::min({bank1, bank2, bank3});
+
+    const auto levee1 = std::exp(-std::pow((d1 - w1 * 1.65) / (w1 * 0.85), 2.0));
+    const auto levee2 = std::exp(-std::pow((d2 - w2 * 1.65) / (w2 * 0.85), 2.0));
+    const auto levee = 0.14 * std::max(levee1, 0.7 * levee2) * land;
+
+    const auto islandBase = 0.48 + 0.36 * noise(x, y);
+    return std::clamp(land * islandBase + levee, 0.0, 1.0);
   }
 
   /** How far up a ramp is at q levels: flat for half a level, then up to the next one. */
@@ -459,9 +763,15 @@ void makeNoiseCells(
  * ends in a vertical wall along the edges of triangles.
  */
 void makeLandformCells(
-  const TerrainSettings& s, TerrainGeneration& g, const std::atomic<bool>& cancel)
+  const TerrainSettings& s,
+  const TerrainGeneration& g,
+  const std::atomic<bool>& cancel,
+  const int32_t seedOffset,
+  const bool inverted,
+  const int32_t ceilingTop,
+  std::vector<TerrainCell>& outCells)
 {
-  const auto landform = Landform{s};
+  const auto landform = Landform{s, seedOffset};
   const auto f = landform.facet();
   // the vertices of every facet that the area touches
   const auto i0 = int32_t(floorDiv(g.x / s.cellSize, f) * f);
@@ -487,7 +797,8 @@ void makeLandformCells(
     return vertices[size_t(j - j0) * stride + size_t(i - i0)];
   };
   const auto corner = [&](const int32_t i, const int32_t j, const int32_t level) {
-    return landform.top(vertex(i, j), level);
+    return inverted ? landform.ceilingTip(vertex(i, j), ceilingTop)
+                    : landform.top(vertex(i, j), level);
   };
   // the diagonal of the facet whose south west corner is (fi, fj)
   const auto facetDiagonal = [&](const int32_t fi, const int32_t fj, const int32_t level) {
@@ -558,7 +869,7 @@ void makeLandformCells(
           z[t][k] = int32_t(top(i + corners[k][0], j + corners[k][1], fi, fj, level));
         }
       }
-      g.cells.push_back(makeCell(diagonal, z, s.cellSize));
+      outCells.push_back(makeCell(diagonal, z, s.cellSize));
     }
   }
 }
@@ -670,6 +981,12 @@ void setTerrainPreset(TerrainSettings& s, const TerrainKind kind)
   s.ramps = false;
   s.breaks = 0.5;
   s.cover = 0.4;
+  s.rings = 1;
+  s.ringDecay = 0.45;
+  s.cavernSurface = CavernSurface::Floor;
+  s.speleothems = 0.55;
+  s.cavernClearance = 384;
+  s.channelWidth = 0.4;
   switch (kind)
   {
   case TerrainKind::Flat:
@@ -712,13 +1029,62 @@ void setTerrainPreset(TerrainSettings& s, const TerrainKind kind)
     s.size = 4096;
     s.levels = 6;
     break;
+  case TerrainKind::Caldera:
+    s.ground = s.bottom + 128;
+    s.height = 640;
+    s.size = 4096;
+    s.sharpness = 0.35;
+    s.erosion = 0.25;
+    s.roughness = 0.45;
+    s.rings = 1;
+    s.ringDecay = 0.45;
+    break;
+  case TerrainKind::Cavern:
+    s.ground = s.bottom + 128;
+    s.height = 448;
+    s.size = 2048;
+    s.roughness = 0.55;
+    s.sharpness = 0.45;
+    s.erosion = 0.2;
+    s.cavernSurface = CavernSurface::Floor;
+    s.speleothems = 0.55;
+    s.cavernClearance = 384;
+    break;
+  case TerrainKind::Fjords:
+    s.ground = s.bottom + 128;
+    s.height = 1024;
+    s.size = 3072;
+    s.roughness = 0.55;
+    s.sharpness = 0.55;
+    s.erosion = 0.35;
+    s.wind = 25;
+    s.channelWidth = 0.38;
+    break;
+  case TerrainKind::Delta:
+    s.ground = s.bottom + 128;
+    s.height = 192;
+    s.size = 2560;
+    s.roughness = 0.45;
+    s.sharpness = 0.15;
+    s.erosion = 0.30;
+    s.wind = 20;
+    s.channelWidth = 0.45;
+    break;
   }
   s.size = std::max(s.size, terrainMinSize(kind, s.cellSize));
 }
 
 int32_t terrainMinSize(const TerrainKind kind, const int32_t cellSize)
 {
-  return (kind == TerrainKind::Dunes ? 8 : 4) * cellSize;
+  if (kind == TerrainKind::Dunes || kind == TerrainKind::Caldera)
+  {
+    return 8 * cellSize;
+  }
+  if (kind == TerrainKind::Fjords || kind == TerrainKind::Delta)
+  {
+    return 6 * cellSize;
+  }
+  return 4 * cellSize;
 }
 
 bool TerrainCell::flat() const
@@ -756,20 +1122,59 @@ TerrainGeneration generateTerrain(
   g.columns =
     std::max(1, int32_t(-floorDiv(-(int64_t(s.x) + s.width - g.x), s.cellSize)));
   g.rows = std::max(1, int32_t(-floorDiv(-(int64_t(s.y) + s.depth - g.y), s.cellSize)));
-  g.cells.reserve(size_t(g.columns) * size_t(g.rows));
 
-  if (s.kind == TerrainKind::Flat || s.kind == TerrainKind::Noise)
+  if (s.ground < s.bottom + MinThickness)
   {
-    makeNoiseCells(s, g, cancel);
-  }
-  else
-  {
-    makeLandformCells(s, g, cancel);
-  }
-  if (cancel)
-  {
-    g.cancelled = true;
+    g.error = "Ground Z has to be above Bottom Z.";
     return g;
+  }
+
+  const bool hasFloor =
+    s.kind != TerrainKind::Cavern || s.cavernSurface != CavernSurface::Ceiling;
+  const bool hasCeiling =
+    s.kind == TerrainKind::Cavern && s.cavernSurface != CavernSurface::Floor;
+
+  if (hasFloor)
+  {
+    g.cells.reserve(size_t(g.columns) * size_t(g.rows));
+    if (s.kind == TerrainKind::Flat || s.kind == TerrainKind::Noise)
+    {
+      makeNoiseCells(s, g, cancel);
+    }
+    else
+    {
+      makeLandformCells(s, g, cancel, 0, false, 0, g.cells);
+    }
+    if (cancel)
+    {
+      g.cancelled = true;
+      return g;
+    }
+  }
+
+  if (hasCeiling)
+  {
+    if (!hasFloor)
+    {
+      g.ceilingTop = s.ground + s.height;
+    }
+    else
+    {
+      const auto thickness = s.ground - s.bottom;
+      const auto q = int32_t(s.detail == TerrainDetail::Fine ? 8 : 16);
+      const auto reqClearance = std::max<int32_t>(0, s.cavernClearance);
+      const auto margin = ((s.ground + s.height) % q != 0 || reqClearance < q) ? q : 0;
+      const auto clearance = ((reqClearance + q - 1) / q) * q + margin;
+      g.ceilingTop = s.ground + s.height + clearance + s.height + thickness;
+    }
+    g.ceilingCells.reserve(size_t(g.columns) * size_t(g.rows));
+    makeLandformCells(
+      s, g, cancel, hasFloor ? 7919 : 0, true, g.ceilingTop, g.ceilingCells);
+    if (cancel)
+    {
+      g.cancelled = true;
+      return g;
+    }
   }
 
   g.minTop = std::numeric_limits<int32_t>::max();
@@ -784,11 +1189,36 @@ TerrainGeneration generateTerrain(
       g.maxTop = std::max(g.maxTop, hi);
     }
   }
-  // a landform's tops are kept above the bottom, where they would come out flat
-  if (s.ground < s.bottom + MinThickness || g.minTop < s.bottom + MinThickness)
+  if (!g.cells.empty() && g.minTop < s.bottom + MinThickness)
   {
     g.error = "Ground Z has to be above Bottom Z.";
     return g;
+  }
+
+  if (!g.ceilingCells.empty())
+  {
+    g.minCeilingBottom = std::numeric_limits<int32_t>::max();
+    g.maxCeilingBottom = std::numeric_limits<int32_t>::min();
+    for (const auto& cell : g.ceilingCells)
+    {
+      g.brushCount += cell.flat() ? 1 : 2;
+      for (const auto& tops : cell.tops)
+      {
+        const auto [lo, hi] = std::ranges::minmax(tops);
+        g.minCeilingBottom = std::min(g.minCeilingBottom, lo);
+        g.maxCeilingBottom = std::max(g.maxCeilingBottom, hi);
+      }
+    }
+    if (hasFloor && !g.cells.empty() && g.minCeilingBottom < g.maxTop)
+    {
+      g.error = "Ceiling clearance above Ground Z is too small.";
+      return g;
+    }
+    if (g.maxCeilingBottom > g.ceilingTop - MinThickness)
+    {
+      g.error = "Ceiling clearance above Ground Z is too small.";
+      return g;
+    }
   }
   if (s.kind == TerrainKind::Mesa || s.kind == TerrainKind::Terraces)
   {

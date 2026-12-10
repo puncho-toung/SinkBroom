@@ -85,6 +85,17 @@ public:
     const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const override;
 };
 
+class DrawShapeToolQuadSphereExtension : public DrawShapeToolExtension
+{
+public:
+  explicit DrawShapeToolQuadSphereExtension(MapDocument& document);
+
+  const std::string& name() const override;
+  const std::filesystem::path& iconPath() const override;
+  Result<std::vector<mdl::Brush>> createBrushes(
+    const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const override;
+};
+
 class DrawShapeToolStairsExtension : public DrawShapeToolExtension
 {
 public:

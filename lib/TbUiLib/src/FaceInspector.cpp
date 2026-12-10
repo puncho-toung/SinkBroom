@@ -29,6 +29,9 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
+#include "mdl/Map_Patches.h"
+#include "mdl/PatchNode.h"
+#include "mdl/Transaction.h"
 #include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/UtilityMaterials.h"
 #include "ui/BorderLine.h"
@@ -290,20 +293,39 @@ void FaceInspector::materialSelected(const gl::Material* material)
 {
   auto& map = m_document.map();
   const auto faces = map.selection().allBrushFaces();
+  const auto& patches = map.selection().allPatches();
 
   if (material)
   {
-    if (!faces.empty())
+    if (!faces.empty() || !patches.empty())
     {
       const auto allFacesHaveMaterial = std::ranges::all_of(
         faces,
         [&](const auto& faceHandle) { return faceHandle.face().material() == material; });
+      const auto allPatchesHaveMaterial = std::ranges::all_of(
+        patches,
+        [&](const auto* patchNode) { return patchNode->patch().material() == material; });
+      const auto allHaveMaterial = allFacesHaveMaterial && allPatchesHaveMaterial;
 
       const auto materialNameToSet =
-        !allFacesHaveMaterial ? material->name() : mdl::BrushFace::NoMaterialName;
+        !allHaveMaterial ? material->name() : mdl::BrushFace::NoMaterialName;
 
       map.setCurrentMaterialName(materialNameToSet);
-      setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+      if (!faces.empty() && !patches.empty())
+      {
+        auto transaction = mdl::Transaction{map, "Set Material"};
+        setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+        mdl::setPatchMaterial(map, materialNameToSet);
+        transaction.commit();
+      }
+      else if (!faces.empty())
+      {
+        setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+      }
+      else
+      {
+        mdl::setPatchMaterial(map, materialNameToSet);
+      }
     }
     else
     {

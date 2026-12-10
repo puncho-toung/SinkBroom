@@ -33,6 +33,7 @@ class MarqueeSelectTool;
 /**
  * Accepts left-drags in empty space or over unselected objects when MarqueeSelectTool is
  * active, providing budgeted live BVH marquee highlighting and commit on release.
+ * Holding Ctrl/Cmd bypasses marquee drag-selection and falls through to SelectionTool.
  */
 class MarqueeSelectToolController : public ToolController
 {

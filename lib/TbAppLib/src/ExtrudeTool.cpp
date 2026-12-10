@@ -26,6 +26,8 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushGeometry.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
+#include "mdl/Grid.h"
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
@@ -33,7 +35,10 @@
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/ModelUtils.h"
 #include "mdl/NodeContents.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/TransactionScope.h"
 #include "mdl/WorldNode.h"
@@ -748,7 +753,76 @@ std::vector<vm::polygon3d> getPolygons(const std::vector<ExtrudeDragHandle>& dra
          | kdl::ranges::to<std::vector>();
 }
 
+std::optional<mdl::Hit> pickSelectedPatchOuterEdge(
+  const mdl::Map& map,
+  const vm::ray3d& pickRay,
+  const gl::Camera& camera,
+  const double handleRadius)
+{
+  const auto& selection = map.selection();
+  if (!selection.hasPatches())
+  {
+    return std::nullopt;
+  }
+
+  std::optional<mdl::Hit> bestHit;
+  double bestRayDist = std::numeric_limits<double>::max();
+  for (auto* patchNode : selection.patches)
+  {
+    if (!patchNode || patchNode->locked() || !map.editorContext().visible(*patchNode))
+    {
+      continue;
+    }
+
+    for (const auto& edgeInfo : mdl::openPatchOuterEdges(*patchNode))
+    {
+      for (size_t i = 0u; i + 1u < edgeInfo.polyline.size(); ++i)
+      {
+        const vm::segment3d seg{edgeInfo.polyline[i], edgeInfo.polyline[i + 1u]};
+        if (const auto rayDist = camera.pickLineSegmentHandle(pickRay, seg, handleRadius))
+        {
+          if (*rayDist < bestRayDist)
+          {
+            bestRayDist = *rayDist;
+            const auto segDist = vm::distance(pickRay, seg);
+            const vm::vec3d hitPt = vm::point_at_distance(pickRay, *rayDist);
+            const vm::vec3d handlePt = vm::point_at_distance(seg, segDist.position2);
+            bestHit = mdl::Hit{
+              ExtrudeTool::PatchExtrudeHitType,
+              *rayDist,
+              hitPt,
+              PatchExtrudeHitData{
+                patchNode,
+                edgeInfo.side,
+                patchNode->patch(),
+                edgeInfo.avgOutwardTangent,
+                edgeInfo.polyline,
+                handlePt}};
+          }
+        }
+      }
+    }
+  }
+  return bestHit;
+}
+
 } // namespace
+
+PatchExtrudeHitData::PatchExtrudeHitData(
+  mdl::PatchNode* i_patchNode,
+  const mdl::PatchEdgeSide i_side,
+  mdl::BezierPatch i_patchAtDragStart,
+  vm::vec3d i_avgOutwardTangent,
+  std::vector<vm::vec3d> i_polyline,
+  vm::vec3d i_initialHandlePosition)
+  : patchNode{i_patchNode}
+  , side{i_side}
+  , patchAtDragStart{std::move(i_patchAtDragStart)}
+  , avgOutwardTangent{std::move(i_avgOutwardTangent)}
+  , polyline{std::move(i_polyline)}
+  , initialHandlePosition{std::move(i_initialHandlePosition)}
+{
+}
 
 // DragHandle
 
@@ -777,6 +851,7 @@ kdl_reflect_impl(ExtrudeHitData);
 // ExtrudeTool
 
 const mdl::HitType::Type ExtrudeTool::ExtrudeHitType = mdl::HitType::freeType();
+const mdl::HitType::Type ExtrudeTool::PatchExtrudeHitType = mdl::HitType::freeType();
 
 ExtrudeTool::ExtrudeTool(MapDocument& document)
   : Tool{true}
@@ -788,12 +863,28 @@ ExtrudeTool::ExtrudeTool(MapDocument& document)
 
 bool ExtrudeTool::applies() const
 {
-  return m_document.map().selection().hasBrushes();
+  const auto& selection = m_document.map().selection();
+  return selection.hasBrushes() || selection.hasPatches();
 }
 
 void ExtrudeTool::setRequireProximityForHorizonPick(const bool require)
 {
   m_requireProximityForHorizonPick = require;
+}
+
+bool ExtrudeTool::modalDisconnectedMode() const
+{
+  return m_modalDisconnectedMode;
+}
+
+void ExtrudeTool::setModalDisconnectedMode(const bool enabled)
+{
+  if (m_modalDisconnectedMode != enabled)
+  {
+    m_modalDisconnectedMode = enabled;
+    modalModeDidChangeNotifier();
+    refreshViews();
+  }
 }
 
 const mdl::Grid& ExtrudeTool::grid() const
@@ -841,29 +932,45 @@ mdl::Hit ExtrudeTool::pick2D(
 
   if (hit.isMatch())
   {
-    // The cursor is over a brush face. Only engage if a horizon edge handle is grabbed.
+    // The cursor is over a brush face. Engage a horizon edge handle if grabbed,
+    // otherwise still allow grabbing a selected patch outer edge under the cursor.
     const auto& nodes = m_document.map().selection().nodes;
     const auto edgeInfos = findHorizonEdges(worldNode, nodes, camera, pickRay);
+    const auto patchHit = pickSelectedPatchOuterEdge(
+      m_document.map(), pickRay, camera, pref(Preferences::HandleRadius));
     if (
       const auto edgeInfo =
         selectOverridingEdge(worldNode, nodes, camera, pickRay, edgeInfos, hit))
     {
-      return makeEdgeHit(*edgeInfo);
+      const auto brushHit = makeEdgeHit(*edgeInfo);
+      if (patchHit && patchHit->distance() < brushHit.distance())
+      {
+        return *patchHit;
+      }
+      return brushHit;
     }
-    return mdl::Hit::NoHit;
+    return patchHit.value_or(mdl::Hit::NoHit);
   }
 
   const auto edgeInfo =
     findClosestHorizonEdge(worldNode, m_document.map().selection().nodes, pickRay);
+  const auto patchHit = pickSelectedPatchOuterEdge(
+    m_document.map(), pickRay, camera, pref(Preferences::HandleRadius));
+
   if (
     !edgeInfo
     || (m_requireProximityForHorizonPick
         && !camera.pickLineSegmentHandle(
           pickRay, edgeInfo->segment, pref(Preferences::HandleRadius))))
   {
-    return mdl::Hit::NoHit;
+    return patchHit.value_or(mdl::Hit::NoHit);
   }
-  return makeEdgeHit(*edgeInfo);
+  const auto brushHit = makeEdgeHit(*edgeInfo);
+  if (patchHit && patchHit->distance() < brushHit.distance())
+  {
+    return *patchHit;
+  }
+  return brushHit;
 }
 
 mdl::Hit ExtrudeTool::pick3D(
@@ -897,10 +1004,17 @@ mdl::Hit ExtrudeTool::pick3D(
   const auto& worldNode = m_document.map().worldNode();
   const auto& hit = pickResult.first(type(mdl::BrushNode::BrushHitType) && selected());
   const auto faceHandle = hitToFaceHandle(hit);
+  const auto patchHit = pickSelectedPatchOuterEdge(
+    m_document.map(), pickRay, camera, pref(Preferences::HandleRadius));
 
   if (faceHandle)
   {
-    // The cursor is over a brush face. Prefer it unless a horizon edge handle is grabbed.
+    // The cursor is over a brush face. Prefer it unless a horizon edge handle is grabbed
+    // or a selected patch edge sits closer in front.
+    if (patchHit && patchHit->distance() < hit.distance())
+    {
+      return *patchHit;
+    }
     const auto& nodes = m_document.map().selection().nodes;
     const auto edgeInfos = findHorizonEdges(worldNode, nodes, camera, pickRay);
     if (
@@ -927,14 +1041,24 @@ mdl::Hit ExtrudeTool::pick3D(
         && !camera.pickLineSegmentHandle(
           pickRay, edgeInfo->segment, pref(Preferences::HandleRadius))))
   {
-    return mdl::Hit::NoHit;
+    return patchHit.value_or(mdl::Hit::NoHit);
   }
-  return makeEdgeHit(*edgeInfo);
+  const auto brushHit = makeEdgeHit(*edgeInfo);
+  if (patchHit && patchHit->distance() < brushHit.distance())
+  {
+    return *patchHit;
+  }
+  return brushHit;
 }
 
 const std::vector<ExtrudeDragHandle>& ExtrudeTool::proposedDragHandles() const
 {
   return m_proposedDragHandles;
+}
+
+const std::optional<PatchExtrudeHitData>& ExtrudeTool::proposedPatchEdge() const
+{
+  return m_proposedPatchEdge;
 }
 
 void ExtrudeTool::updateProposedDragHandles(const mdl::PickResult& pickResult)
@@ -952,12 +1076,26 @@ void ExtrudeTool::updateProposedDragHandles(const mdl::PickResult& pickResult)
   }
 
   const auto& hit = pickResult.first(type(ExtrudeHitType));
+  const auto& patchHit = pickResult.first(type(PatchExtrudeHitType));
   const auto& nodes = map.selection().nodes;
 
   auto newDragHandles = getDragHandles(map.worldNode(), nodes, hit);
-  if (newDragHandles != m_proposedDragHandles)
+  std::optional<PatchExtrudeHitData> newPatchEdge;
+  if (patchHit.isMatch())
+  {
+    newPatchEdge = patchHit.target<PatchExtrudeHitData>();
+    newDragHandles.clear();
+  }
+
+  const bool patchChanged =
+    newPatchEdge.has_value() != m_proposedPatchEdge.has_value()
+    || (newPatchEdge && m_proposedPatchEdge
+        && (newPatchEdge->patchNode != m_proposedPatchEdge->patchNode
+            || newPatchEdge->side != m_proposedPatchEdge->side));
+  if (newDragHandles != m_proposedDragHandles || patchChanged)
   {
     m_proposedDragHandles = std::move(newDragHandles);
+    m_proposedPatchEdge = std::move(newPatchEdge);
     refreshViews();
   }
 }
@@ -1078,6 +1216,64 @@ bool ExtrudeTool::stamp(const vm::vec3d& handleDelta, ExtrudeDragState& dragStat
   return stampBrushes(map, handleDelta, dragState);
 }
 
+void ExtrudeTool::beginPatchExtrude()
+{
+  contract_pre(!m_dragging);
+
+  m_dragging = true;
+  m_document.map().startTransaction("Extrude Patch Edge", mdl::TransactionScope::LongRunning);
+}
+
+bool ExtrudeTool::patchExtrude(const PatchExtrudeHitData& hitData, const double distance)
+{
+  contract_pre(m_dragging);
+
+  auto& map = m_document.map();
+  if (std::abs(distance) < 0.5)
+  {
+    map.rollbackTransaction();
+    return true;
+  }
+
+  const double gridStep = mdl::Grid::actualSize(map.grid().size());
+  auto res = mdl::extrudePatchOuterEdge(
+    hitData.patchAtDragStart,
+    hitData.side,
+    distance,
+    map.grid().snap(),
+    gridStep,
+    map.worldBounds());
+  if (res.is_error())
+  {
+    return false;
+  }
+
+  map.rollbackTransaction();
+  return mdl::updateNodeContents(
+    map,
+    "Extrude Patch Edge",
+    {{hitData.patchNode, mdl::NodeContents{std::move(res.value())}}},
+    mdl::collectContainingGroups({static_cast<mdl::Node*>(hitData.patchNode)}));
+}
+
+void ExtrudeTool::commitPatchExtrude(const bool moved)
+{
+  contract_pre(m_dragging);
+
+  auto& map = m_document.map();
+  if (!moved)
+  {
+    map.cancelTransaction();
+  }
+  else
+  {
+    map.commitTransaction();
+  }
+  m_proposedDragHandles.clear();
+  m_proposedPatchEdge.reset();
+  m_dragging = false;
+}
+
 void ExtrudeTool::commit(const ExtrudeDragState& dragState)
 {
   contract_pre(m_dragging);
@@ -1092,6 +1288,7 @@ void ExtrudeTool::commit(const ExtrudeDragState& dragState)
     map.commitTransaction();
   }
   m_proposedDragHandles.clear();
+  m_proposedPatchEdge.reset();
   m_dragging = false;
 }
 
@@ -1101,6 +1298,7 @@ void ExtrudeTool::cancel()
 
   m_document.map().cancelTransaction();
   m_proposedDragHandles.clear();
+  m_proposedPatchEdge.reset();
   m_dragging = false;
 }
 
@@ -1119,6 +1317,7 @@ void ExtrudeTool::clearDragHandlesIfNotDragging()
   if (!m_dragging)
   {
     m_proposedDragHandles.clear();
+    m_proposedPatchEdge.reset();
   }
 }
 
