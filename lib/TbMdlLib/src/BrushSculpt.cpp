@@ -31,6 +31,7 @@
 #include "mdl/LayerNode.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
@@ -1227,6 +1228,8 @@ struct BrushSculptSession::Impl
   std::unordered_set<const BrushNode*> blockedNonConvexBrushes;
   bool warnedNonConvex = false;
   std::vector<vm::vec3f> previewLines;
+  std::unordered_map<BrushNode*, std::vector<std::optional<HotspotFittedFaceRecord>>>
+    preStrokeHotspotFits;
 };
 
 BrushSculptSession::BrushSculptSession()
@@ -1293,6 +1296,7 @@ void BrushSculptSession::beginStroke(
   m_impl->blockedNonConvexBrushes.clear();
   m_impl->warnedNonConvex = false;
   m_impl->previewLines.clear();
+  m_impl->preStrokeHotspotFits.clear();
   m_impl->transaction = std::make_unique<Transaction>(
     map, params.op == SculptOperation::Paint
            ? "Paint Geometry"
@@ -1807,6 +1811,16 @@ void BrushSculptSession::applyStep(
       {
         continue;
       }
+      if (
+        map.editorContext().hotspotKeepFitted()
+        && !m_impl->preStrokeHotspotFits.contains(brushNode))
+      {
+        auto fits = captureBrushHotspotFits(map, brushNode->brush());
+        if (hasAnyCapturedHotspotFits(fits))
+        {
+          m_impl->preStrokeHotspotFits.emplace(brushNode, std::move(fits));
+        }
+      }
       if (wantsPaint)
       {
         recordPrePaintForBrush(brushNode);
@@ -1945,6 +1959,16 @@ void BrushSculptSession::applyStep(
       if (movedMap.empty())
       {
         continue;
+      }
+      if (
+        map.editorContext().hotspotKeepFitted()
+        && !m_impl->preStrokeHotspotFits.contains(brushNode))
+      {
+        auto fits = captureBrushHotspotFits(map, brushNode->brush());
+        if (hasAnyCapturedHotspotFits(fits))
+        {
+          m_impl->preStrokeHotspotFits.emplace(brushNode, std::move(fits));
+        }
       }
 
       const auto res = rebuildOrSplitSculptedBrush(
@@ -2288,6 +2312,33 @@ bool BrushSculptSession::endStroke(
   bool ok = true;
   if (m_impl->transaction)
   {
+    if (map.editorContext().hotspotKeepFitted() && !m_impl->preStrokeHotspotFits.empty())
+    {
+      auto refitNodes = std::vector<std::pair<Node*, NodeContents>>{};
+      auto refitTouched = std::vector<Node*>{};
+      for (const auto& [brushNode, beforeFits] : m_impl->preStrokeHotspotFits)
+      {
+        if (!brushNode || !brushNode->parent() || !hasAnyCapturedHotspotFits(beforeFits))
+        {
+          continue;
+        }
+        auto newBrush = brushNode->brush();
+        refitBrushHotspotFits(map, newBrush, beforeFits, true, false);
+        if (newBrush != brushNode->brush())
+        {
+          refitNodes.emplace_back(brushNode, NodeContents{std::move(newBrush)});
+          refitTouched.push_back(brushNode);
+        }
+      }
+      if (!refitNodes.empty())
+      {
+        updateNodeContents(
+          map,
+          "Refit Hotspot Faces",
+          std::move(refitNodes),
+          collectContainingGroups(refitTouched));
+      }
+    }
     ok = m_impl->transaction->commit();
     m_impl->transaction.reset();
   }
@@ -2299,6 +2350,7 @@ bool BrushSculptSession::endStroke(
   m_impl->previewAndPendingPatchMoves.clear();
   m_impl->pendingNonConvex.clear();
   m_impl->previewLines.clear();
+  m_impl->preStrokeHotspotFits.clear();
   return ok;
 }
 
@@ -2323,6 +2375,7 @@ void BrushSculptSession::cancelStroke(Map& /*map*/)
   m_impl->blockedNonConvexBrushes.clear();
   m_impl->warnedNonConvex = false;
   m_impl->previewLines.clear();
+  m_impl->preStrokeHotspotFits.clear();
 }
 
 std::vector<vm::vec3f> BrushSculptSession::previewEdgeLines() const

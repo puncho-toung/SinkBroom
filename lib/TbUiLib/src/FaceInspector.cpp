@@ -48,6 +48,8 @@
 #include "ui/ViewConstants.h"
 #include "ui/WidgetState.h"
 
+#include "kd/string_compare.h"
+
 #include <algorithm>
 #include <vector>
 
@@ -139,16 +141,23 @@ bool FaceInspector::cancelMouseDrag()
 
 void FaceInspector::revealMaterial(const gl::Material* material)
 {
+  const auto& map = m_document.map();
   // a null material, which the map view passes for a face whose material is missing,
   // goes to the Materials tab, whose browser finds nothing to reveal
   const auto listedAsUtility =
     material
-    && mdl::isUtilityMaterial(utilityMaterials(m_document.map()), material->name());
-  m_tabBook->switchToPage(listedAsUtility ? UtilityPage : MaterialsPage);
+    && mdl::isUtilityMaterial(utilityMaterials(map), material->name());
+  if (listedAsUtility)
+  {
+    m_tabBook->switchToPage(UtilityPage);
+    m_utilityMaterialBrowser->revealMaterial(material);
+    m_utilityMaterialBrowser->setSelectedMaterial(material);
+    return;
+  }
 
-  auto* materialBrowser = listedAsUtility ? m_utilityMaterialBrowser : m_materialBrowser;
-  materialBrowser->revealMaterial(material);
-  materialBrowser->setSelectedMaterial(material);
+  m_tabBook->switchToPage(MaterialsPage);
+  m_materialBrowser->revealMaterial(material);
+  m_materialBrowser->setSelectedMaterial(material);
 }
 
 void FaceInspector::createGui(AppController& appController)
@@ -311,16 +320,17 @@ void FaceInspector::materialSelected(const gl::Material* material)
         !allHaveMaterial ? material->name() : mdl::BrushFace::NoMaterialName;
 
       map.setCurrentMaterialName(materialNameToSet);
+
       if (!faces.empty() && !patches.empty())
       {
         auto transaction = mdl::Transaction{map, "Set Material"};
-        setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+        mdl::setBrushFaceAttributes(map, {.materialName = materialNameToSet});
         mdl::setPatchMaterial(map, materialNameToSet);
         transaction.commit();
       }
       else if (!faces.empty())
       {
-        setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+        mdl::setBrushFaceAttributes(map, {.materialName = materialNameToSet});
       }
       else
       {
@@ -329,9 +339,10 @@ void FaceInspector::materialSelected(const gl::Material* material)
     }
     else
     {
-      map.setCurrentMaterialName(
-        map.currentMaterialName() != material->name() ? material->name()
-                                                      : mdl::BrushFace::NoMaterialName);
+      const auto nextName = map.currentMaterialName() != material->name()
+                              ? material->name()
+                              : mdl::BrushFace::NoMaterialName;
+      map.setCurrentMaterialName(nextName);
     }
   }
 }

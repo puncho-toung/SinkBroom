@@ -73,6 +73,7 @@
 #include "mdl/Map_Assets.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Groups.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Map_World.h"
@@ -91,6 +92,7 @@
 #include "mdl/NodeWriter.h"
 #include "mdl/NonIntegerVerticesValidator.h"
 #include "mdl/ObjSerializer.h"
+#include "mdl/HotspotLibrary.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PointEntityWithBrushesValidator.h"
 #include "mdl/PrefabLibrary.h"
@@ -102,6 +104,7 @@
 #include "mdl/SoftMapBoundsValidator.h"
 #include "mdl/TagManager.h"
 #include "mdl/Transaction.h"
+#include "mdl/TransactionScope.h"
 #include "mdl/UndoableCommand.h"
 #include "mdl/UpdateLinkedGroupsCommand.h"
 #include "mdl/UpdateLinkedGroupsHelper.h"
@@ -888,6 +891,8 @@ Map::Map(
   , m_path{std::move(path)}
   , m_selection{*this}
   , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_hotspotLibrary{std::make_unique<HotspotLibrary>(*this)}
+  , m_hotspotMapSeed{std::hash<std::string>{}(m_path.generic_string())}
   , m_asyncSave{std::make_unique<AsyncSaveState>()}
 {
   m_nodeHandles.registerHandleType<VertexHandle>();
@@ -950,6 +955,8 @@ Map::Map(
   , m_path{DefaultDocumentName}
   , m_selection{*this}
   , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_hotspotLibrary{std::make_unique<HotspotLibrary>(*this)}
+  , m_hotspotMapSeed{std::hash<std::string>{}(m_path.generic_string())}
   , m_asyncSave{std::make_unique<AsyncSaveState>()}
 {
   m_nodeHandles.registerHandleType<VertexHandle>();
@@ -999,6 +1006,8 @@ Map::Map(
   , m_path{std::move(prepared.path)}
   , m_selection{*this}
   , m_prefabLibrary{std::make_unique<PrefabLibrary>(*this)}
+  , m_hotspotLibrary{std::make_unique<HotspotLibrary>(*this)}
+  , m_hotspotMapSeed{std::hash<std::string>{}(m_path.generic_string())}
   , m_asyncSave{std::make_unique<AsyncSaveState>()}
 {
   m_nodeHandles.registerHandleType<VertexHandle>();
@@ -1484,6 +1493,102 @@ const PrefabLibrary& Map::prefabLibrary() const
   return *m_prefabLibrary;
 }
 
+HotspotLibrary& Map::hotspotLibrary()
+{
+  return *m_hotspotLibrary;
+}
+
+const HotspotLibrary& Map::hotspotLibrary() const
+{
+  return *m_hotspotLibrary;
+}
+
+HotspotSessionState& Map::hotspotSessionState()
+{
+  return m_hotspotSessionState;
+}
+
+const HotspotSessionState& Map::hotspotSessionState() const
+{
+  return m_hotspotSessionState;
+}
+
+uint64_t Map::hotspotMapSeed() const
+{
+  return m_hotspotMapSeed;
+}
+
+bool Map::isHotspotIslandEnabled(
+  const std::string& sheetKey, const uint32_t islandId) const
+{
+  return m_hotspotSessionState.isIslandEnabled(sheetKey, islandId);
+}
+
+void Map::setHotspotIslandEnabled(
+  const std::string& sheetKey, const uint32_t islandId, const bool enabled)
+{
+  if (m_hotspotSessionState.isIslandEnabled(sheetKey, islandId) != enabled)
+  {
+    m_hotspotSessionState.setIslandEnabled(sheetKey, islandId, enabled);
+    hotspotSessionDidChangeNotifier();
+  }
+}
+
+bool Map::toggleHotspotIslandEnabled(
+  const std::string& sheetKey, const uint32_t islandId)
+{
+  const bool next = m_hotspotSessionState.toggleIslandEnabled(sheetKey, islandId);
+  hotspotSessionDidChangeNotifier();
+  return next;
+}
+
+bool Map::isHotspotIslandRandomRotation(
+  const std::string& sheetKey, const uint32_t islandId) const
+{
+  return m_hotspotSessionState.isIslandRandomRotation(sheetKey, islandId);
+}
+
+void Map::setHotspotIslandRandomRotation(
+  const std::string& sheetKey, const uint32_t islandId, const bool enabled)
+{
+  if (m_hotspotSessionState.isIslandRandomRotation(sheetKey, islandId) != enabled)
+  {
+    m_hotspotSessionState.setIslandRandomRotation(sheetKey, islandId, enabled);
+    hotspotSessionDidChangeNotifier();
+  }
+}
+
+bool Map::toggleHotspotIslandRandomRotation(
+  const std::string& sheetKey, const uint32_t islandId)
+{
+  const bool next = m_hotspotSessionState.toggleIslandRandomRotation(sheetKey, islandId);
+  hotspotSessionDidChangeNotifier();
+  return next;
+}
+
+void Map::resetHotspotSheetRegions(const std::string& sheetKey)
+{
+  if (m_hotspotSessionState.disabledIslandCount(sheetKey) > 0u)
+  {
+    m_hotspotSessionState.resetSheetRegions(sheetKey);
+    hotspotSessionDidChangeNotifier();
+  }
+}
+
+const std::string& Map::selectedHotspotSheetKey() const
+{
+  return m_hotspotSessionState.selectedSheetKey();
+}
+
+void Map::setSelectedHotspotSheetKey(std::string sheetKey)
+{
+  if (m_hotspotSessionState.selectedSheetKey() != sheetKey)
+  {
+    m_hotspotSessionState.setSelectedSheetKey(std::move(sheetKey));
+    hotspotSessionDidChangeNotifier();
+  }
+}
+
 gl::MaterialManager& Map::materialManager()
 {
   return *m_materialManager;
@@ -1601,6 +1706,11 @@ const EntityNameIndex* Map::entityNameIndex() const
 const std::filesystem::path& Map::gamePath() const
 {
   return m_gamePath;
+}
+
+const GameFileSystem& Map::gameFileSystem() const
+{
+  return *m_gameFileSystem;
 }
 
 void Map::setGamePath(std::filesystem::path gamePath)
@@ -2743,6 +2853,11 @@ void Map::clearRepeatableCommands()
 void Map::startTransaction(std::string name, const TransactionScope scope)
 {
   logger().debug() << "Starting transaction '" + name + "'";
+  m_transactionScopeStack.push_back(scope);
+  if (scope == TransactionScope::LongRunning)
+  {
+    m_editorContext->setHotspotDragInProgress(true);
+  }
   m_commandProcessor->startTransaction(std::move(name), scope);
   m_repeatStack->startTransaction();
 }
@@ -2758,8 +2873,36 @@ bool Map::commitTransaction()
 {
   logger().debug() << "Committing transaction";
 
+  bool shouldRefitAtRelease = false;
+  std::optional<TransactionScope> poppedScope;
+  if (!m_transactionScopeStack.empty())
+  {
+    poppedScope = m_transactionScopeStack.back();
+    m_transactionScopeStack.pop_back();
+    if (*poppedScope == TransactionScope::LongRunning)
+    {
+      const bool stillLongRunning = std::ranges::any_of(
+        m_transactionScopeStack,
+        [](const auto s) { return s == TransactionScope::LongRunning; });
+      if (!stillLongRunning)
+      {
+        shouldRefitAtRelease = m_editorContext->hotspotGeometryEditedDuringDrag();
+        m_editorContext->setHotspotDragInProgress(false);
+      }
+    }
+  }
+
+  if (shouldRefitAtRelease)
+  {
+    refitSelectedHotspotFittedFaces(*this);
+  }
+
   if (!updateLinkedGroups(*this))
   {
+    if (poppedScope.has_value())
+    {
+      m_transactionScopeStack.push_back(*poppedScope);
+    }
     cancelTransaction();
     return false;
   }
@@ -2772,6 +2915,17 @@ bool Map::commitTransaction()
 void Map::cancelTransaction()
 {
   logger().debug() << "Cancelling transaction";
+  if (!m_transactionScopeStack.empty())
+  {
+    m_transactionScopeStack.pop_back();
+    const bool stillLongRunning = std::ranges::any_of(
+      m_transactionScopeStack,
+      [](const auto s) { return s == TransactionScope::LongRunning; });
+    if (!stillLongRunning)
+    {
+      m_editorContext->setHotspotDragInProgress(false);
+    }
+  }
   m_commandProcessor->rollbackTransaction();
   m_repeatStack->rollbackTransaction();
   m_commandProcessor->commitTransaction();
@@ -2860,6 +3014,13 @@ SelectionChange computeSelectionChangeForAddedNodes(const std::vector<Node*>& no
         }
       }
     }
+    else if (auto* patchNode = dynamic_cast<PatchNode*>(node))
+    {
+      if (patchNode->faceSelected())
+      {
+        selectionChange.selectedPatchFaces.push_back(patchNode);
+      }
+    }
   }
 
   return selectionChange;
@@ -2884,6 +3045,13 @@ SelectionChange computeSelectionChangeForRemovedNodes(const std::vector<Node*>& 
         {
           selectionChange.deselectedBrushFaces.emplace_back(brushNode, i);
         }
+      }
+    }
+    else if (auto* patchNode = dynamic_cast<PatchNode*>(node))
+    {
+      if (patchNode->faceSelected())
+      {
+        selectionChange.deselectedPatchFaces.push_back(patchNode);
       }
     }
   }

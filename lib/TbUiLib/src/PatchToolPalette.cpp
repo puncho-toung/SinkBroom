@@ -75,12 +75,12 @@ constexpr std::array<PatchShapeSpec, 10> PatchShapeSpecs{{
   {PatchShapeKind::Sheet, "Sheet", "PatchTool.svg", "Drag in 2D/3D to draw a curved Bezier patch sheet"},
   {PatchShapeKind::Cuboid, "Cuboid", "ShapeTool_Cuboid.svg", "Drag in 2D/3D to draw a 6-face separable Bezier patch cuboid"},
   {PatchShapeKind::Cylinder, "Cylinder", "ShapeTool_Cylinder.svg", "Drag in 2D/3D to draw a Bezier patch cylinder"},
-  {PatchShapeKind::Cone, "Cone", "ShapeTool_Cone.svg", "Drag in 2D/3D to draw a Bezier patch cone"},
-  {PatchShapeKind::Arch, "Arch", "ShapeTool_Arch.svg", "Drag in 2D/3D to draw a Bezier patch arch"},
-  {PatchShapeKind::UvSphere, "UV Sphere", "ShapeTool_UVSphere.svg", "Drag in 2D/3D to draw a 2-hemisphere Bezier patch UV sphere"},
-  {PatchShapeKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg", "Drag in 2D/3D to draw a Bezier patch Ico sphere"},
-  {PatchShapeKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg", "Drag in 2D/3D to draw a 6-patch smooth quad sphere"},
-  {PatchShapeKind::Stairs, "Stairs", "ShapeTool_Stairs.svg", "Drag in 2D/3D to draw Bezier patch stairs"},
+  {PatchShapeKind::Cone, "Cone", "ShapeTool_Cone.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D patch cone"},
+  {PatchShapeKind::Arch, "Arch", "ShapeTool_Arch.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D patch arch"},
+  {PatchShapeKind::UvSphere, "UV Sphere", "ShapeTool_UVSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D patch UV sphere"},
+  {PatchShapeKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D patch Ico sphere"},
+  {PatchShapeKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D smooth quad sphere"},
+  {PatchShapeKind::Stairs, "Stairs", "ShapeTool_Stairs.svg", "Drag base footprint, move mouse for height, click or Enter to create 3D patch stairs"},
 }};
 
 size_t slotForKind(const PatchShapeKind kind)

@@ -32,6 +32,7 @@ PushSelection::PushSelection(Map& map)
   : m_map{map}
   , m_nodes{m_map.selection().nodes}
   , m_faces{m_map.selection().brushFaces}
+  , m_patchFaces{m_map.selection().patchFaces}
 {
 }
 
@@ -42,9 +43,16 @@ PushSelection::~PushSelection()
   {
     selectNodes(m_map, m_nodes);
   }
-  else if (!m_faces.empty() && m_map.selection().brushFaces != m_faces)
+  else
   {
-    selectBrushFaces(m_map, m_faces);
+    if (!m_faces.empty() && m_map.selection().brushFaces != m_faces)
+    {
+      selectBrushFaces(m_map, m_faces);
+    }
+    if (!m_patchFaces.empty() && m_map.selection().patchFaces != m_patchFaces)
+    {
+      selectPatchFaces(m_map, m_patchFaces);
+    }
   }
 }
 

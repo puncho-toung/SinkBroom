@@ -85,6 +85,8 @@ private:
   QLineEdit* m_prefabPathText = nullptr;
   // flags a Prefab Path that is not absolute or whose folder does not exist
   QAction* m_prefabPathIcon = nullptr;
+  QLineEdit* m_hotspotPathText = nullptr;
+  QAction* m_hotspotPathIcon = nullptr;
   std::vector<std::tuple<const mdl::CompilationTool*, QLineEdit*>> m_toolPathEditors;
 
 public:
@@ -105,6 +107,9 @@ private:
   void updatePrefabPath(const QString& str);
   // R8-ui-5, R8-lib-4: for the text in the Prefab Path box
   void updatePrefabPathIcon();
+  void chooseHotspotPathClicked();
+  void updateHotspotPath(const QString& str);
+  void updateHotspotPathIcon();
   void configureEnginesClicked();
 
 public:

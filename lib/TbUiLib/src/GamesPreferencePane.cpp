@@ -36,6 +36,7 @@
 #include "fs/DiskIO.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameManager.h"
+#include "mdl/HotspotLibrary.h"
 #include "mdl/PrefabLibrary.h"
 #include "ui/AppController.h"
 #include "ui/BitmapButton.h"
@@ -250,6 +251,28 @@ void GamePreferencePane::createGui()
     this,
     &GamePreferencePane::choosePrefabPathClicked);
 
+  m_hotspotPathText = new QLineEdit{};
+  m_hotspotPathText->setPlaceholderText(tr("Click on the button to change..."));
+  m_hotspotPathText->setToolTip(
+    tr("Your own hotspot folder; when set, it replaces the mod's maps/hotspots folder"));
+  connect(m_hotspotPathText, &QLineEdit::editingFinished, this, [this]() {
+    updateHotspotPath(m_hotspotPathText->text());
+  });
+
+  m_hotspotPathIcon = new QAction{m_hotspotPathText};
+  m_hotspotPathIcon->setObjectName("GamePreferencePane_hotspotPathIcon");
+  m_hotspotPathText->addAction(m_hotspotPathIcon, QLineEdit::TrailingPosition);
+  connect(m_hotspotPathText, &QLineEdit::textChanged, this, [this]() {
+    updateHotspotPathIcon();
+  });
+
+  auto* chooseHotspotPathButton = new QPushButton{tr("...")};
+  connect(
+    chooseHotspotPathButton,
+    &QPushButton::clicked,
+    this,
+    &GamePreferencePane::chooseHotspotPathClicked);
+
   auto* configureEnginesButton = new QPushButton{tr("Configure engines...")};
   connect(
     configureEnginesButton,
@@ -269,6 +292,12 @@ void GamePreferencePane::createGui()
   prefabPathLayout->addWidget(m_prefabPathText, 1);
   prefabPathLayout->addWidget(choosePrefabPathButton);
 
+  auto* hotspotPathLayout = new QHBoxLayout{};
+  hotspotPathLayout->setContentsMargins(QMargins{});
+  hotspotPathLayout->setSpacing(LayoutConstants::MediumHMargin);
+  hotspotPathLayout->addWidget(m_hotspotPathText, 1);
+  hotspotPathLayout->addWidget(chooseHotspotPathButton);
+
   auto* layout = new FormWithSectionsLayout{};
   layout->setContentsMargins(0, LayoutConstants::MediumVMargin, 0, 0);
   layout->setVerticalSpacing(2);
@@ -277,6 +306,7 @@ void GamePreferencePane::createGui()
   layout->addSection(QString::fromStdString(m_gameInfo.gameConfig.name));
   layout->addRow(tr("Game Path"), gamePathLayout);
   layout->addRow(tr("Prefab Path"), prefabPathLayout);
+  layout->addRow(tr("Hotspot Path"), hotspotPathLayout);
   layout->addRow("", configureEnginesButton);
 
   layout->addSection(tr("Compilation Tools"));
@@ -386,6 +416,43 @@ void GamePreferencePane::updatePrefabPathIcon()
     problem.isEmpty() ? QIcon{} : loadSVGIcon("IssueBrowser.svg"));
 }
 
+void GamePreferencePane::chooseHotspotPathClicked()
+{
+  const auto currentPath =
+    PreferenceManager::instance().getPendingValue(m_gameInfo.hotspotPathPreference);
+  const auto pathStr = QFileDialog::getExistingDirectory(
+    this,
+    tr("Hotspot Path"),
+    currentPath.empty() ? fileDialogDefaultDirectory(FileDialogDir::GamePath)
+                        : pathAsQString(currentPath));
+  if (!pathStr.isEmpty())
+  {
+    updateHotspotPath(pathStr);
+  }
+}
+
+void GamePreferencePane::updateHotspotPath(const QString& str)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(m_gameInfo.hotspotPathPreference, pathFromQString(str));
+  emit requestUpdate();
+}
+
+void GamePreferencePane::updateHotspotPathIcon()
+{
+  const auto text = m_hotspotPathText->text();
+  const auto problem =
+    text.isEmpty() ? QString{}
+    : mdl::HotspotLibrary::normalizeUserRoot(pathFromQString(text)).empty()
+      ? tr("Not an absolute path; the Hotspot Path counts as unset")
+    : !QDir{text}.exists() ? tr("Directory not found")
+                           : QString{};
+
+  m_hotspotPathIcon->setToolTip(problem);
+  m_hotspotPathIcon->setIcon(
+    problem.isEmpty() ? QIcon{} : loadSVGIcon("IssueBrowser.svg"));
+}
+
 void GamePreferencePane::configureEnginesClicked()
 {
   auto& logger = m_document ? m_document->logger() : FileLogger::instance();
@@ -421,6 +488,12 @@ void GamePreferencePane::updateControls()
   m_prefabPathText->setText(pathAsQString(prefabPath));
   // R8-ui-5: the signal blocker keeps textChanged from doing it
   updatePrefabPathIcon();
+
+  // Refresh hotspot path
+  const auto hotspotPathBlocker = QSignalBlocker{m_hotspotPathText};
+  const auto hotspotPath = prefs.getPendingValue(m_gameInfo.hotspotPathPreference);
+  m_hotspotPathText->setText(pathAsQString(hotspotPath));
+  updateHotspotPathIcon();
 }
 
 } // namespace tb::ui

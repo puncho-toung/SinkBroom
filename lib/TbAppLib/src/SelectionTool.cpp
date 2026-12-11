@@ -74,6 +74,30 @@ mdl::HitFilter isNodeSelectable(const mdl::EditorContext& editorContext)
   };
 }
 
+mdl::HitFilter isFaceSelectable(const mdl::EditorContext& editorContext)
+{
+  return [&](const auto& hit) {
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      if (!editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+      {
+        return false;
+      }
+      if (const auto* node = mdl::hitToNode(hit))
+      {
+        return editorContext.selectable(*findOutermostClosedGroupOrNode(node));
+      }
+      return false;
+    }
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      const auto* patchNode = hit.target<mdl::PatchNode*>();
+      return patchNode != nullptr && editorContext.selectablePatchFace(*patchNode);
+    }
+    return false;
+  };
+}
+
 bool isFaceClick(const InputState& inputState)
 {
   return inputState.modifierKeysDown(ModifierKeys::Shift);
@@ -221,12 +245,23 @@ public:
     using namespace mdl::HitFilters;
 
     const auto& editorContext = m_map.editorContext();
-    if (m_map.selection().hasBrushFaces())
+    if (m_map.selection().hasAnyFaces())
     {
       const auto hit = firstHit(
         inputState,
-        type(mdl::BrushNode::BrushHitType) && isNodeSelectable(editorContext));
-      if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+        (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
+          && isFaceSelectable(editorContext));
+      if (hit.hasType(mdl::PatchNode::PatchHitType))
+      {
+        auto* patchNode = hit.target<mdl::PatchNode*>();
+        if (
+          patchNode && !patchNode->faceSelected()
+          && editorContext.selectablePatchFace(*patchNode))
+        {
+          selectPatchFaces(m_map, {patchNode});
+        }
+      }
+      else if (const auto faceHandle = mdl::hitToFaceHandle(hit))
       {
         const auto* brushNode = faceHandle->node();
         const auto& face = faceHandle->face();
@@ -295,28 +330,46 @@ bool SelectionTool::mouseClick(const InputState& inputState)
     const auto hit = firstHit(
       inputState,
       (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
-        && isNodeSelectable(editorContext));
+        && isFaceSelectable(editorContext));
     if (hit.hasType(mdl::PatchNode::PatchHitType))
     {
       auto* patchNode = hit.target<mdl::PatchNode*>();
-      if (patchNode && editorContext.selectable(*patchNode))
+      if (patchNode && editorContext.selectablePatchFace(*patchNode))
       {
         if (isMultiClick(inputState))
         {
-          if (patchNode->selected())
+          if (map.selection().hasNodes())
           {
-            deselectNodes(map, {patchNode});
+            const auto wasSelected = patchNode->selected();
+            auto transaction = mdl::Transaction{map, "Select Patch Face"};
+            convertToFaceSelection(map);
+            if (wasSelected)
+            {
+              deselectPatchFaces(map, {patchNode});
+            }
+            else
+            {
+              selectPatchFaces(map, {patchNode});
+            }
+            transaction.commit();
           }
           else
           {
-            selectNodes(map, {patchNode});
+            if (patchNode->faceSelected())
+            {
+              deselectPatchFaces(map, {patchNode});
+            }
+            else
+            {
+              selectPatchFaces(map, {patchNode});
+            }
           }
         }
         else
         {
-          auto transaction = mdl::Transaction{map, "Select Patch"};
+          auto transaction = mdl::Transaction{map, "Select Patch Face"};
           deselectAll(map);
-          selectNodes(map, {patchNode});
+          selectPatchFaces(map, {patchNode});
           transaction.commit();
         }
       }
@@ -388,7 +441,7 @@ bool SelectionTool::mouseClick(const InputState& inputState)
           else
           {
             auto transaction = mdl::Transaction{map, "Select Object"};
-            if (map.selection().hasBrushFaces())
+            if (map.selection().hasAnyFaces())
             {
               deselectAll(map);
             }
@@ -451,8 +504,29 @@ bool SelectionTool::mouseDoubleClick(const InputState& inputState)
 
   if (isFaceClick(inputState))
   {
-    const auto hit = firstHit(inputState, type(mdl::BrushNode::BrushHitType));
-    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    const auto hit = firstHit(
+      inputState,
+      (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
+        && isFaceSelectable(editorContext));
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      auto* patchNode = hit.target<mdl::PatchNode*>();
+      if (patchNode && editorContext.selectablePatchFace(*patchNode))
+      {
+        auto transaction = mdl::Transaction{map, "Select Patch Face"};
+        if (!isMultiClick(inputState))
+        {
+          deselectAll(map);
+        }
+        else if (map.selection().hasNodes())
+        {
+          convertToFaceSelection(map);
+        }
+        selectPatchFaces(map, {patchNode});
+        transaction.commit();
+      }
+    }
+    else if (const auto faceHandle = mdl::hitToFaceHandle(hit))
     {
       auto* brushNode = faceHandle->node();
       const auto& face = faceHandle->face();
@@ -493,7 +567,7 @@ bool SelectionTool::mouseDoubleClick(const InputState& inputState)
             const auto siblings = collectSelectableChildren(editorContext, container);
             if (isMultiClick(inputState))
             {
-              if (map.selection().hasBrushFaces())
+              if (map.selection().hasAnyFaces())
               {
                 deselectAll(map);
               }
@@ -554,8 +628,30 @@ std::unique_ptr<GestureTracker> SelectionTool::acceptMouseDrag(
 
   if (isFaceClick(inputState))
   {
-    const auto hit = firstHit(inputState, type(mdl::BrushNode::BrushHitType));
-    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    const auto hit = firstHit(
+      inputState,
+      (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
+        && isFaceSelectable(editorContext));
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      auto* patchNode = hit.target<mdl::PatchNode*>();
+      if (patchNode && editorContext.selectablePatchFace(*patchNode))
+      {
+        map.startTransaction(
+          "Drag Select Faces", mdl::TransactionScope::LongRunning);
+        if (map.selection().hasAny() && !map.selection().hasAnyFaces())
+        {
+          deselectAll(map);
+        }
+        if (!patchNode->faceSelected())
+        {
+          selectPatchFaces(map, {patchNode});
+        }
+
+        return std::make_unique<PaintSelectionDragTracker>(map);
+      }
+    }
+    else if (const auto faceHandle = mdl::hitToFaceHandle(hit))
     {
       const auto* brushNode = faceHandle->node();
       const auto& face = faceHandle->face();
@@ -563,7 +659,7 @@ std::unique_ptr<GestureTracker> SelectionTool::acceptMouseDrag(
       {
         map.startTransaction(
           "Drag Select Brush Faces", mdl::TransactionScope::LongRunning);
-        if (map.selection().hasAny() && !map.selection().hasBrushFaces())
+        if (map.selection().hasAny() && !map.selection().hasAnyFaces())
         {
           deselectAll(map);
         }

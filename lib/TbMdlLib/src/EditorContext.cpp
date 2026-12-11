@@ -194,6 +194,40 @@ void EditorContext::setUvLock(const bool uvLock)
   m_uvLock = uvLock;
 }
 
+bool EditorContext::hotspotKeepFitted() const
+{
+  return m_hotspotKeepFitted;
+}
+
+void EditorContext::setHotspotKeepFitted(const bool hotspotKeepFitted)
+{
+  m_hotspotKeepFitted = hotspotKeepFitted;
+}
+
+bool EditorContext::hotspotDragInProgress() const
+{
+  return m_hotspotDragInProgress;
+}
+
+void EditorContext::setHotspotDragInProgress(const bool inProgress)
+{
+  m_hotspotDragInProgress = inProgress;
+  if (!inProgress)
+  {
+    m_hotspotGeometryEditedDuringDrag = false;
+  }
+}
+
+bool EditorContext::hotspotGeometryEditedDuringDrag() const
+{
+  return m_hotspotGeometryEditedDuringDrag;
+}
+
+void EditorContext::setHotspotGeometryEditedDuringDrag(const bool edited)
+{
+  m_hotspotGeometryEditedDuringDrag = edited;
+}
+
 bool EditorContext::visible(const Node& node) const
 {
   return node.accept(kdl::overload(
@@ -377,6 +411,11 @@ bool EditorContext::selectable(const BrushNode& brushNode, const BrushFace& face
 bool EditorContext::selectable(const PatchNode& patchNode) const
 {
   return visible(patchNode) && editable(patchNode) && inOpenGroup(patchNode);
+}
+
+bool EditorContext::selectablePatchFace(const PatchNode& patchNode) const
+{
+  return visible(patchNode) && editable(patchNode);
 }
 
 bool EditorContext::canChangeSelection() const

@@ -119,9 +119,9 @@ const auto ToolSidebarExpandedKey = QString{"Windows/MapWindow_ToolSidebar/Expan
 
 // the docks of the built-in panels; the lit preview's exists with its build switch only
 #ifdef TB_ENABLE_LIT_PREVIEW
-constexpr auto SidebarDockCount = qsizetype{10};
+constexpr auto SidebarDockCount = qsizetype{11};
 #else
-constexpr auto SidebarDockCount = qsizetype{9};
+constexpr auto SidebarDockCount = qsizetype{10};
 #endif
 
 const auto DockLayoutVersionKey = QString{"Windows/MapWindow/DockLayoutVersion"};
@@ -219,6 +219,7 @@ struct SidebarDocks
 #ifdef TB_ENABLE_LIT_PREVIEW
   QDockWidget* litPreview;
 #endif
+  QDockWidget* hotspot;
 
   std::vector<QDockWidget*> inspectors() const { return {map, entity, face}; }
   std::vector<QDockWidget*> infoPanels() const { return {console, issues}; }
@@ -233,6 +234,7 @@ struct SidebarDocks
       console->toggleViewAction(),
       entity->toggleViewAction(),
       face->toggleViewAction(),
+      hotspot->toggleViewAction(),
       issues->toggleViewAction(),
       lightEditor->toggleViewAction(),
 #ifdef TB_ENABLE_LIT_PREVIEW
@@ -260,6 +262,7 @@ SidebarDocks findSidebarDocks(const MapWindow& window)
 #ifdef TB_ENABLE_LIT_PREVIEW
     window.findChild<QDockWidget*>("MapWindow_Sidebar_LitPreview"),
 #endif
+    window.findChild<QDockWidget*>("MapWindow_Sidebar_HotspotInspector"),
   };
   REQUIRE(docks.map != nullptr);
   REQUIRE(docks.entity != nullptr);
@@ -273,6 +276,7 @@ SidebarDocks findSidebarDocks(const MapWindow& window)
 #ifdef TB_ENABLE_LIT_PREVIEW
   REQUIRE(docks.litPreview != nullptr);
 #endif
+  REQUIRE(docks.hotspot != nullptr);
   return docks;
 }
 

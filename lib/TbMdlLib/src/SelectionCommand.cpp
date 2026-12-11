@@ -29,6 +29,8 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Groups.h"
 #include "mdl/ModelUtils.h"
+#include "mdl/NodeQueries.h"
+#include "mdl/PatchNode.h"
 #include "mdl/WorldNode.h" // IWYU pragma: keep
 
 #include "kd/contracts.h"
@@ -113,6 +115,27 @@ void doDeselectBrushFaces(const std::vector<BrushFaceHandle>& faces, Map& map)
   map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(groupsToUnlock));
 }
 
+void doDeselectPatchFaces(const std::vector<PatchNode*>& patches, Map& map)
+{
+  map.selectionWillChangeNotifier();
+
+  auto deselected = std::vector<PatchNode*>{};
+  deselected.reserve(patches.size());
+
+  for (auto* patchNode : patches)
+  {
+    if (patchNode && patchNode->faceSelected())
+    {
+      patchNode->deselectFace();
+      deselected.push_back(patchNode);
+    }
+  }
+
+  auto selectionChange = SelectionChange{};
+  selectionChange.deselectedPatchFaces = deselected;
+  map.selectionDidChangeNotifier(selectionChange);
+}
+
 void doDeselectAll(Map& map)
 {
   if (map.selection().hasNodes())
@@ -122,6 +145,10 @@ void doDeselectAll(Map& map)
   if (map.selection().hasBrushFaces())
   {
     doDeselectBrushFaces(map.selection().brushFaces, map);
+  }
+  if (map.selection().hasPatchFaces())
+  {
+    doDeselectPatchFaces(map.selection().patchFaces, map);
   }
 }
 
@@ -187,6 +214,28 @@ void doSelectBrushFaces(const std::vector<BrushFaceHandle>& faces, Map& map)
   map.selectionDidChangeNotifier(selectionChange);
 }
 
+void doSelectPatchFaces(const std::vector<PatchNode*>& patches, Map& map)
+{
+  map.selectionWillChangeNotifier();
+
+  auto selected = std::vector<PatchNode*>{};
+  selected.reserve(patches.size());
+
+  const auto& editorContext = map.editorContext();
+  for (auto* patchNode : patches)
+  {
+    if (patchNode && !patchNode->faceSelected() && editorContext.selectablePatchFace(*patchNode))
+    {
+      patchNode->selectFace();
+      selected.push_back(patchNode);
+    }
+  }
+
+  auto selectionChange = SelectionChange{};
+  selectionChange.selectedPatchFaces = selected;
+  map.selectionDidChangeNotifier(selectionChange);
+}
+
 void doSelectAllNodes(Map& map)
 {
   doDeselectAll(map);
@@ -211,11 +260,24 @@ void doSelectAllBrushFaces(Map& map)
 
 void doConvertToBrushFaceSelection(Map& map)
 {
+  const auto& editorContext = map.editorContext();
   const auto facesToSelect =
-    collectSelectableBrushFaces(map.selection().nodes, map.editorContext());
+    collectSelectableBrushFaces(map.selection().nodes, editorContext);
+  const auto patchesToSelect =
+    map.selection().allPatches()
+    | std::views::filter(
+      [&](const auto* p) { return editorContext.selectablePatchFace(*p); })
+    | kdl::ranges::to<std::vector>();
 
   doDeselectAll(map);
-  doSelectBrushFaces(facesToSelect, map);
+  if (!facesToSelect.empty())
+  {
+    doSelectBrushFaces(facesToSelect, map);
+  }
+  if (!patchesToSelect.empty())
+  {
+    doSelectPatchFaces(patchesToSelect, map);
+  }
 }
 
 } // namespace
@@ -224,11 +286,13 @@ enum class SelectionCommand::Action
 {
   SelectNodes,
   SelectFaces,
+  SelectPatchFaces,
   SelectAllNodes,
   SelectAllFaces,
   ConvertToFaces,
   DeselectNodes,
   DeselectFaces,
+  DeselectPatchFaces,
   DeselectAll
 };
 
@@ -243,6 +307,16 @@ std::unique_ptr<SelectionCommand> SelectionCommand::select(
 {
   return std::make_unique<SelectionCommand>(
     Action::SelectFaces, std::vector<Node*>{}, std::move(faces));
+}
+
+std::unique_ptr<SelectionCommand> SelectionCommand::selectPatchFaces(
+  std::vector<PatchNode*> patchFaces)
+{
+  return std::make_unique<SelectionCommand>(
+    Action::SelectPatchFaces,
+    std::vector<Node*>{},
+    std::vector<BrushFaceHandle>{},
+    std::move(patchFaces));
 }
 
 std::unique_ptr<SelectionCommand> SelectionCommand::convertToFaces()
@@ -276,6 +350,16 @@ std::unique_ptr<SelectionCommand> SelectionCommand::deselect(
     Action::DeselectFaces, std::vector<Node*>{}, std::move(faces));
 }
 
+std::unique_ptr<SelectionCommand> SelectionCommand::deselectPatchFaces(
+  std::vector<PatchNode*> patchFaces)
+{
+  return std::make_unique<SelectionCommand>(
+    Action::DeselectPatchFaces,
+    std::vector<Node*>{},
+    std::vector<BrushFaceHandle>{},
+    std::move(patchFaces));
+}
+
 std::unique_ptr<SelectionCommand> SelectionCommand::deselectAll()
 {
   return std::make_unique<SelectionCommand>(
@@ -283,18 +367,25 @@ std::unique_ptr<SelectionCommand> SelectionCommand::deselectAll()
 }
 
 SelectionCommand::SelectionCommand(
-  const Action action, std::vector<Node*> nodes, std::vector<BrushFaceHandle> faces)
-  : UndoableCommand{makeName(action, nodes.size(), faces.size()), false}
+  const Action action,
+  std::vector<Node*> nodes,
+  std::vector<BrushFaceHandle> faces,
+  std::vector<PatchNode*> patchFaces)
+  : UndoableCommand{makeName(action, nodes.size(), faces.size(), patchFaces.size()), false}
   , m_action{action}
   , m_nodes{std::move(nodes)}
   , m_faceRefs{createRefs(faces)}
+  , m_patchFaces{std::move(patchFaces)}
 {
 }
 
 SelectionCommand::~SelectionCommand() = default;
 
 std::string SelectionCommand::makeName(
-  const Action action, const size_t nodeCount, const size_t faceCount)
+  const Action action,
+  const size_t nodeCount,
+  const size_t faceCount,
+  const size_t patchFaceCount)
 {
   std::stringstream result;
   switch (action)
@@ -306,6 +397,10 @@ std::string SelectionCommand::makeName(
   case Action::SelectFaces:
     result << "Select " << faceCount << " "
            << kdl::str_plural(faceCount, "Brush Face", "Brush Faces");
+    break;
+  case Action::SelectPatchFaces:
+    result << "Select " << patchFaceCount << " "
+           << kdl::str_plural(patchFaceCount, "Patch Face", "Patch Faces");
     break;
   case Action::SelectAllNodes:
     result << "Select All Objects";
@@ -324,6 +419,10 @@ std::string SelectionCommand::makeName(
     result << "Deselect " << faceCount << " "
            << kdl::str_plural(faceCount, "Brush Face", "Brush Faces");
     break;
+  case Action::DeselectPatchFaces:
+    result << "Deselect " << patchFaceCount << " "
+           << kdl::str_plural(patchFaceCount, "Patch Face", "Patch Faces");
+    break;
   case Action::DeselectAll:
     return "Select None";
     switchDefault();
@@ -335,6 +434,7 @@ bool SelectionCommand::doPerformDo(Map& map)
 {
   m_previouslySelectedNodes = map.selection().nodes;
   m_previouslySelectedFaceRefs = createRefs(map.selection().brushFaces);
+  m_previouslySelectedPatchFaces = map.selection().patchFaces;
 
   return doSelect(map)
          | kdl::transform_error([&](const auto& e) { map.logger().error() << e.msg; })
@@ -350,17 +450,24 @@ bool SelectionCommand::doPerformUndo(Map& map)
     doSelectNodes(m_previouslySelectedNodes, map);
   }
 
+  bool success = true;
   if (!m_previouslySelectedFaceRefs.empty())
   {
-    return resolveAllRefs(m_previouslySelectedFaceRefs)
-           | kdl::transform([&](const auto& faceHandles) {
-               return doSelectBrushFaces(faceHandles, map);
-             })
-           | kdl::transform_error([&](const auto& e) { map.logger().error() << e.msg; })
-           | kdl::is_success();
+    success =
+      resolveAllRefs(m_previouslySelectedFaceRefs)
+      | kdl::transform([&](const auto& faceHandles) {
+          return doSelectBrushFaces(faceHandles, map);
+        })
+      | kdl::transform_error([&](const auto& e) { map.logger().error() << e.msg; })
+      | kdl::is_success();
   }
 
-  return true;
+  if (!m_previouslySelectedPatchFaces.empty())
+  {
+    doSelectPatchFaces(m_previouslySelectedPatchFaces, map);
+  }
+
+  return success;
 }
 
 Result<void> SelectionCommand::doSelect(Map& map) const
@@ -374,6 +481,9 @@ Result<void> SelectionCommand::doSelect(Map& map) const
     return resolveAllRefs(m_faceRefs) | kdl::transform([&](const auto& faceHandles) {
              return doSelectBrushFaces(faceHandles, map);
            });
+  case Action::SelectPatchFaces:
+    doSelectPatchFaces(m_patchFaces, map);
+    return Result<void>{};
   case Action::SelectAllNodes:
     doSelectAllNodes(map);
     return Result<void>{};
@@ -390,6 +500,9 @@ Result<void> SelectionCommand::doSelect(Map& map) const
     return resolveAllRefs(m_faceRefs) | kdl::transform([&](const auto& faceHandles) {
              return doDeselectBrushFaces(faceHandles, map);
            });
+  case Action::DeselectPatchFaces:
+    doDeselectPatchFaces(m_patchFaces, map);
+    return Result<void>{};
   case Action::DeselectAll:
     doDeselectAll(map);
     return Result<void>{};

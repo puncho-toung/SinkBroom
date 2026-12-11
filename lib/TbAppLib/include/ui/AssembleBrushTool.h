@@ -25,6 +25,7 @@
 #include "ui/CreateBrushesToolBase.h"
 #include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/ShapeVolumeDraft.h"
 
 #include "vm/bbox.h"
 
@@ -48,6 +49,7 @@ private:
 
   DrawShapeToolExtensionManager m_extensionManager;
   std::optional<DrawShapeToolExtensionKind> m_shapeKind;
+  std::optional<ShapeVolumeDraft> m_pendingShapeVolume;
   std::unique_ptr<mdl::Polyhedron3> m_polyhedron;
   std::vector<HistoryEntry> m_undoStack;
   std::vector<HistoryEntry> m_redoStack;
@@ -70,6 +72,13 @@ public:
   const DrawShapeToolExtensionManager& extensionManager() const;
 
   void updateShapePreview(const vm::bbox3d& bounds);
+  bool hasPendingShapeVolume() const;
+  const std::optional<ShapeVolumeDraft>& pendingShapeVolume() const;
+  void beginShapeVolumeExtrusion(ShapeVolumeDraft draft);
+  bool updateShapeVolumeExtrusion(const InputState& inputState, bool forceTrack = false);
+  bool commitPendingShapeVolume();
+  bool cancelPendingShapeVolume();
+  std::string currentShapeName() const;
   std::optional<std::string> groupNameForCreatedBrushes() const;
   bool applyShapeToSelection();
 

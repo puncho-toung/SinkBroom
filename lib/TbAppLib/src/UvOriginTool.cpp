@@ -380,7 +380,10 @@ std::unique_ptr<GestureTracker> UvOriginTool::acceptMouseDrag(
 {
   using namespace mdl::HitFilters;
 
-  contract_pre(m_helper.valid());
+  if (!m_helper.valid())
+  {
+    return nullptr;
+  }
 
   if (
     !inputState.modifierKeysPressed(ModifierKeys::None)

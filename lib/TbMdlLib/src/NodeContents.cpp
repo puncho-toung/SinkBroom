@@ -41,7 +41,7 @@ NodeContents::NodeContents(
           face.unsetMaterial();
         }
       },
-      [](BezierPatch&) {}),
+      [](BezierPatch& patch) { patch.setMaterial(nullptr); }),
     m_contents);
 }
 

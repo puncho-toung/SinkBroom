@@ -46,6 +46,7 @@
 #include "ui/MapDocument.h"
 
 #include "kd/contracts.h"
+#include "kd/string_compare.h"
 
 #include "vm/scalar.h"
 #include "vm/vec.h"
@@ -285,18 +286,28 @@ auto selectTargetFaceHandlesForLinkedGroups(
 
 using DragTarget = std::variant<mdl::BrushFaceHandle, mdl::PatchNode*>;
 
-std::optional<DragTarget> selectedSource(const mdl::Map& map)
+struct SelectedSource
+{
+  DragTarget target;
+  bool restorePatchAsFace = false;
+};
+
+std::optional<SelectedSource> selectedSource(const mdl::Map& map)
 {
   const auto& selection = map.selection();
-  if (selection.brushFaces.size() == 1u)
+  if (selection.brushFaces.size() == 1u && selection.patchFaces.empty())
   {
-    return selection.brushFaces.front();
+    return SelectedSource{selection.brushFaces.front(), false};
+  }
+  if (selection.patchFaces.size() == 1u && selection.brushFaces.empty())
+  {
+    return SelectedSource{selection.patchFaces.front(), true};
   }
   if (
-    selection.brushFaces.empty() && selection.nodes.size() == 1u
-    && selection.patches.size() == 1u)
+    selection.brushFaces.empty() && selection.patchFaces.empty()
+    && selection.nodes.size() == 1u && selection.patches.size() == 1u)
   {
-    return selection.patches.front();
+    return SelectedSource{selection.patches.front(), false};
   }
   return std::nullopt;
 }
@@ -314,7 +325,8 @@ std::optional<DragTarget> hitToDragTarget(const mdl::Hit& hit)
   return std::nullopt;
 }
 
-void restoreSelection(mdl::Map& map, const DragTarget& target)
+void restoreSelection(
+  mdl::Map& map, const DragTarget& target, const bool restorePatchAsFace)
 {
   deselectAll(map);
   if (const auto* faceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
@@ -323,7 +335,14 @@ void restoreSelection(mdl::Map& map, const DragTarget& target)
   }
   else if (auto* const* patchNode = std::get_if<mdl::PatchNode*>(&target))
   {
-    selectNodes(map, {*patchNode});
+    if (restorePatchAsFace)
+    {
+      selectPatchFaces(map, {*patchNode});
+    }
+    else
+    {
+      selectNodes(map, {*patchNode});
+    }
   }
 }
 
@@ -332,7 +351,8 @@ void transferFaceAttributes(
   const InputState& inputState,
   const mdl::BrushFaceHandle& sourceFaceHandle,
   const std::vector<mdl::BrushFaceHandle>& targetFaceHandles,
-  const DragTarget& targetToSelectAfter)
+  const DragTarget& targetToSelectAfter,
+  const bool restorePatchAsFace)
 {
   const auto targetFaceHandlesForLinkedGroups =
     selectTargetFaceHandlesForLinkedGroups(sourceFaceHandle, targetFaceHandles);
@@ -364,7 +384,7 @@ void transferFaceAttributes(
     }
   }
 
-  restoreSelection(map, targetToSelectAfter);
+  restoreSelection(map, targetToSelectAfter, restorePatchAsFace);
   transaction.commit();
 }
 
@@ -375,7 +395,8 @@ void transferAttributes(
   const DragTarget& target,
   const vm::vec3d& hitPoint,
   const bool applyToBrush,
-  const DragTarget& selectionToRestore)
+  const DragTarget& selectionToRestore,
+  const bool restorePatchAsFace)
 {
   const auto style = copyMaterialAttribsRotationModifiersDown(inputState)
                        ? mdl::WrapStyle::Rotation
@@ -390,7 +411,12 @@ void transferAttributes(
                                 ? mdl::toHandles(targetFaceHandle->node())
                                 : std::vector<mdl::BrushFaceHandle>{*targetFaceHandle};
       transferFaceAttributes(
-        map, inputState, *sourceFaceHandle, targetList, selectionToRestore);
+        map,
+        inputState,
+        *sourceFaceHandle,
+        targetList,
+        selectionToRestore,
+        restorePatchAsFace);
     }
     else if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
     {
@@ -435,13 +461,16 @@ class SetBrushFaceAttributesDragTracker : public GestureTracker
 private:
   mdl::Map& m_map;
   DragTarget m_initialSelectedTarget;
+  bool m_restorePatchAsFace;
   std::optional<DragTarget> m_sourceTarget;
   std::optional<DragTarget> m_target;
 
 public:
-  SetBrushFaceAttributesDragTracker(mdl::Map& map, DragTarget initialSelectedTarget)
+  SetBrushFaceAttributesDragTracker(
+    mdl::Map& map, DragTarget initialSelectedTarget, const bool restorePatchAsFace)
     : m_map{map}
     , m_initialSelectedTarget{std::move(initialSelectedTarget)}
+    , m_restorePatchAsFace{restorePatchAsFace}
   {
   }
 
@@ -484,7 +513,8 @@ public:
       *m_target,
       hit.hitPoint(),
       false,
-      m_initialSelectedTarget);
+      m_initialSelectedTarget,
+      m_restorePatchAsFace);
 
     return true;
   }
@@ -512,7 +542,8 @@ std::unique_ptr<GestureTracker> SetBrushFaceAttributesTool::acceptMouseDrag(
   }
 
   map.startTransaction("Drag Apply Face Attributes", mdl::TransactionScope::LongRunning);
-  return std::make_unique<SetBrushFaceAttributesDragTracker>(map, *source);
+  return std::make_unique<SetBrushFaceAttributesDragTracker>(
+    map, source->target, source->restorePatchAsFace);
 }
 
 bool SetBrushFaceAttributesTool::cancel()
@@ -536,7 +567,14 @@ void SetBrushFaceAttributesTool::copyAttributesFromSelection(
   if (const auto target = hitToDragTarget(hit))
   {
     transferAttributes(
-      map, inputState, *source, *target, hit.hitPoint(), applyToBrush, *source);
+      map,
+      inputState,
+      source->target,
+      *target,
+      hit.hitPoint(),
+      applyToBrush,
+      source->target,
+      source->restorePatchAsFace);
   }
 }
 

@@ -54,4 +54,22 @@ inline constexpr auto DrawShapeToolExtensionKinds = std::array{
   DrawShapeToolExtensionKind::QuadSphere,
 };
 
+constexpr bool uses3DVolumeDraw(const DrawShapeToolExtensionKind kind)
+{
+  switch (kind)
+  {
+  case DrawShapeToolExtensionKind::Stairs:
+  case DrawShapeToolExtensionKind::Arch:
+  case DrawShapeToolExtensionKind::Cone:
+  case DrawShapeToolExtensionKind::UvSphere:
+  case DrawShapeToolExtensionKind::IcoSphere:
+  case DrawShapeToolExtensionKind::QuadSphere:
+    return true;
+  case DrawShapeToolExtensionKind::Cuboid:
+  case DrawShapeToolExtensionKind::Cylinder:
+    return false;
+  }
+  return false;
+}
+
 } // namespace tb::ui

@@ -93,15 +93,22 @@ private:
   AssemblePatchTool& m_tool;
   vm::bbox3d m_worldBounds;
   vm::bbox3d m_referenceBounds;
+  bool m_use3DVolume;
+  mutable vm::bbox3d m_lastFootprint;
+  mutable vm::vec3d m_lastCorner;
+  mutable vm::axis::type m_extrusionAxis = vm::axis::z;
+  mutable double m_preferredSign = 1.0;
 
 public:
   DrawPatchShape2DDelegate(
     AssemblePatchTool& tool,
     const vm::bbox3d& worldBounds,
-    const vm::bbox3d& referenceBounds)
+    const vm::bbox3d& referenceBounds,
+    const bool use3DVolume)
     : m_tool{tool}
     , m_worldBounds{worldBounds}
     , m_referenceBounds{referenceBounds}
+    , m_use3DVolume{use3DVolume}
   {
   }
 
@@ -142,8 +149,28 @@ public:
     return DragStatus::Continue;
   }
 
-  void end(const InputState&, const DragState&) override
+  void end(const InputState& inputState, const DragState& dragState) override
   {
+    if (m_use3DVolume)
+    {
+      static_cast<void>(
+        makeBounds(inputState, dragState.initialHandlePosition, dragState.currentHandlePosition));
+      const double baseCoord = m_lastFootprint.min[m_extrusionAxis];
+      const auto sheetAxis = vm::find_abs_max_component(inputState.camera().direction());
+      auto draft = makeShapeVolumeDraft(
+        m_lastFootprint,
+        m_lastCorner,
+        m_extrusionAxis,
+        baseCoord,
+        m_preferredSign,
+        inputState.mouseX(),
+        inputState.mouseY(),
+        m_tool.grid(),
+        m_worldBounds,
+        sheetAxis);
+      m_tool.beginShapeVolumeExtrusion(std::move(draft));
+      return;
+    }
     m_tool.createPatches(m_tool.groupNameForCreatedPatches());
   }
 
@@ -179,6 +206,49 @@ private:
     const auto max = grid.snapUp(rawBounds.max);
 
     const auto& camera = inputState.camera();
+    const auto viewAxisType = vm::find_abs_max_component(camera.direction());
+
+    if (m_use3DVolume)
+    {
+      m_extrusionAxis = viewAxisType;
+      const double dirComp = static_cast<double>(camera.direction()[viewAxisType]);
+      m_preferredSign = (viewAxisType == vm::axis::z) ? 1.0 : (dirComp <= 0.0 ? 1.0 : -1.0);
+      const double baseCoord = grid.snap(m_referenceBounds.min[viewAxisType]);
+
+      auto footprint = vm::bbox3d{min, max};
+      footprint.min[viewAxisType] = baseCoord;
+      footprint.max[viewAxisType] = baseCoord;
+      for (size_t i = 0; i < 3; ++i)
+      {
+        if (i != viewAxisType && footprint.max[i] <= footprint.min[i])
+        {
+          footprint.max[i] = footprint.min[i] + grid.actualSize();
+        }
+      }
+
+      if (inputState.modifierKeysDown(ModifierKeys::Shift))
+      {
+        const auto viewAxis = vm::vec3d::axis(viewAxisType);
+        const auto orthoAxes = vm::vec3d{1, 1, 1} - viewAxis;
+        const auto maxLength = vm::get_abs_max_component(footprint.size() * orthoAxes);
+        const auto lengthDiff = orthoAxes * maxLength;
+        const auto dragDir = vm::step(initialHandlePosition, currentHandlePosition);
+        footprint = vm::bbox3d{
+          vm::mix(footprint.min, footprint.max - lengthDiff, vm::vec3d{1, 1, 1} - dragDir),
+          vm::mix(footprint.max, footprint.min + lengthDiff, dragDir)};
+        footprint.min[viewAxisType] = baseCoord;
+        footprint.max[viewAxisType] = baseCoord;
+      }
+
+      m_lastFootprint = footprint;
+      const auto dragDir = vm::step(initialHandlePosition, currentHandlePosition);
+      m_lastCorner = vm::mix(footprint.min, footprint.max, dragDir);
+      m_lastCorner[viewAxisType] = baseCoord;
+
+      return makeInitial3DVolumeBounds(
+        footprint, viewAxisType, baseCoord, m_preferredSign, grid, m_worldBounds);
+    }
+
     const auto factors =
       vm::vec3d{vm::abs(vm::get_abs_max_component_axis(camera.direction()))};
     auto bounds = vm::bbox3d{
@@ -218,17 +288,29 @@ private:
   vm::bbox3d m_worldBounds;
   vm::plane3d m_basePlane;
   bool m_hasSurfacePlane;
+  vm::axis::type m_extrusionAxis;
+  double m_preferredSign;
+  bool m_use3DVolume;
+  bool m_draggedHeightWithAlt = false;
+  mutable vm::bbox3d m_lastFootprint;
+  mutable vm::vec3d m_lastCorner;
 
 public:
   DrawPatchShape3DDelegate(
     AssemblePatchTool& tool,
     const vm::bbox3d& worldBounds,
     const vm::plane3d& basePlane,
-    const bool hasSurfacePlane)
+    const bool hasSurfacePlane,
+    const vm::axis::type extrusionAxis,
+    const double preferredSign,
+    const bool use3DVolume)
     : m_tool{tool}
     , m_worldBounds{worldBounds}
     , m_basePlane{basePlane}
     , m_hasSurfacePlane{hasSurfacePlane}
+    , m_extrusionAxis{extrusionAxis}
+    , m_preferredSign{preferredSign}
+    , m_use3DVolume{use3DVolume}
   {
   }
 
@@ -241,9 +323,11 @@ public:
       makeBounds(inputState, initialHandlePosition, initialHandlePosition);
     m_tool.updateShapePreview(currentBounds, sheetAxis());
 
+    const auto dragPlane =
+      m_use3DVolume ? vm::plane3d{initialHandlePosition, vm::vec3d::axis(m_extrusionAxis)}
+                    : vm::horizontal_plane(initialHandlePosition);
     return makeHandlePositionProposer(
-      makePlaneHandlePicker(vm::horizontal_plane(initialHandlePosition), handleOffset),
-      makeIdentityHandleSnapper());
+      makePlaneHandlePicker(dragPlane, handleOffset), makeIdentityHandleSnapper());
   }
 
   std::optional<UpdateDragConfig> modifierKeyChange(
@@ -261,10 +345,11 @@ public:
 
     if (inputState.modifierKeysDown(ModifierKeys::Alt))
     {
+      m_draggedHeightWithAlt = true;
       return UpdateDragConfig{
         makeHandlePositionProposer(
           makeLineHandlePicker(
-            vm::line3d{dragState.currentHandlePosition, vm::vec3d{0, 0, 1}},
+            vm::line3d{dragState.currentHandlePosition, vm::vec3d::axis(m_extrusionAxis)},
             dragState.handleOffset),
           makeIdentityHandleSnapper()),
         ResetInitialHandlePosition::Keep};
@@ -273,7 +358,8 @@ public:
     return UpdateDragConfig{
       makeHandlePositionProposer(
         makePlaneHandlePicker(
-          vm::horizontal_plane(dragState.currentHandlePosition), dragState.handleOffset),
+          vm::plane3d{dragState.currentHandlePosition, vm::vec3d::axis(m_extrusionAxis)},
+          dragState.handleOffset),
         makeIdentityHandleSnapper()),
       ResetInitialHandlePosition::Keep};
   }
@@ -296,8 +382,27 @@ public:
     return DragStatus::Continue;
   }
 
-  void end(const InputState&, const DragState&) override
+  void end(const InputState& inputState, const DragState& dragState) override
   {
+    if (m_use3DVolume && !m_draggedHeightWithAlt)
+    {
+      static_cast<void>(
+        makeBounds(inputState, dragState.initialHandlePosition, dragState.currentHandlePosition));
+      const double baseCoord = m_lastFootprint.min[m_extrusionAxis];
+      auto draft = makeShapeVolumeDraft(
+        m_lastFootprint,
+        m_lastCorner,
+        m_extrusionAxis,
+        baseCoord,
+        m_preferredSign,
+        inputState.mouseX(),
+        inputState.mouseY(),
+        m_tool.grid(),
+        m_worldBounds,
+        sheetAxis());
+      m_tool.beginShapeVolumeExtrusion(std::move(draft));
+      return;
+    }
     m_tool.createPatches(m_tool.groupNameForCreatedPatches());
   }
 
@@ -319,6 +424,61 @@ private:
     const vm::vec3d& initialHandlePosition,
     const vm::vec3d& currentHandlePosition) const
   {
+    if (m_use3DVolume && !m_draggedHeightWithAlt)
+    {
+      const auto& grid = m_tool.grid();
+      auto footprint = vm::bbox3d{
+        grid.snapDown(vm::correct(vm::min(initialHandlePosition, currentHandlePosition))),
+        grid.snapUp(vm::correct(vm::max(initialHandlePosition, currentHandlePosition))),
+      };
+      const double baseCoord = grid.snap(initialHandlePosition[m_extrusionAxis]);
+      footprint.min[m_extrusionAxis] = baseCoord;
+      footprint.max[m_extrusionAxis] = baseCoord;
+
+      const auto cameraPosition = vm::vec3d{inputState.camera().position()};
+      for (size_t i = 0; i < 3; ++i)
+      {
+        if (i == m_extrusionAxis)
+        {
+          continue;
+        }
+        if (footprint.max[i] <= footprint.min[i])
+        {
+          if (footprint.min[i] < cameraPosition[i])
+          {
+            footprint.max[i] = footprint.min[i] + grid.actualSize();
+          }
+          else
+          {
+            footprint.min[i] = footprint.max[i] - grid.actualSize();
+          }
+        }
+      }
+
+      if (inputState.modifierKeysDown(ModifierKeys::Shift))
+      {
+        const auto axisMask = vm::vec3d::axis(m_extrusionAxis);
+        const auto planarMask = vm::vec3d{1, 1, 1} - axisMask;
+        const auto maxLength = vm::get_abs_max_component(footprint.size() * planarMask);
+        const auto lengthDiff = planarMask * maxLength;
+        const auto dragDir = vm::step(initialHandlePosition, currentHandlePosition);
+        footprint = vm::bbox3d{
+          vm::mix(footprint.min, footprint.max - lengthDiff, vm::vec3d{1, 1, 1} - dragDir),
+          vm::mix(footprint.max, footprint.min + lengthDiff, dragDir),
+        };
+        footprint.min[m_extrusionAxis] = baseCoord;
+        footprint.max[m_extrusionAxis] = baseCoord;
+      }
+
+      m_lastFootprint = footprint;
+      const auto dragDir = vm::step(initialHandlePosition, currentHandlePosition);
+      m_lastCorner = vm::mix(footprint.min, footprint.max, dragDir);
+      m_lastCorner[m_extrusionAxis] = baseCoord;
+
+      return makeInitial3DVolumeBounds(
+        footprint, m_extrusionAxis, baseCoord, m_preferredSign, grid, m_worldBounds);
+    }
+
     auto bounds = snapBounds(
       inputState,
       vm::bbox3d{
@@ -537,8 +697,38 @@ const Tool& AssemblePatchToolController2D::tool() const
   return m_tool;
 }
 
+void AssemblePatchToolController2D::modifierKeyChange(const InputState& inputState)
+{
+  if (m_tool.hasPendingShapeVolume())
+  {
+    m_tool.updateShapeVolumeExtrusion(inputState, false);
+  }
+}
+
+void AssemblePatchToolController2D::mouseMove(const InputState& inputState)
+{
+  if (m_tool.hasPendingShapeVolume())
+  {
+    m_tool.updateShapeVolumeExtrusion(inputState, false);
+  }
+}
+
 bool AssemblePatchToolController2D::mouseClick(const InputState& inputState)
 {
+  if (m_tool.hasPendingShapeVolume())
+  {
+    if (inputState.mouseButtonsDown(MouseButtons::Left))
+    {
+      m_tool.commitPendingShapeVolume();
+      return true;
+    }
+    if (inputState.mouseButtonsDown(MouseButtons::Right))
+    {
+      m_tool.cancelPendingShapeVolume();
+      return true;
+    }
+  }
+
   if (
     m_tool.shapeKind() != PatchShapeKind::Freeform
     || !inputState.mouseButtonsDown(MouseButtons::Left)
@@ -581,6 +771,14 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
       return nullptr;
     }
 
+    if (m_tool.hasPendingShapeVolume())
+    {
+      return makeShapeVolumeExtrudeTracker(
+        [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
+        [this]() { m_tool.commitPendingShapeVolume(); },
+        [this]() { m_tool.cancelPendingShapeVolume(); });
+    }
+
     const auto& map = m_tool.document().map();
     const auto& bounds = map.referenceBounds();
     const auto plane = vm::plane3d{
@@ -590,7 +788,8 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
       const auto initialHandlePosition =
         vm::point_at_distance(inputState.pickRay(), *distance);
       return createHandleDragTracker(
-        DrawPatchShape2DDelegate{m_tool, map.worldBounds(), bounds},
+        DrawPatchShape2DDelegate{
+          m_tool, map.worldBounds(), bounds, uses3DVolumeDraw(m_tool.shapeKind())},
         inputState,
         initialHandlePosition,
         initialHandlePosition);
@@ -651,6 +850,11 @@ void AssemblePatchToolController2D::render(
 
 bool AssemblePatchToolController2D::cancel()
 {
+  if (m_tool.cancelPendingShapeVolume())
+  {
+    return true;
+  }
+
   if (m_tool.polyhedron().empty() && !m_tool.hasPreviewPatches())
   {
     return false;
@@ -677,8 +881,38 @@ const Tool& AssemblePatchToolController3D::tool() const
   return m_tool;
 }
 
+void AssemblePatchToolController3D::modifierKeyChange(const InputState& inputState)
+{
+  if (m_tool.hasPendingShapeVolume())
+  {
+    m_tool.updateShapeVolumeExtrusion(inputState, false);
+  }
+}
+
+void AssemblePatchToolController3D::mouseMove(const InputState& inputState)
+{
+  if (m_tool.hasPendingShapeVolume())
+  {
+    m_tool.updateShapeVolumeExtrusion(inputState, false);
+  }
+}
+
 bool AssemblePatchToolController3D::mouseClick(const InputState& inputState)
 {
+  if (m_tool.hasPendingShapeVolume())
+  {
+    if (inputState.mouseButtonsDown(MouseButtons::Left))
+    {
+      m_tool.commitPendingShapeVolume();
+      return true;
+    }
+    if (inputState.mouseButtonsDown(MouseButtons::Right))
+    {
+      m_tool.cancelPendingShapeVolume();
+      return true;
+    }
+  }
+
   if (
     m_tool.shapeKind() != PatchShapeKind::Freeform
     || !inputState.mouseButtonsDown(MouseButtons::Left)
@@ -803,15 +1037,39 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController3D::acceptMouseDrag(
       return nullptr;
     }
 
+    if (m_tool.hasPendingShapeVolume())
+    {
+      return makeShapeVolumeExtrudeTracker(
+        [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
+        [this]() { m_tool.commitPendingShapeVolume(); },
+        [this]() { m_tool.cancelPendingShapeVolume(); });
+    }
+
+    const bool use3D = uses3DVolumeDraw(m_tool.shapeKind());
     const auto& map = m_tool.document().map();
     const auto& brushHit =
       inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
     if (const auto faceHandle = mdl::hitToFaceHandle(brushHit))
     {
       const auto initialHandlePosition = brushHit.hitPoint();
+      const auto normal = faceHandle->face().normal();
+      const auto extrusionAxis =
+        use3D ? vm::find_abs_max_component(normal) : vm::axis::z;
+      const double preferredSign =
+        use3D
+          ? (normal[extrusionAxis] >= 0.0 ? 1.0 : -1.0)
+          : (static_cast<double>(inputState.camera().position().z()) >= initialHandlePosition.z()
+               ? 1.0
+               : -1.0);
       return createHandleDragTracker(
         DrawPatchShape3DDelegate{
-          m_tool, map.worldBounds(), faceHandle->face().boundary(), true},
+          m_tool,
+          map.worldBounds(),
+          faceHandle->face().boundary(),
+          true,
+          extrusionAxis,
+          preferredSign,
+          use3D},
         inputState,
         initialHandlePosition,
         initialHandlePosition);
@@ -821,9 +1079,19 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController3D::acceptMouseDrag(
       inputState.pickResult().first(type(mdl::PatchNode::PatchHitType));
     const auto initialHandlePosition =
       patchHit.isMatch() ? patchHit.hitPoint() : inputState.defaultPointUnderMouse();
+    const double preferredSign =
+      static_cast<double>(inputState.camera().position().z()) >= initialHandlePosition.z()
+        ? 1.0
+        : -1.0;
     return createHandleDragTracker(
       DrawPatchShape3DDelegate{
-        m_tool, map.worldBounds(), vm::horizontal_plane(initialHandlePosition), false},
+        m_tool,
+        map.worldBounds(),
+        vm::horizontal_plane(initialHandlePosition),
+        false,
+        vm::axis::z,
+        preferredSign,
+        use3D},
       inputState,
       initialHandlePosition,
       initialHandlePosition);
@@ -899,6 +1167,11 @@ void AssemblePatchToolController3D::render(
 
 bool AssemblePatchToolController3D::cancel()
 {
+  if (m_tool.cancelPendingShapeVolume())
+  {
+    return true;
+  }
+
   if (m_tool.polyhedron().empty() && !m_tool.hasPreviewPatches())
   {
     return false;

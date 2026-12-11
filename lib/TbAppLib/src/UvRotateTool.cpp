@@ -357,7 +357,10 @@ void UvRotateTool::pick(const InputState& inputState, mdl::PickResult& pickResul
 std::unique_ptr<GestureTracker> UvRotateTool::acceptMouseDrag(
   const InputState& inputState)
 {
-  contract_pre(m_helper.valid());
+  if (!m_helper.valid())
+  {
+    return nullptr;
+  }
 
   if (
     !(inputState.modifierKeysPressed(ModifierKeys::None)

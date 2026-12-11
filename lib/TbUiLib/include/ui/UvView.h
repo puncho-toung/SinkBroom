@@ -28,6 +28,8 @@
 #include "ui/ToolBoxConnector.h"
 #include "ui/UvViewHelper.h"
 
+#include <vector>
+
 class QWidget;
 
 namespace tb
@@ -72,6 +74,10 @@ private:
   gl::OrthographicCamera m_camera;
   UvViewHelper m_helper;
   const mdl::PatchNode* m_previewPatch = nullptr;
+  std::vector<const mdl::PatchNode*> m_previewPatches;
+  const mdl::PatchNode* m_lastFramedPatch = nullptr;
+  vm::vec2f m_lastFramedPatchTexSize{0.0f, 0.0f};
+  bool m_patchZoomValid = false;
 
   ToolBox m_toolBox;
 

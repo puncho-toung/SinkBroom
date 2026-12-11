@@ -54,6 +54,21 @@ DrawShapeTool::DrawShapeTool(MapDocument& document)
       transaction.commit();
     }
   });
+  m_notifierConnection +=
+    m_extensionManager.parameters().parametersDidChangeNotifier.connect([this]() {
+      if (m_pendingShapeVolume)
+      {
+        update(m_pendingShapeVolume->currentBounds);
+        refreshViews();
+      }
+    });
+  m_notifierConnection +=
+    m_extensionManager.currentExtensionDidChangeNotifier.connect([this](size_t) {
+      if (m_pendingShapeVolume)
+      {
+        cancelPendingShapeVolume();
+      }
+    });
 }
 
 void DrawShapeTool::update(const vm::bbox3d& bounds)
@@ -70,8 +85,79 @@ void DrawShapeTool::update(const vm::bbox3d& bounds)
   });
 }
 
+bool DrawShapeTool::hasPendingShapeVolume() const
+{
+  return m_pendingShapeVolume.has_value();
+}
+
+const std::optional<ShapeVolumeDraft>& DrawShapeTool::pendingShapeVolume() const
+{
+  return m_pendingShapeVolume;
+}
+
+void DrawShapeTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
+{
+  m_pendingShapeVolume = std::move(draft);
+  update(m_pendingShapeVolume->currentBounds);
+  refreshViews();
+}
+
+bool DrawShapeTool::updateShapeVolumeExtrusion(
+  const InputState& inputState, const bool forceTrack)
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  if (!updateShapeVolumeDraftFromInput(
+        *m_pendingShapeVolume,
+        inputState,
+        grid(),
+        m_document.map().worldBounds(),
+        forceTrack))
+  {
+    return false;
+  }
+  update(m_pendingShapeVolume->currentBounds);
+  refreshViews();
+  return true;
+}
+
+bool DrawShapeTool::commitPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  const auto bounds = m_pendingShapeVolume->currentBounds;
+  m_pendingShapeVolume.reset();
+  if (!hasBrushes())
+  {
+    update(bounds);
+  }
+  createBrushes(groupNameForCreatedBrushes());
+  return true;
+}
+
+bool DrawShapeTool::cancelPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  m_pendingShapeVolume.reset();
+  clearBrushes();
+  refreshViews();
+  return true;
+}
+
 bool DrawShapeTool::cancel()
 {
+  if (cancelPendingShapeVolume())
+  {
+    return true;
+  }
+
   if (m_document.map().selection().hasAny())
   {
     // Let the map view deselect before we switch the shapes
@@ -84,6 +170,19 @@ bool DrawShapeTool::cancel()
 DrawShapeToolExtensionManager& DrawShapeTool::extensionManager()
 {
   return m_extensionManager;
+}
+
+DrawShapeToolExtensionKind DrawShapeTool::currentExtensionKind() const
+{
+  const auto idx = m_extensionManager.currentExtensionIndex();
+  return idx < DrawShapeToolExtensionKinds.size()
+           ? DrawShapeToolExtensionKinds[idx]
+           : DrawShapeToolExtensionKind::Cuboid;
+}
+
+void DrawShapeTool::doBrushesWereCreated()
+{
+  m_pendingShapeVolume.reset();
 }
 
 std::optional<std::string> DrawShapeTool::groupNameForCreatedBrushes() const

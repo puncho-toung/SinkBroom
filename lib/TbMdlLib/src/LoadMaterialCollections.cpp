@@ -693,6 +693,7 @@ std::string shaderMaterialName(
  */
 gl::Material makeShaderMaterial(
   const Quake3Shader& shader,
+  const std::filesystem::path& previewImagePath,
   const bool previewImageMissing,
   std::string name,
   std::shared_ptr<gl::TextureResource> textureResource)
@@ -700,6 +701,54 @@ gl::Material makeShaderMaterial(
   auto material = gl::Material{std::move(name), std::move(textureResource)};
   material.setSurfaceParms(shader.surfaceParms);
   material.setPreviewImageMissing(previewImageMissing);
+  if (!previewImageMissing && !previewImagePath.empty())
+  {
+    material.setPreviewImagePath(previewImagePath);
+  }
+  material.setHasStageTransform(shader.hasStageTransform);
+  material.setHasClampedStage(shader.hasClampedStage);
+  std::filesystem::path firstStageMap;
+  for (const auto& stage : shader.stages)
+  {
+    if (stage.map.empty())
+    {
+      continue;
+    }
+    if (firstStageMap.empty())
+    {
+      firstStageMap = stage.map;
+    }
+    if (
+      stage.lighting == Quake3ShaderStage::Lighting::Diffuse
+      && material.diffuseMapPath().empty())
+    {
+      material.setDiffuseMapPath(stage.map);
+    }
+    else if (
+      stage.lighting == Quake3ShaderStage::Lighting::Bump
+      && material.bumpMapPath().empty())
+    {
+      material.setBumpMapPath(stage.map);
+    }
+    else if (
+      stage.lighting == Quake3ShaderStage::Lighting::Specular
+      && material.specularMapPath().empty())
+    {
+      material.setSpecularMapPath(stage.map);
+    }
+  }
+  if (material.diffuseMapPath().empty() && !firstStageMap.empty())
+  {
+    material.setDiffuseMapPath(firstStageMap);
+  }
+  if (material.diffuseMapPath().empty() && !shader.editorImage.empty())
+  {
+    material.setDiffuseMapPath(shader.editorImage);
+  }
+  if (material.diffuseMapPath().empty() && !previewImageMissing && !previewImagePath.empty())
+  {
+    material.setDiffuseMapPath(previewImagePath);
+  }
   setCulling(material, shader.culling);
   if (shader.format == Quake3Shader::Format::Doom3)
   {
@@ -736,7 +785,7 @@ Result<gl::Material> loadShaderMaterial(
   }
 
   return makeShaderMaterial(
-    shader, previewImage.missing, std::move(shaderName), textureResource);
+    shader, previewImage.path, previewImage.missing, std::move(shaderName), textureResource);
 }
 
 Result<gl::Texture> findAndLoadTexture(
@@ -783,6 +832,8 @@ gl::Material makeTextureMaterial(
   const auto isMasked = isMipTexture(texturePath) && isMaskedTextureName(name);
 
   auto material = gl::Material{std::move(name), std::move(textureResource)};
+  material.setPreviewImagePath(texturePath);
+  material.setDiffuseMapPath(texturePath);
   if (isMasked)
   {
     material.setAlphaFunc(gl::MaterialAlphaFunc::Compare::GreaterEqual, 0.5f);
@@ -1358,6 +1409,7 @@ struct ModelMaterialCache::State
         });
         return makeShaderMaterial(
           *shader,
+          resolved.previewImage.path,
           resolved.previewImage.missing,
           std::move(name),
           std::move(sharedResource));

@@ -1217,7 +1217,7 @@ PatchUvSummary computePatchUvSummary(const BezierPatch& patch)
       }
       else
       {
-        if (colRate.y() > 0.0)
+        if (colRate.y() < 0.0)
         {
           signX = -1.0f;
         }
@@ -1471,6 +1471,11 @@ void applyPatchToFace(
 void setPatchUvOffset(
   BezierPatch& patch, const std::optional<float> xOffset, const std::optional<float> yOffset)
 {
+  if ((xOffset && !std::isfinite(*xOffset)) || (yOffset && !std::isfinite(*yOffset)))
+  {
+    return;
+  }
+
   const auto texSize = patchTextureSize(patch);
   const auto& cp00 = patch.controlPoint(0u, 0u);
 
@@ -1506,7 +1511,9 @@ void setPatchUvScale(
   {
     return;
   }
-  if ((xScale && std::abs(*xScale) < 1e-4f) || (yScale && std::abs(*yScale) < 1e-4f))
+  if (
+    (xScale && (!std::isfinite(*xScale) || std::abs(*xScale) < 1e-4f))
+    || (yScale && (!std::isfinite(*yScale) || std::abs(*yScale) < 1e-4f)))
   {
     return;
   }
@@ -1516,9 +1523,9 @@ void setPatchUvScale(
   const double texH = static_cast<double>(texSize.y());
 
   const auto summary = computePatchUvSummary(patch);
-  const auto bounds = computeUvBounds(patch);
-  const double centerTexU = bounds.centerU() * texW;
-  const double centerTexV = bounds.centerV() * texH;
+  const auto& cp00 = patch.controlPoint(0u, 0u);
+  const double pivotTexU = cp00[3] * texW;
+  const double pivotTexV = cp00[4] * texH;
 
   const double oldX =
     std::abs(summary.scale.x()) < 1e-6f ? 1.0 : static_cast<double>(summary.scale.x());
@@ -1528,8 +1535,8 @@ void setPatchUvScale(
   const double factorU = xScale ? (oldX / static_cast<double>(*xScale)) : 1.0;
   const double factorV = yScale ? (oldY / static_cast<double>(*yScale)) : 1.0;
 
-  // Apply non-uniform scale in the patch's un-rotated local UV basis so scaling X or Y
-  // on a rotated patch does not shear the texture or alter its rotation angle.
+  // Apply non-uniform scale in the patch's un-rotated local UV basis about cp(0,0) so
+  // scaling X or Y on a rotated patch does not shear the texture or shift the offset.
   const double rad = vm::to_radians(static_cast<double>(summary.rotation));
   const double cosA = std::cos(rad);
   const double sinA = std::sin(rad);
@@ -1541,12 +1548,12 @@ void setPatchUvScale(
     for (size_t c = 0u; c < cols; ++c)
     {
       auto& cp = patch.controlPoint(r, c);
-      const double dx = cp[3] * texW - centerTexU;
-      const double dy = cp[4] * texH - centerTexV;
+      const double dx = cp[3] * texW - pivotTexU;
+      const double dy = cp[4] * texH - pivotTexV;
       const double localX = (cosA * dx + sinA * dy) * factorU;
       const double localY = (-sinA * dx + cosA * dy) * factorV;
-      const double outX = cosA * localX - sinA * localY + centerTexU;
-      const double outY = sinA * localX + cosA * localY + centerTexV;
+      const double outX = cosA * localX - sinA * localY + pivotTexU;
+      const double outY = sinA * localX + cosA * localY + pivotTexV;
       cp[3] = outX / texW;
       cp[4] = outY / texH;
     }
@@ -1562,12 +1569,55 @@ void setPatchUvRotation(BezierPatch& patch, const float newAngleDegrees)
 void rotatePatchUv(BezierPatch& patch, const float angleDeltaDegrees)
 {
   const auto texSize = patchTextureSize(patch);
+  const auto& cp00 = patch.controlPoint(0u, 0u);
+  const auto pivotTexels = vm::vec2f{
+    static_cast<float>(cp00[3] * static_cast<double>(texSize.x())),
+    static_cast<float>(cp00[4] * static_cast<double>(texSize.y())),
+  };
+  rotatePatchUvAbout(patch, angleDeltaDegrees, pivotTexels);
+}
+
+void translatePatchUvInUvSpace(BezierPatch& patch, const vm::vec2f& deltaTexels)
+{
+  if (
+    !std::isfinite(deltaTexels.x()) || !std::isfinite(deltaTexels.y())
+    || (deltaTexels.x() == 0.0f && deltaTexels.y() == 0.0f))
+  {
+    return;
+  }
+
+  const auto texSize = patchTextureSize(patch);
+  const double du = static_cast<double>(deltaTexels.x()) / static_cast<double>(texSize.x());
+  const double dv = static_cast<double>(deltaTexels.y()) / static_cast<double>(texSize.y());
+
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    for (size_t c = 0u; c < cols; ++c)
+    {
+      auto& cp = patch.controlPoint(r, c);
+      cp[3] += du;
+      cp[4] += dv;
+    }
+  }
+}
+
+void rotatePatchUvAbout(
+  BezierPatch& patch, const float angleDeltaDegrees, const vm::vec2f& pivotTexels)
+{
+  if (
+    !std::isfinite(angleDeltaDegrees) || std::abs(angleDeltaDegrees) < 1e-6f
+    || !std::isfinite(pivotTexels.x()) || !std::isfinite(pivotTexels.y()))
+  {
+    return;
+  }
+
+  const auto texSize = patchTextureSize(patch);
   const double texW = static_cast<double>(texSize.x());
   const double texH = static_cast<double>(texSize.y());
-
-  const auto bounds = computeUvBounds(patch);
-  const double centerTexU = bounds.centerU() * texW;
-  const double centerTexV = bounds.centerV() * texH;
+  const double pivotTexU = static_cast<double>(pivotTexels.x());
+  const double pivotTexV = static_cast<double>(pivotTexels.y());
 
   const double rad = vm::to_radians(static_cast<double>(angleDeltaDegrees));
   const double cosA = std::cos(rad);
@@ -1580,12 +1630,46 @@ void rotatePatchUv(BezierPatch& patch, const float angleDeltaDegrees)
     for (size_t c = 0u; c < cols; ++c)
     {
       auto& cp = patch.controlPoint(r, c);
-      const double dx = cp[3] * texW - centerTexU;
-      const double dy = cp[4] * texH - centerTexV;
-      const double rx = cosA * dx - sinA * dy + centerTexU;
-      const double ry = sinA * dx + cosA * dy + centerTexV;
+      const double dx = cp[3] * texW - pivotTexU;
+      const double dy = cp[4] * texH - pivotTexV;
+      const double rx = cosA * dx - sinA * dy + pivotTexU;
+      const double ry = sinA * dx + cosA * dy + pivotTexV;
       cp[3] = rx / texW;
       cp[4] = ry / texH;
+    }
+  }
+}
+
+void scalePatchUvAbout(
+  BezierPatch& patch, const vm::vec2f& factor, const vm::vec2f& pivotTexels)
+{
+  if (
+    !std::isfinite(factor.x()) || !std::isfinite(factor.y())
+    || !std::isfinite(pivotTexels.x()) || !std::isfinite(pivotTexels.y())
+    || std::abs(factor.x()) < 1e-5f || std::abs(factor.y()) < 1e-5f)
+  {
+    return;
+  }
+
+  const auto texSize = patchTextureSize(patch);
+  const double texW = static_cast<double>(texSize.x());
+  const double texH = static_cast<double>(texSize.y());
+  const double pivotTexU = static_cast<double>(pivotTexels.x());
+  const double pivotTexV = static_cast<double>(pivotTexels.y());
+  const double fx = static_cast<double>(factor.x());
+  const double fy = static_cast<double>(factor.y());
+
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    for (size_t c = 0u; c < cols; ++c)
+    {
+      auto& cp = patch.controlPoint(r, c);
+      const double dx = cp[3] * texW - pivotTexU;
+      const double dy = cp[4] * texH - pivotTexV;
+      cp[3] = (pivotTexU + dx * fx) / texW;
+      cp[4] = (pivotTexV + dy * fy) / texH;
     }
   }
 }

@@ -117,6 +117,12 @@ Material::Material(Material&& other)
   , m_blendFunc{std::move(other.m_blendFunc)}
   , m_alphaFunc{std::move(other.m_alphaFunc)}
   , m_previewImageMissing{other.m_previewImageMissing}
+  , m_hasStageTransform{other.m_hasStageTransform}
+  , m_hasClampedStage{other.m_hasClampedStage}
+  , m_previewImagePath{std::move(other.m_previewImagePath)}
+  , m_diffuseMapPath{std::move(other.m_diffuseMapPath)}
+  , m_bumpMapPath{std::move(other.m_bumpMapPath)}
+  , m_specularMapPath{std::move(other.m_specularMapPath)}
 {
 }
 
@@ -133,6 +139,12 @@ Material& Material::operator=(Material&& other)
   m_blendFunc = std::move(other.m_blendFunc);
   m_alphaFunc = std::move(other.m_alphaFunc);
   m_previewImageMissing = other.m_previewImageMissing;
+  m_hasStageTransform = other.m_hasStageTransform;
+  m_hasClampedStage = other.m_hasClampedStage;
+  m_previewImagePath = std::move(other.m_previewImagePath);
+  m_diffuseMapPath = std::move(other.m_diffuseMapPath);
+  m_bumpMapPath = std::move(other.m_bumpMapPath);
+  m_specularMapPath = std::move(other.m_specularMapPath);
   return *this;
 }
 
@@ -266,6 +278,66 @@ bool Material::previewImageMissing() const
 void Material::setPreviewImageMissing(const bool previewImageMissing)
 {
   m_previewImageMissing = previewImageMissing;
+}
+
+bool Material::hasStageTransform() const
+{
+  return m_hasStageTransform;
+}
+
+void Material::setHasStageTransform(const bool hasStageTransform)
+{
+  m_hasStageTransform = hasStageTransform;
+}
+
+bool Material::hasClampedStage() const
+{
+  return m_hasClampedStage;
+}
+
+void Material::setHasClampedStage(const bool hasClampedStage)
+{
+  m_hasClampedStage = hasClampedStage;
+}
+
+const std::filesystem::path& Material::previewImagePath() const
+{
+  return m_previewImagePath;
+}
+
+void Material::setPreviewImagePath(std::filesystem::path previewImagePath)
+{
+  m_previewImagePath = std::move(previewImagePath);
+}
+
+const std::filesystem::path& Material::diffuseMapPath() const
+{
+  return m_diffuseMapPath;
+}
+
+void Material::setDiffuseMapPath(std::filesystem::path diffuseMapPath)
+{
+  m_diffuseMapPath = std::move(diffuseMapPath);
+}
+
+const std::filesystem::path& Material::bumpMapPath() const
+{
+  return m_bumpMapPath;
+}
+
+void Material::setBumpMapPath(std::filesystem::path bumpMapPath)
+{
+  m_bumpMapPath = std::move(bumpMapPath);
+}
+
+const std::filesystem::path& Material::specularMapPath() const
+{
+  return m_specularMapPath;
+}
+
+void Material::setSpecularMapPath(std::filesystem::path specularMapPath)
+{
+  m_specularMapPath = std::move(specularMapPath);
 }
 
 size_t Material::usageCount() const

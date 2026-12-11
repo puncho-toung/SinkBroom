@@ -98,6 +98,13 @@ private:
   QLineEdit* m_colorEditor = nullptr;
   QAbstractButton* m_colorUnsetButton = nullptr;
 
+  QWidget* m_patchInfoWidget = nullptr;
+  QLabel* m_patchGridLabel = nullptr;
+  QLabel* m_patchSubdivLabel = nullptr;
+  QPushButton* m_patchInvertButton = nullptr;
+  QPushButton* m_patchNaturalButton = nullptr;
+  QPushButton* m_patchWorldButton = nullptr;
+
   SignalDelayer* m_updateControlsSignalDelayer = nullptr;
 
   NotifierConnection m_notifierConnection;
@@ -134,6 +141,7 @@ private:
   void createGui(AppController& appController);
   QWidget* createButtonsWidget();
   QWidget* createAttribsWidget();
+  QWidget* createPatchInfoWidget();
 
   void bindEvents();
 

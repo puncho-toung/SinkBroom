@@ -142,6 +142,10 @@ public:
   std::vector<std::string> referencedTables;
   // Doom 3 only: the decl lacks its closing brace and runs to the end of its file.
   bool unterminated = false;
+  // Doom 3 only: whether any stage carries a texture transform (scroll/translate/scale/
+  // centerScale/shear/rotate) or clamp flag (clamp/zeroclamp/alphazeroclamp).
+  bool hasStageTransform = false;
+  bool hasClampedStage = false;
 
 public:
   Quake3ShaderStage& addStage();

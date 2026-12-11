@@ -33,12 +33,15 @@ GameInfo makeGameInfo(GameConfig gameConfig)
     std::filesystem::path{"Games"} / gameConfig.name / "Default Engine";
   const auto prefabPathPrefPath =
     std::filesystem::path{"Games"} / gameConfig.name / "Prefab Path";
+  const auto hotspotPathPrefPath =
+    std::filesystem::path{"Games"} / gameConfig.name / "Hotspot Path";
 
   return GameInfo{
     std::move(gameConfig),
     Preference<std::filesystem::path>{gamePathPrefPath, {}},
     Preference<std::filesystem::path>{defaultEnginePrefPath, {}},
     Preference<std::filesystem::path>{prefabPathPrefPath, {}},
+    Preference<std::filesystem::path>{hotspotPathPrefPath, {}},
   };
 }
 

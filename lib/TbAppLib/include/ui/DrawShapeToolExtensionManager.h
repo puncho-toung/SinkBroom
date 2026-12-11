@@ -51,6 +51,7 @@ public:
   const std::vector<DrawShapeToolExtension*> extensions() const;
 
   const DrawShapeToolExtension& currentExtension() const;
+  size_t currentExtensionIndex() const;
   bool setCurrentExtensionIndex(size_t currentExtensionIndex);
 
   Result<std::vector<mdl::Brush>> createBrushes(const vm::bbox3d& bounds) const;

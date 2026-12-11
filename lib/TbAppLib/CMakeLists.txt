@@ -29,6 +29,7 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreateEntityToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreatePrefabTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreatePrefabToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/DropHotspotToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeToolController2D.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeToolController3D.cpp
@@ -68,6 +69,7 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SculptPaintToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectionTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SetBrushFaceAttributesTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ShapeVolumeDraft.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ShearTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ShearToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepTool.cpp
@@ -81,6 +83,7 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvCameraTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvOffsetTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvOriginTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/UvPatchOffsetTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvRotateTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvScaleTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvShearTool.cpp
@@ -119,6 +122,7 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreateEntityToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreatePrefabTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreatePrefabToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DropHotspotToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeToolController2D.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeToolController3D.h
@@ -162,6 +166,7 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SculptPaintToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SelectionTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SetBrushFaceAttributesTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ShapeVolumeDraft.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ShearTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ShearToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepTool.h
@@ -175,6 +180,7 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvCameraTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvOffsetTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvOriginTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvPatchOffsetTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvRotateTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvScaleTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvShearTool.h

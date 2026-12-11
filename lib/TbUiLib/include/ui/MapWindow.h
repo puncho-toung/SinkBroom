@@ -91,6 +91,7 @@ class CompilationDialog;
 class Console;
 class FaceInspector;
 class GeometryToolsDockWidget;
+class HotspotLibraryController;
 class MapDocument;
 class MapViewBase;
 class MapViewToolBox;
@@ -138,6 +139,7 @@ private:
    */
   QPointer<MapViewBase> m_currentMapView;
   Console* m_console = nullptr;
+  HotspotLibraryController* m_hotspotLibraryController = nullptr;
   SidebarManager* m_sidebarManager = nullptr;
   SculptPaintDockWidget* m_sculptPaintDock = nullptr;
   bool m_sculptDockPositioned = false;
@@ -229,6 +231,7 @@ private:
   SignalDelayer* m_updateTitleSignalDelayer = nullptr;
   SignalDelayer* m_updateActionStateSignalDelayer = nullptr;
   SignalDelayer* m_updateStatusBarSignalDelayer = nullptr;
+  uint32_t m_hotspotRerollSalt = 0u;
 
 public:
   /**
@@ -539,6 +542,11 @@ public:
   void wrapUv(mdl::UvWrapMode mode, bool seamlessFit = true);
   bool canWrapUv() const;
 
+  void nextHotspotIsland();
+  void previousHotspotIsland();
+  void rerollHotspotIsland();
+  bool canCycleHotspotIsland() const;
+
   void toggleAlignmentLock();
   void toggleUvLock();
 
@@ -594,6 +602,11 @@ public:
 
   void toggleToolSidebar();
   bool toolSidebarVisible() const;
+
+  void openTextureDoc();
+  void openHotspotSheetInTextureDoc(const std::filesystem::path& path);
+  void importDroppedMaterialImages(const std::vector<std::filesystem::path>& paths);
+  HotspotLibraryController* hotspotLibraryController() const;
 
   void toggleGeometryToolsPalette();
   bool geometryToolsPaletteVisible() const;

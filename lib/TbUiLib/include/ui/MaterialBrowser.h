@@ -76,8 +76,10 @@ public:
   void setGroup(bool group);
   void setHideUnused(bool hideUnused);
   void setFilterText(const std::string& filterText);
+  void setDndEnabled(bool enabled);
 signals:
   void materialSelected(const gl::Material* material);
+  void materialActivated(const gl::Material* material);
 
 private:
   void createGui(AppController& appController, MaterialBrowserScope scope);

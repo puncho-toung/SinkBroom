@@ -127,6 +127,14 @@ private:
   // Set when no image was found for the material, so that its texture is a placeholder.
   bool m_previewImageMissing = false;
 
+  // Hotspot validation metadata (from Doom 3 material stages) & PBR stage image paths.
+  bool m_hasStageTransform = false;
+  bool m_hasClampedStage = false;
+  std::filesystem::path m_previewImagePath;
+  std::filesystem::path m_diffuseMapPath;
+  std::filesystem::path m_bumpMapPath;
+  std::filesystem::path m_specularMapPath;
+
   kdl_reflect_decl(
     Material,
     m_name,
@@ -193,6 +201,24 @@ public:
    */
   bool previewImageMissing() const;
   void setPreviewImageMissing(bool previewImageMissing);
+
+  bool hasStageTransform() const;
+  void setHasStageTransform(bool hasStageTransform);
+
+  bool hasClampedStage() const;
+  void setHasClampedStage(bool hasClampedStage);
+
+  const std::filesystem::path& previewImagePath() const;
+  void setPreviewImagePath(std::filesystem::path previewImagePath);
+
+  const std::filesystem::path& diffuseMapPath() const;
+  void setDiffuseMapPath(std::filesystem::path diffuseMapPath);
+
+  const std::filesystem::path& bumpMapPath() const;
+  void setBumpMapPath(std::filesystem::path bumpMapPath);
+
+  const std::filesystem::path& specularMapPath() const;
+  void setSpecularMapPath(std::filesystem::path specularMapPath);
 
   size_t usageCount() const;
   void incUsageCount() const;

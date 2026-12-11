@@ -150,7 +150,10 @@ const Tool& UvOffsetTool::tool() const
 std::unique_ptr<GestureTracker> UvOffsetTool::acceptMouseDrag(
   const InputState& inputState)
 {
-  contract_pre(m_helper.valid());
+  if (!m_helper.valid())
+  {
+    return nullptr;
+  }
 
   if (
     !inputState.modifierKeysPressed(ModifierKeys::None)

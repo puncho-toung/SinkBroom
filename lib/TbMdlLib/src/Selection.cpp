@@ -176,6 +176,11 @@ std::vector<BrushNode*> computeAllBrushes(const Selection& selection)
 
 std::vector<PatchNode*> computeAllPatches(const Selection& selection)
 {
+  if (selection.hasPatchFaces())
+  {
+    return selection.patchFaces;
+  }
+
   auto result = std::vector<PatchNode*>{};
 
   for (auto* node : selection.nodes)
@@ -506,6 +511,8 @@ void Selection::update(const SelectionChange& selectionChange)
 
   applyChange(
     brushFaces, selectionChange.deselectedBrushFaces, selectionChange.selectedBrushFaces);
+  applyChange(
+    patchFaces, selectionChange.deselectedPatchFaces, selectionChange.selectedPatchFaces);
 
   if (nodes.empty())
   {
@@ -602,6 +609,7 @@ void Selection::clear()
   entities.clear();
   brushes.clear();
   patches.clear();
+  patchFaces.clear();
 
   m_brushEntityCounts.clear();
   m_patchEntityCounts.clear();
@@ -696,7 +704,7 @@ void Selection::invalidateFaceSummary()
 
 bool Selection::hasAny() const
 {
-  return hasNodes() || hasBrushFaces();
+  return hasNodes() || hasBrushFaces() || hasPatchFaces();
 }
 
 bool Selection::hasNodes() const
@@ -757,6 +765,16 @@ bool Selection::hasBrushFaces() const
 bool Selection::hasAnyBrushFaces() const
 {
   return hasBrushFaces() || hasBrushes();
+}
+
+bool Selection::hasPatchFaces() const
+{
+  return !patchFaces.empty();
+}
+
+bool Selection::hasAnyFaces() const
+{
+  return hasBrushFaces() || hasPatchFaces();
 }
 
 void Selection::ensureAggregates() const

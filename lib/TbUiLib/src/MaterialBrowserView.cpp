@@ -596,6 +596,33 @@ void MaterialBrowserView::doLeftClick(Layout& layout, const float x, const float
   }
 }
 
+void MaterialBrowserView::doLeftDoubleClick(Layout& layout, const float x, const float y)
+{
+  if (const auto* cell = layout.cellAt(x, y))
+  {
+    const auto& material = cellData(*cell);
+    setSelectedMaterial(&material);
+    emit materialActivated(&material);
+
+    update();
+  }
+}
+
+void MaterialBrowserView::setDndEnabled(const bool enabled)
+{
+  m_dndEnabled = enabled;
+}
+
+bool MaterialBrowserView::dndEnabled()
+{
+  return m_dndEnabled;
+}
+
+QString MaterialBrowserView::dndData(const Cell& cell)
+{
+  return QString::fromStdString(cellData(cell).name());
+}
+
 QString MaterialBrowserView::tooltip(const Cell& cell)
 {
   const auto& material = cellData(cell);

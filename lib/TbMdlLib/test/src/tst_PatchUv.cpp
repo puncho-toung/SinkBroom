@@ -18,13 +18,17 @@
  */
 
 #include "gl/Material.h"
+#include "gl/MaterialCollection.h"
+#include "gl/MaterialManager.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
 #include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
+#include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/Group.h"
@@ -32,6 +36,8 @@
 #include "mdl/Map.h"
 #include "mdl/MapFixture.h"
 #include "mdl/MapFormat.h"
+#include "mdl/Map_Assets.h"
+#include "mdl/Map_Brushes.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Patches.h"
 #include "mdl/Map_Selection.h"
@@ -39,9 +45,11 @@
 #include "mdl/PatchPrimitives.h"
 #include "mdl/PatchUtils.h"
 #include "mdl/PatchUv.h"
+#include "mdl/PushSelection.h"
 #include "mdl/Selection.h"
 #include "mdl/TestFactory.h"
 #include "mdl/UvAttributes.h"
+#include "mdl/WorldNode.h"
 
 #include "kd/result.h"
 
@@ -509,10 +517,10 @@ TEST_CASE("PatchUv.directTransformAndAlignmentOps")
     autoFitPatchUv(patch);
     checkUvBounds(patch, 0.0, 1.0, 0.0, 1.0);
 
-    // Scale to 0.5 tile span and test trimSheet vs fitToFace
+    // Scale to 0.5 tile span (pivoting on cp(0,0)) and test trimSheet vs fitToFace
     setPatchUvScale(patch, 2.0f, 2.0f);
     fitPatchUv(patch, UvFitDirection::Horizontal, UvPolicy::best, UvFitMode::fitToFace);
-    checkUvBounds(patch, 0.0, 1.0, 0.25, 0.75);
+    checkUvBounds(patch, 0.0, 1.0, 0.0, 0.5);
 
     fitPatchUv(patch, UvFitDirection::Vertical, UvPolicy::best, UvFitMode::trimSheet);
     checkUvBounds(patch, 0.0, 1.0, 0.0, 0.5);
@@ -838,6 +846,201 @@ TEST_CASE("PatchUv.scaleGuardsAndUntexturedConsistency")
     CHECK(summary.rotation == vm::approx{45.0f, 1e-2f});
     CHECK(summary.scale.x() == vm::approx{2.0f, 1e-2f});
     CHECK(summary.scale.y() == vm::approx{1.0f, 1e-2f});
+  }
+
+  SECTION("setPatchUvScale and setPatchUvRotation keep cp(0,0) offset invariant")
+  {
+    auto mat = gl::Material{"tex", gl::createTextureResource(gl::Texture{64, 64})};
+    auto patch = makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex");
+    patch.setMaterial(&mat);
+
+    setPatchUvOffset(patch, 12.0f, -8.0f);
+    const auto offBefore = computePatchUvSummary(patch).offset;
+
+    setPatchUvScale(patch, 2.0f, 0.5f);
+    CHECK(computePatchUvSummary(patch).offset == vm::approx{offBefore, 1e-4f});
+
+    setPatchUvRotation(patch, 30.0f);
+    CHECK(computePatchUvSummary(patch).offset == vm::approx{offBefore, 1e-4f});
+  }
+
+  SECTION("translatePatchUvInUvSpace, rotatePatchUvAbout, and scalePatchUvAbout")
+  {
+    auto mat = gl::Material{"tex", gl::createTextureResource(gl::Texture{64, 64})};
+    auto patch = makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex");
+    patch.setMaterial(&mat);
+
+    translatePatchUvInUvSpace(patch, vm::vec2f{16.0f, -32.0f});
+    CHECK(computePatchUvSummary(patch).offset == vm::approx{vm::vec2f{16.0f, -32.0f}, 1e-4f});
+
+    const auto pivot = vm::vec2f{16.0f, -32.0f};
+    scalePatchUvAbout(patch, vm::vec2f{0.5f, 0.5f}, pivot);
+    CHECK(computePatchUvSummary(patch).offset == vm::approx{pivot, 1e-4f});
+    CHECK(computePatchUvSummary(patch).scale == vm::approx{vm::vec2f{2.0f, 2.0f}, 1e-3f});
+
+    rotatePatchUvAbout(patch, 90.0f, pivot);
+    CHECK(computePatchUvSummary(patch).offset == vm::approx{pivot, 1e-4f});
+    CHECK(computePatchUvSummary(patch).rotation == vm::approx{90.0f, 1e-3f});
+  }
+
+  SECTION("non-finite parameters are safe no-ops and 90-deg negative scale stays stable")
+  {
+    auto mat = gl::Material{"tex", gl::createTextureResource(gl::Texture{64, 64})};
+    auto patch = makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex");
+    patch.setMaterial(&mat);
+
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+    const auto origCps = patch.controlPoints();
+    setPatchUvOffset(patch, nanVal, 10.0f);
+    setPatchUvScale(patch, nanVal, std::nullopt);
+    setPatchUvScale(patch, infVal, std::nullopt);
+    rotatePatchUvAbout(patch, 45.0f, vm::vec2f{nanVal, 0.0f});
+    scalePatchUvAbout(patch, vm::vec2f{2.0f, 2.0f}, vm::vec2f{0.0f, infVal});
+    CHECK(patch.controlPoints() == origCps);
+
+    setPatchUvRotation(patch, 90.0f);
+    setPatchUvScale(patch, -1.0f, std::nullopt);
+    const auto flipped = computePatchUvSummary(patch);
+    CHECK(flipped.scale.x() == vm::approx{-1.0f, 1e-2f});
+    CHECK(flipped.scale.y() == vm::approx{1.0f, 1e-2f});
+
+    setPatchUvScale(patch, -2.0f, std::nullopt);
+    const auto scaled = computePatchUvSummary(patch);
+    CHECK(scaled.scale.x() == vm::approx{-2.0f, 1e-2f});
+    CHECK(scaled.scale.y() == vm::approx{1.0f, 1e-2f});
+  }
+
+  SECTION("Map_Patches no-op UV calls push no undo command")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create();
+    auto* patchNode = new PatchNode{makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex")};
+    addNodes(map, {{&parentForNodes(map), {patchNode}}});
+    selectNodes(map, {patchNode});
+
+    const auto* beforeUndo = map.undoCommandName();
+    CHECK_FALSE(translatePatchUvInUvSpace(map, vm::vec2f{0.0f, 0.0f}));
+    CHECK_FALSE(rotatePatchUvAbout(map, 0.0f, vm::vec2f{0.0f, 0.0f}));
+    CHECK_FALSE(scalePatchUvAbout(map, vm::vec2f{1.0f, 1.0f}, vm::vec2f{0.0f, 0.0f}));
+    CHECK(map.undoCommandName() == beforeUndo);
+  }
+}
+
+TEST_CASE("PatchUv.exitCrashRegressionAndFaceSelection")
+{
+  SECTION("NodeContents strips BezierPatch material so reloadMaterialCollections and Map destruction never crash")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create();
+    {
+      auto mats = std::vector<gl::Material>{};
+      mats.emplace_back("tex_a", gl::createTextureResource(gl::Texture{64, 64}));
+      mats.emplace_back("tex_b", gl::createTextureResource(gl::Texture{64, 64}));
+      auto cols = std::vector<gl::MaterialCollection>{};
+      cols.emplace_back("test", std::move(mats));
+      map.materialManager().setMaterialCollections(std::move(cols));
+    }
+
+    auto* patchNode = new PatchNode{makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex_a")};
+    addNodes(map, {{&parentForNodes(map), {patchNode}}});
+    REQUIRE(patchNode->patch().material() != nullptr);
+    CHECK(patchNode->patch().material()->usageCount() == 1u);
+
+    // Mutate patch UVs and material -> creates SwapNodeContentsCommand holding NodeContents(BezierPatch)
+    selectPatchFaces(map, {patchNode});
+    REQUIRE(translatePatchUvInUvSpace(map, vm::vec2f{16.0f, 8.0f}));
+    REQUIRE(setPatchMaterial(map, "tex_b"));
+    REQUIRE(patchNode->patch().material() != nullptr);
+    CHECK(patchNode->patch().material()->name() == "tex_b");
+
+    // Reloading material collections destroys all old gl::Material objects; undo history
+    // must NOT hold dangling AssetReference<gl::Material> pointers.
+    reloadMaterialCollections(map);
+    map.undoCommand();
+    CHECK(patchNode->patch().materialName() == "tex_a");
+    // Destroying fixture/Map here exercises ~CommandProcessor -> ~NodeContents -> ~BezierPatch
+  }
+
+  SECTION("selectPatchFaces enables face-mode selection, UV ops, undo/redo, and PushSelection")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create(MapFixtureConfig{.mapFormat = MapFormat::Valve});
+
+    auto* patchNode = new PatchNode{makeFlatZPatch(0.0, -64.0, 64.0, 0.0, 0.0, "tex_a")};
+    addNodes(map, {{&parentForNodes(map), {patchNode}}});
+
+    selectPatchFaces(map, {patchNode});
+    CHECK(patchNode->faceSelected());
+    CHECK_FALSE(patchNode->selected());
+    CHECK_FALSE(map.selection().hasNodes());
+    CHECK(map.selection().hasPatchFaces());
+    CHECK(map.selection().hasAnyFaces());
+    CHECK(map.selection().hasAny());
+    CHECK(map.selection().allPatches() == std::vector<PatchNode*>{patchNode});
+    CHECK(map.currentMaterialName() == "tex_a");
+
+    // UV operations operate on face-selected patches directly
+    REQUIRE(
+      translatePatchUv(map, vm::vec3f{0, 1, 0}, vm::vec3f{1, 0, 0}, vm::vec2f{16.0f, 0.0f}));
+    CHECK(computePatchUvSummary(patchNode->patch()).offset.x() == vm::approx{-16.0f, 1e-3f});
+    REQUIRE(rotatePatchUv(map, 90.0f));
+    CHECK(computePatchUvSummary(patchNode->patch()).rotation == vm::approx{90.0f, 1e-3f});
+    REQUIRE(setPatchMaterial(map, "tex_b"));
+    CHECK(patchNode->patch().materialName() == "tex_b");
+
+    // Deselect and undo back to patch face selection
+    deselectAll(map);
+    CHECK_FALSE(patchNode->faceSelected());
+    CHECK_FALSE(map.selection().hasPatchFaces());
+    map.undoCommand();
+    CHECK(patchNode->faceSelected());
+    CHECK(map.selection().patchFaces == std::vector<PatchNode*>{patchNode});
+  }
+
+  SECTION("mixed brushFaces + patchFaces via convertToFaceSelection, PushSelection, closed group, and removal")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create(MapFixtureConfig{.mapFormat = MapFormat::Valve});
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "wall") | kdl::value()};
+    auto* patchNode = new PatchNode{makeFlatZPatch(128.0, 0.0, 192.0, 64.0, 0.0, "patch")};
+    auto* groupNode = new GroupNode{Group{"closed_group"}};
+    auto* groupedPatch =
+      new PatchNode{makeFlatZPatch(256.0, 0.0, 320.0, 64.0, 0.0, "grouped")};
+    groupNode->addChild(groupedPatch);
+
+    addNodes(map, {{&parentForNodes(map), {brushNode, patchNode, groupNode}}});
+
+    // Patch inside closed group is selectable as a patch face (matching brush faces)
+    CHECK_FALSE(map.editorContext().selectable(*groupedPatch));
+    CHECK(map.editorContext().selectablePatchFace(*groupedPatch));
+    selectPatchFaces(map, {groupedPatch});
+    CHECK(groupedPatch->faceSelected());
+    CHECK(map.selection().patchFaces == std::vector<PatchNode*>{groupedPatch});
+    deselectAll(map);
+
+    // Converting mixed brush + patch node selection produces both brushFaces and patchFaces
+    selectNodes(map, {brushNode, patchNode});
+    convertToFaceSelection(map);
+    CHECK_FALSE(map.selection().hasNodes());
+    CHECK(map.selection().brushFaces.size() == brushNode->brush().faceCount());
+    CHECK(map.selection().patchFaces == std::vector<PatchNode*>{patchNode});
+
+    // PushSelection preserves BOTH brushFaces and patchFaces
+    {
+      const auto push = PushSelection{map};
+      deselectAll(map);
+      CHECK_FALSE(map.selection().hasAny());
+    }
+    CHECK(map.selection().brushFaces.size() == brushNode->brush().faceCount());
+    CHECK(map.selection().patchFaces == std::vector<PatchNode*>{patchNode});
+
+    // Removing a face-selected patch cleanly removes it from Selection::patchFaces
+    removeNodes(map, {patchNode});
+    CHECK(map.selection().patchFaces.empty());
   }
 }
 

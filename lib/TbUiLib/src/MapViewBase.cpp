@@ -26,6 +26,7 @@
 #include <QMimeData>
 #include <QShortcut>
 #include <QString>
+#include <QUrl>
 #include <QtGlobal>
 
 #include "base/Logger.h"
@@ -88,6 +89,8 @@
 #include "ui/MapViewActivationTracker.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
+#include "ui/MaterialAssemblerWidget.h"
+#include "ui/QPathUtils.h"
 #include "ui/QKeySequenceUtils.h"
 #include "ui/SculptPaintTool.h"
 #include "ui/SelectionTool.h"
@@ -1196,7 +1199,7 @@ ActionContext::Type MapViewBase::actionContext() const
   const auto selectionContext =
     m_toolBox.selectionOwnedByTool()  ? ActionContext::SelectionOwnedByTool
     : map.selection().hasNodes()      ? ActionContext::NodeSelection
-    : map.selection().hasBrushFaces() ? ActionContext::FaceSelection
+    : map.selection().hasAnyFaces()   ? ActionContext::FaceSelection
                                       : ActionContext::NoSelection;
   return viewContext | toolContext | selectionContext;
 }
@@ -1772,10 +1775,26 @@ void MapViewBase::showPopupMenuLater()
 void MapViewBase::beforePopupMenu() {}
 
 /**
- * Forward drag and drop events from QWidget to ToolBoxConnector
+ * Forward drag and drop events from QWidget to ToolBoxConnector, except local image
+ * file drops which route to Material Assembler (D-MA-7).
  */
 void MapViewBase::dragEnterEvent(QDragEnterEvent* dragEnterEvent)
 {
+  if (dragEnterEvent->mimeData()->hasUrls())
+  {
+    const auto urls = dragEnterEvent->mimeData()->urls();
+    const bool hasImages = std::ranges::any_of(urls, [](const auto& url) {
+      return url.isLocalFile()
+             && MaterialAssemblerWidget::isSupportedMaterialImagePath(
+               pathFromQString(url.toLocalFile()));
+    });
+    if (hasImages)
+    {
+      dragEnterEvent->acceptProposedAction();
+      return;
+    }
+  }
+
   if (dragEnter(
         static_cast<float>(dragEnterEvent->position().x()),
         static_cast<float>(dragEnterEvent->position().y()),
@@ -1792,6 +1811,21 @@ void MapViewBase::dragLeaveEvent(QDragLeaveEvent*)
 
 void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
 {
+  if (dragMoveEvent->mimeData()->hasUrls())
+  {
+    const auto urls = dragMoveEvent->mimeData()->urls();
+    const bool hasImages = std::ranges::any_of(urls, [](const auto& url) {
+      return url.isLocalFile()
+             && MaterialAssemblerWidget::isSupportedMaterialImagePath(
+               pathFromQString(url.toLocalFile()));
+    });
+    if (hasImages)
+    {
+      dragMoveEvent->acceptProposedAction();
+      return;
+    }
+  }
+
   dragMove(
     static_cast<float>(dragMoveEvent->position().x()),
     static_cast<float>(dragMoveEvent->position().y()),
@@ -1801,6 +1835,31 @@ void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
 
 void MapViewBase::dropEvent(QDropEvent* dropEvent)
 {
+  if (dropEvent->mimeData()->hasUrls())
+  {
+    auto imagePaths = std::vector<std::filesystem::path>{};
+    for (const auto& url : dropEvent->mimeData()->urls())
+    {
+      if (url.isLocalFile())
+      {
+        const auto path = pathFromQString(url.toLocalFile());
+        if (MaterialAssemblerWidget::isSupportedMaterialImagePath(path))
+        {
+          imagePaths.push_back(path);
+        }
+      }
+    }
+    if (!imagePaths.empty())
+    {
+      dropEvent->acceptProposedAction();
+      if (auto* mapWindow = qobject_cast<MapWindow*>(window()))
+      {
+        mapWindow->importDroppedMaterialImages(imagePaths);
+      }
+      return;
+    }
+  }
+
   dragDrop(
     static_cast<float>(dropEvent->position().x()),
     static_cast<float>(dropEvent->position().y()),

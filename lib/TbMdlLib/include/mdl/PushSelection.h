@@ -30,6 +30,7 @@ namespace tb::mdl
 struct BrushNodeFacePair;
 class Map;
 class Node;
+class PatchNode;
 
 class PushSelection
 {
@@ -37,6 +38,7 @@ private:
   Map& m_map;
   std::vector<Node*> m_nodes;
   std::vector<BrushFaceHandle> m_faces;
+  std::vector<PatchNode*> m_patchFaces;
 
 public:
   explicit PushSelection(Map& map);

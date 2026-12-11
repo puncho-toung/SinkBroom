@@ -77,6 +77,7 @@
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Groups.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_NodeVisibility.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Patches.h"
@@ -117,6 +118,12 @@
 #include "ui/FaceInspector.h"
 #include "ui/FaceTool.h"
 #include "ui/GeometryToolsPalette.h"
+#include "ui/HotspotInspector.h"
+#include "ui/HotspotEditorRegistry.h"
+#include "ui/HotspotLibraryController.h"
+#include "ui/MaterialAssemblerWidget.h"
+#include "ui/TextureDocStartDialog.h"
+#include "ui/TextureDocWindow.h"
 #include "ui/ImageUtils.h"
 #include "ui/InsetTool.h"
 #include "ui/ShearTool.h"
@@ -383,6 +390,8 @@ MapWindow::MapWindow(
 
   installEventFilter(this);
 
+  m_hotspotLibraryController = new HotspotLibraryController{*m_document, this};
+
   createGui();
   createMenus();
   createToolBar();
@@ -494,6 +503,15 @@ MapWindow::~MapWindow()
 
   // The order of deletion here is important because both the document and the children
   // need the context manager (and its embedded VBO) to clean up their resources.
+
+  // Close/destroy any free-floating (parentless) TextureDoc windows attached to this
+  // document BEFORE releasing m_document and m_hotspotLibraryController.
+  const auto textureDocWindows =
+    HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get());
+  for (auto* win : textureDocWindows)
+  {
+    delete win;
+  }
 
   // Destroy the children first because they might still access document resources.
   // The children must be deleted in reverse order! Not the tab bars of the dock tab
@@ -840,6 +858,20 @@ void MapWindow::createGui()
     &TerrainPanel::brushesCreated,
     this,
     &MapWindow::terrainCreated);
+  if (auto* hotspotInspector = qobject_cast<HotspotInspector*>(
+        m_sidebarManager->panel(HotspotInspector::PanelId)))
+  {
+    connect(
+      hotspotInspector,
+      &HotspotInspector::createHotspotRequested,
+      this,
+      &MapWindow::openTextureDoc);
+    connect(
+      hotspotInspector,
+      &HotspotInspector::editHotspotSheetRequested,
+      this,
+      &MapWindow::openHotspotSheetInTextureDoc);
+  }
 #ifdef TB_ENABLE_LIT_PREVIEW
   // the view container notified its first camera before the panels existed
   m_mapView->cameraDidChangeNotifier(m_mapView->perspectiveCamera());
@@ -1713,6 +1745,14 @@ QString describeSelection(
   {
     const auto token =
       numberWithSuffix(map.selection().brushFaces.size(), "face", "faces");
+    tokens.push_back(token);
+  }
+
+  // selected patch faces
+  if (map.selection().hasPatchFaces())
+  {
+    const auto token = numberWithSuffix(
+      map.selection().patchFaces.size(), "patch face", "patch faces");
     tokens.push_back(token);
   }
 
@@ -3950,6 +3990,38 @@ bool MapWindow::canWrapUv() const
          || !map.selection().allPatches().empty();
 }
 
+void MapWindow::nextHotspotIsland()
+{
+  if (canCycleHotspotIsland())
+  {
+    mdl::cycleSelectedHotspotIsland(m_document->map(), 1);
+  }
+}
+
+void MapWindow::previousHotspotIsland()
+{
+  if (canCycleHotspotIsland())
+  {
+    mdl::cycleSelectedHotspotIsland(m_document->map(), -1);
+  }
+}
+
+void MapWindow::rerollHotspotIsland()
+{
+  if (canCycleHotspotIsland())
+  {
+    ++m_hotspotRerollSalt;
+    mdl::rerollSelectedHotspotFaces(m_document->map(), m_hotspotRerollSalt);
+  }
+}
+
+bool MapWindow::canCycleHotspotIsland() const
+{
+  return m_document != nullptr
+         && (m_document->map().selection().hasAnyBrushFaces()
+             || !m_document->map().selection().allPatches().empty());
+}
+
 void MapWindow::toggleAlignmentLock()
 {
   togglePref(Preferences::AlignmentLock);
@@ -4190,6 +4262,96 @@ void MapWindow::toggleToolSidebar()
 bool MapWindow::toolSidebarVisible() const
 {
   return m_toolSidebar->isVisible();
+}
+
+void MapWindow::openTextureDoc()
+{
+  auto dlg = TextureDocStartDialog{m_appController, *m_document, this};
+  if (dlg.exec() != QDialog::Accepted)
+  {
+    return;
+  }
+
+  const auto choice = dlg.choice();
+  if (choice.action == TextureDocStartAction::EditExisting)
+  {
+    openHotspotSheetInTextureDoc(choice.existingSheetPath);
+    return;
+  }
+
+  auto* win =
+    new TextureDocWindow{m_appController, *m_document, m_hotspotLibraryController, nullptr};
+  if (choice.action == TextureDocStartAction::OpenMaterialAssembler)
+  {
+    win->openMaterialAssembler(true);
+  }
+  else if (choice.action == TextureDocStartAction::CreateSingleSource)
+  {
+    win->openNewSingleSource(choice.baseMaterialName);
+  }
+  else
+  {
+    win->openNewMultiSource(choice.layoutPreset);
+  }
+  win->show();
+  win->raise();
+  win->activateWindow();
+}
+
+void MapWindow::importDroppedMaterialImages(
+  const std::vector<std::filesystem::path>& paths)
+{
+  if (paths.empty())
+  {
+    return;
+  }
+
+  // D-MA-7: window open state decides — if Material Assembler is already open,
+  // add to it; otherwise open a new Material Assembler material.
+  if (auto* openWin = HotspotEditorRegistry::instance().activeMaterialAssemblerWindow())
+  {
+    openWin->show();
+    openWin->raise();
+    openWin->activateWindow();
+    openWin->importImagesToMaterialAssembler(paths, false);
+    return;
+  }
+
+  auto* win =
+    new TextureDocWindow{m_appController, *m_document, m_hotspotLibraryController, nullptr};
+  win->show();
+  win->raise();
+  win->activateWindow();
+  win->importImagesToMaterialAssembler(paths, true);
+}
+
+void MapWindow::openHotspotSheetInTextureDoc(const std::filesystem::path& path)
+{
+  if (path.empty())
+  {
+    return;
+  }
+  if (HotspotEditorRegistry::instance().raiseWindowForSheet(path))
+  {
+    return;
+  }
+  auto* win =
+    new TextureDocWindow{m_appController, *m_document, m_hotspotLibraryController, nullptr};
+  if (win->openExistingSheet(path))
+  {
+    win->show();
+    win->raise();
+    win->activateWindow();
+  }
+  else
+  {
+    win->close();
+  }
+}
+
+HotspotLibraryController* MapWindow::hotspotLibraryController() const
+{
+  return m_hotspotLibraryController;
 }
 
 void MapWindow::toggleGeometryToolsPalette()
@@ -4895,6 +5057,22 @@ QMenu* MapWindow::createPopupMenu()
 
 void MapWindow::dragEnterEvent(QDragEnterEvent* event)
 {
+  if (event->mimeData()->hasUrls())
+  {
+    const auto urls = event->mimeData()->urls();
+    const bool allImages =
+      !urls.empty() && std::ranges::all_of(urls, [](const auto& url) {
+        return url.isLocalFile()
+               && MaterialAssemblerWidget::isSupportedMaterialImagePath(
+                 pathFromQString(url.toLocalFile()));
+      });
+    if (allImages)
+    {
+      event->acceptProposedAction();
+      return;
+    }
+  }
+
   const auto& map = m_document->map();
   if (
     map.gameInfo().gameConfig.materialConfig.property && event->mimeData()->hasUrls()
@@ -4917,6 +5095,25 @@ void MapWindow::dropEvent(QDropEvent* event)
   const auto urls = event->mimeData()->urls();
   if (urls.empty())
   {
+    return;
+  }
+
+  auto imagePaths = std::vector<std::filesystem::path>{};
+  for (const auto& url : urls)
+  {
+    if (url.isLocalFile())
+    {
+      const auto path = pathFromQString(url.toLocalFile());
+      if (MaterialAssemblerWidget::isSupportedMaterialImagePath(path))
+      {
+        imagePaths.push_back(path);
+      }
+    }
+  }
+  if (!imagePaths.empty())
+  {
+    event->acceptProposedAction();
+    importDroppedMaterialImages(imagePaths);
     return;
   }
 
@@ -4946,6 +5143,17 @@ void MapWindow::closeEvent(QCloseEvent* event)
   cancelAsyncLoad(false);
   cancelAsyncPaste();
   (void)m_document->map().waitForPendingSaves();
+
+  const auto textureDocWindows =
+    HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get());
+  for (auto* win : textureDocWindows)
+  {
+    if (win && !win->close())
+    {
+      event->ignore();
+      return;
+    }
+  }
 
   if (!closeCompileDialog() || !confirmOrDiscardChanges())
   {

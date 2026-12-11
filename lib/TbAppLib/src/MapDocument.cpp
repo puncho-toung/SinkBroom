@@ -30,6 +30,7 @@
 #include "mdl/EntityModelManager.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
+#include "mdl/HotspotLibrary.h"
 #include "mdl/Grid.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/LoadMaterialCollections.h"
@@ -258,6 +259,14 @@ void MapDocument::updateMapFromPreferences()
   m_map->setGamePath(pref(m_map->gameInfo().gamePathPreference));
   // the library reads no preferences; the prefab panel rescans it when this changes
   m_map->prefabLibrary().setUserRoot(pref(m_map->gameInfo().prefabPathPreference));
+  const auto newHotspotRoot =
+    mdl::HotspotLibrary::normalizeUserRoot(pref(m_map->gameInfo().hotspotPathPreference));
+  const bool hotspotRootChanged = m_map->hotspotLibrary().userRoot() != newHotspotRoot;
+  m_map->hotspotLibrary().setUserRoot(newHotspotRoot);
+  if (hotspotRootChanged || !m_map->hotspotLibrary().scanning())
+  {
+    m_map->hotspotLibrary().rescan();
+  }
 
   if (m_autosaver)
   {
@@ -270,6 +279,7 @@ void MapDocument::updateMapFromPreferences()
   m_map->editorContext().setShowPatches(pref(Preferences::ShowPatches));
   m_map->editorContext().setAlignmentLock(pref(Preferences::AlignmentLock));
   m_map->editorContext().setUvLock(pref(Preferences::UvLock));
+  m_map->editorContext().setHotspotKeepFitted(pref(Preferences::HotspotKeepFitted));
 }
 
 mdl::Map& MapDocument::map()
@@ -582,6 +592,12 @@ void MapDocument::connectMapObservers()
     commandProcessor.transactionDoneNotifier.connect(transactionDoneNotifier);
   m_mapNotifierConnection +=
     commandProcessor.transactionUndoneNotifier.connect(transactionUndoneNotifier);
+  m_mapNotifierConnection += m_map->hotspotLibrary().libraryDidChangeNotifier.connect(
+    hotspotLibraryDidChangeNotifier);
+  m_mapNotifierConnection += m_map->hotspotLibrary().scanStartedNotifier.connect(
+    hotspotLibraryScanStartedNotifier);
+  m_mapNotifierConnection +=
+    m_map->hotspotSessionDidChangeNotifier.connect(hotspotSessionDidChangeNotifier);
 }
 
 void MapDocument::transactionDone(

@@ -37,10 +37,12 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Grid.h"
 #include "mdl/GroupNode.h"
+#include "mdl/HotspotFitter.h"
 #include "mdl/LayerNode.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Groups.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/ModelUtils.h"
@@ -64,6 +66,7 @@
 #include "kd/vector_utils.h"
 
 #include <algorithm>
+#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -377,6 +380,9 @@ bool transformSelection(
                                             : collectLinkedBrushIdsInClosedGroups(
                                                 map.worldNode(), nodesToTransform);
 
+  const bool allowHotspotIslandChange = !map.editorContext().hotspotDragInProgress();
+  auto anyHotspotFittedEdited = std::atomic<bool>{false};
+
   auto tasks =
     nodesToTransform | std::views::transform([&](auto& node) {
       return std::function{[&]() {
@@ -395,6 +401,16 @@ bool transformSelection(
           },
           [&](BrushNode& brushNode) -> TransformResult {
             const auto* containingGroup = brushNode.containingGroup();
+            const auto beforeHotspotFits =
+              captureBrushHotspotFits(map, brushNode.brush());
+            const bool hasHotspotFits = !beforeHotspotFits.empty();
+            if (hasHotspotFits)
+            {
+              anyHotspotFittedEdited.store(true, std::memory_order_relaxed);
+            }
+
+            // Fitted faces are refit afterwards via refitBrushHotspotFits; do not force
+            // texture lock onto unfitted faces on the same brush.
             const bool lockAlignment =
               alignmentLock
               || (containingGroup && containingGroup->closed()
@@ -404,7 +420,7 @@ bool transformSelection(
             // to its siblings and be re-clipped against the world per copy; the compact swap
             // changes only this node, so grouped brushes always take the full re-clip path.
             if (
-              moveDelta
+              !hasHotspotFits && moveDelta
               && !(containingGroup && containingGroup->closed())
               && eligibleForCompactMove(
                 brushNode.brush(), *moveDelta, map.worldBounds()))
@@ -418,7 +434,7 @@ bool transformSelection(
             }
 
             if (
-              compactEnabled
+              !hasHotspotFits && compactEnabled
               && !(containingGroup && containingGroup->closed())
               && brushNode.brush().facesInClipOrder()
               && brushNode.brush().faceCount() <= std::numeric_limits<uint16_t>::max())
@@ -451,6 +467,28 @@ bool transformSelection(
             return Brush::transformFrom(
                      brushNode.brush(), map.worldBounds(), transformation, lockAlignment)
                    | kdl::and_then([&](Brush&& brush) -> TransformResult {
+                       if (hasHotspotFits)
+                       {
+                         auto adjustedFits = beforeHotspotFits;
+                         const auto linear = vm::strip_translation(transformation);
+                         if (const auto invLinear = vm::invert(linear))
+                         {
+                           const auto normalMat = vm::transpose(*invLinear);
+                           for (auto& rec : adjustedFits)
+                           {
+                             if (rec.has_value())
+                             {
+                               const auto tn = normalMat * rec->normal;
+                               if (vm::squared_length(tn) > 1e-12)
+                               {
+                                 rec->normal = vm::normalize(tn);
+                               }
+                             }
+                           }
+                         }
+                         refitBrushHotspotFits(
+                           map, brush, adjustedFits, allowHotspotIslandChange);
+                       }
                        return TransformEntry{
                          FullEntry{&brushNode, NodeContents{std::move(brush)}}};
                      });
@@ -466,6 +504,12 @@ bool transformSelection(
   const auto success =
     map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
     | kdl::transform([&](auto entries) {
+        if (
+          anyHotspotFittedEdited.load(std::memory_order_relaxed)
+          && map.editorContext().hotspotDragInProgress())
+        {
+          map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+        }
         auto fullNodes = std::vector<FullEntry>{};
         auto compactNodes = std::vector<CompactEntry>{};
         auto compactTransformNodes = std::vector<CompactTransformSwap>{};
@@ -726,10 +770,20 @@ TransformVerticesResult transformVertices(
       return TransformVerticesResult{false, false};
     }
 
+    const auto beforeFits = captureBrushHotspotFits(map, brush);
     const bool ok =
       brush.transformVertices(
         map.worldBounds(), verticesToMove, transform, map.editorContext().uvLock())
       | kdl::transform([&]() {
+          if (!beforeFits.empty())
+          {
+            refitBrushHotspotFits(
+              map, brush, beforeFits, !map.editorContext().hotspotDragInProgress());
+            if (map.editorContext().hotspotDragInProgress())
+            {
+              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+            }
+          }
           auto newPositions =
             brush.findClosestVertexPositions(transform * verticesToMove);
           kdl::vec_append(newVertexPositions, std::move(newPositions));
@@ -815,10 +869,20 @@ bool transformEdges(
       return false;
     }
 
+    const auto beforeFits = captureBrushHotspotFits(map, brush);
     const bool ok =
       brush.transformEdges(
         map.worldBounds(), edgesToMove, transform, map.editorContext().uvLock())
       | kdl::transform([&]() {
+          if (!beforeFits.empty())
+          {
+            refitBrushHotspotFits(
+              map, brush, beforeFits, !map.editorContext().hotspotDragInProgress());
+            if (map.editorContext().hotspotDragInProgress())
+            {
+              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+            }
+          }
           auto newPositions = brush.findClosestEdgePositions(
             edgesToMove | std::views::transform([&](const auto& edge) {
               return edge.transform(transform);
@@ -899,10 +963,20 @@ bool transformFaces(
       return false;
     }
 
+    const auto beforeFits = captureBrushHotspotFits(map, brush);
     const bool ok =
       brush.transformFaces(
         map.worldBounds(), facesToMove, transform, map.editorContext().uvLock())
       | kdl::transform([&]() {
+          if (!beforeFits.empty())
+          {
+            refitBrushHotspotFits(
+              map, brush, beforeFits, !map.editorContext().hotspotDragInProgress());
+            if (map.editorContext().hotspotDragInProgress())
+            {
+              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+            }
+          }
           auto newPositions = brush.findClosestFacePositions(
             facesToMove | std::views::transform([&](const auto& face) {
               return face.transform(transform);
@@ -963,7 +1037,14 @@ bool addVertex(Map& map, const vm::vec3d& vertexPosition)
           return false;
         }
 
+        const auto beforeFits = captureBrushHotspotFits(map, brush);
         return brush.addVertex(map.worldBounds(), vertexPosition)
+               | kdl::transform([&]() {
+                   if (!beforeFits.empty())
+                   {
+                     refitBrushHotspotFits(map, brush, beforeFits, true);
+                   }
+                 })
                | kdl::if_error([&](auto e) {
                    map.logger().error() << "Could not add brush vertex: " << e.msg;
                  })
@@ -1023,8 +1104,15 @@ bool removeVertices(
       return false;
     }
 
+    const auto beforeFits = captureBrushHotspotFits(map, brush);
     const bool ok =
       brush.removeVertices(map.worldBounds(), verticesToRemove)
+      | kdl::transform([&]() {
+          if (!beforeFits.empty())
+          {
+            refitBrushHotspotFits(map, brush, beforeFits, true);
+          }
+        })
       | kdl::if_error([&](auto e) {
           map.logger().error() << "Could not remove brush vertices: " << e.msg;
         })
@@ -1084,9 +1172,16 @@ bool snapVertices(Map& map, const double snapTo)
       [&](Brush& originalBrush) {
         if (originalBrush.canSnapVertices(map.worldBounds(), snapTo))
         {
+          const auto beforeFits = captureBrushHotspotFits(map, originalBrush);
           originalBrush.snapVertices(
             map.worldBounds(), snapTo, map.editorContext().uvLock())
-            | kdl::transform([&]() { succeededBrushCount += 1; })
+            | kdl::transform([&]() {
+                if (!beforeFits.empty())
+                {
+                  refitBrushHotspotFits(map, originalBrush, beforeFits, true);
+                }
+                succeededBrushCount += 1;
+              })
             | kdl::transform_error([&](auto e) {
                 map.logger().error() << "Could not snap vertices: " << e.msg;
                 failedBrushCount += 1;
@@ -2156,6 +2251,7 @@ bool csgSubtract(Map& map)
 
   return minuendNodes | std::views::transform([&](auto* minuendNode) {
            const auto& minuend = minuendNode->brush();
+           const auto beforeFits = captureBrushHotspotFits(map, minuend);
            auto currentSubtractionResults = minuend.subtract(
              map.worldNode().mapFormat(),
              map.worldBounds(),
@@ -2170,6 +2266,8 @@ bool csgSubtract(Map& map)
                       {
                         auto resultNodes = currentBrushes | kdl::views::as_rvalue
                                            | std::views::transform([&](auto b) {
+                                               refitBrushHotspotFits(
+                                                 map, b, beforeFits, true, true);
                                                return new BrushNode{std::move(b)};
                                              })
                                            | kdl::ranges::to<std::vector>();
@@ -2205,6 +2303,18 @@ bool csgIntersect(Map& map)
   }
 
   auto intersection = brushes.front()->brush();
+  auto combinedBeforeFits = std::vector<std::optional<HotspotFittedFaceRecord>>{};
+  for (const auto* brushNode : brushes)
+  {
+    auto fits = captureBrushHotspotFits(map, brushNode->brush());
+    for (auto& rec : fits)
+    {
+      if (rec.has_value() && rec->fitted)
+      {
+        combinedBeforeFits.push_back(std::move(rec));
+      }
+    }
+  }
 
   bool valid = true;
   for (auto it = std::next(std::begin(brushes)), end = std::end(brushes);
@@ -2226,6 +2336,10 @@ bool csgIntersect(Map& map)
 
   if (valid)
   {
+    if (!combinedBeforeFits.empty())
+    {
+      refitBrushHotspotFits(map, intersection, combinedBeforeFits, true, false, false);
+    }
     auto* intersectionNode = new BrushNode{std::move(intersection)};
     if (addNodes(map, {{&parentForNodes(map, toRemove), {intersectionNode}}}).empty())
     {
@@ -2258,6 +2372,7 @@ bool csgHollow(Map& map)
   for (auto* brushNode : brushNodes)
   {
     const auto& originalBrush = brushNode->brush();
+    const auto beforeFits = captureBrushHotspotFits(map, originalBrush);
 
     auto shrunkenBrush = originalBrush;
     shrunkenBrush.expand(map.worldBounds(), -double(map.grid().actualSize()), true)
@@ -2272,7 +2387,8 @@ bool csgHollow(Map& map)
                  | kdl::fold | kdl::transform([&](auto fragments) {
                      auto fragmentNodes =
                        fragments | kdl::views::as_rvalue
-                       | std::views::transform([](auto&& b) {
+                       | std::views::transform([&](auto&& b) {
+                           refitBrushHotspotFits(map, b, beforeFits, true, true);
                            return new BrushNode{std::forward<decltype(b)>(b)};
                          })
                        | kdl::ranges::to<std::vector>();
@@ -2326,13 +2442,25 @@ bool extrudeBrushes(
           return true;
         }
 
+        const auto beforeFits = captureBrushHotspotFits(map, brush);
+        const bool lockAlignment = map.editorContext().alignmentLock();
         return brush.moveBoundary(
                  map.worldBounds(),
                  *faceIndex,
                  delta,
-                 map.editorContext().alignmentLock())
-               | kdl::transform(
-                 [&]() { return map.worldBounds().contains(brush.bounds()); })
+                 lockAlignment)
+               | kdl::transform([&]() {
+                   if (!beforeFits.empty())
+                   {
+                     refitBrushHotspotFits(
+                       map, brush, beforeFits, !map.editorContext().hotspotDragInProgress());
+                     if (map.editorContext().hotspotDragInProgress())
+                     {
+                       map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+                     }
+                   }
+                   return map.worldBounds().contains(brush.bounds());
+                 })
                | kdl::transform_error([&](auto e) {
                    map.logger().error() << "Could not resize brush: " << e.msg;
                    return false;

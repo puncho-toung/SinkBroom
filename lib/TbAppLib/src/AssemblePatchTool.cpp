@@ -98,6 +98,14 @@ AssemblePatchTool::AssemblePatchTool(MapDocument& document)
   m_notifierConnection += m_extensionManager.applyParametersNotifier.connect([this]() {
     applyShapeToSelection();
   });
+  m_notifierConnection +=
+    m_extensionManager.parameters().parametersDidChangeNotifier.connect([this]() {
+      if (m_pendingShapeVolume)
+      {
+        updateShapePreview(
+          m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+      }
+    });
 }
 
 AssemblePatchTool::~AssemblePatchTool()
@@ -133,6 +141,7 @@ void AssemblePatchTool::setShapeKind(const PatchShapeKind kind)
   }
 
   m_shapeKind = kind;
+  m_pendingShapeVolume.reset();
   if (const auto extKind = toExtensionKind(kind))
   {
     m_extensionManager.setCurrentExtensionIndex(static_cast<size_t>(*extKind));
@@ -154,6 +163,11 @@ void AssemblePatchTool::setPointRowCount(const size_t rows)
   if (m_pointRowCount != normalized)
   {
     m_pointRowCount = normalized;
+    if (m_pendingShapeVolume)
+    {
+      updateShapePreview(
+        m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+    }
     modeDidChangeNotifier();
     refreshViews();
   }
@@ -170,6 +184,11 @@ void AssemblePatchTool::setPointColumnCount(const size_t cols)
   if (m_pointColumnCount != normalized)
   {
     m_pointColumnCount = normalized;
+    if (m_pendingShapeVolume)
+    {
+      updateShapePreview(
+        m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+    }
     modeDidChangeNotifier();
     refreshViews();
   }
@@ -402,8 +421,75 @@ std::optional<std::string> AssemblePatchTool::groupNameForCreatedPatches() const
            : std::nullopt;
 }
 
+bool AssemblePatchTool::hasPendingShapeVolume() const
+{
+  return m_pendingShapeVolume.has_value();
+}
+
+const std::optional<ShapeVolumeDraft>& AssemblePatchTool::pendingShapeVolume() const
+{
+  return m_pendingShapeVolume;
+}
+
+void AssemblePatchTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
+{
+  m_pendingShapeVolume = std::move(draft);
+  updateShapePreview(
+    m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+}
+
+bool AssemblePatchTool::updateShapeVolumeExtrusion(
+  const InputState& inputState, const bool forceTrack)
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  if (!updateShapeVolumeDraftFromInput(
+        *m_pendingShapeVolume,
+        inputState,
+        grid(),
+        m_document.map().worldBounds(),
+        forceTrack))
+  {
+    return false;
+  }
+  updateShapePreview(
+    m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+  return true;
+}
+
+bool AssemblePatchTool::commitPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  const auto bounds = m_pendingShapeVolume->currentBounds;
+  const auto sheetAxis = m_pendingShapeVolume->sheetAxis;
+  m_pendingShapeVolume.reset();
+  if (!hasPreviewPatches())
+  {
+    updateShapePreview(bounds, sheetAxis);
+  }
+  return createPatches(groupNameForCreatedPatches());
+}
+
+bool AssemblePatchTool::cancelPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  m_pendingShapeVolume.reset();
+  clearPreview();
+  refreshViews();
+  return true;
+}
+
 bool AssemblePatchTool::createPatches(std::optional<std::string> groupName)
 {
+  m_pendingShapeVolume.reset();
   if (m_previewPatches.empty())
   {
     return false;
@@ -631,6 +717,7 @@ void AssemblePatchTool::clearRedoHistory()
 
 bool AssemblePatchTool::doActivate()
 {
+  m_pendingShapeVolume.reset();
   clearHistory();
   updatePolyhedron(mdl::Polyhedron3{});
   return true;
@@ -638,6 +725,7 @@ bool AssemblePatchTool::doActivate()
 
 bool AssemblePatchTool::doDeactivate()
 {
+  m_pendingShapeVolume.reset();
   clearHistory();
   updatePolyhedron(mdl::Polyhedron3{});
   return true;
@@ -673,6 +761,12 @@ void AssemblePatchTool::render(
       auto boundsRenderer = render::SelectionBoundsRenderer{*bounds};
       boundsRenderer.render(renderContext, renderBatch);
     }
+  }
+
+  if (m_pendingShapeVolume)
+  {
+    renderShapeVolumeOverlay(
+      *m_pendingShapeVolume, currentShapeName(), renderContext, renderBatch);
   }
 
   if (m_polyhedron->empty())

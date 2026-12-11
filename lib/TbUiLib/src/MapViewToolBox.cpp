@@ -380,8 +380,13 @@ void MapViewToolBox::performAssembleBrush()
 {
   contract_pre(assembleBrushToolActive());
 
-  // AssembleBrushTool only ever creates a single brush, so it is never grouped.
-  m_assembleBrushTool->createBrushes(std::nullopt);
+  if (m_assembleBrushTool->hasPendingShapeVolume())
+  {
+    m_assembleBrushTool->commitPendingShapeVolume();
+    return;
+  }
+
+  m_assembleBrushTool->createBrushes(m_assembleBrushTool->groupNameForCreatedBrushes());
 }
 
 bool MapViewToolBox::canToggleAssemblePatchTool() const
@@ -405,6 +410,12 @@ bool MapViewToolBox::assemblePatchToolActive() const
 void MapViewToolBox::performAssemblePatch()
 {
   contract_pre(assemblePatchToolActive());
+
+  if (m_assemblePatchTool->hasPendingShapeVolume())
+  {
+    m_assemblePatchTool->commitPendingShapeVolume();
+    return;
+  }
 
   m_assemblePatchTool->createFlatPatchesFromPolyhedron();
 }

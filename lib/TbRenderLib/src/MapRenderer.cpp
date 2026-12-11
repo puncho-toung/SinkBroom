@@ -653,11 +653,13 @@ int MapRenderer::determineDesiredRenderers(mdl::Node& node)
       {
         result = int(Renderer::Locked);
       }
-      else if (selected(patchNode))
+      else if (selected(patchNode) || patchNode.faceSelected())
       {
         result = int(Renderer::Selection);
       }
-      if (!patchNode.selected() && !patchNode.parentSelected() && !patchNode.locked())
+      if (
+        !patchNode.selected() && !patchNode.parentSelected() && !patchNode.faceSelected()
+        && !patchNode.locked())
       {
         result |= int(Renderer::Default);
       }
@@ -1036,6 +1038,20 @@ void MapRenderer::selectionDidChange(const mdl::SelectionChange& selectionChange
   for (auto* brushNode : faceNodes)
   {
     updateBrushStateFast(*brushNode);
+  }
+
+  std::unordered_set<mdl::PatchNode*> patchFaceNodes;
+  for (auto* patchNode : selectionChange.deselectedPatchFaces)
+  {
+    patchFaceNodes.insert(patchNode);
+  }
+  for (auto* patchNode : selectionChange.selectedPatchFaces)
+  {
+    patchFaceNodes.insert(patchNode);
+  }
+  for (auto* patchNode : patchFaceNodes)
+  {
+    updateAndInvalidateNode(*patchNode);
   }
 
   // Recursive for groups/entities, O(1) state-texel update for brushes.

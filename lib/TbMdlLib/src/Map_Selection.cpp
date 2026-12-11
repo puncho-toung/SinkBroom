@@ -25,6 +25,8 @@
 #include "mdl/EditorContext.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GroupNode.h"
+#include "mdl/HotspotFitter.h"
+#include "mdl/HotspotLibrary.h"
 #include "mdl/LayerNode.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
@@ -60,6 +62,29 @@ void selectAllNodes(Map& map)
 void selectNodes(Map& map, const std::vector<Node*>& nodes)
 {
   map.executeAndStore(SelectionCommand::select(nodes));
+  const auto& sel = map.selection();
+  if (sel.brushFaces.empty() && !nodes.empty())
+  {
+    const PatchNode* lastNewPatch = nullptr;
+    for (auto* node : nodes)
+    {
+      if (const auto* patchNode = dynamic_cast<const PatchNode*>(node))
+      {
+        if (patchNode->selected())
+        {
+          lastNewPatch = patchNode;
+        }
+      }
+    }
+    if (lastNewPatch)
+    {
+      const auto& matName = lastNewPatch->patch().materialName();
+      if (!matName.empty() && matName != BrushFace::NoMaterialName)
+      {
+        map.setCurrentMaterialName(matName);
+      }
+    }
+  }
 }
 
 void selectSiblingNodes(Map& map)
@@ -395,6 +420,30 @@ void selectBrushFaces(Map& map, const std::vector<BrushFaceHandle>& handles)
   }
 }
 
+void selectPatchFaces(Map& map, const std::vector<PatchNode*>& patchNodes)
+{
+  map.executeAndStore(SelectionCommand::selectPatchFaces(patchNodes));
+  if (!patchNodes.empty())
+  {
+    const PatchNode* lastSelectedPatch = nullptr;
+    for (const auto* patchNode : patchNodes)
+    {
+      if (patchNode && patchNode->faceSelected())
+      {
+        lastSelectedPatch = patchNode;
+      }
+    }
+    if (lastSelectedPatch)
+    {
+      const auto& matName = lastSelectedPatch->patch().materialName();
+      if (!matName.empty() && matName != BrushFace::NoMaterialName)
+      {
+        map.setCurrentMaterialName(matName);
+      }
+    }
+  }
+}
+
 void selectBrushFacesWithMaterial(Map& map, const std::string_view materialName)
 {
   const auto faces =
@@ -431,6 +480,11 @@ void deselectNodes(Map& map, const std::vector<Node*>& nodes)
 void deselectBrushFaces(Map& map, const std::vector<BrushFaceHandle>& handles)
 {
   map.executeAndStore(SelectionCommand::deselect(handles));
+}
+
+void deselectPatchFaces(Map& map, const std::vector<PatchNode*>& patchNodes)
+{
+  map.executeAndStore(SelectionCommand::deselectPatchFaces(patchNodes));
 }
 
 } // namespace tb::mdl

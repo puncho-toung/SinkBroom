@@ -28,6 +28,7 @@
 #include "mdl/Grid.h"
 #include "mdl/Hit.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Node.h"

@@ -23,6 +23,7 @@
 #include "ui/Console.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
+#include "ui/HotspotInspector.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LightEditorPanel.h"
 #include "ui/MapInspector.h"
@@ -55,6 +56,7 @@ std::vector<std::unique_ptr<SidebarPanel>> createSidebarPanels(
 #ifdef TB_ENABLE_LIT_PREVIEW
   panels.push_back(std::make_unique<LitPreviewPanel>(context));
 #endif
+  panels.push_back(std::make_unique<HotspotInspector>(context));
   // add future panels here, one line each
   return panels;
 }

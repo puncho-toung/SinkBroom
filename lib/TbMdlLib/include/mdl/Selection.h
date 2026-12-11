@@ -130,8 +130,10 @@ public:
   std::vector<BrushNode*> brushes;
   std::vector<PatchNode*> patches;
   std::vector<BrushFaceHandle> brushFaces;
+  std::vector<PatchNode*> patchFaces;
 
-  kdl_reflect_decl(Selection, nodes, groups, entities, brushes, patches, brushFaces);
+  kdl_reflect_decl(
+    Selection, nodes, groups, entities, brushes, patches, brushFaces, patchFaces);
 
   explicit Selection(Map& map);
 
@@ -157,6 +159,8 @@ public:
   bool hasOnlyGeometryNodes() const;
   bool hasBrushFaces() const;
   bool hasAnyBrushFaces() const;
+  bool hasPatchFaces() const;
+  bool hasAnyFaces() const;
 
   EntityNodeBase* commonBrushEntity() const;
   EntityNodeBase* commonPatchEntity() const;

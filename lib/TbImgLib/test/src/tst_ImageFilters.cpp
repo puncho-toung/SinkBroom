@@ -1,0 +1,466 @@
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "img/ImageFilters.h"
+
+#include <cmath>
+#include <limits>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+namespace tb::img
+{
+namespace
+{
+
+Image makeSolidImage(
+  const size_t w,
+  const size_t h,
+  const unsigned char r,
+  const unsigned char g,
+  const unsigned char b,
+  const unsigned char a = 255)
+{
+  auto img = Image{};
+  img.width = w;
+  img.height = h;
+  img.alphaDomain = a == 255 ? ImageAlphaDomain::Opaque : ImageAlphaDomain::Graduated;
+  img.pixels.resize(w * h * 4);
+  for (size_t i = 0; i < w * h; ++i)
+  {
+    img.pixels[i * 4 + 0] = r;
+    img.pixels[i * 4 + 1] = g;
+    img.pixels[i * 4 + 2] = b;
+    img.pixels[i * 4 + 3] = a;
+  }
+  return img;
+}
+
+} // namespace
+
+TEST_CASE("ImageFilters.identityAndColorTransforms")
+{
+  const auto src = makeSolidImage(4, 4, 200, 100, 50, 180);
+
+  SECTION("identity params leave pixels bit-for-bit identical")
+  {
+    const auto params = ImageFilterParams{};
+    CHECK(params.isIdentity());
+    const auto out = applyImageFilters(src, params, false);
+    CHECK(out == src);
+  }
+
+  SECTION("saturation=0 converts RGB to Rec.709 luma and preserves alpha")
+  {
+    auto params = ImageFilterParams{};
+    params.saturation = 0.0f;
+    const auto out = applyImageFilters(src, params, false);
+    const int expectedLuma = static_cast<int>(std::lround(
+      0.2126 * 200.0 + 0.7152 * 100.0 + 0.0722 * 50.0));
+    CHECK(std::abs(static_cast<int>(out.pixels[0]) - expectedLuma) <= 1);
+    CHECK(out.pixels[0] == out.pixels[1]);
+    CHECK(out.pixels[1] == out.pixels[2]);
+    CHECK(out.pixels[3] == 180);
+  }
+
+  SECTION("brightness, tint, levels, gamma, and curve modify RGB predictably")
+  {
+    auto params = ImageFilterParams{};
+    params.brightness = 0.1f;
+    params.tintR = 0.5f;
+    params.gamma = 2.0f;
+    const auto out = applyImageFilters(makeSolidImage(2, 2, 128, 128, 128, 255), params, false);
+    // Gamma 2 brightens midtones, +0.1 brightness pushes higher, tintR halves red
+    CHECK(out.pixels[1] > 180);
+    CHECK(out.pixels[0] < out.pixels[1]);
+    CHECK(out.pixels[3] == 255);
+  }
+
+  SECTION("tone curve LUT is monotonic and hits control points")
+  {
+    const auto lut = buildToneCurveLut({{0.0f, 0.0f}, {0.5f, 0.75f}, {1.0f, 1.0f}});
+    CHECK(lut[0] == Catch::Approx(0.0f).margin(1e-4f));
+    CHECK(lut[128] == Catch::Approx(0.75f).margin(0.02f));
+    CHECK(lut[255] == Catch::Approx(1.0f).margin(1e-4f));
+    for (size_t i = 1; i < 256; ++i)
+    {
+      CHECK(lut[i] >= lut[i - 1] - 1e-4f);
+    }
+  }
+}
+
+TEST_CASE("ImageFilters.normalMapRenormalization")
+{
+  // Tilted normal (0.5, 0.25, ~0.829) encoded to RGBA8
+  const unsigned char r = static_cast<unsigned char>(std::lround((0.5f * 0.5f + 0.5f) * 255.0f));
+  const unsigned char g = static_cast<unsigned char>(std::lround((0.25f * 0.5f + 0.5f) * 255.0f));
+  const unsigned char b = static_cast<unsigned char>(std::lround((0.829f * 0.5f + 0.5f) * 255.0f));
+  const auto src = makeSolidImage(2, 2, r, g, b, 255);
+
+  auto params = ImageFilterParams{};
+  params.contrast = 2.0f; // amplify XY strength
+  params.invertGreen = true;
+
+  const auto out = applyImageFilters(src, params, true);
+  const float nx = (static_cast<float>(out.pixels[0]) / 255.0f) * 2.0f - 1.0f;
+  const float ny = (static_cast<float>(out.pixels[1]) / 255.0f) * 2.0f - 1.0f;
+  const float nz = (static_cast<float>(out.pixels[2]) / 255.0f) * 2.0f - 1.0f;
+  const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+
+  CHECK(len == Catch::Approx(1.0f).margin(0.02f));
+  CHECK(nx > 0.6f);
+  CHECK(ny < -0.25f); // inverted green
+  CHECK(nz > 0.0f);
+}
+
+TEST_CASE("ImageFilters.packRmaoAndAlphaToggleAndResize")
+{
+  const auto rough = makeSolidImage(8, 8, 160, 160, 160);
+  const auto metal = makeSolidImage(4, 4, 240, 240, 240);
+  const auto ao = makeSolidImage(8, 4, 200, 200, 200);
+  const auto disp = makeSolidImage(4, 8, 90, 90, 90);
+
+  SECTION("unchecked displacement alpha produces opaque _rmao with A=255")
+  {
+    const auto rmao = packRmaoImage(&rough, &metal, &ao, &disp, false);
+    CHECK(rmao.width == 8u);
+    CHECK(rmao.height == 8u);
+    CHECK(rmao.alphaDomain == ImageAlphaDomain::Opaque);
+    CHECK(rmao.pixels[0] == 160);
+    CHECK(rmao.pixels[1] == 240);
+    CHECK(rmao.pixels[2] == 200);
+    CHECK(rmao.pixels[3] == 255);
+  }
+
+  SECTION("checked displacement alpha writes displacement into A for _rmaod")
+  {
+    const auto rmaod = packRmaoImage(&rough, &metal, &ao, &disp, true);
+    CHECK(rmaod.width == 8u);
+    CHECK(rmaod.height == 8u);
+    CHECK(rmaod.alphaDomain == ImageAlphaDomain::Graduated);
+    CHECK(rmaod.pixels[0] == 160);
+    CHECK(rmaod.pixels[1] == 240);
+    CHECK(rmaod.pixels[2] == 200);
+    CHECK(rmaod.pixels[3] == 90);
+  }
+
+  SECTION("channel extraction produces opaque grayscale RGBA8")
+  {
+    const auto rmaod = packRmaoImage(&rough, &metal, &ao, &disp, true);
+    const auto gChan = extractImageChannelGrayscale(rmaod, 1);
+    CHECK(gChan.alphaDomain == ImageAlphaDomain::Opaque);
+    CHECK(gChan.pixels[0] == 240);
+    CHECK(gChan.pixels[1] == 240);
+    CHECK(gChan.pixels[2] == 240);
+    CHECK(gChan.pixels[3] == 255);
+  }
+}
+
+TEST_CASE("ImageFilters.channelAdjustInPlace")
+{
+  auto img = Image{};
+  img.width = 3;
+  img.height = 1;
+  img.pixels = {
+    0,   50, 100, 150,
+    128, 50, 100, 150,
+    255, 50, 100, 150,
+  };
+  img.alphaDomain = ImageAlphaDomain::Graduated;
+
+  SECTION("identity ChannelAdjustParams is a no-op")
+  {
+    const auto params = ChannelAdjustParams{};
+    CHECK(params.isIdentity());
+    auto copy = img;
+    applyChannelAdjustInPlace(copy, 0, params);
+    CHECK(copy.pixels == img.pixels);
+  }
+
+  SECTION("invert and output range only touch target channel")
+  {
+    auto params = ChannelAdjustParams{};
+    params.invert = true;
+    params.outputMin = 0.2f;
+    params.outputMax = 0.8f;
+    CHECK_FALSE(params.isIdentity());
+
+    auto copy = img;
+    applyChannelAdjustInPlace(copy, 0, params);
+
+    // 0 -> inverted 1.0 -> 0.8 * 255 = 204
+    CHECK(copy.pixels[0] == 204);
+    // 128 -> ~0.502 -> inverted ~0.498 -> 0.2 + 0.498*0.6 = 0.4988 -> 127
+    CHECK(copy.pixels[4] == 127);
+    // 255 -> inverted 0.0 -> 0.2 * 255 = 51
+    CHECK(copy.pixels[8] == 51);
+
+    // Sibling G, B, A channels MUST be untouched
+    for (size_t i = 0; i < 3; ++i)
+    {
+      CHECK(copy.pixels[i * 4 + 1] == 50);
+      CHECK(copy.pixels[i * 4 + 2] == 100);
+      CHECK(copy.pixels[i * 4 + 3] == 150);
+    }
+  }
+
+  SECTION("constant override on alpha updates alphaDomain cleanly")
+  {
+    auto params = ChannelAdjustParams{};
+    params.constant = 1.0f;
+    auto copy = img;
+    applyChannelAdjustInPlace(copy, 3, params);
+    CHECK(copy.pixels[3] == 255);
+    CHECK(copy.pixels[7] == 255);
+    CHECK(copy.pixels[11] == 255);
+    CHECK(copy.alphaDomain == ImageAlphaDomain::Opaque);
+    // R channel untouched
+    CHECK(copy.pixels[0] == 0);
+    CHECK(copy.pixels[4] == 128);
+    CHECK(copy.pixels[8] == 255);
+  }
+
+  SECTION("NaN and Inf parameters do not cause UB or out-of-bounds LUT reads")
+  {
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    const float infVal = std::numeric_limits<float>::infinity();
+
+    auto ch = ChannelAdjustParams{};
+    ch.levelsBlack = nanVal;
+    ch.levelsWhite = nanVal;
+    ch.gamma = nanVal;
+    ch.brightness = infVal;
+    ch.contrast = nanVal;
+    ch.outputMin = nanVal;
+    ch.outputMax = nanVal;
+    ch.curve = {{nanVal, 0.5f}, {0.0f, 0.0f}, {0.5f, infVal}, {1.0f, 1.0f}};
+    const auto lut = buildChannelAdjustLut(ch);
+    CHECK(lut[0] <= 255);
+    CHECK(lut[255] <= 255);
+
+    auto chConst = ChannelAdjustParams{};
+    chConst.constant = nanVal;
+    const auto lutConst = buildChannelAdjustLut(chConst);
+    CHECK(lutConst[0] == 0);
+
+    auto filt = ImageFilterParams{};
+    filt.levelsBlack = nanVal;
+    filt.levelsWhite = nanVal;
+    filt.gamma = nanVal;
+    filt.brightness = nanVal;
+    filt.contrast = nanVal;
+    filt.saturation = nanVal;
+    filt.tintR = nanVal;
+    filt.tintG = infVal;
+    filt.tintB = -infVal;
+    filt.curve = {{nanVal, nanVal}, {0.0f, 0.0f}, {1.0f, 1.0f}};
+    const auto out = applyImageFilters(img, filt, false);
+    REQUIRE(out.pixels.size() == img.pixels.size());
+  }
+
+  SECTION("outputMin > outputMax clamps flat to outputMin without inverting polarity")
+  {
+    auto params = ChannelAdjustParams{};
+    params.outputMin = 0.75f;
+    params.outputMax = 0.25f;
+    const auto lut = buildChannelAdjustLut(params);
+    const unsigned char expected = static_cast<unsigned char>(std::lround(0.75f * 255.0f));
+    CHECK(lut[0] == expected);
+    CHECK(lut[128] == expected);
+    CHECK(lut[255] == expected);
+  }
+
+  SECTION("packRmaoImage matching-size zero-copy path matches resized path")
+  {
+    const auto r = makeSolidImage(4, 4, 180, 180, 180);
+    const auto m = makeSolidImage(4, 4, 20, 20, 20);
+    const auto a = makeSolidImage(4, 4, 240, 240, 240);
+    const auto d = makeSolidImage(4, 4, 90, 90, 90);
+    const auto same = packRmaoImage(&r, &m, &a, &d, true);
+
+    const auto rSmall = makeSolidImage(2, 2, 180, 180, 180);
+    const auto resized = packRmaoImage(&rSmall, &m, &a, &d, true);
+    CHECK(same.width == 4u);
+    CHECK(same.height == 4u);
+    CHECK(same.pixels == resized.pixels);
+  }
+}
+
+TEST_CASE("ImageFilters.blurAndUnsharpMask")
+{
+  // Build a 16x16 step edge image: left half = 60, right half = 200 (A=255)
+  auto stepImg = Image{};
+  stepImg.width = 16;
+  stepImg.height = 16;
+  stepImg.alphaDomain = ImageAlphaDomain::Opaque;
+  stepImg.pixels.resize(16 * 16 * 4);
+  for (size_t y = 0; y < 16; ++y)
+  {
+    for (size_t x = 0; x < 16; ++x)
+    {
+      const unsigned char v = (x < 8) ? 60u : 200u;
+      const size_t o = (y * 16 + x) * 4;
+      stepImg.pixels[o + 0] = v;
+      stepImg.pixels[o + 1] = v;
+      stepImg.pixels[o + 2] = v;
+      stepImg.pixels[o + 3] = 255u;
+    }
+  }
+
+  const auto pxR = [](const Image& im, const size_t x, const size_t y) -> int {
+    return static_cast<int>(im.pixels[(y * im.width + x) * 4]);
+  };
+
+  SECTION("blurSharpen == 0 is identity regardless of blurRadius or invertUnsharpMask")
+  {
+    auto p = ImageFilterParams{};
+    p.blurSharpen = 0.0f;
+    p.blurRadius = 8.0f;
+    p.invertUnsharpMask = true;
+    CHECK(p.isIdentity());
+    CHECK(applyImageFilters(stepImg, p, false).pixels == stepImg.pixels);
+
+    auto ch = ChannelAdjustParams{};
+    ch.blurSharpen = 0.0f;
+    ch.blurRadius = 8.0f;
+    ch.invertUnsharpMask = true;
+    CHECK(ch.isIdentity());
+  }
+
+  SECTION("negative blurSharpen blurs step edge and preserves flat DC images")
+  {
+    auto p = ImageFilterParams{};
+    p.blurSharpen = -1.0f;
+    p.blurRadius = 2.0f;
+    CHECK_FALSE(p.isIdentity());
+
+    const auto blurred = applyImageFilters(stepImg, p, false);
+    // Edge contrast at x=7 vs x=8 must decrease significantly compared to original (200 - 60 = 140)
+    const int origContrast = pxR(stepImg, 8, 8) - pxR(stepImg, 7, 8);
+    const int blurContrast = pxR(blurred, 8, 8) - pxR(blurred, 7, 8);
+    CHECK(blurContrast < origContrast);
+    CHECK(pxR(blurred, 7, 8) > 60);
+    CHECK(pxR(blurred, 8, 8) < 200);
+
+    // Larger radius blurs even further out from the edge
+    p.blurRadius = 6.0f;
+    const auto widerBlur = applyImageFilters(stepImg, p, false);
+    CHECK((pxR(widerBlur, 8, 8) - pxR(widerBlur, 7, 8)) < blurContrast);
+
+    // Flat solid image preserves exact DC value
+    const auto flat = makeSolidImage(16, 16, 123, 77, 211, 180);
+    const auto flatBlurred = applyImageFilters(flat, p, false);
+    CHECK(flatBlurred.pixels == flat.pixels);
+  }
+
+  SECTION("positive blurSharpen sharpens and invertUnsharpMask inverts the high-pass detail")
+  {
+    // Start from a mildly blurred ramp so sharpening can push contrast higher without clipping immediately
+    auto preBlur = ImageFilterParams{};
+    preBlur.blurSharpen = -1.0f;
+    preBlur.blurRadius = 2.0f;
+    const auto soft = applyImageFilters(stepImg, preBlur, false);
+    const int softContrast = pxR(soft, 8, 8) - pxR(soft, 7, 8);
+
+    auto sharpen = ImageFilterParams{};
+    sharpen.blurSharpen = 1.25f;
+    sharpen.blurRadius = 2.0f;
+    sharpen.invertUnsharpMask = false;
+    const auto sharp = applyImageFilters(soft, sharpen, false);
+    const int sharpContrast = pxR(sharp, 8, 8) - pxR(sharp, 7, 8);
+    CHECK(sharpContrast > softContrast);
+
+    auto invSharpen = sharpen;
+    invSharpen.invertUnsharpMask = true;
+    const auto invOut = applyImageFilters(soft, invSharpen, false);
+    const int invContrast = pxR(invOut, 8, 8) - pxR(invOut, 7, 8);
+    CHECK(invContrast < softContrast);
+  }
+
+  SECTION("normal map blur/sharpen maintains unit-length tangent normals")
+  {
+    auto norm = Image{};
+    norm.width = 16;
+    norm.height = 16;
+    norm.alphaDomain = ImageAlphaDomain::Opaque;
+    norm.pixels.resize(16 * 16 * 4);
+    for (size_t y = 0; y < 16; ++y)
+    {
+      for (size_t x = 0; x < 16; ++x)
+      {
+        const size_t o = (y * 16 + x) * 4;
+        // Left half tilted -X, right half tilted +X
+        norm.pixels[o + 0] = (x < 8) ? 64u : 192u;
+        norm.pixels[o + 1] = 128u;
+        norm.pixels[o + 2] = 240u;
+        norm.pixels[o + 3] = 255u;
+      }
+    }
+
+    auto p = ImageFilterParams{};
+    p.blurSharpen = 1.0f;
+    p.blurRadius = 2.0f;
+    const auto out = applyImageFilters(norm, p, true);
+    for (size_t i = 0; i < 16 * 16; ++i)
+    {
+      const size_t o = i * 4;
+      const float nx = static_cast<float>(out.pixels[o + 0]) / 255.0f * 2.0f - 1.0f;
+      const float ny = static_cast<float>(out.pixels[o + 1]) / 255.0f * 2.0f - 1.0f;
+      const float nz = static_cast<float>(out.pixels[o + 2]) / 255.0f * 2.0f - 1.0f;
+      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      CHECK(len == Catch::Approx(1.0f).margin(0.03f));
+      CHECK(nz > 0.0f);
+    }
+  }
+
+  SECTION("ChannelAdjustParams blur/sharpen modifies only target channel and handles NaN safely")
+  {
+    auto rmao = stepImg;
+    for (size_t i = 0; i < 16 * 16; ++i)
+    {
+      rmao.pixels[i * 4 + 1] = 42u;
+      rmao.pixels[i * 4 + 2] = 199u;
+      rmao.pixels[i * 4 + 3] = 128u;
+    }
+
+    auto ch = ChannelAdjustParams{};
+    ch.blurSharpen = -1.0f;
+    ch.blurRadius = 2.0f;
+    applyChannelAdjustInPlace(rmao, 0u, ch);
+    CHECK(pxR(rmao, 7, 8) > 60);
+    CHECK(pxR(rmao, 8, 8) < 200);
+    for (size_t i = 0; i < 16 * 16; ++i)
+    {
+      CHECK(rmao.pixels[i * 4 + 1] == 42u);
+      CHECK(rmao.pixels[i * 4 + 2] == 199u);
+      CHECK(rmao.pixels[i * 4 + 3] == 128u);
+    }
+
+    const float nanVal = std::numeric_limits<float>::quiet_NaN();
+    auto bad = ChannelAdjustParams{};
+    bad.blurSharpen = nanVal;
+    bad.blurRadius = nanVal;
+    auto safeCopy = rmao;
+    applyChannelAdjustInPlace(safeCopy, 0u, bad);
+    CHECK(safeCopy.pixels == rmao.pixels);
+  }
+}
+
+} // namespace tb::img

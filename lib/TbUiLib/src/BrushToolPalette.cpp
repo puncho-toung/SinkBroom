@@ -73,13 +73,13 @@ struct BrushShapeSpec
 constexpr std::array<BrushShapeSpec, 9> BrushShapeSpecs{{
   {std::nullopt, "Freeform", "BrushTool.svg", "Click/drag to assemble convex brush vertices and extrude"},
   {DrawShapeToolExtensionKind::Cuboid, "Cuboid", "ShapeTool_Cuboid.svg", "Drag in 2D/3D to draw a rectangular brush"},
-  {DrawShapeToolExtensionKind::Stairs, "Stairs", "ShapeTool_Stairs.svg", "Drag in 2D/3D to draw stairs"},
+  {DrawShapeToolExtensionKind::Stairs, "Stairs", "ShapeTool_Stairs.svg", "Drag base footprint, move mouse for height, click or Enter to create 3D stairs"},
   {DrawShapeToolExtensionKind::Cylinder, "Cylinder", "ShapeTool_Cylinder.svg", "Drag in 2D/3D to draw a cylinder brush"},
-  {DrawShapeToolExtensionKind::Cone, "Cone", "ShapeTool_Cone.svg", "Drag in 2D/3D to draw a cone brush"},
-  {DrawShapeToolExtensionKind::Arch, "Arch", "ShapeTool_Arch.svg", "Drag in 2D/3D to draw an arch of brushes"},
-  {DrawShapeToolExtensionKind::UvSphere, "UV Sphere", "ShapeTool_UVSphere.svg", "Drag in 2D/3D to draw a UV sphere brush"},
-  {DrawShapeToolExtensionKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg", "Drag in 2D/3D to draw an Ico sphere brush"},
-  {DrawShapeToolExtensionKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg", "Drag in 2D/3D to draw a flat-quad sphere brush"},
+  {DrawShapeToolExtensionKind::Cone, "Cone", "ShapeTool_Cone.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D cone"},
+  {DrawShapeToolExtensionKind::Arch, "Arch", "ShapeTool_Arch.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D arch"},
+  {DrawShapeToolExtensionKind::UvSphere, "UV Sphere", "ShapeTool_UVSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D UV sphere"},
+  {DrawShapeToolExtensionKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D Ico sphere"},
+  {DrawShapeToolExtensionKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D flat-quad sphere"},
 }};
 
 size_t slotForKind(const std::optional<DrawShapeToolExtensionKind> kind)

@@ -53,6 +53,14 @@ AssembleBrushTool::AssembleBrushTool(MapDocument& document)
   m_notifierConnection += m_extensionManager.applyParametersNotifier.connect([this]() {
     applyShapeToSelection();
   });
+  m_notifierConnection +=
+    m_extensionManager.parameters().parametersDidChangeNotifier.connect([this]() {
+      if (m_pendingShapeVolume)
+      {
+        updateShapePreview(m_pendingShapeVolume->currentBounds);
+        refreshViews();
+      }
+    });
 }
 
 MapDocument& AssembleBrushTool::document()
@@ -78,6 +86,7 @@ void AssembleBrushTool::setShapeKind(const std::optional<DrawShapeToolExtensionK
   }
 
   m_shapeKind = kind;
+  m_pendingShapeVolume.reset();
   if (m_shapeKind)
   {
     m_extensionManager.setCurrentExtensionIndex(static_cast<size_t>(*m_shapeKind));
@@ -110,6 +119,77 @@ void AssembleBrushTool::updateShapePreview(const vm::bbox3d& bounds)
     clearBrushes();
     m_document.logger().error() << "Could not update shape brushes: " << e;
   });
+}
+
+bool AssembleBrushTool::hasPendingShapeVolume() const
+{
+  return m_pendingShapeVolume.has_value();
+}
+
+const std::optional<ShapeVolumeDraft>& AssembleBrushTool::pendingShapeVolume() const
+{
+  return m_pendingShapeVolume;
+}
+
+void AssembleBrushTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
+{
+  m_pendingShapeVolume = std::move(draft);
+  updateShapePreview(m_pendingShapeVolume->currentBounds);
+  refreshViews();
+}
+
+bool AssembleBrushTool::updateShapeVolumeExtrusion(
+  const InputState& inputState, const bool forceTrack)
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  if (!updateShapeVolumeDraftFromInput(
+        *m_pendingShapeVolume,
+        inputState,
+        grid(),
+        m_document.map().worldBounds(),
+        forceTrack))
+  {
+    return false;
+  }
+  updateShapePreview(m_pendingShapeVolume->currentBounds);
+  refreshViews();
+  return true;
+}
+
+bool AssembleBrushTool::commitPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  const auto bounds = m_pendingShapeVolume->currentBounds;
+  m_pendingShapeVolume.reset();
+  if (!hasBrushes())
+  {
+    updateShapePreview(bounds);
+  }
+  createBrushes(groupNameForCreatedBrushes());
+  return true;
+}
+
+bool AssembleBrushTool::cancelPendingShapeVolume()
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  m_pendingShapeVolume.reset();
+  clearBrushes();
+  refreshViews();
+  return true;
+}
+
+std::string AssembleBrushTool::currentShapeName() const
+{
+  return m_shapeKind ? m_extensionManager.currentExtension().name() : "Brush";
 }
 
 std::optional<std::string> AssembleBrushTool::groupNameForCreatedBrushes() const
@@ -295,6 +375,7 @@ void AssembleBrushTool::clearRedoHistory()
 
 bool AssembleBrushTool::doActivate()
 {
+  m_pendingShapeVolume.reset();
   clearHistory();
   update(mdl::Polyhedron3{});
   return true;
@@ -302,6 +383,7 @@ bool AssembleBrushTool::doActivate()
 
 bool AssembleBrushTool::doDeactivate()
 {
+  m_pendingShapeVolume.reset();
   clearHistory();
   update(mdl::Polyhedron3{});
   return true;
@@ -309,6 +391,7 @@ bool AssembleBrushTool::doDeactivate()
 
 void AssembleBrushTool::doBrushesWereCreated()
 {
+  m_pendingShapeVolume.reset();
   clearHistory();
   update(mdl::Polyhedron3{});
 }

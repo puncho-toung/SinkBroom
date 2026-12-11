@@ -21,7 +21,9 @@
 
 #include "base/NotifierConnection.h"
 #include "ui/CreateBrushesToolBase.h"
+#include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/ShapeVolumeDraft.h"
 
 #include <optional>
 #include <string>
@@ -39,15 +41,25 @@ public:
   explicit DrawShapeTool(MapDocument& document);
   void update(const vm::bbox3d& bounds);
 
+  bool hasPendingShapeVolume() const;
+  const std::optional<ShapeVolumeDraft>& pendingShapeVolume() const;
+  void beginShapeVolumeExtrusion(ShapeVolumeDraft draft);
+  bool updateShapeVolumeExtrusion(const InputState& inputState, bool forceTrack = false);
+  bool commitPendingShapeVolume();
+  bool cancelPendingShapeVolume();
+
   bool cancel();
 
   DrawShapeToolExtensionManager& extensionManager();
+  DrawShapeToolExtensionKind currentExtensionKind() const;
   void applyExtensionParameters();
 
   std::optional<std::string> groupNameForCreatedBrushes() const;
 
 private:
   DrawShapeToolExtensionManager m_extensionManager;
+  std::optional<ShapeVolumeDraft> m_pendingShapeVolume;
+  void doBrushesWereCreated() override;
 };
 
 } // namespace tb::ui

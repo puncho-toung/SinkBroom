@@ -26,6 +26,7 @@
 namespace tb::mdl
 {
 class Node;
+class PatchNode;
 
 struct SelectionChange
 {
@@ -33,13 +34,17 @@ struct SelectionChange
   std::vector<Node*> deselectedNodes;
   std::vector<BrushFaceHandle> selectedBrushFaces;
   std::vector<BrushFaceHandle> deselectedBrushFaces;
+  std::vector<PatchNode*> selectedPatchFaces;
+  std::vector<PatchNode*> deselectedPatchFaces;
 
   kdl_reflect_decl(
     SelectionChange,
     selectedNodes,
     deselectedNodes,
     selectedBrushFaces,
-    deselectedBrushFaces);
+    deselectedBrushFaces,
+    selectedPatchFaces,
+    deselectedPatchFaces);
 };
 
 } // namespace tb::mdl

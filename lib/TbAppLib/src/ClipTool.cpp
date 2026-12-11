@@ -27,6 +27,7 @@
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/PickResult.h"
@@ -827,6 +828,7 @@ void ClipTool::updateBrushes()
   const auto clip =
     [&](auto* node, const auto& p1, const auto& p2, const auto& p3, auto& brushMap) {
       auto brush = node->brush();
+      const auto beforeFits = mdl::captureBrushHotspotFits(map, brush);
       mdl::BrushFace::create(
         p1,
         p2,
@@ -840,6 +842,7 @@ void ClipTool::updateBrushes()
             return brush.clip(worldBounds, std::move(clipFace));
           })
         | kdl::transform([&]() {
+            mdl::refitBrushHotspotFits(map, brush, beforeFits, true, true);
             brushMap[node->parent()].push_back(new mdl::BrushNode(std::move(brush)));
           })
         | kdl::transform_error(

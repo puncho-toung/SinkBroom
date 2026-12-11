@@ -64,6 +64,11 @@ const DrawShapeToolExtension& DrawShapeToolExtensionManager::currentExtension() 
   return *m_extensions[m_currentExtensionIndex];
 }
 
+size_t DrawShapeToolExtensionManager::currentExtensionIndex() const
+{
+  return m_currentExtensionIndex;
+}
+
 bool DrawShapeToolExtensionManager::setCurrentExtensionIndex(size_t currentExtensionIndex)
 {
   if (currentExtensionIndex != m_currentExtensionIndex)

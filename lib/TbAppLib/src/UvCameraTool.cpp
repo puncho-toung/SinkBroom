@@ -95,7 +95,7 @@ void UvCameraTool::mouseScroll(const InputState& inputState)
 
   if (inputState.scrollY() < 0)
   {
-    if (m_camera.zoom() > 0.1f)
+    if (m_camera.zoom() > 0.02f)
     {
       m_camera.zoom(1.0f / 1.1f);
     }

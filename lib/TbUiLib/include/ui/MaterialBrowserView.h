@@ -110,6 +110,7 @@ private:
   std::string m_filterText;
 
   const gl::Material* m_selectedMaterial = nullptr;
+  bool m_dndEnabled = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -126,6 +127,7 @@ public:
   void setHideUnused(bool hideUnused);
   void setHideMissing(bool hideMissing);
   void setFilterText(const std::string& filterText);
+  void setDndEnabled(bool enabled);
 
   const gl::Material* selectedMaterial() const;
   void setSelectedMaterial(const gl::Material* selectedMaterial);
@@ -170,12 +172,16 @@ private:
   void renderMaterials(gl::Gl& gl, Layout& layout, float y, float height);
 
   void doLeftClick(Layout& layout, float x, float y) override;
+  void doLeftDoubleClick(Layout& layout, float x, float y) override;
+  bool dndEnabled() override;
+  QString dndData(const Cell& cell) override;
   QString tooltip(const Cell& cell) override;
   void doContextMenu(Layout& layout, float x, float y, QContextMenuEvent* event) override;
 
   const gl::Material& cellData(const Cell& cell) const;
 signals:
   void materialSelected(const gl::Material* material);
+  void materialActivated(const gl::Material* material);
 };
 
 } // namespace ui

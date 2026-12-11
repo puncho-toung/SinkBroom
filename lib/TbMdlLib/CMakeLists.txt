@@ -123,6 +123,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LongPropertyValueValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Assets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Brushes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Hotspots.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_CopyPaste.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Entities.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Geometry.cpp
@@ -143,6 +144,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapHeader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapReader.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssembler.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MissingClassnameValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MissingDefinitionValidator.cpp
@@ -184,6 +186,10 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Polyhedron_Instantiation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PortalFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabFile.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotAtlasBaker.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotLibrary.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotSheet.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabLibrary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabRefresh.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PropertyDefinition.cpp
@@ -245,7 +251,6 @@ target_link_libraries(TbMdlLib
     assimp
     miniz
     tinyxml2::tinyxml2
-    TbImgLib
     TbVersionLib
   PUBLIC
     fmt::fmt-header-only
@@ -254,6 +259,7 @@ target_link_libraries(TbMdlLib
     TbElLib
     TbFsLib
     TbGlLib
+    TbImgLib
   )
 
 add_subdirectory(test)

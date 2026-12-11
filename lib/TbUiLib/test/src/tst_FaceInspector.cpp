@@ -18,6 +18,7 @@
  */
 
 #include <QApplication>
+#include <QDoubleSpinBox>
 #include <QLabel>
 #include <QSettings>
 #include <QStackedWidget>
@@ -29,10 +30,16 @@
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
 #include "mdl/GameConfigFixture.h"
+#include "mdl/Group.h"
+#include "mdl/GroupNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/Map_Patches.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PatchUv.h"
+#include "mdl/TestFactory.h"
 #include "mdl/WorldNode.h"
 #include "ui/CatchConfig.h"
 #include "ui/FaceAttribsEditor.h"
@@ -186,6 +193,8 @@ TEST_CASE("FaceInspector")
   SECTION("the material tabs")
   {
     CHECK(tabTitles(panel) == std::vector<QString>{"Materials", "Utility"});
+    CHECK(panel.findChild<QWidget*>("FaceInspector_HotspotsPage") == nullptr);
+    CHECK(panel.findChild<QWidget*>("FaceAttribsEditor_HotspotControls") == nullptr);
 
     // without a saved tab, the Materials tab is shown
     CHECK(currentPage(panel) == MaterialsPage);
@@ -296,6 +305,70 @@ TEST_CASE("FaceInspector")
     REQUIRE(editor != nullptr);
     CHECK(map.selection().hasValidFaceAttribsSummary());
     CHECK(map.selection().faceAttribsSummary().totalFaces == 1100u * 6u);
+  }
+
+  SECTION("FaceInspector displays patch info, hides brush-only flags, and highlights patch material")
+  {
+    createDocument(context, doom3GameWithoutMaterials(), mdl::MapFormat::Doom3_Valve);
+    auto& map = context.document.map();
+
+    auto* patchNode = mdl::createPatchNode("base_wall/patch_mat");
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
+    mdl::selectNodes(map, {patchNode});
+
+    // Patch selection updates current material name so browser highlights it
+    CHECK(map.currentMaterialName() == "base_wall/patch_mat");
+
+    QApplication::processEvents();
+    const auto* patchInfo = panel.findChild<QWidget*>("FaceAttribsEditor_PatchInfo");
+    const auto* gridLabel = panel.findChild<QLabel*>("FaceAttribsEditor_PatchGridLabel");
+    const auto* subdivLabel = panel.findChild<QLabel*>("FaceAttribsEditor_PatchSubdivLabel");
+    REQUIRE(patchInfo != nullptr);
+    REQUIRE(gridLabel != nullptr);
+    REQUIRE(subdivLabel != nullptr);
+    CHECK(panel.findChild<QWidget*>("FaceAttribsEditor_HotspotControls") == nullptr);
+
+    CHECK(!patchInfo->isHidden());
+    CHECK(gridLabel->text().contains("3"));
+    CHECK(subdivLabel->text().contains("auto"));
+
+    // Also works when patch is face-selected (Shift+Click parity)
+    mdl::deselectAll(map);
+    mdl::selectPatchFaces(map, {patchNode});
+    QApplication::processEvents();
+    CHECK(!patchInfo->isHidden());
+    CHECK_FALSE(map.selection().hasNodes());
+    CHECK(map.selection().hasPatchFaces());
+  }
+
+  SECTION("FaceAttribsEditor edits both brushes and patches inside a selected group")
+  {
+    createDocument(context, doom3GameWithoutMaterials(), mdl::MapFormat::Doom3_Valve);
+    auto& map = context.document.map();
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* groupNode = new mdl::GroupNode{mdl::Group{"mixed_group"}};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "base_wall/x") | kdl::value()};
+    auto* patchNode = mdl::createPatchNode("base_wall/x");
+    groupNode->addChild(brushNode);
+    groupNode->addChild(patchNode);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {groupNode}}});
+    mdl::selectNodes(map, {groupNode});
+
+    QApplication::processEvents();
+    auto* editor = panel.findChild<FaceAttribsEditor*>();
+    REQUIRE(editor != nullptr);
+
+    // Find X Offset spinbox (first QDoubleSpinBox in FaceAttribsEditor) and change it
+    const auto spins = editor->findChildren<QDoubleSpinBox*>();
+    REQUIRE(!spins.isEmpty());
+    spins.front()->setValue(16.0);
+    QApplication::processEvents();
+
+    // Both the grouped brush's faces AND the grouped patch must have received the UV edit!
+    CHECK(brushNode->brush().faces().front().uvAttributes().offset.x() == 16.0f);
+    CHECK(mdl::computePatchUvSummary(patchNode->patch()).offset.x() == 16.0f);
   }
 }
 

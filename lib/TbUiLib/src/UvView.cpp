@@ -47,6 +47,7 @@
 #include "ui/UvCameraTool.h"
 #include "ui/UvOffsetTool.h"
 #include "ui/UvOriginTool.h"
+#include "ui/UvPatchOffsetTool.h"
 #include "ui/UvRotateTool.h"
 #include "ui/UvScaleTool.h"
 #include "ui/UvShearTool.h"
@@ -55,6 +56,7 @@
 #include "kd/ranges/to.h"
 
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <memory>
 #include <ranges>
@@ -153,6 +155,7 @@ private:
       m_vertexArray.cleanup(gl, shader.program());
 
       material->deactivate(gl);
+      gl.disable(GL_CULL_FACE);
     }
   }
 };
@@ -244,6 +247,7 @@ private:
 
     if (m_vertexArray.setup(gl, shader.program()))
     {
+      gl.disable(GL_DEPTH_TEST);
       m_material->activate(
         gl, renderContext.minFilterMode(), renderContext.magFilterMode());
 
@@ -251,6 +255,7 @@ private:
       m_vertexArray.cleanup(gl, shader.program());
 
       m_material->deactivate(gl);
+      gl.disable(GL_CULL_FACE);
     }
   }
 };
@@ -310,16 +315,57 @@ void UvView::createTools()
   addToolController(std::make_unique<UvScaleTool>(m_document, m_helper));
   addToolController(std::make_unique<UvShearTool>(m_document, m_helper));
   addToolController(std::make_unique<UvOffsetTool>(m_document, m_helper));
+  addToolController(std::make_unique<UvPatchOffsetTool>(
+    m_document,
+    m_camera,
+    [this]() { return m_previewPatch; },
+    [this]() { return m_helper.subDivisions(); }));
   addToolController(std::make_unique<UvCameraTool>(m_camera));
 }
 
 void UvView::connectObservers()
 {
-  m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] { reload(); });
+  m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] {
+    m_previewPatch = nullptr;
+    m_previewPatches.clear();
+    m_lastFramedPatch = nullptr;
+    m_patchZoomValid = false;
+    reload();
+  });
   m_notifierConnection += m_document.documentDidChangeNotifier.connect([&] { reload(); });
+  m_notifierConnection +=
+    m_document.nodesWillBeRemovedNotifier.connect([&](const auto& nodes) {
+      bool cleared = false;
+      for (const auto* node : nodes)
+      {
+        if (node == m_previewPatch)
+        {
+          m_previewPatch = nullptr;
+          cleared = true;
+        }
+        if (node == m_lastFramedPatch)
+        {
+          m_lastFramedPatch = nullptr;
+          m_patchZoomValid = false;
+        }
+        std::erase_if(m_previewPatches, [&](const auto* p) { return p == node; });
+      }
+      if (cleared)
+      {
+        if (!m_previewPatches.empty())
+        {
+          m_previewPatch = m_previewPatches.back();
+        }
+        update();
+      }
+    });
   m_notifierConnection +=
     m_document.selectionDidChangeNotifier.connect([&](const auto&) { reload(); });
   m_notifierConnection += m_document.gridDidChangeNotifier.connect([&] { update(); });
+  m_notifierConnection +=
+    m_document.resourcesWereProcessedNotifier.connect([&](const auto&) { reload(); });
+  m_notifierConnection +=
+    m_document.materialCollectionsDidChangeNotifier.connect([&] { reload(); });
 
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
@@ -334,23 +380,39 @@ void UvView::reload()
   const auto& selection = m_document.map().selection();
   const auto faces = selection.brushFaces;
   m_previewPatch = nullptr;
+  m_previewPatches.clear();
 
-  if (faces.size() != 1)
+  if (faces.size() == 1u && selection.patchFaces.empty())
   {
-    m_helper.setFaceHandle(std::nullopt);
-    const auto patches = selection.allPatches();
-    if (faces.empty() && patches.size() == 1u)
-    {
-      m_previewPatch = patches.front();
-      framePatchPreviewCamera();
-    }
+    m_lastFramedPatch = nullptr;
+    m_patchZoomValid = false;
+    m_helper.setFaceHandle(faces.back());
   }
   else
   {
-    m_helper.setFaceHandle(faces.back());
+    m_helper.setFaceHandle(std::nullopt);
+    const auto& patches = selection.allPatches();
+    if (!patches.empty())
+    {
+      m_previewPatches.assign(patches.begin(), patches.end());
+      m_previewPatch = m_previewPatches.back();
+
+      const auto texSize = mdl::patchTextureSize(m_previewPatch->patch());
+      if (
+        m_previewPatch != m_lastFramedPatch || texSize != m_lastFramedPatchTexSize
+        || !m_patchZoomValid)
+      {
+        framePatchPreviewCamera();
+      }
+    }
+    else
+    {
+      m_lastFramedPatch = nullptr;
+      m_patchZoomValid = false;
+    }
   }
 
-  if (m_helper.valid())
+  if (m_helper.valid() || m_previewPatch != nullptr)
   {
     m_toolBox.enable();
   }
@@ -370,7 +432,7 @@ void UvView::updateViewport(int x, int y, int width, int height)
     {
       m_helper.cameraViewportChanged();
     }
-    else if (m_previewPatch)
+    else if (m_previewPatch && !m_patchZoomValid)
     {
       framePatchPreviewCamera();
     }
@@ -550,8 +612,13 @@ void UvView::framePatchPreviewCamera()
   const float centerX = 0.5f * (minX + maxX);
   const float centerY = 0.5f * (minY + maxY);
 
-  m_camera.moveTo(vm::vec3f{centerX, centerY, 1.0f});
+  m_camera.setNearPlane(-2.0f);
+  m_camera.setFarPlane(+2.0f);
+  m_camera.moveTo(vm::vec3f{centerX, centerY, 0.0f});
   m_camera.setDirection(vm::vec3f{0.0f, 0.0f, -1.0f}, vm::vec3f{0.0f, 1.0f, 0.0f});
+
+  m_lastFramedPatch = m_previewPatch;
+  m_lastFramedPatchTexSize = texSize;
 
   const auto& viewport = m_camera.viewport();
   if (viewport.width > 0 && viewport.height > 0)
@@ -560,6 +627,11 @@ void UvView::framePatchPreviewCamera()
     const float zoomY = float(viewport.height) / (spanY * 1.25f);
     const float zoom = std::clamp(std::min(zoomX, zoomY), 0.01f, 32.0f);
     m_camera.setZoom(zoom);
+    m_patchZoomValid = true;
+  }
+  else
+  {
+    m_patchZoomValid = false;
   }
 }
 
@@ -590,7 +662,55 @@ void UvView::renderPatchPreview(
       0.0f};
   };
 
+  const auto* texture = getTexture(material);
+
+  // When multiple patches are selected, draw secondary patches' outer UV perimeters faintly
+  if (m_previewPatches.size() > 1u)
+  {
+    auto secondaryLines = std::vector<Vertex>{};
+    for (const auto* otherNode : m_previewPatches)
+    {
+      if (!otherNode || otherNode == m_previewPatch)
+      {
+        continue;
+      }
+      const auto& oGrid = otherNode->grid();
+      if (oGrid.pointRowCount < 2u || oGrid.pointColumnCount < 2u)
+      {
+        continue;
+      }
+      const size_t ot = 0u;
+      const size_t ob = oGrid.pointRowCount - 1u;
+      const size_t ol = 0u;
+      const size_t orCol = oGrid.pointColumnCount - 1u;
+      for (size_t col = ol; col < orCol; ++col)
+      {
+        secondaryLines.emplace_back(uvToPos(oGrid.point(ot, col).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(ot, col + 1u).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(ob, col).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(ob, col + 1u).uvCoords));
+      }
+      for (size_t row = ot; row < ob; ++row)
+      {
+        secondaryLines.emplace_back(uvToPos(oGrid.point(row, ol).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(row + 1u, ol).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(row, orCol).uvCoords));
+        secondaryLines.emplace_back(uvToPos(oGrid.point(row + 1u, orCol).uvCoords));
+      }
+    }
+    if (!secondaryLines.empty())
+    {
+      auto secondaryRenderer = render::DirectEdgeRenderer{
+        gl::VertexArray::move(std::move(secondaryLines)), gl::PrimType::Lines};
+      secondaryRenderer.renderOnTop(renderBatch, adaptiveOverlayColor(texture, 0.35f), 1.25f);
+    }
+  }
+
   // Draw evaluated UV mesh interior wireframe
+  if (grid.pointRowCount < 2u || grid.pointColumnCount < 2u)
+  {
+    return;
+  }
   auto interiorLines = std::vector<Vertex>{};
   interiorLines.reserve(
     (grid.pointRowCount * (grid.pointColumnCount - 1u)
@@ -614,7 +734,6 @@ void UvView::renderPatchPreview(
     }
   }
 
-  const auto* texture = getTexture(material);
   if (!interiorLines.empty())
   {
     auto meshRenderer = render::DirectEdgeRenderer{

@@ -31,6 +31,7 @@ namespace tb::mdl
 class LayerNode;
 class Map;
 class Node;
+class PatchNode;
 
 void selectAllNodes(Map& map);
 void selectNodes(Map& map, const std::vector<Node*>& nodes);
@@ -52,11 +53,13 @@ void selectLinkedGroups(Map& map);
 bool canSelectLinkedGroups(const Map& map);
 
 void selectBrushFaces(Map& map, const std::vector<BrushFaceHandle>& handles);
+void selectPatchFaces(Map& map, const std::vector<PatchNode*>& patchNodes);
 void selectBrushFacesWithMaterial(Map& map, std::string_view materialName);
 void convertToFaceSelection(Map& map);
 
 void deselectAll(Map& map);
 void deselectNodes(Map& map, const std::vector<Node*>& nodes);
 void deselectBrushFaces(Map& map, const std::vector<BrushFaceHandle>& handles);
+void deselectPatchFaces(Map& map, const std::vector<PatchNode*>& patchNodes);
 
 } // namespace tb::mdl

@@ -53,6 +53,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeToolExtensionPages.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ElidedLabel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ElidingPushButton.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EnableDisableTagCallback.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityBrowser.cpp
@@ -73,6 +74,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlagsEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlagsPopupEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlashSelectionAnimation.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FloatSliderSpinBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlyModeHelper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FormWithSectionsLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FourPaneMapView.cpp
@@ -84,9 +86,20 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GamesPreferencePane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GeometryToolsPalette.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotBrowser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotEditorRegistry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotInspector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotLibraryController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotSheetCanvas.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotSheetEditorWidget.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotUiUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SaveHotspotDialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TextureDocStartDialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/TextureDocWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GetVersion.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GlFunctions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GlQt.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageCurveWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/InputEvent.cpp
@@ -114,9 +127,13 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapViewToolBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapWindowManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWidget.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialCollectionEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialComponentDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MiniToolBarLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ModEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MousePreferencePane.cpp
@@ -250,6 +267,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeToolExtensionPages.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ElidedLabel.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ElidingPushButton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EmptyWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EnableDisableTagCallback.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityBrowser.h
@@ -273,6 +291,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FlyModeHelper.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FormWithSectionsLayout.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FourPaneMapView.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FloatSliderSpinBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameEngineDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameEngineProfileEditor.h
@@ -281,9 +300,20 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GamesPreferencePane.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GeometryToolsPalette.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotBrowser.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotEditorRegistry.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotInspector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotLibraryController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotSheetCanvas.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotSheetEditorWidget.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotUiUtils.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SaveHotspotDialog.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TextureDocStartDialog.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TextureDocWindow.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GetVersion.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GlFunctions.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GlQt.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ImageCurveWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ImageListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ImageUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InputEvent.h
@@ -312,10 +342,14 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapViewToolBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapWindow.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapWindowManager.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialAssemblerPreviewWidget.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialAssemblerPreviewWindow.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialAssemblerWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialBrowser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialBrowserScope.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialBrowserView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialCollectionEditor.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MaterialComponentDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MiniToolBarLayout.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ModEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MousePreferencePane.h
@@ -429,6 +463,8 @@ if(TB_ENABLE_LIT_PREVIEW)
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitDocumentObserver.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitPreviewPanel.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitPreviewWindow.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionGuard.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionGuard.h
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.h
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSnapshotBuilder.cpp

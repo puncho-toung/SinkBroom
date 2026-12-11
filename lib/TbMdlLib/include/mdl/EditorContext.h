@@ -56,6 +56,9 @@ private:
 
   bool m_alignmentLock = true;
   bool m_uvLock = false;
+  bool m_hotspotKeepFitted = false;
+  bool m_hotspotDragInProgress = false;
+  bool m_hotspotGeometryEditedDuringDrag = false;
 
 public:
   Notifier<> editorContextDidChangeNotifier;
@@ -99,6 +102,15 @@ public:
   bool uvLock() const;
   void setUvLock(bool uvLock);
 
+  bool hotspotKeepFitted() const;
+  void setHotspotKeepFitted(bool hotspotKeepFitted);
+
+  bool hotspotDragInProgress() const;
+  void setHotspotDragInProgress(bool inProgress);
+
+  bool hotspotGeometryEditedDuringDrag() const;
+  void setHotspotGeometryEditedDuringDrag(bool edited);
+
 public:
   bool visible(const Node& node) const;
   bool visible(const WorldNode& worldNode) const;
@@ -124,6 +136,7 @@ public:
   bool selectable(const BrushNode& brushNode) const;
   bool selectable(const BrushNode& brushNode, const BrushFace& face) const;
   bool selectable(const PatchNode& patchNode) const;
+  bool selectablePatchFace(const PatchNode& patchNode) const;
 
   bool canChangeSelection() const;
   bool inOpenGroup(const Object& object) const;

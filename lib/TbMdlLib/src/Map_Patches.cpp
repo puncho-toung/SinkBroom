@@ -568,6 +568,49 @@ bool translatePatchUv(
   });
 }
 
+bool translatePatchUvInUvSpace(Map& map, const vm::vec2f& deltaTexels)
+{
+  if (
+    !std::isfinite(deltaTexels.x()) || !std::isfinite(deltaTexels.y())
+    || (std::abs(deltaTexels.x()) < 1e-6f && std::abs(deltaTexels.y()) < 1e-6f))
+  {
+    return false;
+  }
+  return applyToSelectedPatches(map, "Move Patch UV", [&](BezierPatch& patch) {
+    mdl::translatePatchUvInUvSpace(patch, deltaTexels);
+  });
+}
+
+bool rotatePatchUvAbout(
+  Map& map, const float angleDeltaDegrees, const vm::vec2f& pivotTexels)
+{
+  if (
+    !std::isfinite(angleDeltaDegrees) || std::abs(angleDeltaDegrees) < 1e-6f
+    || !std::isfinite(pivotTexels.x()) || !std::isfinite(pivotTexels.y()))
+  {
+    return false;
+  }
+  return applyToSelectedPatches(map, "Rotate Patch UV", [&](BezierPatch& patch) {
+    mdl::rotatePatchUvAbout(patch, angleDeltaDegrees, pivotTexels);
+  });
+}
+
+bool scalePatchUvAbout(
+  Map& map, const vm::vec2f& factor, const vm::vec2f& pivotTexels)
+{
+  if (
+    !std::isfinite(factor.x()) || !std::isfinite(factor.y())
+    || !std::isfinite(pivotTexels.x()) || !std::isfinite(pivotTexels.y())
+    || std::abs(factor.x()) < 1e-5f || std::abs(factor.y()) < 1e-5f
+    || (std::abs(factor.x() - 1.0f) < 1e-6f && std::abs(factor.y() - 1.0f) < 1e-6f))
+  {
+    return false;
+  }
+  return applyToSelectedPatches(map, "Scale Patch UV", [&](BezierPatch& patch) {
+    mdl::scalePatchUvAbout(patch, factor, pivotTexels);
+  });
+}
+
 bool resetPatchUv(Map& map)
 {
   const auto& defaultUvAttributes =

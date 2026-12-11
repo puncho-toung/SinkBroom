@@ -88,6 +88,11 @@ bool translatePatchUv(
   const vm::vec3f& cameraUp,
   const vm::vec3f& cameraRight,
   const vm::vec2f& delta);
+bool translatePatchUvInUvSpace(Map& map, const vm::vec2f& deltaTexels);
+bool rotatePatchUvAbout(
+  Map& map, float angleDeltaDegrees, const vm::vec2f& pivotTexels);
+bool scalePatchUvAbout(
+  Map& map, const vm::vec2f& factor, const vm::vec2f& pivotTexels);
 bool resetPatchUv(Map& map);
 bool resetPatchUvToWorld(Map& map);
 bool alignPatchUv(Map& map, UvPolicy policy);

@@ -204,6 +204,7 @@ inline auto EnableMSAA = Preference<bool>{"render/Enable multisampling", true};
 
 inline auto AlignmentLock = Preference<bool>{"Editor/Texture lock", true};
 inline auto UvLock = Preference<bool>{"Editor/UV lock", false};
+inline auto HotspotKeepFitted = Preference<bool>{"Editor/Hotspot keep fitted", false};
 inline auto GroupBrushesCreatedByShapeTool =
   Preference<bool>{"Editor/Group brushes created by shape tool", true};
 // ES S3: a transform drag of more than this many brushes moves only the on-screen

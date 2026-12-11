@@ -19,6 +19,7 @@
 
 #include "ui/CellView.h"
 
+#include <QApplication>
 #include <QDrag>
 #include <QMimeData>
 #include <QPropertyAnimation>
@@ -218,6 +219,7 @@ void CellView::mousePressEvent(QMouseEvent* event)
   validate();
   if (event->button() == Qt::LeftButton)
   {
+    m_pressPos = event->pos();
     m_potentialDrag = true;
   }
   else if (event->button() == Qt::RightButton)
@@ -234,10 +236,24 @@ void CellView::mouseReleaseEvent(QMouseEvent* event)
   validate();
   if (event->button() == Qt::LeftButton)
   {
+    m_potentialDrag = false;
     const auto top = m_scrollBar ? m_scrollBar->value() : 0;
     const auto x = float(event->position().x());
     const auto y = float(event->position().y() + top);
     doLeftClick(m_layout, x, y);
+  }
+}
+
+void CellView::mouseDoubleClickEvent(QMouseEvent* event)
+{
+  validate();
+  if (event->button() == Qt::LeftButton)
+  {
+    m_potentialDrag = false;
+    const auto top = m_scrollBar ? m_scrollBar->value() : 0;
+    const auto x = float(event->position().x());
+    const auto y = float(event->position().y() + top);
+    doLeftDoubleClick(m_layout, x, y);
   }
 }
 
@@ -246,7 +262,9 @@ void CellView::mouseMoveEvent(QMouseEvent* event)
   validate();
   if (event->buttons() & Qt::LeftButton)
   {
-    if (m_potentialDrag)
+    if (
+      m_potentialDrag
+      && (event->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance())
     {
       startDrag(event);
       m_potentialDrag = false;
@@ -579,6 +597,7 @@ void CellView::renderTitleStrings(gl::Gl& gl, float y, float height)
 
 void CellView::doClear() {}
 void CellView::doLeftClick(Layout&, float, float) {}
+void CellView::doLeftDoubleClick(Layout&, float, float) {}
 void CellView::doContextMenu(Layout&, float, float, QContextMenuEvent*) {}
 
 bool CellView::dndEnabled()

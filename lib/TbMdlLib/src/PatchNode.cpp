@@ -544,6 +544,13 @@ BezierPatch PatchNode::setPatch(BezierPatch patch)
   const auto nodeChange = NotifyNodeChange{*this};
   const auto boundsChange = NotifyPhysicalBoundsChange{*this};
 
+  if (
+    !patch.material() && m_patch.material()
+    && patch.materialName() == m_patch.materialName())
+  {
+    patch.setMaterial(const_cast<gl::Material*>(m_patch.material()));
+  }
+
   auto previousPatch = std::exchange(m_patch, std::move(patch));
   m_grid = makePatchGrid(m_patch, DefaultSubdivisionsPerSurface);
   invalidateSerializedCache();
@@ -559,6 +566,21 @@ void PatchNode::setMaterial(gl::Material* material)
 const PatchGrid& PatchNode::grid() const
 {
   return m_grid;
+}
+
+bool PatchNode::faceSelected() const
+{
+  return m_faceSelected;
+}
+
+void PatchNode::selectFace()
+{
+  m_faceSelected = true;
+}
+
+void PatchNode::deselectFace()
+{
+  m_faceSelected = false;
 }
 
 const std::string& PatchNode::doGetName() const

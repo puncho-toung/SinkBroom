@@ -34,6 +34,7 @@ private:
   Qt::TextElideMode m_elideMode;
   QString m_fullText;
   QString m_elidedText;
+  QString m_fullToolTip;
 
 public:
   ElidedLabel(
@@ -41,6 +42,7 @@ public:
   explicit ElidedLabel(Qt::TextElideMode elideMode, QWidget* parent = nullptr);
 
   const QString& text() const;
+  void setFullToolTip(QString toolTip);
 public slots:
   void setText(const QString& text);
 
@@ -48,6 +50,7 @@ private:
   void updateElidedText(int width);
 
 public:
+  QSize sizeHint() const override;
   QSize minimumSizeHint() const override;
 
 protected:

@@ -106,6 +106,11 @@ void MaterialBrowser::setFilterText(const std::string& filterText)
   m_filterBox->setText(QString::fromStdString(filterText));
 }
 
+void MaterialBrowser::setDndEnabled(const bool enabled)
+{
+  m_view->setDndEnabled(enabled);
+}
+
 /**
  * See EntityBrowser::createGui
  */
@@ -192,6 +197,11 @@ void MaterialBrowser::bindEvents()
     &MaterialBrowserView::materialSelected,
     this,
     &MaterialBrowser::materialSelected);
+  connect(
+    m_view,
+    &MaterialBrowserView::materialActivated,
+    this,
+    &MaterialBrowser::materialActivated);
 }
 
 void MaterialBrowser::connectObservers()

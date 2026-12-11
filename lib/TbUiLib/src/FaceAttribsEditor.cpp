@@ -111,7 +111,7 @@ void applySurfaceUvAction(
   FaceFn&& faceFn,
   PatchFn&& patchFn)
 {
-  const bool hasFaces = map.selection().hasAnyBrushFaces();
+  const bool hasFaces = !map.selection().allBrushFaces().empty();
   const bool hasPatches = !map.selection().allPatches().empty();
   if (hasFaces && hasPatches)
   {
@@ -133,7 +133,7 @@ void applySurfaceUvAction(
 template <typename FaceFn, typename PatchFn>
 bool applySurfaceUvAttribute(mdl::Map& map, FaceFn&& faceFn, PatchFn&& patchFn)
 {
-  const bool hasFaces = map.selection().hasAnyBrushFaces();
+  const bool hasFaces = !map.selection().allBrushFaces().empty();
   const bool hasPatches = !map.selection().allPatches().empty();
   if (!hasFaces && !hasPatches)
   {
@@ -241,7 +241,7 @@ void FaceAttribsEditor::wrapUvClicked(const mdl::UvWrapMode mode)
   const auto seamlessFit = !qApp->keyboardModifiers().testFlag(Qt::ShiftModifier);
   auto& map = m_document.map();
   const bool wrapFaces =
-    map.selection().hasAnyBrushFaces()
+    !map.selection().allBrushFaces().empty()
     && mdl::isParallelUvCoordSystem(map.worldNode().mapFormat());
   const bool wrapPatches = !map.selection().allPatches().empty();
 
@@ -341,7 +341,7 @@ void FaceAttribsEditor::surfaceFlagChanged(
   const size_t /* index */, const int value, const int setFlag, const int /* mixedFlag */)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -359,7 +359,7 @@ void FaceAttribsEditor::contentFlagChanged(
   const size_t /* index */, const int value, const int setFlag, const int /* mixedFlag */)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -376,7 +376,7 @@ void FaceAttribsEditor::contentFlagChanged(
 void FaceAttribsEditor::surfaceValueChanged(const double value)
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -390,7 +390,7 @@ void FaceAttribsEditor::surfaceValueChanged(const double value)
 void FaceAttribsEditor::colorValueChanged()
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -406,7 +406,7 @@ void FaceAttribsEditor::colorValueChanged()
 void FaceAttribsEditor::surfaceFlagsUnset()
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -420,7 +420,7 @@ void FaceAttribsEditor::surfaceFlagsUnset()
 void FaceAttribsEditor::contentFlagsUnset()
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -434,7 +434,7 @@ void FaceAttribsEditor::contentFlagsUnset()
 void FaceAttribsEditor::surfaceValueUnset()
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -448,7 +448,7 @@ void FaceAttribsEditor::surfaceValueUnset()
 void FaceAttribsEditor::colorValueUnset()
 {
   auto& map = m_document.map();
-  if (!map.selection().hasAnyBrushFaces())
+  if (map.selection().allBrushFaces().empty())
   {
     return;
   }
@@ -499,8 +499,90 @@ void FaceAttribsEditor::createGui(AppController& appController)
   outerLayout->addWidget(m_uvEditor, 1);
   outerLayout->addWidget(new BorderLine{});
   outerLayout->addLayout(innerLayout);
+  outerLayout->addWidget(createPatchInfoWidget(), 0);
 
   setLayout(outerLayout);
+}
+
+QWidget* FaceAttribsEditor::createPatchInfoWidget()
+{
+  m_patchInfoWidget = new QWidget{};
+  m_patchInfoWidget->setObjectName("FaceAttribsEditor_PatchInfo");
+
+  auto* patchHeader = new QLabel{tr("Patch")};
+  setEmphasizedStyle(patchHeader);
+
+  m_patchGridLabel = new QLabel{};
+  m_patchGridLabel->setObjectName("FaceAttribsEditor_PatchGridLabel");
+  setInfoStyle(m_patchGridLabel);
+
+  m_patchSubdivLabel = new QLabel{};
+  m_patchSubdivLabel->setObjectName("FaceAttribsEditor_PatchSubdivLabel");
+  setInfoStyle(m_patchSubdivLabel);
+
+  auto* infoRow = new QHBoxLayout{};
+  infoRow->setContentsMargins(0, 0, 0, 0);
+  infoRow->setSpacing(LayoutConstants::MediumHMargin);
+  infoRow->addWidget(patchHeader);
+  infoRow->addWidget(m_patchGridLabel, 1);
+  infoRow->addWidget(m_patchSubdivLabel, 1);
+
+  const auto makePatchBtn = [&](const QString& text, const QString& tooltip) {
+    auto* btn = new QPushButton{text};
+    btn->setToolTip(tooltip);
+    btn->setFocusPolicy(Qt::NoFocus);
+    btn->setMinimumWidth(0);
+    setSmallStyle(btn);
+    return btn;
+  };
+
+  m_patchInvertButton = makePatchBtn(
+    tr("Invert Facing"),
+    tr("Flip the surface normal of the selected Bezier patch(es)"));
+  m_patchNaturalButton = makePatchBtn(
+    tr("Natural UV"),
+    tr("Reset patch UVs to natural arc-length mapping"));
+  m_patchWorldButton = makePatchBtn(
+    tr("World UV"),
+    tr("Project patch UVs from world coordinates"));
+
+  auto* btnRow = new QHBoxLayout{};
+  btnRow->setContentsMargins(0, 0, 0, 0);
+  btnRow->setSpacing(LayoutConstants::NarrowHMargin);
+  btnRow->addWidget(m_patchInvertButton);
+  btnRow->addWidget(m_patchNaturalButton);
+  btnRow->addWidget(m_patchWorldButton);
+  btnRow->addStretch(1);
+
+  auto* inner = new QVBoxLayout{};
+  inner->setContentsMargins(
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin,
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin);
+  inner->setSpacing(LayoutConstants::NarrowVMargin);
+  inner->addLayout(infoRow);
+  inner->addLayout(btnRow);
+
+  auto* outer = new QVBoxLayout{};
+  outer->setContentsMargins(0, 0, 0, 0);
+  outer->setSpacing(0);
+  outer->addWidget(new BorderLine{});
+  outer->addLayout(inner);
+  m_patchInfoWidget->setLayout(outer);
+  m_patchInfoWidget->setVisible(false);
+
+  connect(m_patchInvertButton, &QPushButton::clicked, this, [this]() {
+    mdl::invertPatches(m_document.map());
+  });
+  connect(m_patchNaturalButton, &QPushButton::clicked, this, [this]() {
+    mdl::resetPatchUv(m_document.map());
+  });
+  connect(m_patchWorldButton, &QPushButton::clicked, this, [this]() {
+    mdl::resetPatchUvToWorld(m_document.map());
+  });
+
+  return m_patchInfoWidget;
 }
 
 QWidget* FaceAttribsEditor::createButtonsWidget()
@@ -607,12 +689,16 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   m_xOffsetEditor = new SpinControl{};
   m_xOffsetEditor->setRange(min, max);
   m_xOffsetEditor->setDigits(0, 6);
+  m_xOffsetEditor->setToolTip(
+    tr("Horizontal UV offset in texels (for patches, measured at the first control point)"));
 
   auto* yOffsetLabel = new QLabel{"Y Offset"};
   setEmphasizedStyle(yOffsetLabel);
   m_yOffsetEditor = new SpinControl{};
   m_yOffsetEditor->setRange(min, max);
   m_yOffsetEditor->setDigits(0, 6);
+  m_yOffsetEditor->setToolTip(
+    tr("Vertical UV offset in texels (for patches, measured at the first control point)"));
 
   auto* xScaleLabel = new QLabel{"X Scale"};
   setEmphasizedStyle(xScaleLabel);
@@ -894,10 +980,15 @@ void FaceAttribsEditor::bindEvents()
 
 void FaceAttribsEditor::connectObservers()
 {
-  m_notifierConnection +=
-    m_document.documentWasLoadedNotifier.connect([&] { refresh(); });
+  m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] { refresh(); });
   m_notifierConnection +=
     m_document.documentDidChangeNotifier.connect([&] { refresh(); });
+  m_notifierConnection +=
+    m_document.nodesDidChangeNotifier.connect([&](const auto&) { refresh(); });
+  m_notifierConnection +=
+    m_document.resourcesWereProcessedNotifier.connect([&](const auto&) { refresh(); });
+  m_notifierConnection +=
+    m_document.materialCollectionsDidChangeNotifier.connect([&] { refresh(); });
   m_notifierConnection +=
     m_document.selectionDidChangeNotifier.connect([&](const auto&) { refresh(); });
   m_notifierConnection +=
@@ -943,10 +1034,14 @@ void FaceAttribsEditor::updateControls()
   const auto blockContentFlagsEditor = QSignalBlocker{m_contentFlagsEditor};
   const auto blockColorEditor = QSignalBlocker{m_colorEditor};
 
+  const auto& selection = m_document.map().selection();
+  const bool fastPatchOnly =
+    !selection.hasAnyBrushFaces() && selection.groups.empty() && !selection.allPatches().empty();
+
   const bool showSurfaceFlags = hasSurfaceFlags();
-  setSurfaceFlagsEditorVisible(showSurfaceFlags);
+  setSurfaceFlagsEditorVisible(showSurfaceFlags && !fastPatchOnly);
   int knownSurfaceFlagsMask = 0;
-  if (showSurfaceFlags)
+  if (showSurfaceFlags && !fastPatchOnly)
   {
     const auto [values, labels, tooltips] = getSurfaceFlags();
     for (const int v : values)
@@ -957,9 +1052,9 @@ void FaceAttribsEditor::updateControls()
   }
 
   const bool showContentFlags = hasContentFlags();
-  setContentFlagsEditorVisible(showContentFlags);
+  setContentFlagsEditorVisible(showContentFlags && !fastPatchOnly);
   int knownContentFlagsMask = 0;
-  if (showContentFlags)
+  if (showContentFlags && !fastPatchOnly)
   {
     const auto [values, labels, tooltips] = getContentFlags();
     for (const int v : values)
@@ -970,9 +1065,7 @@ void FaceAttribsEditor::updateControls()
   }
 
   const bool showColorAttribs = hasColorAttribs();
-  setColorAttribEditorVisible(showColorAttribs);
-
-  const auto& selection = m_document.map().selection();
+  setColorAttribEditorVisible(showColorAttribs && !fastPatchOnly);
 
   bool hasAnyFaces = false;
   const gl::Material* singleMaterial = nullptr;
@@ -1247,6 +1340,7 @@ void FaceAttribsEditor::updateControls()
         {
           m_materialName->setText(QString::fromStdString(materialName) + " (not found)");
           m_materialName->setEnabled(false);
+          m_textureSize->setText(tr("(not found)"));
           m_textureSize->setEnabled(false);
         }
       }
@@ -1273,11 +1367,88 @@ void FaceAttribsEditor::updateControls()
     m_wrapPlanarButton->setEnabled(false);
     m_wrapBoxButton->setEnabled(false);
 
+    m_materialName->setText(tr("none"));
+    m_materialName->setEnabled(false);
+    m_textureSize->setText(QString{});
+    m_textureSize->setEnabled(false);
+
     disableAndSetPlaceholder(m_xOffsetEditor, "n/a");
     disableAndSetPlaceholder(m_yOffsetEditor, "n/a");
     disableAndSetPlaceholder(m_xScaleEditor, "n/a");
     disableAndSetPlaceholder(m_yScaleEditor, "n/a");
     disableAndSetPlaceholder(m_rotationEditor, "n/a");
+  }
+
+  const bool patchOnlySelection = hasAnyPatches && !hasAnyFaces;
+  setSurfaceFlagsEditorVisible(showSurfaceFlags && !patchOnlySelection);
+  setContentFlagsEditorVisible(showContentFlags && !patchOnlySelection);
+  setColorAttribEditorVisible(showColorAttribs && !patchOnlySelection);
+
+  if (m_patchInfoWidget)
+  {
+    m_patchInfoWidget->setVisible(hasAnyPatches);
+    if (hasAnyPatches)
+    {
+      const auto& patches = selection.allPatches();
+      if (patches.size() == 1u)
+      {
+        const auto& p = patches.front()->patch();
+        m_patchGridLabel->setText(
+          tr("Grid: %1\u00D7%2 (%3\u00D7%4 surf)")
+            .arg(p.pointRowCount())
+            .arg(p.pointColumnCount())
+            .arg(p.surfaceRowCount())
+            .arg(p.surfaceColumnCount()));
+        if (const auto& sub = p.explicitSubdivisions())
+        {
+          m_patchSubdivLabel->setText(
+            tr("Subdiv: %1\u00D7%2 (patchDef3)").arg(sub->horizontal).arg(sub->vertical));
+        }
+        else
+        {
+          m_patchSubdivLabel->setText(tr("Subdiv: auto (3/surf)"));
+        }
+      }
+      else
+      {
+        const auto& first = patches.front()->patch();
+        bool sameGrid = true;
+        bool sameSubdiv = true;
+        for (size_t i = 1u; i < patches.size(); ++i)
+        {
+          const auto& p = patches[i]->patch();
+          if (
+            p.pointRowCount() != first.pointRowCount()
+            || p.pointColumnCount() != first.pointColumnCount())
+          {
+            sameGrid = false;
+          }
+          if (p.explicitSubdivisions() != first.explicitSubdivisions())
+          {
+            sameSubdiv = false;
+          }
+        }
+        m_patchGridLabel->setText(
+          sameGrid ? tr("%1 patches (%2\u00D7%3)")
+                       .arg(patches.size())
+                       .arg(first.pointRowCount())
+                       .arg(first.pointColumnCount())
+                   : tr("%1 patches (mixed grid)").arg(patches.size()));
+        if (!sameSubdiv)
+        {
+          m_patchSubdivLabel->setText(tr("Subdiv: mixed"));
+        }
+        else if (const auto& sub = first.explicitSubdivisions())
+        {
+          m_patchSubdivLabel->setText(
+            tr("Subdiv: %1\u00D7%2 (patchDef3)").arg(sub->horizontal).arg(sub->vertical));
+        }
+        else
+        {
+          m_patchSubdivLabel->setText(tr("Subdiv: auto (3/surf)"));
+        }
+      }
+    }
   }
 
   if (hasAnyFaces)

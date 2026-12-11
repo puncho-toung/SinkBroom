@@ -80,6 +80,7 @@
 #include "vm/segment.h"
 #include "vm/vec.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
@@ -1161,9 +1162,17 @@ TEST_CASE("GeometryTools.BrushToolPrimitiveShapesDrawAndApplyToSelection")
   CHECK(tracker2d->update(dragEnd));
   CHECK(tool.hasBrushes());
   tracker2d->end(dragEnd);
+  // Stage 2: QuadSphere enters 3D volume extrusion with a non-flat 3D preview
+  REQUIRE(tool.hasPendingShapeVolume());
+  CHECK(tool.hasBrushes());
+  CHECK(tool.pendingShapeVolume()->currentBounds.size().z() >= 64.0);
+  // Click in Stage 2 commits the 3D QuadSphere
+  CHECK(tc2d.mouseClick(dragEnd));
+  CHECK_FALSE(tool.hasPendingShapeVolume());
   CHECK_FALSE(tool.hasBrushes());
   REQUIRE(map.selection().brushes.size() == 1u);
   CHECK(map.selection().brushes.front()->brush().faceCount() == 24u);
+  CHECK(map.selection().brushes.front()->logicalBounds().size().z() >= 64.0);
   for (const auto& face : map.selection().brushes.front()->brush().faces())
   {
     CHECK(face.vertexCount() == 4u);
@@ -1322,6 +1331,226 @@ TEST_CASE("GeometryTools.AssemblePatchToolFreeformShapesApplyAndUndo")
       bend.commitBend();
     }
     bend.deactivate();
+  }
+}
+
+TEST_CASE("GeometryTools.3DVolumeDrawingForConesSpheresStairsAndArches")
+{
+  // Classification checks
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::Cone));
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::UvSphere));
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::IcoSphere));
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::QuadSphere));
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::Stairs));
+  CHECK(uses3DVolumeDraw(DrawShapeToolExtensionKind::Arch));
+  CHECK_FALSE(uses3DVolumeDraw(DrawShapeToolExtensionKind::Cuboid));
+  CHECK_FALSE(uses3DVolumeDraw(DrawShapeToolExtensionKind::Cylinder));
+
+  CHECK(uses3DVolumeDraw(PatchShapeKind::Cone));
+  CHECK(uses3DVolumeDraw(PatchShapeKind::UvSphere));
+  CHECK(uses3DVolumeDraw(PatchShapeKind::IcoSphere));
+  CHECK(uses3DVolumeDraw(PatchShapeKind::QuadSphere));
+  CHECK(uses3DVolumeDraw(PatchShapeKind::Stairs));
+  CHECK(uses3DVolumeDraw(PatchShapeKind::Arch));
+  CHECK_FALSE(uses3DVolumeDraw(PatchShapeKind::Freeform));
+  CHECK_FALSE(uses3DVolumeDraw(PatchShapeKind::Sheet));
+  CHECK_FALSE(uses3DVolumeDraw(PatchShapeKind::Cuboid));
+  CHECK_FALSE(uses3DVolumeDraw(PatchShapeKind::Cylinder));
+
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* floorBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-256, -256, -16}, {256, 256, 0}}, "stone")
+    | kdl::value()};
+  auto* wallBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{256, -256, 0}, {272, 256, 256}}, "stone")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {floorBrush, wallBrush}}});
+
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 1.0f, -0.45f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{0.0f, -320.0f, 180.0f},
+    dir,
+    up};
+
+  auto makeInput = [&](
+                     const vm::vec3d& worldPt,
+                     const MouseButtonState btn = MouseButtons::None,
+                     const ModifierKeyState mods = ModifierKeys::None) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    if (btn != MouseButtons::None)
+    {
+      st.mouseDown(btn);
+    }
+    st.setModifierKeys(mods);
+    auto pr = mdl::PickResult::byDistance();
+    mdl::pick(map, ray, pr);
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  SECTION("AssembleBrushTool 3D draws Cone, Sphere, Stairs, and Arch with custom height and unwarped UVs")
+  {
+    AssembleBrushTool tool{document};
+    AssembleBrushToolController3D controller{tool};
+    ToolController& tc = controller;
+    REQUIRE(tool.activate());
+
+    for (const auto kind : {
+           DrawShapeToolExtensionKind::Cone,
+           DrawShapeToolExtensionKind::UvSphere,
+           DrawShapeToolExtensionKind::Stairs,
+           DrawShapeToolExtensionKind::Arch})
+    {
+      mdl::deselectAll(map);
+      tool.setShapeKind(kind);
+
+      // Stage 1: drag 128x128 base footprint on floor (z=0)
+      auto s1Start = makeInput(vm::vec3d{-64, -64, 0}, MouseButtons::Left);
+      auto tracker = tc.acceptMouseDrag(s1Start);
+      REQUIRE(tracker != nullptr);
+      auto s1End = makeInput(vm::vec3d{64, 64, 0}, MouseButtons::Left);
+      CHECK(tracker->update(s1End));
+      tracker->end(s1End);
+
+      // Must enter Stage 2 (not commit a flat 1-grid-unit pancake!)
+      REQUIRE(tool.hasPendingShapeVolume());
+      CHECK(tool.pendingShapeVolume()->extrusionAxis == vm::axis::z);
+      CHECK(tool.pendingShapeVolume()->currentBounds.size().z() >= 64.0);
+
+      // Stage 2: move mouse up to z = 192 -> live 3D volume reaches 192 height
+      auto s2Move = makeInput(vm::vec3d{64, 64, 192}, MouseButtons::None);
+      tc.mouseMove(s2Move);
+      CHECK(tool.pendingShapeVolume()->currentBounds.size().z() == Catch::Approx(192.0).margin(16.0));
+
+      // Click LMB commits native 3D brushes directly with unwarped default UV scale
+      auto s2Click = makeInput(vm::vec3d{64, 64, 192}, MouseButtons::Left);
+      CHECK(tc.mouseClick(s2Click));
+      CHECK_FALSE(tool.hasPendingShapeVolume());
+
+      const auto selBounds = map.selectionBounds();
+      REQUIRE(selBounds.has_value());
+      CHECK(selBounds->size().z() >= 160.0);
+
+      // Verify UVs are native unwarped (scale 1.0, not scale-tool stretched)
+      for (const auto* brushNode : map.selection().allBrushes())
+      {
+        for (const auto& face : brushNode->brush().faces())
+        {
+          CHECK(std::abs(face.uvAttributes().scale.x()) == Catch::Approx(1.0f));
+          CHECK(std::abs(face.uvAttributes().scale.y()) == Catch::Approx(1.0f));
+        }
+      }
+
+      // Clear created shape so the next iteration picks the floor cleanly
+      mdl::removeSelectedNodes(map);
+    }
+
+    // Verify drawing on a vertical wall face extrudes along the wall normal (X axis)
+    mdl::deselectAll(map);
+    tool.setShapeKind(DrawShapeToolExtensionKind::Cone);
+    auto wallStart = makeInput(vm::vec3d{256, -32, 32}, MouseButtons::Left);
+    auto wallTracker = tc.acceptMouseDrag(wallStart);
+    REQUIRE(wallTracker != nullptr);
+    auto wallEnd = makeInput(vm::vec3d{256, 32, 96}, MouseButtons::Left);
+    CHECK(wallTracker->update(wallEnd));
+    wallTracker->end(wallEnd);
+    REQUIRE(tool.hasPendingShapeVolume());
+    CHECK(tool.pendingShapeVolume()->extrusionAxis == vm::axis::x);
+    CHECK(tc.cancel());
+    CHECK_FALSE(tool.hasPendingShapeVolume());
+  }
+
+  SECTION("Shift 1:1 lock, RMB/Esc cancel, and Cuboid single-drag behavior")
+  {
+    AssembleBrushTool tool{document};
+    AssembleBrushToolController3D controller{tool};
+    ToolController& tc = controller;
+    REQUIRE(tool.activate());
+
+    // Cone: Shift locks height to max planar footprint (192x64 -> height 192)
+    tool.setShapeKind(DrawShapeToolExtensionKind::Cone);
+    auto s1Start = makeInput(vm::vec3d{-96, -32, 0}, MouseButtons::Left);
+    auto tracker = tc.acceptMouseDrag(s1Start);
+    REQUIRE(tracker != nullptr);
+    auto s1End = makeInput(vm::vec3d{96, 32, 0}, MouseButtons::Left);
+    CHECK(tracker->update(s1End));
+    tracker->end(s1End);
+    REQUIRE(tool.hasPendingShapeVolume());
+
+    auto shiftMove = makeInput(vm::vec3d{96, 32, 48}, MouseButtons::None, ModifierKeys::Shift);
+    tc.mouseMove(shiftMove);
+    CHECK(tool.pendingShapeVolume()->currentBounds.size().z() == Catch::Approx(192.0).margin(16.0));
+
+    // RMB click cancels Stage 2 cleanly without adding any brushes
+    const size_t beforeCount = map.worldNode().defaultLayer()->childCount();
+    CHECK(tc.mouseClick(makeInput(vm::vec3d{96, 32, 48}, MouseButtons::Right)));
+    CHECK_FALSE(tool.hasPendingShapeVolume());
+    CHECK_FALSE(tool.hasBrushes());
+    CHECK(map.worldNode().defaultLayer()->childCount() == beforeCount);
+
+    // Cuboid still commits immediately on single drag (no Stage 2)
+    tool.setShapeKind(DrawShapeToolExtensionKind::Cuboid);
+    auto cStart = makeInput(vm::vec3d{-32, -32, 0}, MouseButtons::Left);
+    auto cTracker = tc.acceptMouseDrag(cStart);
+    REQUIRE(cTracker != nullptr);
+    auto cEnd = makeInput(vm::vec3d{32, 32, 0}, MouseButtons::Left);
+    CHECK(cTracker->update(cEnd));
+    cTracker->end(cEnd);
+    CHECK_FALSE(tool.hasPendingShapeVolume());
+    CHECK(map.selection().brushes.size() == 1u);
+  }
+
+  SECTION("AssemblePatchTool 3D draws Cone, QuadSphere, Stairs, and Arch in full 3D")
+  {
+    AssemblePatchTool tool{document};
+    AssemblePatchToolController3D controller{tool};
+    ToolController& tc = controller;
+    REQUIRE(tool.activate());
+
+    for (const auto kind : {
+           PatchShapeKind::Cone,
+           PatchShapeKind::QuadSphere,
+           PatchShapeKind::Stairs,
+           PatchShapeKind::Arch})
+    {
+      mdl::deselectAll(map);
+      tool.setShapeKind(kind);
+
+      auto s1Start = makeInput(vm::vec3d{-64, -64, 0}, MouseButtons::Left);
+      auto tracker = tc.acceptMouseDrag(s1Start);
+      REQUIRE(tracker != nullptr);
+      auto s1End = makeInput(vm::vec3d{64, 64, 0}, MouseButtons::Left);
+      CHECK(tracker->update(s1End));
+      tracker->end(s1End);
+
+      REQUIRE(tool.hasPendingShapeVolume());
+      CHECK(tool.hasPreviewPatches());
+
+      auto s2Move = makeInput(vm::vec3d{64, 64, 160}, MouseButtons::None);
+      tc.mouseMove(s2Move);
+      CHECK(tool.pendingShapeVolume()->currentBounds.size().z() >= 128.0);
+
+      CHECK(tc.mouseClick(makeInput(vm::vec3d{64, 64, 160}, MouseButtons::Left)));
+      CHECK_FALSE(tool.hasPendingShapeVolume());
+      const auto selBounds = map.selectionBounds();
+      REQUIRE(selBounds.has_value());
+      CHECK(selBounds->size().z() >= 128.0);
+      mdl::removeSelectedNodes(map);
+    }
   }
 }
 

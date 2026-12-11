@@ -39,6 +39,8 @@ struct GameInfo
   Preference<std::filesystem::path> defaultEnginePathPreference;
   // the per-user prefab library root, empty when the user has not set one
   Preference<std::filesystem::path> prefabPathPreference;
+  // the per-user hotspot sheet library root, empty when the user has not set one
+  Preference<std::filesystem::path> hotspotPathPreference;
 
   CompilationConfig compilationConfig = {};
   GameEngineConfig gameEngineConfig = {};
@@ -51,6 +53,7 @@ struct GameInfo
     gamePathPreference,
     defaultEnginePathPreference,
     prefabPathPreference,
+    hotspotPathPreference,
     compilationConfig,
     gameEngineConfig,
     compilationConfigParseFailed,

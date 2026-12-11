@@ -118,6 +118,9 @@ public:
   Notifier<> editorContextDidChangeNotifier;
   Notifier<> currentLayerDidChangeNotifier;
   Notifier<> currentMaterialNameDidChangeNotifier;
+  Notifier<> hotspotLibraryDidChangeNotifier;
+  Notifier<> hotspotLibraryScanStartedNotifier;
+  Notifier<> hotspotSessionDidChangeNotifier;
 
   Notifier<> selectionWillChangeNotifier;
   Notifier<const mdl::SelectionChange&> selectionDidChangeNotifier;

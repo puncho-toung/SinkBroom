@@ -32,6 +32,7 @@
 #include <QVBoxLayout>
 #include <QWindow>
 
+#include "LitSessionGuard.h"
 #include "LitSessionHost.h"
 #include "base/Logger.h"
 #include "base/Notifier.h"
@@ -100,48 +101,11 @@ std::optional<std::filesystem::path>& settingsFileForTesting()
   return file;
 }
 
-/**
- * D29: the panel that runs the process's one session, GUI thread only. Every change
- * notifies, so that every panel updates its Start page (R5.26).
- */
-class SessionGuard
+// Shared process-wide session guard (GUI thread only), used by both LitPreviewPanel
+// and MaterialAssemblerPreviewWidget.
+LitSessionGuard& sessionGuard()
 {
-private:
-  const LitPreviewPanel* m_owner = nullptr;
-
-public:
-  Notifier<> ownerDidChangeNotifier;
-
-  const LitPreviewPanel* owner() const { return m_owner; }
-
-  bool claim(const LitPreviewPanel& panel)
-  {
-    if (m_owner && m_owner != &panel)
-    {
-      return false;
-    }
-    if (!m_owner)
-    {
-      m_owner = &panel;
-      ownerDidChangeNotifier();
-    }
-    return true;
-  }
-
-  void release(const LitPreviewPanel& panel)
-  {
-    if (m_owner == &panel)
-    {
-      m_owner = nullptr;
-      ownerDidChangeNotifier();
-    }
-  }
-};
-
-SessionGuard& sessionGuard()
-{
-  static auto guard = SessionGuard{};
-  return guard;
+  return litSessionGuard();
 }
 
 bool environmentFlag(const char* name)
@@ -249,7 +213,7 @@ LitPreviewPanel::~LitPreviewPanel()
   }
   // also when the guard was claimed without a session, so that it never names a panel
   // that is gone (review L2.13)
-  sessionGuard().release(*this);
+  sessionGuard().release(this);
 }
 
 QString LitPreviewPanel::panelId() const
@@ -348,7 +312,9 @@ void LitPreviewPanel::start()
     m_materialsVersion = 0;
     m_stopReason.clear();
     m_stopProblems.clear();
-    sessionGuard().claim(*this);
+    sessionGuard().claim(this, [this]() {
+      stopSession(tr("Stopped because Material Assembler took over the lit preview."));
+    });
   }) | kdl::transform_error([&](const auto& e) {
     host.reset();
     m_stopReason = QString::fromStdString(e.msg);
@@ -489,12 +455,12 @@ void LitPreviewPanel::overridesChanged()
 
 bool LitPreviewPanel::claimSessionForTesting(const LitPreviewPanel& panel)
 {
-  return sessionGuard().claim(panel);
+  return sessionGuard().claim(&panel);
 }
 
 void LitPreviewPanel::releaseSessionForTesting(const LitPreviewPanel& panel)
 {
-  sessionGuard().release(panel);
+  sessionGuard().release(&panel);
 }
 
 void LitPreviewPanel::createGui()
@@ -890,7 +856,7 @@ std::optional<LitPreviewReport> LitPreviewPanel::endSession()
       return report;
     }
   }
-  sessionGuard().release(*this);
+  sessionGuard().release(this);
   return report;
 }
 

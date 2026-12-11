@@ -27,6 +27,7 @@
 #include "gl/TextureResource.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/ExportOptions.h"
+#include "mdl/HotspotSheet.h"
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeIndex.h"
 #include "mdl/Selection.h"
@@ -84,6 +85,7 @@ class Issue;
 class LayerNode;
 class Node;
 class NodeIndex;
+class HotspotLibrary;
 class PickResult;
 class PointTrace;
 class PrefabLibrary;
@@ -232,6 +234,7 @@ public: // notification
   Notifier<> modsDidChangeNotifier;
 
   Notifier<VisualEffect> triggerVisualEffectNotifier;
+  Notifier<> hotspotSessionDidChangeNotifier;
 
 private:
   NotifierConnection m_notifierConnection;
@@ -242,6 +245,10 @@ private:
   // after the map's, to assign reloaded definitions, it connects when the constructor
   // calls PrefabLibrary::connectObserversAfterMap.
   std::unique_ptr<PrefabLibrary> m_prefabLibrary;
+  std::unique_ptr<HotspotLibrary> m_hotspotLibrary;
+  HotspotSessionState m_hotspotSessionState;
+  uint64_t m_hotspotMapSeed = 0;
+  std::vector<TransactionScope> m_transactionScopeStack;
 
   struct AsyncSaveState;
   mutable std::unique_ptr<AsyncSaveState> m_asyncSave;
@@ -367,6 +374,25 @@ public: // misc
   PrefabLibrary& prefabLibrary();
   const PrefabLibrary& prefabLibrary() const;
 
+  HotspotLibrary& hotspotLibrary();
+  const HotspotLibrary& hotspotLibrary() const;
+
+  HotspotSessionState& hotspotSessionState();
+  const HotspotSessionState& hotspotSessionState() const;
+
+  uint64_t hotspotMapSeed() const;
+  bool isHotspotIslandEnabled(const std::string& sheetKey, uint32_t islandId) const;
+  void setHotspotIslandEnabled(const std::string& sheetKey, uint32_t islandId, bool enabled);
+  bool toggleHotspotIslandEnabled(const std::string& sheetKey, uint32_t islandId);
+  bool isHotspotIslandRandomRotation(
+    const std::string& sheetKey, uint32_t islandId) const;
+  void setHotspotIslandRandomRotation(
+    const std::string& sheetKey, uint32_t islandId, bool enabled);
+  bool toggleHotspotIslandRandomRotation(const std::string& sheetKey, uint32_t islandId);
+  void resetHotspotSheetRegions(const std::string& sheetKey);
+  const std::string& selectedHotspotSheetKey() const;
+  void setSelectedHotspotSheetKey(std::string sheetKey);
+
   gl::MaterialManager& materialManager();
   const gl::MaterialManager& materialManager() const;
 
@@ -438,6 +464,7 @@ public: // game path
   // This is updated whenever the game path is changed via the preferences
   const std::filesystem::path& gamePath() const;
   void setGamePath(std::filesystem::path gamePath);
+  const GameFileSystem& gameFileSystem() const;
 
 public: // persistence
   using SaveWriterFn = std::function<Result<void>(

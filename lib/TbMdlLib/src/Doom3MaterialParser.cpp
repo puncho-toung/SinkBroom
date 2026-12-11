@@ -1386,8 +1386,14 @@ private:
   {
     if (isKeyword(token, "qer_editorimage"))
     {
-      const auto* image = nextOnLine();
-      m_editorImageName = image ? recordText(*image, "editor image") : std::string{};
+      if (const auto image = parseImageProgram("editor image"))
+      {
+        m_editorImageName = *image;
+      }
+      else
+      {
+        m_editorImageName.clear();
+      }
       skipRestOfLine();
     }
     else if (isKeyword(token, "description"))
@@ -1410,6 +1416,12 @@ private:
              flag != MaterialFlags.end())
     {
       addFlag(*flag);
+      if (
+        isKeyword(token, "clamp") || isKeyword(token, "zeroclamp")
+        || isKeyword(token, "alphazeroclamp"))
+      {
+        m_shader.hasClampedStage = true;
+      }
     }
     else if (isKeyword(token, "translucent"))
     {
@@ -1679,7 +1691,13 @@ private:
     while (!atEnd() && m_tokens[m_pos].line == m_tokens[m_pos - 1].endLine
            && isAnyKeyword(m_tokens[m_pos], FragmentMapOptions))
     {
-      next();
+      const auto& opt = next();
+      if (
+        isKeyword(opt, "clamp") || isKeyword(opt, "zeroclamp")
+        || isKeyword(opt, "alphazeroclamp"))
+      {
+        m_shader.hasClampedStage = true;
+      }
     }
 
     // without a token on the line, the engine parses an empty image name
@@ -1815,7 +1833,12 @@ private:
     }
     else if (isAnyKeyword(token, StageFlags))
     {
-      // no arguments, nothing to record
+      if (
+        isKeyword(token, "clamp") || isKeyword(token, "zeroclamp")
+        || isKeyword(token, "alphazeroclamp"))
+      {
+        m_shader.hasClampedStage = true;
+      }
     }
     else if (isKeyword(token, "privatePolygonOffset"))
     {
@@ -1847,6 +1870,7 @@ private:
     }
     else if (isAnyKeyword(token, TextureMatrixKeywords))
     {
+      m_shader.hasStageTransform = true;
       parseExpression();
       if (!m_defaulted)
       {
@@ -1859,6 +1883,7 @@ private:
     }
     else if (isKeyword(token, "rotate"))
     {
+      m_shader.hasStageTransform = true;
       // the engine looks up the tables sinTable and cosTable
       addReferencedTable("sinTable");
       addReferencedTable("cosTable");

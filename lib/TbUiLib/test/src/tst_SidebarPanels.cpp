@@ -39,6 +39,9 @@ TEST_CASE("SidebarPanels")
     // a new panel is one more entry, so only the built-in ones are pinned
     CHECK(std::ranges::any_of(
       panels, [](const auto& panel) { return panel->panelId() == "LightEditor"; }));
+    CHECK(std::ranges::any_of(
+      panels, [](const auto& panel) { return panel->panelId() == "HotspotInspector"; }));
+    checkGreyscaleIcon("HotspotInspector.svg");
 
     // the inspectors come first, in the order of the old inspector's pages, then the
     // console and the issue browser in the order of the old info panel's pages, which is

@@ -25,6 +25,7 @@
 #include "mdl/BezierPatch.h"
 #include "mdl/Polyhedron3.h"
 #include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/ShapeVolumeDraft.h"
 #include "ui/Tool.h"
 
 #include "vm/bbox.h"
@@ -70,6 +71,26 @@ enum class PatchShapeKind
   QuadSphere,
 };
 
+constexpr bool uses3DVolumeDraw(const PatchShapeKind kind)
+{
+  switch (kind)
+  {
+  case PatchShapeKind::Stairs:
+  case PatchShapeKind::Arch:
+  case PatchShapeKind::Cone:
+  case PatchShapeKind::UvSphere:
+  case PatchShapeKind::IcoSphere:
+  case PatchShapeKind::QuadSphere:
+    return true;
+  case PatchShapeKind::Freeform:
+  case PatchShapeKind::Sheet:
+  case PatchShapeKind::Cuboid:
+  case PatchShapeKind::Cylinder:
+    return false;
+  }
+  return false;
+}
+
 /**
  * Interactive tool for drawing native Bezier patches:
  * - Freeform mode mirrors the Brush Tool: click/drag vertices into a 2D shape, Shift+drag
@@ -89,6 +110,7 @@ private:
   MapDocument& m_document;
   DrawShapeToolExtensionManager m_extensionManager;
   PatchShapeKind m_shapeKind = PatchShapeKind::Freeform;
+  std::optional<ShapeVolumeDraft> m_pendingShapeVolume;
   size_t m_pointRowCount = 3u;
   size_t m_pointColumnCount = 3u;
   bool m_groupCreatedPatches = false;
@@ -140,6 +162,12 @@ public:
 
   void updateShapePreview(
     const vm::bbox3d& bounds, std::optional<vm::axis::type> sheetAxis = std::nullopt);
+  bool hasPendingShapeVolume() const;
+  const std::optional<ShapeVolumeDraft>& pendingShapeVolume() const;
+  void beginShapeVolumeExtrusion(ShapeVolumeDraft draft);
+  bool updateShapeVolumeExtrusion(const InputState& inputState, bool forceTrack = false);
+  bool commitPendingShapeVolume();
+  bool cancelPendingShapeVolume();
   void clearPreview();
 
   std::optional<std::string> groupNameForCreatedPatches() const;

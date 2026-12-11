@@ -1481,6 +1481,37 @@ void ActionManager::createEditMenu()
     [](const auto& context) { return context.hasDocument(); },
   }));
   materialsMenu.addSeparator();
+  materialsMenu.addItem(addAction(Action{
+    "Menu/Edit/Materials/Next Hotspot Island",
+    "Next Hotspot Island",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().nextHotspotIsland(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canCycleHotspotIsland();
+    },
+  }));
+  materialsMenu.addItem(addAction(Action{
+    "Menu/Edit/Materials/Previous Hotspot Island",
+    "Previous Hotspot Island",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().previousHotspotIsland(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canCycleHotspotIsland();
+    },
+  }));
+  materialsMenu.addItem(addAction(Action{
+    "Menu/Edit/Materials/Re-roll Hotspot Island",
+    "Re-roll Hotspot Island",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().rerollHotspotIsland(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canCycleHotspotIsland();
+    },
+  }));
+  materialsMenu.addSeparator();
 
   auto& wrapUvMenu = materialsMenu.addMenu("Wrap UV");
   wrapUvMenu.addItem(addAction(Action{
@@ -2437,6 +2468,15 @@ void ActionManager::createViewMenu()
     },
   }));
   viewMenu.addItem(addAction(Action{
+    "Menu/View/TextureDoc...",
+    "TextureDoc...",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().openTextureDoc(); },
+    [](const auto& context) { return context.hasDocument(); },
+    std::filesystem::path{"TextureDoc.svg"},
+  }));
+  viewMenu.addItem(addAction(Action{
     "Menu/View/Toggle Info Panel",
     "Toggle Info Panel",
     ActionContext::Any,
@@ -2650,9 +2690,8 @@ void ActionManager::createToolbar()
 
 void ActionManager::createToolSidebar()
 {
-  // Empty for now: the map window gives every sidebar panel, the inspectors included, a
-  // button of its own. This is the place for actions that open other windows (the info
-  // panel, dialogs), added with m_toolSidebar.addItem(existingAction(...)).
+  // Actions on the vertical left side toolbar that open standalone authoring windows.
+  m_toolSidebar.addItem(existingAction("Menu/View/TextureDoc..."));
 }
 
 Action& ActionManager::existingAction(const std::filesystem::path& preferencePath)

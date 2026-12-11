@@ -248,7 +248,10 @@ std::unique_ptr<GestureTracker> UvShearTool::acceptMouseDrag(const InputState& i
 {
   using namespace mdl::HitFilters;
 
-  contract_pre(m_helper.valid());
+  if (!m_helper.valid())
+  {
+    return nullptr;
+  }
 
   if (
     !(inputState.modifierKeysPressed(ModifierKeys::Alt)

@@ -84,6 +84,11 @@ void translatePatchUv(
   const vm::vec3d& cameraUp,
   const vm::vec3d& cameraRight,
   const vm::vec2f& deltaTexels);
+void translatePatchUvInUvSpace(BezierPatch& patch, const vm::vec2f& deltaTexels);
+void rotatePatchUvAbout(
+  BezierPatch& patch, float angleDeltaDegrees, const vm::vec2f& pivotTexels);
+void scalePatchUvAbout(
+  BezierPatch& patch, const vm::vec2f& factor, const vm::vec2f& pivotTexels);
 void resetPatchUv(BezierPatch& patch, const UvAttributes& defaultUvAttributes);
 void resetPatchUvToWorld(BezierPatch& patch, const UvAttributes& defaultUvAttributes);
 void alignPatchUv(BezierPatch& patch, UvPolicy policy);

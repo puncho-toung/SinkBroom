@@ -81,6 +81,7 @@ public:
 private:
   BezierPatch m_patch;
   PatchGrid m_grid;
+  bool m_faceSelected = false;
 
 public:
   explicit PatchNode(BezierPatch patch);
@@ -94,6 +95,10 @@ public:
   void setMaterial(gl::Material* material);
 
   const PatchGrid& grid() const;
+
+  bool faceSelected() const;
+  void selectFace();
+  void deselectFace();
 
 private: // implement Node interface
   const std::string& doGetName() const override;
