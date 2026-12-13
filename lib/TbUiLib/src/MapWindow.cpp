@@ -113,6 +113,7 @@
 #include "ui/CreatePrefabTool.h"
 #include "ui/EdgeTool.h"
 #include "ui/EntityInspector.h"
+#include "ui/EntityPropertiesDialog.h"
 #include "ui/BendTool.h"
 #include "ui/BevelTool.h"
 #include "ui/FaceInspector.h"
@@ -504,13 +505,26 @@ MapWindow::~MapWindow()
   // The order of deletion here is important because both the document and the children
   // need the context manager (and its embedded VBO) to clean up their resources.
 
+  if (m_entityPropertiesDialog)
+  {
+    delete m_entityPropertiesDialog.data();
+    m_entityPropertiesDialog = nullptr;
+  }
+
   // Close/destroy any free-floating (parentless) TextureDoc windows attached to this
   // document BEFORE releasing m_document and m_hotspotLibraryController.
-  const auto textureDocWindows =
-    HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get());
-  for (auto* win : textureDocWindows)
+  auto textureDocWindows = std::vector<QPointer<TextureDocWindow>>{};
+  for (auto* win :
+       HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get()))
   {
-    delete win;
+    textureDocWindows.emplace_back(win);
+  }
+  for (const auto& win : textureDocWindows)
+  {
+    if (win)
+    {
+      delete win.data();
+    }
   }
 
   // Destroy the children first because they might still access document resources.
@@ -657,6 +671,17 @@ void MapWindow::createMenus()
   }
 
   addRecentDocumentsMenu();
+  refreshShortcutPrefPaths();
+}
+
+void MapWindow::refreshShortcutPrefPaths()
+{
+  m_shortcutPrefPaths.clear();
+  for (const auto& [tbAction, qtAction] : m_actionMap)
+  {
+    unused(qtAction);
+    m_shortcutPrefPaths.insert(tbAction->preference().path);
+  }
 }
 
 void MapWindow::updateShortcuts()
@@ -725,7 +750,6 @@ void MapWindow::updateActionState()
       qAction->setChecked(tAction->checked(context));
     }
   }
-  updateDefaultToolAction();
 }
 
 void MapWindow::updateActionStateDelayed()
@@ -1213,6 +1237,7 @@ void MapWindow::createToolBar()
   }
 
   m_toolBar->addWidget(m_gridChoice);
+  refreshShortcutPrefPaths();
 }
 
 void MapWindow::createToolSidebar()
@@ -1234,6 +1259,7 @@ void MapWindow::createToolSidebar()
       auto context = ActionExecutionContext{m_appController, this, currentMapViewBase()};
       tbAction.execute(context);
     });
+  refreshShortcutPrefPaths();
 }
 
 void MapWindow::updateToolBarWidgets()
@@ -1251,8 +1277,18 @@ void MapWindow::updateDefaultToolAction()
     return;
   }
 
-  m_defaultToolAction->setIcon(m_selectToolIcon);
-  m_defaultToolAction->setToolTip(tr("Select Tool (turns off active tool)"));
+  const auto mode = m_mapView->toolBox().defaultToolMode();
+  if (m_lastDefaultToolMode == mode)
+  {
+    return;
+  }
+  m_lastDefaultToolMode = mode;
+
+  const bool isSelect = mode == DefaultToolMode::Select;
+  m_defaultToolAction->setIcon(isSelect ? m_selectToolIcon : m_drawShapeToolIcon);
+  m_defaultToolAction->setToolTip(
+    isSelect ? tr("Select Tool (Esc switches to Draw Shape; turns off other tools)")
+             : tr("Draw Shape Mode (Esc switches to Select Tool; turns off other tools)"));
 }
 
 void MapWindow::createStatusBar()
@@ -2105,12 +2141,15 @@ void MapWindow::preferenceDidChange(const std::filesystem::path& path)
     updateActionStateDelayed();
   }
 
-  updateShortcuts();
+  if (m_shortcutPrefPaths.empty() || m_shortcutPrefPaths.contains(path))
+  {
+    updateShortcuts();
+  }
 }
 
 void MapWindow::resourcesWereProcessed(const std::vector<gl::ResourceId>&)
 {
-  updateActionState();
+  updateActionStateDelayed();
 }
 
 void MapWindow::gridDidChange()
@@ -3645,7 +3684,9 @@ void MapWindow::csgConvexMerge()
     }
     else
     {
-      const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
+      const auto isLarge = (m_document->map().selection().allBrushes().size()
+                            + m_document->map().selection().allPatches().size())
+                           > 4096u;
       const auto busy = MapDocument::ScopedBusy{*m_document, isLarge};
       mdl::csgConvexMerge(m_document->map());
     }
@@ -3660,6 +3701,9 @@ bool MapWindow::canDoCsgConvexMerge() const
 
   return (selection.hasBrushFaces() && selection.brushFaces.size() > 1)
          || (selection.hasOnlyBrushes() && selection.brushes.size() > 1)
+         || (selection.hasOnlyPatches() && selection.patches.size() > 1)
+         || (!selection.hasNodes() && selection.brushFaces.empty()
+             && selection.patchFaces.size() > 1)
          || (toolBox.vertexToolActive() && toolBox.vertexTool().canDoCsgConvexMerge())
          || (toolBox.edgeToolActive() && toolBox.edgeTool().canDoCsgConvexMerge())
          || (toolBox.faceToolActive() && toolBox.faceTool().canDoCsgConvexMerge());
@@ -4264,6 +4308,22 @@ bool MapWindow::toolSidebarVisible() const
   return m_toolSidebar->isVisible();
 }
 
+void MapWindow::openEntityProperties()
+{
+  if (!m_entityPropertiesDialog)
+  {
+    m_entityPropertiesDialog = new EntityPropertiesDialog{*m_document, this};
+  }
+  const QWidget* refViewport =
+    m_mapView ? static_cast<const QWidget*>(m_mapView) : centralWidget();
+  m_entityPropertiesDialog->openForViewport(refViewport);
+}
+
+EntityPropertiesDialog* MapWindow::entityPropertiesDialog() const
+{
+  return m_entityPropertiesDialog.data();
+}
+
 void MapWindow::openTextureDoc()
 {
   auto dlg = TextureDocStartDialog{m_appController, *m_document, this};
@@ -4306,9 +4366,10 @@ void MapWindow::importDroppedMaterialImages(
     return;
   }
 
-  // D-MA-7: window open state decides — if Material Assembler is already open,
-  // add to it; otherwise open a new Material Assembler material.
-  if (auto* openWin = HotspotEditorRegistry::instance().activeMaterialAssemblerWindow())
+  // D-MA-7: window open state decides — if Material Assembler is already open for this
+  // document, add to it; otherwise open a new Material Assembler material.
+  if (auto* openWin =
+        HotspotEditorRegistry::instance().activeMaterialAssemblerWindow(m_document.get()))
   {
     openWin->show();
     openWin->raise();
@@ -4345,7 +4406,7 @@ void MapWindow::openHotspotSheetInTextureDoc(const std::filesystem::path& path)
   }
   else
   {
-    win->close();
+    delete win;
   }
 }
 
@@ -5060,13 +5121,13 @@ void MapWindow::dragEnterEvent(QDragEnterEvent* event)
   if (event->mimeData()->hasUrls())
   {
     const auto urls = event->mimeData()->urls();
-    const bool allImages =
-      !urls.empty() && std::ranges::all_of(urls, [](const auto& url) {
+    const bool hasAnyImage =
+      !urls.empty() && std::ranges::any_of(urls, [](const auto& url) {
         return url.isLocalFile()
                && MaterialAssemblerWidget::isSupportedMaterialImagePath(
                  pathFromQString(url.toLocalFile()));
       });
-    if (allImages)
+    if (hasAnyImage)
     {
       event->acceptProposedAction();
       return;
@@ -5113,7 +5174,15 @@ void MapWindow::dropEvent(QDropEvent* event)
   if (!imagePaths.empty())
   {
     event->acceptProposedAction();
-    importDroppedMaterialImages(imagePaths);
+    QTimer::singleShot(
+      0,
+      this,
+      [self = QPointer<MapWindow>{this}, paths = std::move(imagePaths)]() {
+        if (self)
+        {
+          self->importDroppedMaterialImages(paths);
+        }
+      });
     return;
   }
 
@@ -5144,21 +5213,25 @@ void MapWindow::closeEvent(QCloseEvent* event)
   cancelAsyncPaste();
   (void)m_document->map().waitForPendingSaves();
 
-  const auto textureDocWindows =
-    HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get());
-  for (auto* win : textureDocWindows)
-  {
-    if (win && !win->close())
-    {
-      event->ignore();
-      return;
-    }
-  }
-
   if (!closeCompileDialog() || !confirmOrDiscardChanges())
   {
     event->ignore();
     return;
+  }
+
+  auto textureDocWindows = std::vector<QPointer<TextureDocWindow>>{};
+  for (auto* win :
+       HotspotEditorRegistry::instance().textureDocWindowsForDocument(m_document.get()))
+  {
+    textureDocWindows.emplace_back(win);
+  }
+  for (const auto& win : textureDocWindows)
+  {
+    if (win && !win->isClosing() && !win->close())
+    {
+      event->ignore();
+      return;
+    }
   }
 
   // R1-pf3-10: the thumbnail of a save that the close asked for, while the window is

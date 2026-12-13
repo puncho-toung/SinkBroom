@@ -106,16 +106,22 @@ void ModEditor::createGui()
   auto* availableModContainerSizer = new QVBoxLayout{};
   availableModContainerSizer->setContentsMargins(0, 0, 0, 0);
   availableModContainerSizer->setSpacing(0);
-  availableModContainerSizer->addWidget(m_availableModList, 1);
-  availableModContainer->getPanel()->setLayout(availableModContainerSizer);
 
   m_filterBox = createSearchBox();
   m_filterBox->setToolTip(tr("Filter the list of available mods"));
 
   auto* filterBoxSizer = new QVBoxLayout{};
-  filterBoxSizer->setContentsMargins(0, 0, 0, 0);
+  filterBoxSizer->setContentsMargins(
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin,
+    LayoutConstants::NarrowHMargin,
+    LayoutConstants::NarrowVMargin);
   filterBoxSizer->setSpacing(0);
   filterBoxSizer->addWidget(m_filterBox, 1);
+
+  availableModContainerSizer->addLayout(filterBoxSizer, 0);
+  availableModContainerSizer->addWidget(m_availableModList, 1);
+  availableModContainer->getPanel()->setLayout(availableModContainerSizer);
 
   auto* enabledModContainer = new TitledPanel{"Enabled", false, true};
   enabledModContainer->setBackgroundRole(QPalette::Base);
@@ -149,7 +155,6 @@ void ModEditor::createGui()
   layout->addWidget(new BorderLine{BorderLine::Direction::Vertical}, 0, 1, 3, 1);
   layout->addWidget(enabledModContainer, 0, 2);
   layout->addWidget(new BorderLine{}, 1, 0, 1, 3);
-  layout->addLayout(filterBoxSizer, 2, 0);
   layout->addLayout(toolBar, 2, 2);
 
   setLayout(layout);

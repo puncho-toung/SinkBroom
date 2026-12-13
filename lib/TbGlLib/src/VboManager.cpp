@@ -109,6 +109,16 @@ size_t VboManager::currentVboSize() const
   return m_currentVboSize;
 }
 
+bool VboManager::hasPendingDestroys() const
+{
+  return !m_vbosToDestroy.empty() || !m_texturesToDestroy.empty();
+}
+
+size_t VboManager::pendingDestroyCount() const
+{
+  return m_vbosToDestroy.size() + m_texturesToDestroy.size();
+}
+
 void VboManager::destroyPendingVbos(Gl& gl)
 {
   for (auto& vbo : m_vbosToDestroy)

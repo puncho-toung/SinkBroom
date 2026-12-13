@@ -27,6 +27,8 @@
 #include "ui/RenderView.h"
 #include "ui/ToolBoxConnector.h"
 
+#include "kd/flat_set.h"
+
 #include <filesystem>
 #include <string>
 #include <utility>
@@ -106,6 +108,7 @@ private:
    * updated by a MapViewActivationTracker instance.
    */
   bool m_isCurrent = false;
+  bool m_draggingMaterialImages = false;
 
   SignalDelayer* m_updateActionStatesSignalDelayer = nullptr;
 
@@ -114,6 +117,8 @@ private:
 private: // shortcuts
   MapDocumentActionCache m_actionCache;
   std::vector<std::pair<QShortcut*, const Action*>> m_shortcuts;
+  kdl::flat_set<std::filesystem::path> m_actionPrefPaths;
+  bool m_shortcutsDisabledWhenUnfocused = false;
 
 protected:
   MapViewBase(
@@ -188,6 +193,7 @@ public: // move, rotate, flip actions
   void moveNodeHandles(vm::direction direction);
   void moveRotationCenter(vm::direction direction);
   void moveSweepCenter(vm::direction direction);
+  void moveBendHandle(vm::direction direction);
   void moveInsetVolume(vm::direction direction);
   void moveObjects(vm::direction direction);
   virtual vm::vec3d moveDirection(vm::direction direction) const = 0;
@@ -231,6 +237,7 @@ public: // UV actions
 public: // tool mode actions
   void assembleBrush();
   void assemblePatch();
+  void drawShape();
 
   void toggleClipSide();
   void performClip();
@@ -386,6 +393,8 @@ private: // implement RenderView interface
 
   void renderCompass(render::RenderBatch& renderBatch);
   void renderFPS(render::RenderContext& renderContext, render::RenderBatch& renderBatch);
+  void renderViewportStats(
+    render::RenderContext& renderContext, render::RenderBatch& renderBatch);
 
 protected:
   /**

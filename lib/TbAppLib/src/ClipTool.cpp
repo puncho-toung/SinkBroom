@@ -30,12 +30,15 @@
 #include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/SelectionChange.h"
 #include "mdl/Transaction.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "render/BrushRenderer.h"
+#include "render/PatchRenderer.h"
 #include "render/RenderService.h"
 #include "ui/MapDocument.h"
 
@@ -47,6 +50,7 @@
 #include "kd/set_temp.h"
 #include "kd/vector_utils.h"
 
+#include "vm/plane.h"
 #include "vm/ray.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
@@ -501,6 +505,10 @@ ClipTool::ClipTool(MapDocument& document)
   , m_document{document}
   , m_remainingBrushRenderer{std::make_unique<render::BrushRenderer>()}
   , m_clippedBrushRenderer{std::make_unique<render::BrushRenderer>()}
+  , m_remainingPatchRenderer{std::make_unique<render::PatchRenderer>(
+      document.map().editorContext())}
+  , m_clippedPatchRenderer{std::make_unique<render::PatchRenderer>(
+      document.map().editorContext())}
 {
 }
 
@@ -575,6 +583,31 @@ void ClipTool::renderBrushes(
   m_clippedBrushRenderer->setForceTransparent(true);
   m_clippedBrushRenderer->setTransparencyAlpha(0.5f);
   m_clippedBrushRenderer->render(renderContext, renderBatch);
+
+  m_remainingPatchRenderer->setDefaultColor(pref(Preferences::FaceColor));
+  m_remainingPatchRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
+  m_remainingPatchRenderer->setShowEdges(true);
+  m_remainingPatchRenderer->setShowOccludedEdges(true);
+  m_remainingPatchRenderer->setOccludedEdgeColor(RgbaF{
+    pref(Preferences::SelectedEdgeColor).to<RgbF>(),
+    pref(Preferences::OccludedSelectedEdgeAlpha)});
+  m_remainingPatchRenderer->setTint(true);
+  m_remainingPatchRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
+  m_remainingPatchRenderer->setForceTransparent(false);
+  m_remainingPatchRenderer->setTransparencyAlpha(1.0f);
+  m_remainingPatchRenderer->renderOpaque(renderContext, renderBatch);
+  m_remainingPatchRenderer->renderTransparent(renderContext, renderBatch);
+
+  m_clippedPatchRenderer->setDefaultColor(pref(Preferences::FaceColor));
+  m_clippedPatchRenderer->setEdgeColor(
+    RgbaF{pref(Preferences::EdgeColor).to<RgbF>(), 0.5f});
+  m_clippedPatchRenderer->setShowEdges(true);
+  m_clippedPatchRenderer->setShowOccludedEdges(false);
+  m_clippedPatchRenderer->setTint(false);
+  m_clippedPatchRenderer->setForceTransparent(true);
+  m_clippedPatchRenderer->setTransparencyAlpha(0.5f);
+  m_clippedPatchRenderer->renderOpaque(renderContext, renderBatch);
+  m_clippedPatchRenderer->renderTransparent(renderContext, renderBatch);
 }
 
 void ClipTool::renderStrategy(
@@ -608,6 +641,12 @@ bool ClipTool::hasBrushes() const
   return m_document.map().selection().hasBrushes();
 }
 
+bool ClipTool::hasGeometry() const
+{
+  const auto& selection = m_document.map().selection();
+  return selection.hasBrushes() || selection.hasPatches();
+}
+
 bool ClipTool::canClip() const
 {
   return m_strategy && m_strategy->canClip();
@@ -620,7 +659,11 @@ void ClipTool::performClip()
     const auto ignoreNotifications = kdl::set_temp{m_ignoreNotifications};
 
     auto& map = m_document.map();
-    auto transaction = mdl::Transaction{map, "Clip Brushes"};
+    const auto txName =
+      map.selection().hasPatches()
+        ? (map.selection().hasBrushes() ? "Clip Geometry" : "Clip Patches")
+        : "Clip Brushes";
+    auto transaction = mdl::Transaction{map, txName};
 
     // need to make a copies here so that we are not affected by the deselection
     const auto toAdd = clipBrushes();
@@ -823,6 +866,7 @@ void ClipTool::updateBrushes()
 {
   auto& map = m_document.map();
   const auto& brushNodes = map.selection().brushes;
+  const auto& patchNodes = map.selection().patches;
   const auto& worldBounds = map.worldBounds();
 
   const auto clip =
@@ -842,7 +886,7 @@ void ClipTool::updateBrushes()
             return brush.clip(worldBounds, std::move(clipFace));
           })
         | kdl::transform([&]() {
-            mdl::refitBrushHotspotFits(map, brush, beforeFits, true, true);
+            mdl::refitBrushHotspotFits(map, brush, beforeFits, true, true, false);
             brushMap[node->parent()].push_back(new mdl::BrushNode(std::move(brush)));
           })
         | kdl::transform_error(
@@ -859,6 +903,33 @@ void ClipTool::updateBrushes()
       clip(brushNode, points[0], points[1], points[2], m_frontBrushes);
       clip(brushNode, points[0], points[2], points[1], m_backBrushes);
     }
+
+    if (!patchNodes.empty())
+    {
+      if (
+        const auto frontPlane = vm::from_points(
+          vm::correct(points[0]), vm::correct(points[1]), vm::correct(points[2])))
+      {
+        const auto backPlane = frontPlane->flip();
+        for (auto* patchNode : patchNodes)
+        {
+          const auto& srcPatch = patchNode->patch();
+          auto* const srcMaterial = const_cast<gl::Material*>(srcPatch.material());
+          for (auto& clipped : mdl::clipPatchByPlane(srcPatch, *frontPlane))
+          {
+            clipped.setMaterial(srcMaterial);
+            m_frontBrushes[patchNode->parent()].push_back(
+              new mdl::PatchNode{std::move(clipped)});
+          }
+          for (auto& clipped : mdl::clipPatchByPlane(srcPatch, backPlane))
+          {
+            clipped.setMaterial(srcMaterial);
+            m_backBrushes[patchNode->parent()].push_back(
+              new mdl::PatchNode{std::move(clipped)});
+          }
+        }
+      }
+    }
   }
   else
   {
@@ -866,6 +937,13 @@ void ClipTool::updateBrushes()
     {
       auto* parent = brushNode->parent();
       m_frontBrushes[parent].push_back(new mdl::BrushNode{brushNode->brush()});
+    }
+    for (auto* patchNode : patchNodes)
+    {
+      auto* parent = patchNode->parent();
+      auto patchCopy = patchNode->patch();
+      patchCopy.setMaterial(const_cast<gl::Material*>(patchNode->patch().material()));
+      m_frontBrushes[parent].push_back(new mdl::PatchNode{std::move(patchCopy)});
     }
   }
 }
@@ -900,6 +978,8 @@ void ClipTool::clearRenderers()
 {
   m_remainingBrushRenderer->clear();
   m_clippedBrushRenderer->clear();
+  m_remainingPatchRenderer->clear();
+  m_clippedPatchRenderer->clear();
 }
 
 void ClipTool::updateRenderers()
@@ -908,32 +988,39 @@ void ClipTool::updateRenderers()
   {
     if (keepFrontBrushes())
     {
-      addBrushesToRenderer(m_frontBrushes, *m_remainingBrushRenderer);
+      addBrushesToRenderer(
+        m_frontBrushes, *m_remainingBrushRenderer, *m_remainingPatchRenderer);
     }
     else
     {
-      addBrushesToRenderer(m_frontBrushes, *m_clippedBrushRenderer);
+      addBrushesToRenderer(
+        m_frontBrushes, *m_clippedBrushRenderer, *m_clippedPatchRenderer);
     }
 
     if (keepBackBrushes())
     {
-      addBrushesToRenderer(m_backBrushes, *m_remainingBrushRenderer);
+      addBrushesToRenderer(
+        m_backBrushes, *m_remainingBrushRenderer, *m_remainingPatchRenderer);
     }
     else
     {
-      addBrushesToRenderer(m_backBrushes, *m_clippedBrushRenderer);
+      addBrushesToRenderer(
+        m_backBrushes, *m_clippedBrushRenderer, *m_clippedPatchRenderer);
     }
   }
   else
   {
-    addBrushesToRenderer(m_frontBrushes, *m_remainingBrushRenderer);
-    addBrushesToRenderer(m_backBrushes, *m_remainingBrushRenderer);
+    addBrushesToRenderer(
+      m_frontBrushes, *m_remainingBrushRenderer, *m_remainingPatchRenderer);
+    addBrushesToRenderer(
+      m_backBrushes, *m_remainingBrushRenderer, *m_remainingPatchRenderer);
   }
 }
 
 void ClipTool::addBrushesToRenderer(
   const kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>>& map,
-  render::BrushRenderer& renderer)
+  render::BrushRenderer& brushRenderer,
+  render::PatchRenderer& patchRenderer)
 {
   for (const auto& [parent, nodes] : map)
   {
@@ -944,8 +1031,8 @@ void ClipTool::addBrushesToRenderer(
         [](const mdl::LayerNode&) {},
         [](const mdl::GroupNode&) {},
         [](const mdl::EntityNode&) {},
-        [&](mdl::BrushNode& brushNode) { renderer.addBrush(brushNode); },
-        [](mdl::PatchNode&) {}));
+        [&](mdl::BrushNode& brushNode) { brushRenderer.addBrush(brushNode); },
+        [&](mdl::PatchNode& patchNode) { patchRenderer.addPatch(patchNode); }));
     }
   }
 }
@@ -962,7 +1049,7 @@ bool ClipTool::keepBackBrushes() const
 
 bool ClipTool::doActivate()
 {
-  if (!m_document.map().selection().hasOnlyBrushes())
+  if (!m_document.map().selection().hasOnlyGeometryNodes())
   {
     return false;
   }

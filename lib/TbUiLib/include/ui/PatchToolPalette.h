@@ -69,6 +69,7 @@ private:
   QCheckBox* m_archSpandrelCheck = nullptr;
   QDoubleSpinBox* m_stairStepHeightSpin = nullptr;
   QComboBox* m_stairDirCombo = nullptr;
+  QComboBox* m_stairStyleCombo = nullptr;
   QComboBox* m_uvSphereAxisCombo = nullptr;
   QSpinBox* m_icoAccuracySpin = nullptr;
 

@@ -276,10 +276,15 @@ vm::vec<T, 3> Polyhedron_Face<T, FP, VP>::normal() const
     const auto& p1 = halfEdge->origin()->position();
     const auto& p2 = halfEdge->next()->origin()->position();
     const auto& p3 = halfEdge->next()->next()->origin()->position();
-    const auto normal = vm::cross(p2 - p1, p3 - p1);
-    if (!vm::is_zero(normal, vm::constants<T>::almost_zero()))
+    const auto e1 = p2 - p1;
+    const auto e2 = p3 - p1;
+    if (!vm::is_zero(e1, T(1e-9)) && !vm::is_zero(e2, T(1e-9)))
     {
-      return vm::normalize(normal);
+      const auto normal = vm::cross(e1, e2);
+      if (vm::squared_length(normal) > T(1e-18))
+      {
+        return vm::normalize(normal);
+      }
     }
   }
 

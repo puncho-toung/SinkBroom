@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "base/Notifier.h"
 #include "base/NotifierConnection.h"
 #include "ui/CreateBrushesToolBase.h"
 #include "ui/DrawShapeToolExtensionKind.h"
@@ -38,6 +39,8 @@ private:
   NotifierConnection m_notifierConnection;
 
 public:
+  Notifier<> pendingShapeVolumeDidChangeNotifier;
+
   explicit DrawShapeTool(MapDocument& document);
   void update(const vm::bbox3d& bounds);
 
@@ -47,8 +50,11 @@ public:
   bool updateShapeVolumeExtrusion(const InputState& inputState, bool forceTrack = false);
   bool commitPendingShapeVolume();
   bool cancelPendingShapeVolume();
-
-  bool cancel();
+  void handleShapeVolumeMouseDown(const InputState& inputState);
+  bool handleShapeVolumeMouseUp(const InputState& inputState);
+  bool handleShapeVolumeMouseClick(const InputState& inputState);
+  bool handleShapeVolumeMouseDoubleClick(const InputState& inputState);
+  bool canStartShapeVolumeDrag() const;
 
   DrawShapeToolExtensionManager& extensionManager();
   DrawShapeToolExtensionKind currentExtensionKind() const;
@@ -59,6 +65,7 @@ public:
 private:
   DrawShapeToolExtensionManager m_extensionManager;
   std::optional<ShapeVolumeDraft> m_pendingShapeVolume;
+  bool doDeactivate() override;
   void doBrushesWereCreated() override;
 };
 

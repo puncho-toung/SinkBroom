@@ -21,6 +21,7 @@
 
 #include <QDesktopServices>
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QMessageBox>
 #include <QNetworkAccessManager>
 #include <QOffscreenSurface>
@@ -439,50 +440,76 @@ void AppController::processGlResources()
 {
   using namespace std::chrono_literals;
 
-  if (m_glManager->initialized())
+  if (!m_glManager->initialized())
   {
-    auto taskRunner = [&](auto task) { return taskManager().run_task(std::move(task)); };
-
-    auto errorHandler = [&](const auto&, const auto& error) {
-      if (auto* topWindow = mapWindowManager().topMapWindow())
-      {
-        topWindow->logger().error() << error;
-      }
-    };
-
-    const auto* shareContext = QOpenGLContext::globalShareContext();
-    const auto offscreenFormat =
-      shareContext != nullptr ? shareContext->format() : QSurfaceFormat::defaultFormat();
-
-    if (!m_offscreenSurface)
-    {
-      m_offscreenSurface = new QOffscreenSurface{nullptr, this};
-      m_offscreenSurface->setFormat(offscreenFormat);
-      m_offscreenSurface->create();
-    }
-
-    if (!m_glContext)
-    {
-      m_glContext = new QOpenGLContext{this};
-      m_glContext->setFormat(offscreenFormat);
-      m_glContext->setShareContext(QOpenGLContext::globalShareContext());
-      m_glContext->create();
-    }
-
-    contract_assert(m_offscreenSurface != nullptr);
-    contract_assert(m_glContext != nullptr);
-    m_glContext->makeCurrent(m_offscreenSurface);
-    auto& glFunctions = getGlFunctions("AppController::processGlResources", m_glContext);
-
-    auto gl = GlQt{glFunctions};
-    auto processContext = tb::gl::ProcessContext{gl, errorHandler};
-
-    m_glManager->resourceManager().process(taskRunner, processContext, 20ms);
-    m_glManager->vboManager().destroyPendingVbos(gl);
-    m_glManager->fontManager().destroyPendingFonts(gl);
-
-    m_glContext->doneCurrent();
+    return;
   }
+
+  auto& resourceManager = m_glManager->resourceManager();
+  auto& vboManager = m_glManager->vboManager();
+  auto& fontManager = m_glManager->fontManager();
+
+  const bool needsResourceWork = resourceManager.needsProcessing();
+  const bool needsDestroyWork =
+    vboManager.hasPendingDestroys() || fontManager.hasPendingDestroys();
+  if (!needsResourceWork && !needsDestroyWork)
+  {
+    return;
+  }
+
+  // Never stall active mouse/camera drags with offscreen WGL context switches unless
+  // pending GPU frees exceed a safety threshold.
+  if (
+    QGuiApplication::mouseButtons() != Qt::NoButton
+    && vboManager.pendingDestroyCount() <= 256u)
+  {
+    return;
+  }
+
+  auto taskRunner = [&](auto task) { return taskManager().run_task(std::move(task)); };
+
+  auto errorHandler = [&](const auto&, const auto& error) {
+    if (auto* topWindow = mapWindowManager().topMapWindow())
+    {
+      topWindow->logger().error() << error;
+    }
+  };
+
+  const auto* shareContext = QOpenGLContext::globalShareContext();
+  const auto offscreenFormat =
+    shareContext != nullptr ? shareContext->format() : QSurfaceFormat::defaultFormat();
+
+  if (!m_offscreenSurface)
+  {
+    m_offscreenSurface = new QOffscreenSurface{nullptr, this};
+    m_offscreenSurface->setFormat(offscreenFormat);
+    m_offscreenSurface->create();
+  }
+
+  if (!m_glContext)
+  {
+    m_glContext = new QOpenGLContext{this};
+    m_glContext->setFormat(offscreenFormat);
+    m_glContext->setShareContext(QOpenGLContext::globalShareContext());
+    m_glContext->create();
+  }
+
+  contract_assert(m_offscreenSurface != nullptr);
+  contract_assert(m_glContext != nullptr);
+  m_glContext->makeCurrent(m_offscreenSurface);
+  auto& glFunctions = getGlFunctions("AppController::processGlResources", m_glContext);
+
+  auto gl = GlQt{glFunctions};
+  auto processContext = tb::gl::ProcessContext{gl, errorHandler};
+
+  if (needsResourceWork)
+  {
+    resourceManager.process(taskRunner, processContext, 20ms);
+  }
+  vboManager.destroyPendingVbos(gl);
+  fontManager.destroyPendingFonts(gl);
+
+  m_glContext->doneCurrent();
 }
 
 } // namespace tb::ui

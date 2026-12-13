@@ -245,7 +245,12 @@ img::ImageAlphaDomain Texture::alphaDomain() const
 
 void Texture::setAlphaDomain(const img::ImageAlphaDomain alphaDomain)
 {
-  m_alphaDomain = alphaDomain;
+  if (m_alphaDomain != alphaDomain)
+  {
+    m_alphaDomain = alphaDomain;
+    m_lastMinFilter = -1;
+    m_lastMagFilter = -1;
+  }
 }
 
 const EmbeddedDefaults& Texture::embeddedDefaults() const
@@ -285,6 +290,8 @@ bool Texture::deactivate(Gl& gl) const
 
 void Texture::upload(Gl& gl)
 {
+  m_lastMinFilter = -1;
+  m_lastMagFilter = -1;
   m_state = std::visit(
     kdl::overload(
       [&](const TextureLoadedState& textureLoadedState) -> TextureState {
@@ -306,6 +313,8 @@ void Texture::upload(Gl& gl)
 
 void Texture::drop(Gl& gl)
 {
+  m_lastMinFilter = -1;
+  m_lastMagFilter = -1;
   m_state = std::visit(
     kdl::overload(
       [&](const TextureLoadedState&) { return TextureDroppedState{}; },
@@ -335,19 +344,24 @@ const std::vector<TextureBuffer>& Texture::buffersIfLoaded() const
 void Texture::setFilterMode(
   Gl& gl, const int minFilter, const int magFilter, const bool useMipmap) const
 {
-  if (m_alphaDomain == img::ImageAlphaDomain::Binary)
+  const int targetMin =
+    m_alphaDomain == img::ImageAlphaDomain::Binary
+      ? GL_NEAREST
+      : textureFilterMode(minFilter, useMipmap);
+  const int targetMag =
+    m_alphaDomain == img::ImageAlphaDomain::Binary
+      ? GL_NEAREST
+      : textureFilterMode(magFilter, useMipmap);
+
+  if (m_lastMinFilter != targetMin)
   {
-    // Force GL_NEAREST filtering for a hard alpha cutout, to avoid it blurring into a
-    // semi-transparent fringe.
-    gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, targetMin);
+    m_lastMinFilter = targetMin;
   }
-  else
+  if (m_lastMagFilter != targetMag)
   {
-    gl.texParameteri(
-      GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, textureFilterMode(minFilter, useMipmap));
-    gl.texParameteri(
-      GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, textureFilterMode(magFilter, useMipmap));
+    gl.texParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, targetMag);
+    m_lastMagFilter = targetMag;
   }
 }
 

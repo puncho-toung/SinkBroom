@@ -32,6 +32,8 @@
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/PasteType.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/TestUtils.h"
 #include "mdl/WorldNode.h"
@@ -42,6 +44,7 @@
 
 #include "kd/result.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 namespace tb::ui
@@ -319,7 +322,7 @@ TEST_CASE("ClipTool")
     CHECK(!tool.hasPoints());
   }
 
-  SECTION("activation requires a selection of only brushes")
+  SECTION("activation requires a selection of only brushes or patches")
   {
     auto tool = ClipTool{document};
     CHECK(!tool.activate());
@@ -330,6 +333,102 @@ TEST_CASE("ClipTool")
 
     auto toolWithEntitySelected = ClipTool{document};
     CHECK(!toolWithEntitySelected.activate());
+  }
+
+  SECTION("ClipTool clips Bezier patches (strip U/V, diagonal, mixed brush+patch, Both + Undo)")
+  {
+    auto makeFlatPatch = [](const vm::vec3d& origin, const double sx, const double sy) {
+      std::vector<mdl::BezierPatch::Point> pts;
+      pts.reserve(9u);
+      for (size_t r = 0u; r < 3u; ++r)
+      {
+        const double v = static_cast<double>(r) * 0.5;
+        for (size_t c = 0u; c < 3u; ++c)
+        {
+          const double u = static_cast<double>(c) * 0.5;
+          pts.push_back(mdl::BezierPatch::Point{
+            origin.x() + u * sx, origin.y() + v * sy, origin.z(), u, v});
+        }
+      }
+      return mdl::BezierPatch{3u, 3u, std::move(pts), "patch_mat"};
+    };
+
+    // 1. Direct unit tests for mdl::clipPatchByPlane: U strip, V strip, diagonal 1 & 3 corners
+    const auto flat = makeFlatPatch({0, 0, 0}, 64.0, 64.0);
+    {
+      // Cut at x = 32 keeping x <= 32
+      const auto planeX = vm::plane3d{vm::vec3d{32, 0, 0}, vm::vec3d{1, 0, 0}};
+      const auto frontPieces = mdl::clipPatchByPlane(flat, planeX);
+      const auto backPieces = mdl::clipPatchByPlane(flat, planeX.flip());
+      REQUIRE(frontPieces.size() == 1u);
+      REQUIRE(backPieces.size() == 1u);
+      CHECK(frontPieces[0].bounds().min.x() == Catch::Approx(0.0).margin(1e-2));
+      CHECK(frontPieces[0].bounds().max.x() == Catch::Approx(32.0).margin(1e-2));
+      CHECK(backPieces[0].bounds().min.x() == Catch::Approx(32.0).margin(1e-2));
+      CHECK(backPieces[0].bounds().max.x() == Catch::Approx(64.0).margin(1e-2));
+      CHECK(frontPieces[0].materialName() == "patch_mat");
+      // Cut edge lies flush on x = 32 with preserved U = 0.5
+      CHECK(frontPieces[0].evaluateAt(1.0, 0.5)[0] == Catch::Approx(32.0).margin(1e-2));
+      CHECK(frontPieces[0].evaluateAt(1.0, 0.5)[3] == Catch::Approx(0.5).margin(1e-2));
+    }
+    {
+      // Diagonal cut x + y = 32: 1-corner triangle on front (x+y <= 32), 3-corner 2-quad on back
+      const auto n = vm::normalize(vm::vec3d{1, 1, 0});
+      const auto diagPlane = vm::plane3d{vm::vec3d{32, 0, 0}, n};
+      const auto triPieces = mdl::clipPatchByPlane(flat, diagPlane);
+      const auto pentPieces = mdl::clipPatchByPlane(flat, diagPlane.flip());
+      REQUIRE(triPieces.size() == 1u);
+      REQUIRE(pentPieces.size() == 2u);
+      CHECK(
+        std::abs(diagPlane.point_distance(triPieces[0].evaluateAt(0.5, 1.0).xyz()))
+        < 1e-2);
+    }
+
+    // 2. ClipTool on a PatchNode only: hasGeometry() == true, hasBrushes() == false, Both + Undo
+    auto* patchNode = new mdl::PatchNode{makeFlatPatch({-32, -32, 0}, 64.0, 64.0)};
+    auto* defaultLayer = map.worldNode().defaultLayer();
+    mdl::addNodes(map, {{defaultLayer, {patchNode}}});
+    mdl::selectNodes(map, {patchNode});
+
+    auto tool = ClipTool{document};
+    CHECK_FALSE(tool.hasBrushes());
+    CHECK(tool.hasGeometry());
+    REQUIRE(tool.activate());
+
+    tool.addPoint(vm::vec3d{0, 16, 16}, {});
+    tool.addPoint(vm::vec3d{0, -16, 16}, {});
+    tool.addPoint(vm::vec3d{0, -64, 0}, {});
+    REQUIRE(tool.canClip());
+    tool.toggleSide(); // Front -> Both
+    tool.performClip();
+
+    REQUIRE(defaultLayer->childCount() == 2u);
+    CHECK(map.selection().patches.size() == 2u);
+
+    // Undo restores the single original patch
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    REQUIRE(defaultLayer->childCount() == 1u);
+    CHECK(map.selection().patches.size() == 1u);
+
+    // 3. Mixed BrushNode + PatchNode selection clips both together in one undoable commit
+    auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-32, -32, 16}, {32, 32, 48}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{defaultLayer, {brushNode}}});
+    mdl::selectNodes(map, {brushNode});
+    CHECK(tool.hasBrushes());
+    CHECK(tool.hasGeometry());
+
+    tool.addPoint(vm::vec3d{0, 16, 16}, {});
+    tool.addPoint(vm::vec3d{0, -16, 16}, {});
+    tool.addPoint(vm::vec3d{0, -64, 0}, {});
+    REQUIRE(tool.canClip());
+    tool.performClip(); // still on Both -> 2 brushes + 2 patches = 4 nodes
+    CHECK(defaultLayer->childCount() == 4u);
+    CHECK(map.selection().brushes.size() == 2u);
+    CHECK(map.selection().patches.size() == 2u);
   }
 }
 

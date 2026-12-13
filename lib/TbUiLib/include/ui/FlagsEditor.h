@@ -41,6 +41,9 @@ private:
   size_t m_numCols;
   CheckBoxList m_checkBoxes;
   ValueList m_values;
+  QList<int> m_cachedValues;
+  QStringList m_cachedLabels;
+  QStringList m_cachedTooltips;
 
 public:
   explicit FlagsEditor(size_t numCols, QWidget* parent = nullptr);

@@ -21,6 +21,7 @@
 
 #include <QBoxLayout>
 #include <QLabel>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSpinBox>
 #include <QValidator>
@@ -95,6 +96,16 @@ ControlPointToolPage::ControlPointToolPage(MapDocument& document, QWidget* paren
   updateControls();
 }
 
+void ControlPointToolPage::showEvent(QShowEvent* event)
+{
+  QWidget::showEvent(event);
+  if (m_dirty)
+  {
+    m_dirty = false;
+    updateControls();
+  }
+}
+
 void ControlPointToolPage::connectObservers()
 {
   m_notifierConnection +=
@@ -105,11 +116,18 @@ void ControlPointToolPage::connectObservers()
 
 void ControlPointToolPage::updateControls()
 {
+  if (const auto* topLevel = window(); topLevel && topLevel->isVisible() && !isVisible())
+  {
+    m_dirty = true;
+    return;
+  }
+  m_dirty = false;
+
   const QSignalBlocker blockRows{m_rows};
   const QSignalBlocker blockCols{m_cols};
 
   const auto& map = m_document.map();
-  const auto patches = map.selection().allPatches();
+  const auto& patches = map.selection().allPatches();
   if (!patches.empty())
   {
     const auto returnIfEqual = [](const auto& lhs, const auto& rhs) {

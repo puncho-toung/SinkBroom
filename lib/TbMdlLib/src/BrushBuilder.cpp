@@ -319,7 +319,12 @@ ArchAxes archAxes(const vm::axis::type axis)
 // Interpolates the point on segment a->b at vertical coordinate v.
 vm::vec2d crossingAtV(const vm::vec2d& a, const vm::vec2d& b, const double v)
 {
-  const auto t = (v - a.y()) / (b.y() - a.y());
+  const double dy = b.y() - a.y();
+  if (std::abs(dy) < 1e-9)
+  {
+    return vm::vec2d{a.x(), v};
+  }
+  const auto t = (v - a.y()) / dy;
   return vm::vec2d{a.x() + (b.x() - a.x()) * t, v};
 }
 
@@ -474,14 +479,15 @@ auto makeCone(const CircleShape& circleShape, const vm::bbox3d& boundsXY)
 auto subDivideRatios(const std::vector<double>& ratios)
 {
   auto newRatios = std::vector<double>{};
+  newRatios.reserve(ratios.size() * 2 - 1);
   newRatios.push_back(ratios.front());
   for (size_t j = 1; j < ratios.size(); ++j)
   {
     const auto previousSize = ratios[j - 1];
     const auto currentSize = ratios[j];
     newRatios.push_back((previousSize + currentSize) / 2.0);
+    newRatios.push_back(currentSize);
   }
-  newRatios.push_back(ratios.back());
   return newRatios;
 }
 
@@ -563,19 +569,24 @@ auto makeRing(
 auto makeAlignedUvSphere(
   const vm::bbox3d& boundsXY, const CircleShape& circleShape, const size_t numRings)
 {
+  if (numRings == 0)
+  {
+    return std::vector<vm::vec3d>{};
+  }
+
   const auto angleDelta = vm::Cd::pi() / (double(numRings) + 1.0);
 
   auto vertices = std::vector<vm::vec3d>{};
   vertices.emplace_back(boundsXY.xy().center(), boundsXY.max.z());
 
-  for (size_t i = 0; i < numRings; ++i)
+  for (size_t i = 1; i <= numRings; ++i)
   {
     kdl::vec_append(vertices, makeRing(double(i) * angleDelta, circleShape, boundsXY));
   }
 
   vertices.emplace_back(boundsXY.xy().center(), boundsXY.min.z());
 
-  // ensure that the sphere fills the bounds when number of rings is equal
+  // ensure that the sphere fills the bounds when number of rings is even
   const auto centerRingRadius = std::sin(angleDelta * double(numRings / 2));
   const auto extraScale = numRings % 2 == 0 ? 1.0 / centerRingRadius : 1.0;
   const auto transform = vm::translation_matrix(boundsXY.center())
@@ -1062,13 +1073,99 @@ Result<Brush> BrushBuilder::createQuadSphere(
 Result<Brush> BrushBuilder::createBrush(
   const std::vector<vm::vec3d>& points, const std::string& materialName) const
 {
+  if (points.empty())
+  {
+    return Error{"Cannot create brush from empty points"};
+  }
+
+  for (const auto& p : points)
+  {
+    if (!std::isfinite(p.x()) || !std::isfinite(p.y()) || !std::isfinite(p.z()))
+    {
+      return Error{"Cannot create brush from non-finite points"};
+    }
+  }
+
+  const auto bounds = vm::bbox3d::build(points);
+  if (!bounds)
+  {
+    return Error{"Cannot create brush from degenerate points"};
+  }
+
+  const auto size = bounds->size();
+  const auto minExtent = vm::min(size.x(), size.y(), size.z());
+  if (minExtent < 1e-6)
+  {
+    return Error{"Cannot create brush from degenerate points"};
+  }
+
+  if (minExtent < 4.0)
+  {
+    const auto centroid = bounds->center();
+    const auto scale = std::min(64.0 / minExtent, 1024.0);
+
+    auto scaledPoints = std::vector<vm::vec3d>{};
+    scaledPoints.reserve(points.size());
+    for (const auto& p : points)
+    {
+      scaledPoints.push_back(centroid + (p - centroid) * scale);
+    }
+
+    const auto polyhedron = Polyhedron3{std::move(scaledPoints)};
+    if (!polyhedron.polyhedron())
+    {
+      return Error{"Cannot create brush from degenerate polyhedron"};
+    }
+
+    const auto unscale = [&](const vm::vec3d& p) {
+      return centroid + (p - centroid) / scale;
+    };
+
+    return polyhedron.faces() | std::views::transform([&](const auto* face) {
+             const auto& boundary = face->boundary();
+
+             auto bIt = std::begin(boundary);
+             const auto* edge1 = *bIt++;
+             const auto* edge2 = *bIt++;
+             const auto* edge3 = *bIt++;
+
+             const auto& sp1 = edge1->origin()->position();
+             const auto& sp2 = edge2->origin()->position();
+             const auto& sp3 = edge3->origin()->position();
+
+             const auto u1 = unscale(sp1);
+             const auto u2 = unscale(sp2);
+             const auto u3 = unscale(sp3);
+
+             // Preserve plane orientation even when unscaled edges are near
+             // vm::correct_epsilon (0.001) on tiny grids such as 0.125.
+             const auto useScaledSpan =
+               vm::squared_length(u3 - u1) < 0.01 || vm::squared_length(u2 - u1) < 0.01;
+             const auto p1 = u1;
+             const auto p2 = useScaledSpan ? (u1 + (sp2 - sp1)) : u2;
+             const auto p3 = useScaledSpan ? (u1 + (sp3 - sp1)) : u3;
+
+             return BrushFace::create(
+               p1,
+               p3,
+               p2,
+               materialName,
+               m_defaultUvAttributes,
+               m_defaultSurfaceAttributes,
+               m_mapFormat);
+           })
+           | kdl::fold | kdl::and_then([&](auto faces) {
+               return Brush::create(m_worldBounds, std::move(faces));
+             });
+  }
+
   return createBrush(Polyhedron3{points}, materialName);
 }
 
 Result<Brush> BrushBuilder::createBrush(
   const Polyhedron3& polyhedron, const std::string& materialName) const
 {
-  if (polyhedron.empty())
+  if (!polyhedron.polyhedron())
   {
     return Error{"Cannot create brush from empty polyhedron"};
   }

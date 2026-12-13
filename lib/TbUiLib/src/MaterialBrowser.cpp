@@ -184,8 +184,8 @@ void MaterialBrowser::createGui(
   auto* outerLayout = new QVBoxLayout{};
   outerLayout->setContentsMargins(0, 0, 0, 0);
   outerLayout->setSpacing(0);
-  outerLayout->addWidget(browserPanel, 1);
   outerLayout->addLayout(controlLayout, 0);
+  outerLayout->addWidget(browserPanel, 1);
 
   setLayout(outerLayout);
 }

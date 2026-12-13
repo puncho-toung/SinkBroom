@@ -27,6 +27,7 @@
 #include "img/Image.h"
 #include "mdl/MaterialAssembler.h"
 
+#include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
@@ -35,6 +36,7 @@ class QLabel;
 class QPushButton;
 class QResizeEvent;
 class QShowEvent;
+class QThreadPool;
 class QTimer;
 
 namespace tb::ui
@@ -63,6 +65,17 @@ class MaterialAssemblerPreviewWidget : public QWidget
 {
   Q_OBJECT
 public:
+  enum DirtyFlag : uint32_t
+  {
+    DirtyBaseColor = 1u << 0,
+    DirtyNormal = 1u << 1,
+    DirtyRmao = 1u << 2,
+    DirtyEmissive = 1u << 3,
+    DirtyLegacySpec = 1u << 4,
+    DirtySpec = 1u << 5,
+    DirtyAll = 0x3Fu,
+  };
+
   explicit MaterialAssemblerPreviewWidget(
     std::filesystem::path gamePath, QWidget* parent = nullptr);
   ~MaterialAssemblerPreviewWidget() override;
@@ -79,10 +92,17 @@ public:
   bool isEngineLitActive() const;
   void setGamePath(std::filesystem::path gamePath);
 
+  void setReparenting(bool reparenting);
+  bool isReparenting() const;
+
+  void setInteractiveDrag(bool dragging);
+  int lastSoftwareSize() const { return m_lastSoftwareSize; }
+
   void updateMaterial(
     const mdl::MaterialAssemblerSpec& spec,
     const mdl::MaterialAssemblerImages& images,
-    const std::optional<img::Image>& precomputedRmao = std::nullopt);
+    const std::optional<img::Image>& precomputedRmao = std::nullopt,
+    uint32_t dirtyMask = DirtyAll);
 
   void startEngineLitPreview(bool allowTakeover = false);
   void stopEngineLitPreview();
@@ -99,7 +119,7 @@ protected:
 
 private:
   void createGui();
-  void stopEngineLitInternal(bool clearWant);
+  void stopEngineLitInternal(bool clearWant, bool skipSoftwareFallback = false);
   int desiredSoftwarePreviewSize() const;
   void renderSoftwarePreview();
   void updateStatusBadge();
@@ -122,6 +142,9 @@ private:
   float m_lightIntensity = 1.0f;
   bool m_dragging = false;
   bool m_lightDragging = false;
+  bool m_interactiveDrag = false;
+  bool m_wheelZooming = false;
+  bool m_reparenting = false;
   QPoint m_lastMousePos;
 
   QImage m_displayImage;
@@ -133,15 +156,19 @@ private:
   FloatSliderSpinBox* m_lightIntensityControl = nullptr;
   QLabel* m_statusLabel = nullptr;
   QTimer* m_resizeDebounce = nullptr;
+  QTimer* m_snapshotRetryTimer = nullptr;
+  QTimer* m_wheelRenderDebounce = nullptr;
+  QTimer* m_wheelSettleTimer = nullptr;
   int m_lastSoftwareSize = 240;
   bool m_wantEngineLit = false;
+  std::unique_ptr<QThreadPool> m_softwareRenderPool;
 
   NotifierConnection m_notifierConnection;
 
 #ifdef TB_ENABLE_LIT_PREVIEW
   struct EngineLitBackend;
   std::unique_ptr<EngineLitBackend> m_engineBackend;
-  void pushMaterialToEngineBackend();
+  void pushMaterialToEngineBackend(uint32_t dirtyMask = DirtyAll);
   void pushSceneAndCameraToEngineBackend(bool rebuildScene, bool rebuildLights = false);
   bool flushPendingStudioSnapshot();
 #endif

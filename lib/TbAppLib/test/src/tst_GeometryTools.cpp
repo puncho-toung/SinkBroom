@@ -35,6 +35,7 @@
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/EditorContext.h"
+#include "mdl/Grid.h"
 #include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
@@ -1166,8 +1167,15 @@ TEST_CASE("GeometryTools.BrushToolPrimitiveShapesDrawAndApplyToSelection")
   REQUIRE(tool.hasPendingShapeVolume());
   CHECK(tool.hasBrushes());
   CHECK(tool.pendingShapeVolume()->currentBounds.size().z() >= 64.0);
-  // Click in Stage 2 commits the 3D QuadSphere
-  CHECK(tc2d.mouseClick(dragEnd));
+  // Stage 1 release arms Stage 2 without committing prematurely; then a move + click commits
+  tc2d.mouseUp(dragEnd);
+  REQUIRE(tool.hasPendingShapeVolume());
+  auto stage2Move = make2DInput(vm::vec3d{64, 192, 0});
+  stage2Move.mouseUp(MouseButtons::Left);
+  tc2d.mouseMove(stage2Move);
+  auto stage2Click = make2DInput(vm::vec3d{64, 192, 0});
+  tc2d.mouseDown(stage2Click);
+  CHECK(tc2d.mouseClick(stage2Click));
   CHECK_FALSE(tool.hasPendingShapeVolume());
   CHECK_FALSE(tool.hasBrushes());
   REQUIRE(map.selection().brushes.size() == 1u);
@@ -1552,6 +1560,100 @@ TEST_CASE("GeometryTools.3DVolumeDrawingForConesSpheresStairsAndArches")
       mdl::removeSelectedNodes(map);
     }
   }
+}
+
+TEST_CASE("GeometryTools.BendToolVertexSelectionAndImmediateArrowBending")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  // Vertical pillar [0..32] x [0..32] x [0..128] on an 8-unit grid
+  map.grid().setSize(3);
+  auto* pillar = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 128}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {pillar}}});
+  mdl::selectNodes(map, {pillar});
+
+  BendTool bend{document};
+  REQUIRE(bend.activate());
+  bend.setSlices(4);
+  CHECK_FALSE(bend.hasSelectedHandle());
+
+  // Select top corner vertex handle (32, 32, 128)
+  bend.selectVertexHandle(vm::vec3d{32, 32, 128}, false);
+  REQUIRE(bend.hasSelectedHandle());
+  CHECK(bend.selectedVertices().size() == 1u);
+
+  // Step 1: Arrow Right (+16 X) immediately bends & commits into 4 slabs (no Enter needed)
+  REQUIRE(bend.moveSelectedHandle(vm::vec3d{16, 0, 0}));
+  CHECK(map.selection().brushes.size() == 4u);
+  const auto boundsAfterStep1 = map.selectionBounds();
+  REQUIRE(boundsAfterStep1.has_value());
+  CHECK(boundsAfterStep1->max.x() > 36.0);
+
+  // Step 2: Second Arrow Right (+16 X) bends further from original snapshot — still 4 slabs, NOT 16!
+  REQUIRE(bend.moveSelectedHandle(vm::vec3d{16, 0, 0}));
+  CHECK(map.selection().brushes.size() == 4u);
+  const auto boundsAfterStep2 = map.selectionBounds();
+  REQUIRE(boundsAfterStep2.has_value());
+  CHECK(boundsAfterStep2->max.x() > boundsAfterStep1->max.x());
+
+  // Step 3 & 4: Stepping back twice (-16 X, -16 X) restores the exact 1 original unbent pillar
+  REQUIRE(bend.moveSelectedHandle(vm::vec3d{-16, 0, 0}));
+  CHECK(map.selection().brushes.size() == 4u);
+  REQUIRE(bend.moveSelectedHandle(vm::vec3d{-16, 0, 0}));
+  CHECK(map.selection().brushes.size() == 1u);
+  const auto restoredBounds = map.selectionBounds();
+  REQUIRE(restoredBounds.has_value());
+  CHECK(restoredBounds->min == vm::approx{vm::vec3d{0, 0, 0}});
+  CHECK(restoredBounds->max == vm::approx{vm::vec3d{32, 32, 128}});
+
+  // PgUp (+16 Z) on a corner vertex bends vertically as well!
+  REQUIRE(bend.moveSelectedHandle(vm::vec3d{0, 0, 16}));
+  CHECK(map.selection().brushes.size() == 4u);
+
+  // Undo (Ctrl+Z) restores original brush and clears stale bent-tip handles/session
+  REQUIRE(map.canUndoCommand());
+  map.undoCommand();
+  CHECK(map.selection().brushes.size() == 1u);
+  CHECK_FALSE(bend.hasSelectedHandle());
+
+  // Selecting a handle and hitting Esc (cancel()) deselects the handle cleanly
+  bend.selectVertexHandle(vm::vec3d{32, 32, 128}, false);
+  REQUIRE(bend.hasSelectedHandle());
+  CHECK(bend.cancel());
+  CHECK_FALSE(bend.hasSelectedHandle());
+  CHECK_FALSE(bend.cancel());
+}
+
+TEST_CASE("GeometryTools.BendToolCommitBendUpdatesInPlaceHandles")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* pillar = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 128}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {pillar}}});
+  mdl::selectNodes(map, {pillar});
+
+  BendTool bend{document};
+  REQUIRE(bend.activate());
+  bend.setSlices(1);
+
+  bend.selectVertexHandle(vm::vec3d{32, 32, 128}, false);
+  REQUIRE(bend.selectedVertices().size() == 1u);
+  REQUIRE(bend.beginBendFromSelectedVertices());
+  bend.updateBend(vm::vec3d{64, 32, 128});
+  REQUIRE(bend.hasPreview());
+  REQUIRE(bend.commitBend());
+
+  REQUIRE(bend.selectedVertices().size() == 1u);
+  CHECK(bend.selectedVertices().front().x() > 40.0);
+  bend.deactivate();
 }
 
 } // namespace tb::ui

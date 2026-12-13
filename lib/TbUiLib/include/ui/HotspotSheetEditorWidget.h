@@ -28,6 +28,7 @@
 #include "mdl/Palette.h"
 
 #include <filesystem>
+#include <list>
 #include <optional>
 #include <string>
 #include <unordered_map>
@@ -71,10 +72,29 @@ private:
   mdl::HotspotSheet m_sheet;
   std::filesystem::path m_filePath;
   bool m_dirty = false;
+  bool m_seedEdited = false;
   QUndoStack* m_undoStack = nullptr;
   QPointer<QWidget> m_multiSourceBrowserWindow;
+  struct CachedPreviewEntry
+  {
+    QImage image;
+    int nativeWidth = 0;
+    int nativeHeight = 0;
+    size_t byteSize = 0;
+    std::list<std::string>::iterator lruIt;
+  };
+  struct LoadedPreviewImage
+  {
+    QImage image;
+    int nativeWidth = 0;
+    int nativeHeight = 0;
+  };
+
   NotifierConnection m_notifierConnection;
-  std::unordered_map<std::string, QImage> m_previewImageCache;
+  std::list<std::string> m_previewCacheLru;
+  std::unordered_map<std::string, CachedPreviewEntry> m_previewImageCache;
+  size_t m_previewCacheBytes = 0;
+  std::string m_lastPreviewSignature;
   std::optional<mdl::Palette> m_cachedPalette;
   bool m_paletteLoaded = false;
 
@@ -141,8 +161,11 @@ public:
   const std::filesystem::path& filePath() const;
   bool isDirty() const;
   QUndoStack* undoStack() const;
+  HotspotSheetCanvas* canvas() const;
+  QListWidget* islandList() const;
 
   void openMultiSourceBrowser();
+  void closeMultiSourceBrowser();
   void addMaterialAsPackedRegion(const std::string& materialName);
   void repackAllLooseRegions();
 
@@ -165,8 +188,10 @@ private:
   void createGui();
   void connectObservers();
   void invalidatePreviewCache();
+  void prunePreviewCacheForSheet(const mdl::HotspotSheet& sheet);
   const std::optional<mdl::Palette>& cachedPalette();
-  QImage loadCachedPreviewImage(const std::string& materialName, const std::string& chStr);
+  LoadedPreviewImage loadCachedPreviewImage(
+    const std::string& materialName, const std::string& chStr);
   void assignMaterialToIsland(uint32_t islandId, const std::string& materialName);
   void pushSheetEdit(const mdl::HotspotSheet& nextSheet, const QString& label);
   void applySheetSnapshot(const mdl::HotspotSheet& sheet);

@@ -145,6 +145,7 @@ vm::vec3d twistPoint(
 void copyBestRotatedFaceAttributes(
   Brush& newBrush, const Brush& origBrush, const vm::mat4x4d& invRot)
 {
+  newBrush.cloneFaceAttributesFrom(origBrush);
   for (size_t i = 0u; i < newBrush.faceCount(); ++i)
   {
     auto& dstFace = newBrush.face(i);
@@ -154,7 +155,6 @@ void copyBestRotatedFaceAttributes(
       dstFace.copyAttributes(*src);
     }
   }
-  newBrush.cloneFaceAttributesFrom(origBrush);
 }
 
 std::vector<Brush> sliceBrushAlongAxis(
@@ -370,8 +370,60 @@ std::vector<Brush> twistBrush(
     vm::is_zero(rawAxisDir, 1e-6) ? vm::vec3d{0.0, 0.0, 1.0} : vm::normalize(rawAxisDir);
 
   const double span = std::max(1.0, maxProj - minProj);
+  const int requestedSlices = std::clamp(slices, 1, 64);
+  int effectiveSlices = requestedSlices;
+  if (
+    slices > 0
+    && std::abs(totalAngle) / static_cast<double>(requestedSlices) > vm::Cd::pi() / 4.0)
+  {
+    effectiveSlices = std::clamp(
+      std::max(
+        requestedSlices,
+        static_cast<int>(std::ceil(std::abs(totalAngle) / (vm::Cd::pi() / 6.0)))),
+      1,
+      64);
+  }
+
   const auto slabs =
-    sliceBrushAlongAxis(origBrush, axisDir, std::clamp(slices, 1, 64), mapFormat, worldBounds);
+    sliceBrushAlongAxis(origBrush, axisDir, effectiveSlices, mapFormat, worldBounds);
+
+  std::optional<size_t> cardinalAxis;
+  for (size_t ax = 0u; ax < 3u; ++ax)
+  {
+    if (std::abs(axisDir[ax]) > 0.9999)
+    {
+      cardinalAxis = ax;
+      break;
+    }
+  }
+
+  const vm::vec3d basisRef =
+    std::abs(axisDir.z()) < 0.9 ? vm::vec3d{0.0, 0.0, 1.0} : vm::vec3d{1.0, 0.0, 0.0};
+  const vm::vec3d basisU = vm::normalize(vm::cross(basisRef, axisDir));
+  const vm::vec3d basisV = vm::normalize(vm::cross(axisDir, basisU));
+  const double step = std::max(1e-3, gridStep);
+
+  const auto snapTransverse = [&](const vm::vec3d& raw) -> vm::vec3d {
+    if (cardinalAxis)
+    {
+      vm::vec3d snapped = raw;
+      for (size_t k = 0u; k < 3u; ++k)
+      {
+        if (k != *cardinalAxis)
+        {
+          snapped[k] = std::round(raw[k] / step) * step;
+        }
+      }
+      return snapped;
+    }
+
+    const vm::vec3d rel = raw - pivot;
+    const double axial = vm::dot(rel, axisDir);
+    const vm::vec3d radial = rel - axisDir * axial;
+    const double su = std::round(vm::dot(radial, basisU) / step) * step;
+    const double sv = std::round(vm::dot(radial, basisV) / step) * step;
+    return pivot + axisDir * axial + basisU * su + basisV * sv;
+  };
 
   const BrushBuilder builder{mapFormat, worldBounds};
   const std::string defaultMat =
@@ -393,7 +445,7 @@ std::vector<Brush> twistBrush(
       const vm::vec3d raw =
         twistPoint(v->position(), axisDir, pivot, minProj, span, totalAngle, centered);
       unsnappedPts.push_back(raw);
-      pts.push_back(snapToGrid ? snapPoint(raw, gridStep) : raw);
+      pts.push_back(snapToGrid ? snapTransverse(raw) : raw);
     }
     if (slab.vertexCount() > 0u)
     {
@@ -410,7 +462,7 @@ std::vector<Brush> twistBrush(
     }
     if (built.is_error())
     {
-      return {};
+      continue;
     }
 
     auto newBrush = std::move(built.value());

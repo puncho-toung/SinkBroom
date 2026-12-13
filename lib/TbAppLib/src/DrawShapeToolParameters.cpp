@@ -162,4 +162,18 @@ void DrawShapeToolParameters::setStairDirection(const StairDirection stairDirect
   }
 }
 
+DrawShapeToolParameters::StairStyle DrawShapeToolParameters::stairStyle() const
+{
+  return m_stairStyle;
+}
+
+void DrawShapeToolParameters::setStairStyle(const StairStyle stairStyle)
+{
+  if (stairStyle != m_stairStyle)
+  {
+    m_stairStyle = stairStyle;
+    parametersDidChangeNotifier();
+  }
+}
+
 } // namespace tb::ui

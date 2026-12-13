@@ -144,6 +144,8 @@ public:
   {
   }
 
+  bool needsPickResult() const override { return false; }
+
   void mouseScroll(const InputState& inputState) override
   {
     const auto factor = pref(Preferences::CameraMouseWheelInvert) ? -1.0f : 1.0f;
@@ -182,6 +184,8 @@ public:
     : m_camera{camera}
   {
   }
+
+  bool needsPickResult() const override { return false; }
 
   void mouseScroll(const InputState& inputState) override
   {
@@ -224,6 +228,8 @@ public:
     : m_camera{camera}
   {
   }
+
+  bool needsPickResult() const override { return false; }
 
   bool update(const InputState& inputState) override
   {

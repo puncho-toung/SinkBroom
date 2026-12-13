@@ -45,6 +45,7 @@ public:
 
 signals:
   void curveChanged(const std::vector<img::CurvePoint>& points);
+  void curveEditFinished();
 
 protected:
   void paintEvent(QPaintEvent* event) override;

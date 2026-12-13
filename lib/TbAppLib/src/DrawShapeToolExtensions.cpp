@@ -331,8 +331,28 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
 
   const auto numSteps = std::max(size_t{1}, size_t(std::ceil(size.z() / stepHeight)));
   const auto treadDepth = size[axis] / double(numSteps);
+  const auto stairStyle = parameters.stairStyle();
 
   return std::views::iota(0u, numSteps) | std::views::transform([&](const auto i) {
+           if (stairStyle == DrawShapeToolParameters::StairStyle::HorizontalLayers)
+           {
+             auto stepBounds = bounds;
+             stepBounds.min[vm::axis::z] = bounds.min.z() + stepHeight * double(i);
+             stepBounds.max[vm::axis::z] =
+               std::min(bounds.min.z() + stepHeight * double(i + 1), bounds.max.z());
+             if (positiveDirection)
+             {
+               stepBounds.min[axis] = bounds.min[axis] + treadDepth * double(i);
+               stepBounds.max[axis] = bounds.max[axis];
+             }
+             else
+             {
+               stepBounds.min[axis] = bounds.min[axis];
+               stepBounds.max[axis] = bounds.max[axis] - treadDepth * double(i);
+             }
+             return builder.createCuboid(stepBounds, materialName);
+           }
+
            auto stepBounds = vm::bbox3d{
              bounds.min,
              {bounds.max.xy(),

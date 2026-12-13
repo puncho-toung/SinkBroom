@@ -51,7 +51,7 @@ void SelectToolPage::createGui()
   });
 
   auto* hint = new QLabel{tr(
-    "Drag: Select \u2022 Shift: Add \u2022 Alt: Subtract \u2022 Ctrl: Click/Paint Select")};
+    "Drag: Select \u2022 Shift: Add \u2022 Alt: Subtract \u2022 Ctrl: Click/Paint Select \u2022 Esc: Draw Shape")};
 
   auto* layout = new QHBoxLayout{};
   layout->setContentsMargins(QMargins{});

@@ -134,12 +134,17 @@ public:
 
   void revealMaterial(const gl::Material* material);
 
+protected:
+  void doInitLayout(Layout& layout) override;
+  std::string cellTitle(
+    const gl::Material& material, float maxWidth, const gl::FontDescriptor& font);
+  QString tooltip(const Cell& cell) override;
+
 private:
   void resourcesWereProcessed(const std::vector<gl::ResourceId>& resources);
 
   void reloadMaterials();
 
-  void doInitLayout(Layout& layout) override;
   void doReloadLayout(Layout& layout) override;
 
   void addMaterialsToLayout(
@@ -148,8 +153,6 @@ private:
     const gl::FontDescriptor& font);
   void addMaterialToLayout(
     Layout& layout, const gl::Material& material, const gl::FontDescriptor& font);
-  std::string cellTitle(
-    const gl::Material& material, float maxWidth, const gl::FontDescriptor& font);
 
   const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials() const;
   std::vector<const gl::MaterialCollection*> getCollections() const;
@@ -175,7 +178,6 @@ private:
   void doLeftDoubleClick(Layout& layout, float x, float y) override;
   bool dndEnabled() override;
   QString dndData(const Cell& cell) override;
-  QString tooltip(const Cell& cell) override;
   void doContextMenu(Layout& layout, float x, float y, QContextMenuEvent* event) override;
 
   const gl::Material& cellData(const Cell& cell) const;

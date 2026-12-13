@@ -29,6 +29,8 @@
 #include "mdl/Quake3Shader.h"
 
 #include <algorithm>
+#include <cmath>
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
@@ -488,6 +490,214 @@ TEST_CASE("HotspotSheet.islandSeedsAndSessionApplicationCounter")
   session.clear();
   CHECK(session.applicationCounter() == 0u);
   CHECK_FALSE(session.lastCycledIslandId("user/loose.hotspot").has_value());
+}
+
+TEST_CASE("HotspotSheet.untrustedParsingSeedRangeSnapshotsAndDisabledCount")
+{
+  SECTION("[M1] rejects NaN/Inf, signed overflow, trailing junk suffixes, and duplicate IDs")
+  {
+    const auto nanDensity = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "BadDensity"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "_density" "nan"
+  "island_1" "0 0 128 128 island 0 0 1 1 1 -"
+}
+)";
+    CHECK(parseHotspotSheet(nanDensity).is_error());
+
+    const auto infTolerance = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "BadTolerance"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "_tolerance" "inf"
+  "island_1" "0 0 128 128 island 0 0 1 1 1 -"
+}
+)";
+    CHECK(parseHotspotSheet(infTolerance).is_error());
+
+    const auto nanWeight = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "BadWeight"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "island_1" "0 0 128 128 island 0 0 1 1 nan -"
+}
+)";
+    CHECK(parseHotspotSheet(nanWeight).is_error());
+
+    const auto junkKeysSheet = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "JunkKeys"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "island_1" "0 0 128 128 island 0 0 1 1 1 -"
+  "island_1_extra" "0 0 64 64 island 0 0 1 1 1 -"
+  "island_-1" "0 0 64 64 island 0 0 1 1 1 -"
+}
+)";
+    const auto parsedRes = parseHotspotSheet(junkKeysSheet);
+    REQUIRE(parsedRes.is_success());
+    const auto& parsed = parsedRes.value();
+    REQUIRE(parsed.islands.size() == 1u);
+    CHECK(parsed.islands[0].id == 1u);
+    // Trailing junk keys must not create islands; they are preserved in unknownKeys
+    CHECK(std::ranges::any_of(parsed.unknownKeys, [](const auto& kv) {
+      return kv.first == "island_1_extra";
+    }));
+    CHECK(std::ranges::any_of(parsed.unknownKeys, [](const auto& kv) {
+      return kv.first == "island_-1";
+    }));
+
+    // Duplicate island IDs rejected by parser and validator
+    const auto dupSheet = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "DupIds"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "island_1" "0 0 128 128 island 0 0 1 1 1 -"
+  "island_1" "128 0 128 128 island 0 0 1 1 1 -"
+}
+)";
+    CHECK(parseHotspotSheet(dupSheet).is_error());
+
+    auto dupManual = HotspotSheet{};
+    dupManual.imageWidth = 512;
+    dupManual.imageHeight = 512;
+    dupManual.islands = {
+      HotspotIsland{.id = 3, .x = 0, .y = 0, .width = 64, .height = 64},
+      HotspotIsland{.id = 3, .x = 64, .y = 0, .width = 64, .height = 64},
+    };
+    CHECK_FALSE(validateHotspotSheet(dupManual, nullptr).empty());
+
+    // Signed int overflow on x + width rejected cleanly by validator
+    auto overflowSheet = HotspotSheet{};
+    overflowSheet.imageWidth = 512;
+    overflowSheet.imageHeight = 512;
+    overflowSheet.islands = {
+      HotspotIsland{.id = 1, .x = 2000000000, .y = 0, .width = 2000000000, .height = 64},
+    };
+    CHECK_FALSE(validateHotspotSheet(overflowSheet, nullptr).empty());
+  }
+
+  SECTION("[H5] generateRandomHotspotSeed stays in 31-bit non-zero range [1, 0x7FFFFFFF]")
+  {
+    for (int i = 0; i < 64; ++i)
+    {
+      const auto seed = generateRandomHotspotSeed();
+      CHECK(seed >= 1u);
+      CHECK(seed <= 0x7FFFFFFFu);
+    }
+  }
+
+  SECTION("[H9] _previous_<k> snapshot round-trips looseMode, density, world dims, sourceMaterial, vertices")
+  {
+    auto sheet = HotspotSheet{};
+    sheet.name = "SnapLoose";
+    sheet.looseMode = true;
+    sheet.imageWidth = 1024;
+    sheet.imageHeight = 1024;
+    sheet.density = 12.0;
+    sheet.inset = 2;
+
+    auto prevPoly = HotspotIsland{
+      .id = 7,
+      .x = 0,
+      .y = 0,
+      .width = 256,
+      .height = 256,
+      .kind = HotspotIslandKind::Island,
+      .worldWidth = 32.0,
+      .worldHeight = 48.0,
+      .sourceMaterial = "textures/stone/wall_a",
+      .vertices = canonicalizeHotspotPolygon({{0, 0}, {256, 0}, {128, 256}})};
+    prevPoly.syncBoundsFromVertices();
+
+    sheet.previousLayouts.push_back(HotspotLayoutSnapshot{
+      .saved = "2026-12-09T20:00:00",
+      .imageWidth = 1024,
+      .imageHeight = 1024,
+      .inset = 2,
+      .islands = {prevPoly},
+      .looseMode = true,
+      .density = 12.0});
+    sheet.islands = {HotspotIsland{
+      .id = 7,
+      .x = 0,
+      .y = 0,
+      .width = 512,
+      .height = 512,
+      .sourceMaterial = "textures/stone/wall_b"}};
+
+    const auto text = serializeHotspotSheet(sheet);
+    const auto parsedRes = parseHotspotSheet(text);
+    REQUIRE(parsedRes.is_success());
+    REQUIRE(parsedRes.value().previousLayouts.size() == 1u);
+    const auto& snap = parsedRes.value().previousLayouts.front();
+    CHECK(snap.looseMode == true);
+    REQUIRE(snap.density.has_value());
+    CHECK(*snap.density == Catch::Approx(12.0));
+    REQUIRE(snap.islands.size() == 1u);
+    CHECK(snap.islands[0].id == 7u);
+    CHECK(snap.islands[0].worldWidth == Catch::Approx(32.0));
+    CHECK(snap.islands[0].worldHeight == Catch::Approx(48.0));
+    CHECK(snap.islands[0].sourceMaterial == "textures/stone/wall_a");
+    CHECK(snap.islands[0].vertices == prevPoly.vertices);
+  }
+
+  SECTION("[M3] disabledIslandCount(sheetKey, sheet) ignores deleted island IDs")
+  {
+    auto sheet = HotspotSheet{};
+    sheet.islands = {
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 64, .height = 64},
+      HotspotIsland{.id = 2, .x = 64, .y = 0, .width = 64, .height = 64},
+    };
+    auto session = HotspotSessionState{};
+    session.setIslandEnabled("user/test.hotspot", 1u, false);
+    session.setIslandEnabled("user/test.hotspot", 99u, false); // deleted island ID
+    CHECK(session.disabledIslandCount("user/test.hotspot") == 2u);
+    CHECK(session.disabledIslandCount("user/test.hotspot", sheet) == 1u);
+  }
+
+  SECTION("[Audit] formatDouble handles huge magnitudes without UB and parseSnapshotValue rejects invalid dims/inset")
+  {
+    auto bigSheet = HotspotSheet{};
+    bigSheet.name = "BigDensity";
+    bigSheet.materials = {"textures/test"};
+    bigSheet.imageWidth = 512;
+    bigSheet.imageHeight = 512;
+    bigSheet.density = 1.0e20;
+    bigSheet.islands = {
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 64, .height = 64, .weight = 1.0e20},
+    };
+    const auto text = serializeHotspotSheet(bigSheet);
+    const auto reparsed = parseHotspotSheet(text);
+    REQUIRE(reparsed.is_success());
+    CHECK(std::isfinite(reparsed.value().density));
+    CHECK(reparsed.value().density == Catch::Approx(1.0e20));
+
+    const auto badSnapSheet = R"(
+{
+  "_tb_hotspot_version" "1"
+  "_name" "BadSnap"
+  "_materials" "textures/test"
+  "_image" "512 512"
+  "island_1" "0 0 128 128 island 0 0 1 1 1 -"
+  "_previous_0" "2026-12-01T00:00:00|0|512|0;1,0,0,128,128,island,-,0,0,"
+  "_previous_1" "2026-12-01T00:00:00|512|512|-2;1,0,0,128,128,island,-,0,0,"
+}
+)";
+    const auto badParsed = parseHotspotSheet(badSnapSheet);
+    REQUIRE(badParsed.is_success());
+    CHECK(badParsed.value().previousLayouts.empty());
+  }
 }
 
 } // namespace tb::mdl

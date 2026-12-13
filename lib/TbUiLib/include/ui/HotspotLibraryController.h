@@ -50,6 +50,8 @@ private:
   std::unordered_map<std::string, std::chrono::steady_clock::time_point> m_ownWrites;
   std::unordered_map<std::string, std::string> m_promptedSheetHashes;
   bool m_promptOpen = false;
+  bool m_syncedDuringPoll = false;
+  uint64_t m_documentGeneration = 0;
   NotifierConnection m_notifierConnection;
 
 public:

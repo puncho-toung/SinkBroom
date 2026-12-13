@@ -21,7 +21,9 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCoreApplication>
 #include <QDesktopServices>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QImage>
 #include <QLabel>
@@ -29,12 +31,17 @@
 #include <QListWidget>
 #include <QMenu>
 #include <QMessageBox>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
+#include <QPointer>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QStackedWidget>
+#include <QThread>
+#include <QThreadPool>
+#include <QTimer>
 #include <QUrl>
 #include <QVBoxLayout>
 
@@ -64,6 +71,7 @@
 #include <cstring>
 #include <filesystem>
 #include <functional>
+#include <set>
 
 namespace tb::ui
 {
@@ -71,11 +79,110 @@ namespace
 {
 
 constexpr int ThumbSize = 96;
+constexpr int MaxDecodedMatThumbDim = 128;
+constexpr size_t MaxThumbCacheEntries = 512u;
+constexpr size_t MaxMaterialThumbEntries = 128u;
+constexpr size_t MaxInFlightThumbJobs = 1u;
 constexpr int RolePathKey = Qt::UserRole + 1;
 
 QImage imgToQImage(const img::Image& img)
 {
   return hotspotImgToQImage(img);
+}
+
+QImage renderHotspotThumbnailImage(
+  const mdl::HotspotSheet& sheet,
+  const std::unordered_map<std::string, QImage>& materialImages)
+{
+  QImage out{ThumbSize, ThumbSize, QImage::Format_RGBA8888};
+  out.fill(QColor{32, 34, 38});
+
+  QPainter painter{&out};
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+
+  const double sw = std::max(1, sheet.imageWidth);
+  const double sh = std::max(1, sheet.imageHeight);
+  const auto scale = std::min(
+    static_cast<double>(ThumbSize - 4) / sw, static_cast<double>(ThumbSize - 4) / sh);
+  const double drawW = sw * scale;
+  const double drawH = sh * scale;
+  const double ox = 0.5 * (ThumbSize - drawW);
+  const double oy = 0.5 * (ThumbSize - drawH);
+  const auto canvasRect = QRectF{ox, oy, drawW, drawH};
+  const auto toThumb = [&](const QPointF& t) {
+    return QPointF{ox + t.x() * scale, oy + t.y() * scale};
+  };
+
+  painter.fillRect(canvasRect, QColor{45, 48, 54});
+
+  bool drewPerIsland = false;
+  if (sheet.looseMode)
+  {
+    for (const auto& isl : sheet.islands)
+    {
+      if (isl.sourceMaterial.empty())
+      {
+        continue;
+      }
+      const auto matKey = kdl::str_to_lower(isl.sourceMaterial);
+      const auto it = materialImages.find(matKey);
+      if (it != materialImages.end() && !it->second.isNull())
+      {
+        const auto r = QRectF{
+          ox + isl.x * scale,
+          oy + isl.y * scale,
+          std::max(1.0, isl.width * scale),
+          std::max(1.0, isl.height * scale)};
+        if (isl.isPolygon())
+        {
+          painter.save();
+          QPainterPath clip;
+          clip.addPolygon(hotspotIslandToQPolygonF(isl, toThumb));
+          clip.closeSubpath();
+          painter.setClipPath(clip);
+          painter.drawImage(r, it->second);
+          painter.restore();
+        }
+        else
+        {
+          painter.drawImage(r, it->second);
+        }
+        drewPerIsland = true;
+      }
+    }
+  }
+  if (!drewPerIsland && !sheet.materials.empty())
+  {
+    const auto matKey = kdl::str_to_lower(sheet.materials.front());
+    if (const auto it = materialImages.find(matKey);
+        it != materialImages.end() && !it->second.isNull())
+    {
+      painter.drawImage(canvasRect, it->second);
+    }
+  }
+
+  painter.setPen(QPen{QColor{210, 215, 225, 190}, 1.0});
+  for (const auto& isl : sheet.islands)
+  {
+    if (isl.isPolygon())
+    {
+      painter.drawPolygon(hotspotIslandToQPolygonF(isl, toThumb));
+    }
+    else
+    {
+      const auto r = QRectF{
+        ox + isl.x * scale,
+        oy + isl.y * scale,
+        std::max(1.0, isl.width * scale),
+        std::max(1.0, isl.height * scale)};
+      painter.drawRect(r);
+    }
+  }
+
+  painter.setPen(QPen{QColor{120, 126, 138}, 1.0});
+  painter.drawRect(canvasRect);
+  return out;
 }
 
 class HotspotListWidget : public QListWidget
@@ -179,26 +286,63 @@ bool matchesCategory(const mdl::HotspotEntry& entry, const QString& category)
   {
     return true;
   }
-  const auto parentRel = entry.relativePath.parent_path().generic_string();
+  const auto u8 = entry.relativePath.parent_path().generic_u8string();
+  const auto parentRel = std::string{u8.begin(), u8.end()};
   const auto catStd = category.toStdString();
   if (catStd == "(Root)")
   {
     return parentRel.empty();
   }
+#ifdef _WIN32
+  return kdl::ci::str_is_equal(parentRel, catStd)
+         || kdl::ci::str_is_prefix(parentRel, catStd + "/");
+#else
   return parentRel == catStd || parentRel.starts_with(catStd + "/");
+#endif
 }
 
 } // namespace
 
 HotspotBrowser::HotspotBrowser(
-  AppController& appController, MapDocument& document, QWidget* parent)
+  AppController& appController,
+  MapDocument& document,
+  QWidget* parent,
+  const bool startDeferred)
   : QWidget{parent}
   , m_appController{appController}
   , m_document{document}
+  , m_thumbPool{std::make_unique<QThreadPool>()}
+  , m_thumbDispatchTimer{new QTimer{this}}
+  , m_deferred{startDeferred}
+  , m_stale{startDeferred}
 {
+  m_thumbPool->setMaxThreadCount(1);
+  m_thumbPool->setThreadPriority(QThread::LowPriority);
+  m_thumbDispatchTimer->setSingleShot(true);
+  m_thumbDispatchTimer->setInterval(16);
+  connect(m_thumbDispatchTimer, &QTimer::timeout, this, &HotspotBrowser::pumpThumbnailQueue);
   createGui();
   connectObservers();
-  refresh();
+  if (!m_deferred)
+  {
+    refresh();
+  }
+}
+
+HotspotBrowser::~HotspotBrowser()
+{
+  ++m_thumbGeneration;
+  if (m_thumbDispatchTimer)
+  {
+    m_thumbDispatchTimer->stop();
+  }
+  m_thumbQueue.clear();
+  m_pendingThumbHashes.clear();
+  if (m_thumbPool)
+  {
+    m_thumbPool->clear();
+    m_thumbPool->waitForDone();
+  }
 }
 
 void HotspotBrowser::createGui()
@@ -302,24 +446,42 @@ void HotspotBrowser::createGui()
     &HotspotBrowser::onContextMenuRequested);
 }
 
+void HotspotBrowser::invalidateThumbCaches()
+{
+  ++m_thumbGeneration;
+  if (m_thumbDispatchTimer)
+  {
+    m_thumbDispatchTimer->stop();
+  }
+  m_thumbCache.clear();
+  m_thumbLru.clear();
+  m_materialThumbCache.clear();
+  m_materialThumbLru.clear();
+  m_pendingThumbHashes.clear();
+  m_thumbQueue.clear();
+  m_cachedPalette.reset();
+  m_paletteLoaded = false;
+}
+
 void HotspotBrowser::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
-    m_thumbCache.clear();
-    m_cachedPalette.reset();
-    m_paletteLoaded = false;
+    invalidateThumbCaches();
     refresh();
   });
   m_notifierConnection += m_document.hotspotLibraryDidChangeNotifier.connect([this]() {
     refresh();
   });
   m_notifierConnection += m_document.hotspotSessionDidChangeNotifier.connect([this]() {
+    if (m_deferred)
+    {
+      m_stale = true;
+      return;
+    }
     syncSelectionFromSession();
   });
   m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect([this]() {
-    m_thumbCache.clear();
-    m_cachedPalette.reset();
-    m_paletteLoaded = false;
+    invalidateThumbCaches();
     populateList();
   });
 }
@@ -330,8 +492,52 @@ void HotspotBrowser::selectSheetByKey(const std::string& sheetKey)
   syncSelectionFromSession();
 }
 
+void HotspotBrowser::setDeferred(const bool deferred)
+{
+  if (m_deferred == deferred)
+  {
+    return;
+  }
+  m_deferred = deferred;
+  if (m_deferred)
+  {
+    if (m_thumbDispatchTimer)
+    {
+      m_thumbDispatchTimer->stop();
+    }
+    if (!m_thumbQueue.empty())
+    {
+      m_thumbQueue.clear();
+      m_pendingThumbHashes.clear();
+      m_stale = true;
+    }
+  }
+  else if (m_stale)
+  {
+    refresh();
+  }
+  else
+  {
+    pumpThumbnailQueue();
+  }
+}
+
+void HotspotBrowser::refreshIfStale()
+{
+  if (m_stale && !m_deferred)
+  {
+    refresh();
+  }
+}
+
 void HotspotBrowser::refresh()
 {
+  if (m_deferred)
+  {
+    m_stale = true;
+    return;
+  }
+  m_stale = false;
   rebuildCategories();
   populateList();
   syncSelectionFromSession();
@@ -359,13 +565,30 @@ void HotspotBrowser::rebuildCategories()
     m_categoryCombo->addItem(tr("(Root)"), QString{"(Root)"});
   }
 
+  auto relativeDirs = std::set<std::string>{};
+  const auto roots = lib.roots();
   for (const auto& dir : lib.directories())
   {
-    const auto rel = QString::fromStdString(dir.generic_string());
-    if (!rel.isEmpty())
+    for (const auto& rootDir : roots)
     {
-      m_categoryCombo->addItem(rel, rel);
+      auto ec = std::error_code{};
+      const auto rel = std::filesystem::relative(dir, rootDir, ec);
+      if (ec || rel.empty() || rel == "." || rel.is_absolute() || *rel.begin() == "..")
+      {
+        continue;
+      }
+      const auto u8 = rel.generic_u8string();
+      if (!u8.empty())
+      {
+        relativeDirs.emplace(u8.begin(), u8.end());
+      }
+      break;
     }
+  }
+  for (const auto& relStr : relativeDirs)
+  {
+    const auto qRel = QString::fromStdString(relStr);
+    m_categoryCombo->addItem(qRel, qRel);
   }
 
   const auto idx = m_categoryCombo->findData(prevData);
@@ -374,6 +597,11 @@ void HotspotBrowser::rebuildCategories()
 
 void HotspotBrowser::populateList()
 {
+  if (m_deferred)
+  {
+    m_stale = true;
+    return;
+  }
   const auto blocker = QSignalBlocker{m_listWidget};
   m_listWidget->clear();
 
@@ -499,154 +727,350 @@ void HotspotBrowser::syncSelectionFromSession()
   }
 }
 
+void HotspotBrowser::touchMaterialThumbCache(const std::string& lowerMatKey, QImage img)
+{
+  if (const auto it = m_materialThumbCache.find(lowerMatKey);
+      it != m_materialThumbCache.end())
+  {
+    it->second.image = std::move(img);
+    m_materialThumbLru.splice(
+      m_materialThumbLru.begin(), m_materialThumbLru, it->second.lruIt);
+    return;
+  }
+  m_materialThumbLru.push_front(lowerMatKey);
+  m_materialThumbCache.emplace(
+    lowerMatKey, CachedMaterialThumb{std::move(img), m_materialThumbLru.begin()});
+  while (m_materialThumbCache.size() > MaxMaterialThumbEntries)
+  {
+    const auto evictKey = m_materialThumbLru.back();
+    m_materialThumbLru.pop_back();
+    m_materialThumbCache.erase(evictKey);
+  }
+}
+
 const HotspotBrowser::CachedThumb& HotspotBrowser::thumbnailFor(
   const mdl::HotspotEntry& entry)
 {
-  auto it = m_thumbCache.find(entry.pathKey);
-  if (it != m_thumbCache.end() && it->second.hash == entry.hash)
+  if (const auto it = m_thumbCache.find(entry.pathKey); it != m_thumbCache.end())
   {
-    return it->second;
+    if (it->second.hash == entry.hash)
+    {
+      m_thumbLru.splice(m_thumbLru.begin(), m_thumbLru, it->second.lruIt);
+      if (!it->second.hasTexture)
+      {
+        enqueueAsyncThumbnail(entry);
+      }
+      return it->second;
+    }
+    m_thumbLru.erase(it->second.lruIt);
+    m_thumbCache.erase(it);
   }
 
-  constexpr size_t MaxThumbCacheEntries = 256u;
-  if (m_thumbCache.size() >= MaxThumbCacheEntries)
+  auto pix = buildVectorThumbnailPixmap(entry);
+  m_thumbLru.push_front(entry.pathKey);
+  auto [inserted, _] = m_thumbCache.emplace(
+    entry.pathKey, CachedThumb{entry.hash, QIcon{pix}, false, m_thumbLru.begin()});
+
+  while (m_thumbCache.size() > MaxThumbCacheEntries)
   {
-    m_thumbCache.clear();
+    const auto evictKey = m_thumbLru.back();
+    m_thumbLru.pop_back();
+    if (evictKey != entry.pathKey)
+    {
+      m_thumbCache.erase(evictKey);
+    }
   }
 
-  auto pix = buildThumbnailPixmap(entry);
-  auto cached = CachedThumb{entry.hash, QIcon{pix}, pix};
-  auto [inserted, _] = m_thumbCache.insert_or_assign(entry.pathKey, std::move(cached));
+  enqueueAsyncThumbnail(entry);
   return inserted->second;
 }
 
-QPixmap HotspotBrowser::buildThumbnailPixmap(const mdl::HotspotEntry& entry) const
+void HotspotBrowser::enqueueAsyncThumbnail(const mdl::HotspotEntry& entry)
 {
-  QPixmap pix{ThumbSize, ThumbSize};
-  pix.fill(QColor{32, 34, 38});
+  if (m_deferred)
+  {
+    return;
+  }
+  if (const auto it = m_pendingThumbHashes.find(entry.pathKey);
+      it != m_pendingThumbHashes.end() && it->second == entry.hash)
+  {
+    return;
+  }
+  m_pendingThumbHashes[entry.pathKey] = entry.hash;
+  m_thumbQueue.emplace_back(entry.pathKey, entry.hash);
+  if (m_thumbDispatchTimer && !m_thumbDispatchTimer->isActive())
+  {
+    m_thumbDispatchTimer->start(16);
+  }
+}
 
-  QPainter painter{&pix};
-  painter.setRenderHint(QPainter::Antialiasing, true);
-  painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+void HotspotBrowser::pumpThumbnailQueue()
+{
+  if (m_deferred)
+  {
+    return;
+  }
+
+  // Pause thumbnail decoding and icon updates while any mouse button is held (e.g.,
+  // camera drag in the main viewport) so GUI-thread icon repaints and disk decode never
+  // hitch interactive viewport movement.
+  if (QGuiApplication::mouseButtons() != Qt::NoButton)
+  {
+    if (!m_thumbQueue.empty() && m_thumbDispatchTimer)
+    {
+      m_thumbDispatchTimer->start(50);
+    }
+    return;
+  }
 
   const auto& map = m_document.map();
+  const auto& lib = map.hotspotLibrary();
   const auto& matCfg = map.gameInfo().gameConfig.materialConfig;
-  if (!m_paletteLoaded)
-  {
-    m_cachedPalette = mdl::loadGamePalette(map.gameFileSystem(), matCfg);
-    m_paletteLoaded = true;
-  }
-  const auto& sheet = entry.sheet;
-  const double sw = std::max(1, sheet.imageWidth);
-  const double sh = std::max(1, sheet.imageHeight);
 
-  const auto scale = std::min(
-    static_cast<double>(ThumbSize - 4) / sw, static_cast<double>(ThumbSize - 4) / sh);
-  const double drawW = sw * scale;
-  const double drawH = sh * scale;
-  const double ox = 0.5 * (ThumbSize - drawW);
-  const double oy = 0.5 * (ThumbSize - drawH);
-  const auto canvasRect = QRectF{ox, oy, drawW, drawH};
-  const auto toThumb = [&](const QPointF& t) {
-    return QPointF{ox + t.x() * scale, oy + t.y() * scale};
+  const auto erasePendingIfMatching = [&](const std::string& key, const std::string& h) {
+    if (const auto pit = m_pendingThumbHashes.find(key);
+        pit != m_pendingThumbHashes.end() && pit->second == h)
+    {
+      m_pendingThumbHashes.erase(pit);
+    }
   };
 
-  painter.fillRect(canvasRect, QColor{45, 48, 54});
-
-  bool drewPerIsland = false;
-  if (sheet.looseMode)
+  while (m_inFlightThumbJobs < MaxInFlightThumbJobs && !m_thumbQueue.empty())
   {
-    auto imgCache = std::unordered_map<std::string, QImage>{};
-    for (const auto& isl : sheet.islands)
+    auto [pathKey, hash] = std::move(m_thumbQueue.front());
+    m_thumbQueue.pop_front();
+
+    const auto pit = m_pendingThumbHashes.find(pathKey);
+    if (pit == m_pendingThumbHashes.end() || pit->second != hash)
     {
-      if (isl.sourceMaterial.empty())
+      continue;
+    }
+
+    const auto* entry = lib.entryForKey(pathKey);
+    if (!entry || !entry->isValid() || entry->hash != hash)
+    {
+      erasePendingIfMatching(pathKey, hash);
+      continue;
+    }
+
+    const auto cacheIt = m_thumbCache.find(pathKey);
+    if (cacheIt == m_thumbCache.end() || cacheIt->second.hash != hash || cacheIt->second.hasTexture)
+    {
+      erasePendingIfMatching(pathKey, hash);
+      continue;
+    }
+
+    if (!m_paletteLoaded)
+    {
+      m_cachedPalette = mdl::loadGamePalette(map.gameFileSystem(), matCfg);
+      m_paletteLoaded = true;
+    }
+
+    const auto& sheet = entry->sheet;
+    auto neededMaterials = std::vector<std::string>{};
+    auto seenMats = std::unordered_set<std::string>{};
+    const auto addMat = [&](const std::string& matName) {
+      if (matName.empty())
       {
+        return;
+      }
+      const auto lower = kdl::str_to_lower(matName);
+      if (seenMats.insert(lower).second)
+      {
+        neededMaterials.push_back(matName);
+      }
+    };
+    if (sheet.looseMode)
+    {
+      for (const auto& isl : sheet.islands)
+      {
+        addMat(isl.sourceMaterial);
+      }
+    }
+    if (!sheet.materials.empty())
+    {
+      addMat(sheet.materials.front());
+    }
+
+    auto preCachedImages = std::unordered_map<std::string, QImage>{};
+    auto pendingFiles =
+      std::vector<std::pair<std::string, std::vector<mdl::ResolvedMaterialImageFile>>>{};
+    for (const auto& matName : neededMaterials)
+    {
+      const auto lower = kdl::str_to_lower(matName);
+      if (const auto it = m_materialThumbCache.find(lower);
+          it != m_materialThumbCache.end())
+      {
+        m_materialThumbLru.splice(
+          m_materialThumbLru.begin(), m_materialThumbLru, it->second.lruIt);
+        if (!it->second.image.isNull())
+        {
+          preCachedImages.emplace(lower, it->second.image);
+        }
         continue;
       }
-      auto it = imgCache.find(isl.sourceMaterial);
-      if (it == imgCache.end())
+      if (const auto* mat = map.materialManager().material(matName))
       {
-        QImage loaded;
-        if (const auto* mat = map.materialManager().material(isl.sourceMaterial))
+        auto resolved = mdl::resolveMaterialPbrChannelFiles(
+          *mat, map.gameFileSystem(), "colour", &matCfg);
+        if (!resolved.empty())
         {
-          if (const auto img = mdl::loadMaterialPbrChannelImage(
-                *mat, map.gameFileSystem(), "colour", &matCfg, m_cachedPalette))
+          pendingFiles.emplace_back(lower, std::move(resolved));
+        }
+      }
+    }
+
+    // If no disk files need decoding, composite immediately from already-cached tiny images.
+    if (pendingFiles.empty())
+    {
+      erasePendingIfMatching(pathKey, hash);
+      if (!preCachedImages.empty())
+      {
+        const auto img = renderHotspotThumbnailImage(sheet, preCachedImages);
+        auto icon = QIcon{QPixmap::fromImage(img)};
+        cacheIt->second.icon = icon;
+        cacheIt->second.hasTexture = true;
+        if (m_listWidget)
+        {
+          const auto qKey = QString::fromStdString(pathKey);
+          for (int i = 0; i < m_listWidget->count(); ++i)
           {
-            loaded = imgToQImage(*img);
+            if (auto* item = m_listWidget->item(i);
+                item && item->data(RolePathKey).toString() == qKey)
+            {
+              item->setIcon(icon);
+              break;
+            }
           }
         }
-        it = imgCache.emplace(isl.sourceMaterial, std::move(loaded)).first;
       }
-      if (!it->second.isNull())
+      else
       {
-        const auto r = QRectF{
-          ox + isl.x * scale,
-          oy + isl.y * scale,
-          std::max(1.0, isl.width * scale),
-          std::max(1.0, isl.height * scale)};
-        if (isl.isPolygon())
-        {
-          painter.save();
-          QPainterPath clip;
-          clip.addPolygon(hotspotIslandToQPolygonF(isl, toThumb));
-          clip.closeSubpath();
-          painter.setClipPath(clip);
-          painter.drawImage(r, it->second);
-          painter.restore();
-        }
-        else
-        {
-          painter.drawImage(r, it->second);
-        }
-        drewPerIsland = true;
+        cacheIt->second.hasTexture = true;
       }
+      continue;
     }
-  }
-  if (!drewPerIsland && !sheet.materials.empty())
-  {
-    if (const auto* mat = map.materialManager().material(sheet.materials.front()))
-    {
-      if (const auto img = mdl::loadMaterialPbrChannelImage(
-            *mat, map.gameFileSystem(), "colour", &matCfg, m_cachedPalette))
-      {
-        const auto qimg = imgToQImage(*img);
-        if (!qimg.isNull())
+
+    ++m_inFlightThumbJobs;
+    const auto self = QPointer<HotspotBrowser>{this};
+    const auto gen = m_thumbGeneration;
+    auto sheetCopy = sheet;
+    auto paletteCopy = m_cachedPalette;
+
+    m_thumbPool->start(
+      [self,
+       gen,
+       pathKey = std::move(pathKey),
+       hash = std::move(hash),
+       sheetCopy = std::move(sheetCopy),
+       paletteCopy = std::move(paletteCopy),
+       preCachedImages = std::move(preCachedImages),
+       pendingFiles = std::move(pendingFiles)]() mutable {
+        auto newlyDecoded = std::vector<std::pair<std::string, QImage>>{};
+        newlyDecoded.reserve(pendingFiles.size());
+        for (const auto& [lowerKey, candidates] : pendingFiles)
         {
-          painter.drawImage(canvasRect, qimg);
+          auto qimg = QImage{};
+          if (
+            const auto decoded =
+              mdl::decodeFirstResolvedPbrImageFile(candidates, paletteCopy))
+          {
+            qimg = imgToQImage(*decoded);
+            if (
+              !qimg.isNull()
+              && (qimg.width() > MaxDecodedMatThumbDim
+                  || qimg.height() > MaxDecodedMatThumbDim))
+            {
+              qimg = qimg.scaled(
+                MaxDecodedMatThumbDim,
+                MaxDecodedMatThumbDim,
+                Qt::KeepAspectRatio,
+                Qt::SmoothTransformation);
+            }
+          }
+          if (!qimg.isNull())
+          {
+            preCachedImages.emplace(lowerKey, qimg);
+          }
+          newlyDecoded.emplace_back(lowerKey, std::move(qimg));
         }
-      }
-    }
-  }
 
-  // Draw island outlines
-  painter.setPen(QPen{QColor{210, 215, 225, 190}, 1.0});
-  for (const auto& isl : sheet.islands)
-  {
-    if (isl.isPolygon())
-    {
-      painter.drawPolygon(hotspotIslandToQPolygonF(isl, toThumb));
-    }
-    else
-    {
-      const auto r = QRectF{
-        ox + isl.x * scale,
-        oy + isl.y * scale,
-        std::max(1.0, isl.width * scale),
-        std::max(1.0, isl.height * scale)};
-      painter.drawRect(r);
-    }
-  }
+        auto thumbImg = renderHotspotThumbnailImage(sheetCopy, preCachedImages);
 
-  painter.setPen(QPen{QColor{120, 126, 138}, 1.0});
-  painter.drawRect(canvasRect);
-  return pix;
+        if (auto* app = QCoreApplication::instance())
+        {
+          QMetaObject::invokeMethod(
+            app,
+            [self,
+             gen,
+             pathKey = std::move(pathKey),
+             hash = std::move(hash),
+             thumbImg = std::move(thumbImg),
+             newlyDecoded = std::move(newlyDecoded)]() mutable {
+              if (!self)
+              {
+                return;
+              }
+              if (self->m_inFlightThumbJobs > 0u)
+              {
+                --self->m_inFlightThumbJobs;
+              }
+              if (self->m_thumbGeneration == gen)
+              {
+                if (const auto pit2 = self->m_pendingThumbHashes.find(pathKey);
+                    pit2 != self->m_pendingThumbHashes.end() && pit2->second == hash)
+                {
+                  self->m_pendingThumbHashes.erase(pit2);
+                }
+                for (auto& [lowerKey, img] : newlyDecoded)
+                {
+                  self->touchMaterialThumbCache(lowerKey, std::move(img));
+                }
+                if (const auto it = self->m_thumbCache.find(pathKey);
+                    it != self->m_thumbCache.end() && it->second.hash == hash)
+                {
+                  auto icon = QIcon{QPixmap::fromImage(thumbImg)};
+                  it->second.icon = icon;
+                  it->second.hasTexture = true;
+                  if (self->m_listWidget)
+                  {
+                    const auto qKey = QString::fromStdString(pathKey);
+                    for (int i = 0; i < self->m_listWidget->count(); ++i)
+                    {
+                      if (auto* item = self->m_listWidget->item(i);
+                          item && item->data(RolePathKey).toString() == qKey)
+                      {
+                        item->setIcon(icon);
+                        break;
+                      }
+                    }
+                  }
+                }
+              }
+              if (
+                !self->m_thumbQueue.empty() && self->m_thumbDispatchTimer
+                && !self->m_thumbDispatchTimer->isActive())
+              {
+                self->m_thumbDispatchTimer->start(16);
+              }
+            },
+            Qt::QueuedConnection);
+        }
+      });
+  }
+}
+
+QPixmap HotspotBrowser::buildVectorThumbnailPixmap(const mdl::HotspotEntry& entry) const
+{
+  static const auto emptyImages = std::unordered_map<std::string, QImage>{};
+  return QPixmap::fromImage(renderHotspotThumbnailImage(entry.sheet, emptyImages));
 }
 
 QString HotspotBrowser::buildTooltip(const mdl::HotspotEntry& entry) const
 {
   const auto& s = entry.sheet;
   const auto disabledCount =
-    m_document.map().hotspotSessionState().disabledIslandCount(entry.pathKey);
+    m_document.map().hotspotSessionState().disabledIslandCount(entry.pathKey, entry.sheet);
 
   QString tip;
   tip += QString{"<b>%1</b>"}.arg(QString::fromStdString(s.name).toHtmlEscaped());

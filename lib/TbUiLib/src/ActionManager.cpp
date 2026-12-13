@@ -38,6 +38,7 @@
 #include "ui/AasPanel.h"
 #include "ui/ActionExecutionContext.h"
 #include "ui/AppController.h" // IWYU pragma: keep
+#include "ui/DrawShapeTool.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
 #include "ui/GeometryToolsPalette.h"
@@ -207,6 +208,18 @@ void ActionManager::createViewActions()
     },
   });
   addAction(Action{
+    std::filesystem::path{"Controls/Map view/Commit drawn shape"},
+    "Commit Drawn Shape",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::NoTool,
+    KeySequence{"Return"},
+    [](auto& context) { context.mapView().drawShape(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().drawShapeTool().active()
+             && context.mapWindow().toolBox().drawShapeTool().hasPendingShapeVolume();
+    },
+  });
+  addAction(Action{
     std::filesystem::path{"Controls/Map view/Toggle clip side"},
     "Toggle Clip Side",
     ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::ClipTool,
@@ -311,9 +324,9 @@ void ActionManager::createViewActions()
     "Move Forward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Up"},
     [](auto& context) { context.mapView().move(vm::direction::forward); },
     [](const auto& context) { return context.hasDocument(); },
@@ -323,9 +336,9 @@ void ActionManager::createViewActions()
     "Move Backward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Down"},
     [](auto& context) { context.mapView().move(vm::direction::backward); },
     [](const auto& context) { return context.hasDocument(); },
@@ -335,9 +348,9 @@ void ActionManager::createViewActions()
     "Move Left",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Left"},
     [](auto& context) { context.mapView().move(vm::direction::left); },
     [](const auto& context) { return context.hasDocument(); },
@@ -347,9 +360,9 @@ void ActionManager::createViewActions()
     "Move Right",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Right"},
     [](auto& context) { context.mapView().move(vm::direction::right); },
     [](const auto& context) { return context.hasDocument(); },
@@ -359,9 +372,9 @@ void ActionManager::createViewActions()
     "Move Up",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"PgUp"},
     [](auto& context) { context.mapView().move(vm::direction::up); },
     [](const auto& context) { return context.hasDocument(); },
@@ -371,9 +384,9 @@ void ActionManager::createViewActions()
     "Move Down",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::InsetTool
-      | ActionContext::SculptPaintTool | ActionContext::ModalExtrudeTool
-      | ActionContext::NoTool,
+      | ActionContext::RotateTool | ActionContext::SweepTool | ActionContext::BendTool
+      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"PgDown"},
     [](auto& context) { context.mapView().move(vm::direction::down); },
     [](const auto& context) { return context.hasDocument(); },
@@ -2429,10 +2442,18 @@ void ActionManager::createViewMenu()
   }));
   viewMenu.addItem(addAction(Action{
     "Menu/View/Switch to Entity Inspector",
-    "Show Entity Inspector",
+    "Show Entity Palette",
     ActionContext::Any,
     KeySequence{"Ctrl+2"},
     [](auto& context) { context.mapWindow().showSidebarPanel(EntityInspector::PanelId); },
+    [](const auto& context) { return context.hasDocument(); },
+  }));
+  viewMenu.addItem(addAction(Action{
+    "Menu/View/Show Entity Properties",
+    "Show Entity Properties",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().openEntityProperties(); },
     [](const auto& context) { return context.hasDocument(); },
   }));
   viewMenu.addItem(addAction(Action{
@@ -2454,6 +2475,15 @@ void ActionManager::createViewMenu()
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().toolbarVisible();
     },
+  }));
+  viewMenu.addItem(addAction(Action{
+    "Menu/View/Show Viewport Stats",
+    "Show Viewport Stats",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto&) { togglePref(Preferences::ShowViewportStats); },
+    [](const auto& context) { return context.hasDocument(); },
+    [](const auto&) { return pref(Preferences::ShowViewportStats); },
   }));
   viewMenu.addItem(addAction(Action{
     "Menu/View/Toggle Tool Sidebar",

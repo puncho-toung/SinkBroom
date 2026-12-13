@@ -67,15 +67,64 @@ void doDeselectNodes(const std::vector<Node*>& nodes, Map& map)
   map.selectionDidChangeNotifier(selectionChange);
 }
 
-void doDeselectBrushFaces(const std::vector<BrushFaceHandle>& faces, Map& map)
+void updateLinkedGroupLockingForFaceSelection(Map& map)
 {
-  map.selectionWillChangeNotifier();
+  if (map.worldNode().groupCount() == 0u)
+  {
+    return;
+  }
 
   const auto implicitlyLockedGroups = kdl::vec_sort(
     collectGroups({&map.worldNode()}) | std::views::filter([](const auto* groupNode) {
       return groupNode->lockedByOtherSelection();
     })
     | kdl::ranges::to<std::vector>());
+
+  auto groupsToLock = std::vector<GroupNode*>{};
+  if (map.worldNode().groupCount() >= 2u)
+  {
+    auto allFaceNodes = std::vector<Node*>{};
+    allFaceNodes.reserve(
+      map.selection().brushFaces.size() + map.selection().patchFaces.size());
+    for (const auto& fh : map.selection().brushFaces)
+    {
+      allFaceNodes.push_back(fh.node());
+    }
+    for (auto* patchNode : map.selection().patchFaces)
+    {
+      if (patchNode)
+      {
+        allFaceNodes.push_back(patchNode);
+      }
+    }
+
+    groupsToLock = kdl::vec_sort(
+      nodeSelectionWithLinkedGroupConstraints(map.worldNode(), allFaceNodes)
+        .groupsToLock);
+  }
+  for (auto* node : groupsToLock)
+  {
+    node->setLockedByOtherSelection(true);
+  }
+  if (!groupsToLock.empty())
+  {
+    map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(groupsToLock));
+  }
+
+  const auto groupsToUnlock = kdl::set_difference(implicitlyLockedGroups, groupsToLock);
+  for (auto* node : groupsToUnlock)
+  {
+    node->setLockedByOtherSelection(false);
+  }
+  if (!groupsToUnlock.empty())
+  {
+    map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(groupsToUnlock));
+  }
+}
+
+void doDeselectBrushFaces(const std::vector<BrushFaceHandle>& faces, Map& map)
+{
+  map.selectionWillChangeNotifier();
 
   auto deselected = std::vector<BrushFaceHandle>{};
   deselected.reserve(faces.size());
@@ -95,24 +144,9 @@ void doDeselectBrushFaces(const std::vector<BrushFaceHandle>& faces, Map& map)
   selectionChange.deselectedBrushFaces = deselected;
   map.selectionDidChangeNotifier(selectionChange);
 
-  // Selection change is done. Next, update implicit locking of linked groups.
-  // The strategy is to figure out what needs to be locked given selection().brushFaces,
-  // and then un-implicitly-lock all other linked groups.
-  const auto groupsToLock = kdl::vec_sort(
-    faceSelectionWithLinkedGroupConstraints(map.worldNode(), map.selection().brushFaces)
-      .groupsToLock);
-  for (auto* node : groupsToLock)
-  {
-    node->setLockedByOtherSelection(true);
-  }
-  map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(groupsToLock));
-
-  const auto groupsToUnlock = kdl::set_difference(implicitlyLockedGroups, groupsToLock);
-  for (auto* node : groupsToUnlock)
-  {
-    node->setLockedByOtherSelection(false);
-  }
-  map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(groupsToUnlock));
+  // Selection change is done. Next, update implicit locking of linked groups
+  // across both brush faces and patch faces.
+  updateLinkedGroupLockingForFaceSelection(map);
 }
 
 void doDeselectPatchFaces(const std::vector<PatchNode*>& patches, Map& map)
@@ -134,6 +168,8 @@ void doDeselectPatchFaces(const std::vector<PatchNode*>& patches, Map& map)
   auto selectionChange = SelectionChange{};
   selectionChange.deselectedPatchFaces = deselected;
   map.selectionDidChangeNotifier(selectionChange);
+
+  updateLinkedGroupLockingForFaceSelection(map);
 }
 
 void doDeselectAll(Map& map)
@@ -218,13 +254,42 @@ void doSelectPatchFaces(const std::vector<PatchNode*>& patches, Map& map)
 {
   map.selectionWillChangeNotifier();
 
-  auto selected = std::vector<PatchNode*>{};
-  selected.reserve(patches.size());
-
-  const auto& editorContext = map.editorContext();
+  auto nonNullNodes = std::vector<Node*>{};
+  nonNullNodes.reserve(patches.size());
   for (auto* patchNode : patches)
   {
-    if (patchNode && !patchNode->faceSelected() && editorContext.selectablePatchFace(*patchNode))
+    if (patchNode)
+    {
+      nonNullNodes.push_back(patchNode);
+    }
+  }
+
+  auto nodesToSelect = std::vector<Node*>{};
+  if (map.worldNode().groupCount() >= 2u)
+  {
+    const auto constrained =
+      nodeSelectionWithLinkedGroupConstraints(map.worldNode(), nonNullNodes);
+    for (auto* node : constrained.groupsToLock)
+    {
+      node->setLockedByOtherSelection(true);
+    }
+    map.nodeLockingDidChangeNotifier(kdl::vec_static_cast<Node*>(constrained.groupsToLock));
+    nodesToSelect = constrained.nodesToSelect;
+  }
+  else
+  {
+    nodesToSelect = std::move(nonNullNodes);
+  }
+
+  auto selected = std::vector<PatchNode*>{};
+  selected.reserve(nodesToSelect.size());
+
+  const auto& editorContext = map.editorContext();
+  for (auto* node : nodesToSelect)
+  {
+    if (auto* patchNode = dynamic_cast<PatchNode*>(node);
+        patchNode && !patchNode->faceSelected()
+        && editorContext.selectablePatchFace(*patchNode))
     {
       patchNode->selectFace();
       selected.push_back(patchNode);

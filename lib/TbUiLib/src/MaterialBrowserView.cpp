@@ -261,18 +261,6 @@ void MaterialBrowserView::doInitLayout(Layout& layout)
   layout.setTitleMargin(2.0f);
   layout.setCellWidth(scaleFactor * 64.0f, scaleFactor * 64.0f);
   layout.setCellHeight(scaleFactor * 64.0f, scaleFactor * 128.0f);
-  if (m_scope == MaterialBrowserScope::Utility)
-  {
-    // a card per material, as wide as four thumbnails at 100 % so that the description
-    // under the name wraps to a few lines; the browser font, and so the wrapped text,
-    // does not scale with the icon size, so neither does the card, which grows only when
-    // the thumbnail itself is wider: a scaled card would be cut off by a narrow dock or
-    // break the text into many short lines. A thumbnail high, so that a large preview is
-    // drawn at the size it has in a regular browser; the title lines still grow the card
-    const auto cardWidth = std::max(256.0f, scaleFactor * 64.0f);
-    layout.setCellWidth(cardWidth, cardWidth);
-    layout.setCellHeight(scaleFactor * 64.0f, scaleFactor * 64.0f);
-  }
 }
 
 void MaterialBrowserView::doReloadLayout(Layout& layout)
@@ -338,24 +326,14 @@ void MaterialBrowserView::addMaterialToLayout(
 }
 
 std::string MaterialBrowserView::cellTitle(
-  const gl::Material& material, const float maxWidth, const gl::FontDescriptor& font)
+  const gl::Material& material,
+  const float /* maxWidth */,
+  const gl::FontDescriptor& /* font */)
 {
-  const auto materialName = std::filesystem::path{material.name()}.filename().string();
-  if (m_scope == MaterialBrowserScope::Utility)
-  {
-    // a utility material's card says what the material does, under its name
-    if (const auto* utilityMaterial =
-          mdl::findUtilityMaterial(utilityMaterials(), material.name());
-        utilityMaterial && !utilityMaterial->description.empty())
-    {
-      const auto& textureFont = fontManager().font(font);
-      return materialName + "\n"
-             + wrapWords(utilityMaterial->description, maxWidth, [&](const auto& line) {
-                 return textureFont.measure(line).x();
-               });
-    }
-  }
-  return materialName;
+  // Keep cell titles concise for both regular and utility materials so utility textures
+  // tile cleanly in the browser grid; full utility descriptions appear on mouse hover
+  // via MaterialBrowserView::tooltip().
+  return std::filesystem::path{material.name()}.filename().string();
 }
 
 const std::vector<mdl::UtilityMaterialConfig>& MaterialBrowserView::utilityMaterials()

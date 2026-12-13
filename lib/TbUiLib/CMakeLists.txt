@@ -60,6 +60,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionFileChooser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityInspector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertiesDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyGrid.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyItemDelegate.cpp
@@ -158,6 +159,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QStyleUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QThreadUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QWidgetUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/RadialMenuWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocumentListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocuments.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RenderView.cpp
@@ -274,6 +276,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityBrowserView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityDefinitionFileChooser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityInspector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertiesDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyGrid.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyItemDelegate.h
@@ -375,6 +378,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QThreadUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QVecUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QWidgetUtils.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RadialMenuWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocumentListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocuments.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RenderView.h

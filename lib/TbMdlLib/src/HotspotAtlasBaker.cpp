@@ -45,8 +45,8 @@
 #include <cstring>
 #include <fstream>
 #include <limits>
-#include <queue>
 #include <system_error>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace tb::mdl
@@ -97,7 +97,8 @@ void blitRegionWithInsetPadding(
   const int dstY,
   const int regionW,
   const int regionH,
-  const int inset)
+  const int insetU,
+  const int insetV)
 {
   const int dstW = static_cast<int>(dst.width);
   const int dstH = static_cast<int>(dst.height);
@@ -160,66 +161,76 @@ void blitRegionWithInsetPadding(
     }
   }
 
-  // Extrude inner border by `inset` texels into the outer margin of the region so mip
-  // filtering does not bleed across adjacent regions.
-  const int pad = std::max(0, inset);
-  if (pad > 0 && regionW > 2 * pad && regionH > 2 * pad)
+  // Extrude inner border by `insetU` / `insetV` texels into the outer margin of the
+  // region along non-tiling axes so mip filtering does not bleed across adjacent regions
+  // while TrimU / TrimV wrap seams stay crisp.
+  const int padU = std::max(0, insetU);
+  const int padV = std::max(0, insetV);
+  const bool doPadU = padU > 0 && regionW > 2 * padU;
+  const bool doPadV = padV > 0 && regionH > 2 * padV;
+  if (doPadU || doPadV)
   {
-    const int innerX0 = dstX + pad;
-    const int innerY0 = dstY + pad;
-    const int innerX1 = dstX + regionW - pad - 1;
-    const int innerY1 = dstY + regionH - pad - 1;
+    const int innerX0 = doPadU ? (dstX + padU) : dstX;
+    const int innerY0 = doPadV ? (dstY + padV) : dstY;
+    const int innerX1 = doPadU ? (dstX + regionW - padU - 1) : (dstX + regionW - 1);
+    const int innerY1 = doPadV ? (dstY + regionH - padV - 1) : (dstY + regionH - 1);
 
-    // Top and bottom strips
-    for (int p = 0; p < pad; ++p)
+    // Top and bottom strips (V axis)
+    if (doPadV)
     {
-      const int topY = dstY + p;
-      const int botY = dstY + regionH - 1 - p;
-      for (int x = dstX; x < dstX + regionW; ++x)
+      for (int p = 0; p < padV; ++p)
       {
-        if (x < 0 || x >= dstW)
+        const int topY = dstY + p;
+        const int botY = dstY + regionH - 1 - p;
+        for (int x = dstX; x < dstX + regionW; ++x)
         {
-          continue;
-        }
-        const int sx = std::clamp(x, innerX0, innerX1);
-        if (topY >= 0 && topY < dstH && innerY0 >= 0 && innerY0 < dstH)
-        {
-          const size_t sIdx = (static_cast<size_t>(innerY0) * dst.width + static_cast<size_t>(sx)) * 4u;
-          const size_t dIdx = (static_cast<size_t>(topY) * dst.width + static_cast<size_t>(x)) * 4u;
-          std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
-        }
-        if (botY >= 0 && botY < dstH && innerY1 >= 0 && innerY1 < dstH)
-        {
-          const size_t sIdx = (static_cast<size_t>(innerY1) * dst.width + static_cast<size_t>(sx)) * 4u;
-          const size_t dIdx = (static_cast<size_t>(botY) * dst.width + static_cast<size_t>(x)) * 4u;
-          std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          if (x < 0 || x >= dstW)
+          {
+            continue;
+          }
+          const int sx = std::clamp(x, innerX0, innerX1);
+          if (topY >= 0 && topY < dstH && innerY0 >= 0 && innerY0 < dstH)
+          {
+            const size_t sIdx = (static_cast<size_t>(innerY0) * dst.width + static_cast<size_t>(sx)) * 4u;
+            const size_t dIdx = (static_cast<size_t>(topY) * dst.width + static_cast<size_t>(x)) * 4u;
+            std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          }
+          if (botY >= 0 && botY < dstH && innerY1 >= 0 && innerY1 < dstH)
+          {
+            const size_t sIdx = (static_cast<size_t>(innerY1) * dst.width + static_cast<size_t>(sx)) * 4u;
+            const size_t dIdx = (static_cast<size_t>(botY) * dst.width + static_cast<size_t>(x)) * 4u;
+            std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          }
         }
       }
     }
 
-    // Left and right strips
-    for (int y = dstY; y < dstY + regionH; ++y)
+    // Left and right strips (U axis)
+    if (doPadU)
     {
-      if (y < 0 || y >= dstH)
+      for (int y = dstY; y < dstY + regionH; ++y)
       {
-        continue;
-      }
-      const int sy = std::clamp(y, innerY0, innerY1);
-      for (int p = 0; p < pad; ++p)
-      {
-        const int leftX = dstX + p;
-        const int rightX = dstX + regionW - 1 - p;
-        if (leftX >= 0 && leftX < dstW && innerX0 >= 0 && innerX0 < dstW)
+        if (y < 0 || y >= dstH)
         {
-          const size_t sIdx = (static_cast<size_t>(sy) * dst.width + static_cast<size_t>(innerX0)) * 4u;
-          const size_t dIdx = (static_cast<size_t>(y) * dst.width + static_cast<size_t>(leftX)) * 4u;
-          std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          continue;
         }
-        if (rightX >= 0 && rightX < dstW && innerX1 >= 0 && innerX1 < dstW)
+        const int sy = std::clamp(y, innerY0, innerY1);
+        for (int p = 0; p < padU; ++p)
         {
-          const size_t sIdx = (static_cast<size_t>(sy) * dst.width + static_cast<size_t>(innerX1)) * 4u;
-          const size_t dIdx = (static_cast<size_t>(y) * dst.width + static_cast<size_t>(rightX)) * 4u;
-          std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          const int leftX = dstX + p;
+          const int rightX = dstX + regionW - 1 - p;
+          if (leftX >= 0 && leftX < dstW && innerX0 >= 0 && innerX0 < dstW)
+          {
+            const size_t sIdx = (static_cast<size_t>(sy) * dst.width + static_cast<size_t>(innerX0)) * 4u;
+            const size_t dIdx = (static_cast<size_t>(y) * dst.width + static_cast<size_t>(leftX)) * 4u;
+            std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          }
+          if (rightX >= 0 && rightX < dstW && innerX1 >= 0 && innerX1 < dstW)
+          {
+            const size_t sIdx = (static_cast<size_t>(sy) * dst.width + static_cast<size_t>(innerX1)) * 4u;
+            const size_t dIdx = (static_cast<size_t>(y) * dst.width + static_cast<size_t>(rightX)) * 4u;
+            std::memcpy(&dst.pixels[dIdx], &dst.pixels[sIdx], 4u);
+          }
         }
       }
     }
@@ -290,7 +301,6 @@ PolygonDilationMap buildPolygonDilationMap(const HotspotIsland& island, const in
   const int pad = std::max(0, inset);
   const double padSq = static_cast<double>(pad) * static_cast<double>(pad);
 
-  auto q = std::queue<std::pair<int, int>>{};
   size_t innerCount = 0u;
 
   for (int y = 0; y < map.height; ++y)
@@ -311,7 +321,6 @@ PolygonDilationMap buildPolygonDilationMap(const HotspotIsland& island, const in
       {
         map.seedX[idx] = x;
         map.seedY[idx] = y;
-        q.emplace(x, y);
         ++innerCount;
       }
     }
@@ -337,30 +346,77 @@ PolygonDilationMap buildPolygonDilationMap(const HotspotIsland& island, const in
     return map;
   }
 
+  // With pad == 0, every inOuter pixel is already seeded above; no BFS dilation needed.
+  if (pad == 0)
+  {
+    return map;
+  }
+
   // 8-connected multi-source BFS outward dilation strictly clipped to inOuter.
+  // Push ONLY boundary seed pixels (those adjacent to at least one unseeded inOuter pixel)
+  // into a flat queue, preserving bit-identical frontier order without pushing deep interior pixels.
   static constexpr std::array<std::pair<int, int>, 8> Offsets = {
     {{-1, 0}, {1, 0}, {0, -1}, {0, 1}, {-1, -1}, {1, -1}, {-1, 1}, {1, 1}}};
-  while (!q.empty())
+  const int w = map.width;
+  const int h = map.height;
+  auto queue = std::vector<uint32_t>{};
+  queue.reserve(std::min<size_t>(count, static_cast<size_t>(w + h) * static_cast<size_t>(pad + 2) * 2u));
+
+  for (int y = 0; y < h; ++y)
   {
-    const auto [cx, cy] = q.front();
-    q.pop();
-    const size_t cIdx =
-      static_cast<size_t>(cy) * static_cast<size_t>(map.width) + static_cast<size_t>(cx);
+    const size_t rowBase = static_cast<size_t>(y) * static_cast<size_t>(w);
+    for (int x = 0; x < w; ++x)
+    {
+      const size_t idx = rowBase + static_cast<size_t>(x);
+      if (map.seedX[idx] < 0)
+      {
+        continue;
+      }
+      bool onFrontier = false;
+      for (const auto& [dx, dy] : Offsets)
+      {
+        const int nx = x + dx;
+        const int ny = y + dy;
+        if (nx >= 0 && ny >= 0 && nx < w && ny < h)
+        {
+          const size_t nIdx =
+            static_cast<size_t>(ny) * static_cast<size_t>(w) + static_cast<size_t>(nx);
+          if (map.inOuter[nIdx] && map.seedX[nIdx] < 0)
+          {
+            onFrontier = true;
+            break;
+          }
+        }
+      }
+      if (onFrontier)
+      {
+        queue.push_back(static_cast<uint32_t>(idx));
+      }
+    }
+  }
+
+  for (size_t head = 0u; head < queue.size(); ++head)
+  {
+    const size_t cIdx = static_cast<size_t>(queue[head]);
+    const int cy = static_cast<int>(cIdx / static_cast<size_t>(w));
+    const int cx = static_cast<int>(cIdx - static_cast<size_t>(cy) * static_cast<size_t>(w));
+    const int sx = map.seedX[cIdx];
+    const int sy = map.seedY[cIdx];
     for (const auto& [dx, dy] : Offsets)
     {
       const int nx = cx + dx;
       const int ny = cy + dy;
-      if (nx < 0 || ny < 0 || nx >= map.width || ny >= map.height)
+      if (nx < 0 || ny < 0 || nx >= w || ny >= h)
       {
         continue;
       }
       const size_t nIdx =
-        static_cast<size_t>(ny) * static_cast<size_t>(map.width) + static_cast<size_t>(nx);
+        static_cast<size_t>(ny) * static_cast<size_t>(w) + static_cast<size_t>(nx);
       if (map.inOuter[nIdx] && map.seedX[nIdx] < 0)
       {
-        map.seedX[nIdx] = map.seedX[cIdx];
-        map.seedY[nIdx] = map.seedY[cIdx];
-        q.emplace(nx, ny);
+        map.seedX[nIdx] = sx;
+        map.seedY[nIdx] = sy;
+        queue.push_back(static_cast<uint32_t>(nIdx));
       }
     }
   }
@@ -828,19 +884,114 @@ std::optional<HotspotIsland> findFirstFreeHotspotSlot(
 
   (void)density;
 
-  for (int y = 0; y <= layoutHeight - slotH; y += step)
+  // Partition existing valid islands into x-sorted axis rects and polygons for interval skipping
+  struct RectSpan
   {
-    for (int x = 0; x <= layoutWidth - slotW; x += step)
+    int64_t x0;
+    int64_t x1;
+    int64_t y0;
+    int64_t y1;
+  };
+  auto rects = std::vector<RectSpan>{};
+  auto polys = std::vector<const HotspotIsland*>{};
+  rects.reserve(existing.size());
+  for (const auto& other : existing)
+  {
+    if (other.width <= 0 || other.height <= 0)
     {
-      auto candidate = HotspotIsland{};
+      continue;
+    }
+    if (other.isPolygon())
+    {
+      polys.push_back(&other);
+    }
+    else
+    {
+      rects.push_back(RectSpan{
+        static_cast<int64_t>(other.x),
+        static_cast<int64_t>(other.x) + static_cast<int64_t>(other.width),
+        static_cast<int64_t>(other.y),
+        static_cast<int64_t>(other.y) + static_cast<int64_t>(other.height)});
+    }
+  }
+  std::ranges::sort(rects, [](const auto& a, const auto& b) {
+    return a.x0 < b.x0 || (a.x0 == b.x0 && a.x1 < b.x1);
+  });
+
+  auto yActiveRects = std::vector<RectSpan>{};
+  auto yActivePolys = std::vector<const HotspotIsland*>{};
+  yActiveRects.reserve(rects.size());
+  yActivePolys.reserve(polys.size());
+
+  auto candidate = HotspotIsland{};
+  candidate.width = slotW;
+  candidate.height = slotH;
+
+  const int maxX = layoutWidth - slotW;
+  const int maxY = layoutHeight - slotH;
+
+  for (int y = 0; y <= maxY; y += step)
+  {
+    const int64_t cy0 = static_cast<int64_t>(y);
+    const int64_t cy1 = cy0 + static_cast<int64_t>(slotH);
+    yActiveRects.clear();
+    for (const auto& r : rects)
+    {
+      if (r.y0 < cy1 && r.y1 > cy0)
+      {
+        yActiveRects.push_back(r);
+      }
+    }
+    yActivePolys.clear();
+    for (const auto* p : polys)
+    {
+      const int64_t py0 = static_cast<int64_t>(p->y);
+      const int64_t py1 = py0 + static_cast<int64_t>(p->height);
+      if (py0 < cy1 && py1 > cy0)
+      {
+        yActivePolys.push_back(p);
+      }
+    }
+
+    size_t rIdx = 0u;
+    int x = 0;
+    while (x <= maxX)
+    {
+      const int64_t cx0 = static_cast<int64_t>(x);
+      const int64_t cx1 = cx0 + static_cast<int64_t>(slotW);
+      while (rIdx < yActiveRects.size() && yActiveRects[rIdx].x1 <= cx0)
+      {
+        ++rIdx;
+      }
+      if (rIdx < yActiveRects.size() && yActiveRects[rIdx].x0 < cx1)
+      {
+        const int64_t endX = yActiveRects[rIdx].x1;
+        const int64_t nextX =
+          (endX > cx0)
+            ? (((endX + static_cast<int64_t>(step) - 1) / static_cast<int64_t>(step))
+               * static_cast<int64_t>(step))
+            : (cx0 + static_cast<int64_t>(step));
+        if (nextX > static_cast<int64_t>(maxX))
+        {
+          break;
+        }
+        x = static_cast<int>(nextX);
+        ++rIdx;
+        continue;
+      }
+
       candidate.x = x;
       candidate.y = y;
-      candidate.width = slotW;
-      candidate.height = slotH;
-      const bool blocked = std::ranges::any_of(existing, [&](const auto& other) {
-        return hotspotIslandsOverlap(candidate, other);
-      });
-      if (!blocked)
+      bool blockedByPoly = false;
+      for (const auto* poly : yActivePolys)
+      {
+        if (hotspotIslandsOverlap(candidate, *poly))
+        {
+          blockedByPoly = true;
+          break;
+        }
+      }
+      if (!blockedByPoly)
       {
         auto island = HotspotIsland{};
         island.id = islandId;
@@ -859,6 +1010,7 @@ std::optional<HotspotIsland> findFirstFreeHotspotSlot(
         island.sourceMaterial = materialName;
         return island;
       }
+      x += step;
     }
   }
 
@@ -885,16 +1037,65 @@ std::optional<Palette> loadGamePalette(
   return std::move(palRes.value());
 }
 
-std::optional<img::Image> loadPbrImageFromFs(
+namespace
+{
+
+class SingleFileFs final : public fs::FileSystem
+{
+private:
+  std::shared_ptr<fs::File> m_file;
+
+public:
+  explicit SingleFileFs(std::shared_ptr<fs::File> file)
+    : m_file{std::move(file)}
+  {
+  }
+
+  Result<std::filesystem::path> makeAbsolute(
+    const std::filesystem::path& path) const override
+  {
+    return path;
+  }
+
+  fs::PathInfo pathInfo(const std::filesystem::path&) const override
+  {
+    return m_file ? fs::PathInfo::File : fs::PathInfo::Unknown;
+  }
+
+  Result<void> reload() override { return kdl::void_success; }
+
+  const fs::FileSystemMetadata* metadata(
+    const std::filesystem::path&, const std::string&) const override
+  {
+    return nullptr;
+  }
+
+protected:
+  Result<std::vector<std::filesystem::path>> doFind(
+    const std::filesystem::path&, const fs::TraversalMode&) const override
+  {
+    return std::vector<std::filesystem::path>{};
+  }
+
+  Result<std::shared_ptr<fs::File>> doOpenFile(
+    const std::filesystem::path&) const override
+  {
+    if (!m_file)
+    {
+      return Error{"No file bound"};
+    }
+    return m_file;
+  }
+};
+
+std::vector<std::filesystem::path> collectPbrImageCandidatePaths(
   const fs::FileSystem& fs,
   const std::filesystem::path& imagePath,
-  const MaterialConfig* materialConfig,
-  const std::optional<Palette>& palette,
-  std::string_view materialName)
+  const MaterialConfig* materialConfig)
 {
   if (imagePath.empty())
   {
-    return std::nullopt;
+    return {};
   }
 
   auto normalizedStr = imagePath.generic_string();
@@ -905,7 +1106,7 @@ std::optional<img::Image> loadPbrImageFromFs(
   }
   if (normalizedStr.empty())
   {
-    return std::nullopt;
+    return {};
   }
   if (kdl::ci::str_is_equal(normalizedStr, "_white"))
   {
@@ -1004,26 +1205,119 @@ std::optional<img::Image> loadPbrImageFromFs(
     }
   }
 
-  const auto matNameStr = std::string{materialName};
+  auto existing = std::vector<std::filesystem::path>{};
   for (const auto& cand : candidates)
   {
-    if (fs.pathInfo(cand) != fs::PathInfo::File)
+    if (fs.pathInfo(cand) == fs::PathInfo::File)
     {
-      continue;
+      existing.push_back(cand);
     }
-    if (auto texRes = loadTexture(cand, matNameStr, fs, palette); texRes.is_success())
+  }
+  return existing;
+}
+
+std::optional<ResolvedMaterialImageFile> resolvePbrImageFileFromFs(
+  const fs::FileSystem& fs,
+  const std::filesystem::path& imagePath,
+  const MaterialConfig* materialConfig,
+  std::string_view materialName)
+{
+  for (const auto& cand : collectPbrImageCandidatePaths(fs, imagePath, materialConfig))
+  {
+    auto fileRes = fs.openFile(cand);
+    if (fileRes.is_success() && fileRes.value() != nullptr)
+    {
+      return ResolvedMaterialImageFile{
+        std::move(fileRes).value(), cand, std::string{materialName}};
+    }
+  }
+
+  return std::nullopt;
+}
+
+std::vector<std::filesystem::path> collectMaterialPbrChannelPaths(
+  const gl::Material& material, const std::string_view channel)
+{
+  const auto basePath = !material.diffuseMapPath().empty()   ? material.diffuseMapPath()
+                        : !material.previewImagePath().empty() ? material.previewImagePath()
+                        : !material.relativePath().empty()     ? material.relativePath()
+                                                               : std::filesystem::path{material.name()};
+
+  auto paths = std::vector<std::filesystem::path>{};
+  if (kdl::ci::str_is_equal(channel, "normal") || kdl::ci::str_is_equal(channel, "bump"))
+  {
+    if (!material.bumpMapPath().empty())
+    {
+      paths.push_back(material.bumpMapPath());
+    }
+    if (!basePath.empty())
+    {
+      const auto stem = stripDiffuseSuffix(basePath.stem().string());
+      for (const auto* suffix : {"_local", "_n", "_norm", "_normal"})
+      {
+        auto guess = basePath;
+        guess.replace_filename(stem + suffix);
+        paths.push_back(std::move(guess));
+      }
+    }
+    return paths;
+  }
+
+  if (kdl::ci::str_is_equal(channel, "rmao") || kdl::ci::str_is_equal(channel, "specular"))
+  {
+    if (!material.specularMapPath().empty())
+    {
+      paths.push_back(material.specularMapPath());
+    }
+    if (!basePath.empty())
+    {
+      const auto stem = stripDiffuseSuffix(basePath.stem().string());
+      for (const auto* suffix : {"_rmaod", "_rmao"})
+      {
+        auto guess = basePath;
+        guess.replace_filename(stem + suffix);
+        paths.push_back(std::move(guess));
+      }
+    }
+    return paths;
+  }
+
+  for (const auto& cand : {
+         material.previewImagePath(),
+         material.diffuseMapPath(),
+         material.relativePath(),
+         std::filesystem::path{material.name()}})
+  {
+    if (!cand.empty())
+    {
+      paths.push_back(cand);
+    }
+  }
+  return paths;
+}
+
+} // namespace
+
+std::optional<img::Image> decodeResolvedPbrImageFile(
+  const ResolvedMaterialImageFile& resolved, const std::optional<Palette>& palette)
+{
+  if (!resolved.file)
+  {
+    return std::nullopt;
+  }
+  try
+  {
+    const auto singleFs = SingleFileFs{resolved.file};
+    if (auto texRes = loadTexture(
+          resolved.virtualPath, resolved.materialName, singleFs, palette);
+        texRes.is_success())
     {
       if (auto converted = textureToImgImage(texRes.value()))
       {
         return converted;
       }
     }
-    auto fileRes = fs.openFile(cand);
-    if (fileRes.is_error())
-    {
-      continue;
-    }
-    auto reader = fileRes.value()->reader().buffer();
+    auto reader = resolved.file->reader().buffer();
     auto decoded = img::decodeImage(
       reinterpret_cast<const unsigned char*>(reader.begin()), reader.size());
     if (decoded.is_success())
@@ -1031,7 +1325,98 @@ std::optional<img::Image> loadPbrImageFromFs(
       return std::move(decoded.value());
     }
   }
+  catch (...)
+  {
+    return std::nullopt;
+  }
+  return std::nullopt;
+}
 
+std::optional<img::Image> decodeFirstResolvedPbrImageFile(
+  const std::vector<ResolvedMaterialImageFile>& candidates,
+  const std::optional<Palette>& palette)
+{
+  for (const auto& resolved : candidates)
+  {
+    if (auto img = decodeResolvedPbrImageFile(resolved, palette))
+    {
+      return img;
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<ResolvedMaterialImageFile> resolveMaterialPbrChannelFiles(
+  const gl::Material& material,
+  const fs::FileSystem& fs,
+  const std::string_view channel,
+  const MaterialConfig* materialConfig)
+{
+  constexpr size_t MaxCandidatesPerMaterial = 4u;
+  auto out = std::vector<ResolvedMaterialImageFile>{};
+  auto seenPaths = std::unordered_set<std::string>{};
+  for (const auto& baseCand : collectMaterialPbrChannelPaths(material, channel))
+  {
+    for (const auto& cand : collectPbrImageCandidatePaths(fs, baseCand, materialConfig))
+    {
+      const auto lowerKey = kdl::str_to_lower(cand.generic_string());
+      if (!seenPaths.insert(lowerKey).second)
+      {
+        continue;
+      }
+      auto fileRes = fs.openFile(cand);
+      if (fileRes.is_success() && fileRes.value() != nullptr)
+      {
+        out.push_back(ResolvedMaterialImageFile{
+          std::move(fileRes).value(), cand, material.name()});
+        if (out.size() >= MaxCandidatesPerMaterial)
+        {
+          return out;
+        }
+      }
+    }
+  }
+  return out;
+}
+
+std::optional<ResolvedMaterialImageFile> resolveMaterialPbrChannelFile(
+  const gl::Material& material,
+  const fs::FileSystem& fs,
+  const std::string_view channel,
+  const MaterialConfig* materialConfig)
+{
+  for (const auto& cand : collectMaterialPbrChannelPaths(material, channel))
+  {
+    if (auto resolved =
+          resolvePbrImageFileFromFs(fs, cand, materialConfig, material.name()))
+    {
+      return resolved;
+    }
+  }
+  return std::nullopt;
+}
+
+std::optional<img::Image> loadPbrImageFromFs(
+  const fs::FileSystem& fs,
+  const std::filesystem::path& imagePath,
+  const MaterialConfig* materialConfig,
+  const std::optional<Palette>& palette,
+  std::string_view materialName)
+{
+  for (const auto& cand : collectPbrImageCandidatePaths(fs, imagePath, materialConfig))
+  {
+    auto fileRes = fs.openFile(cand);
+    if (fileRes.is_error() || fileRes.value() == nullptr)
+    {
+      continue;
+    }
+    const auto resolved = ResolvedMaterialImageFile{
+      std::move(fileRes).value(), cand, std::string{materialName}};
+    if (auto img = decodeResolvedPbrImageFile(resolved, palette))
+    {
+      return img;
+    }
+  }
   return std::nullopt;
 }
 
@@ -1042,81 +1427,11 @@ std::optional<img::Image> loadMaterialPbrChannelImage(
   const MaterialConfig* materialConfig,
   const std::optional<Palette>& palette)
 {
-  const auto basePath = !material.diffuseMapPath().empty()   ? material.diffuseMapPath()
-                        : !material.previewImagePath().empty() ? material.previewImagePath()
-                        : !material.relativePath().empty()     ? material.relativePath()
-                                                               : std::filesystem::path{material.name()};
-
-  if (kdl::ci::str_is_equal(channel, "normal") || kdl::ci::str_is_equal(channel, "bump"))
+  for (const auto& cand : collectMaterialPbrChannelPaths(material, channel))
   {
-    if (!material.bumpMapPath().empty())
+    if (auto img = loadPbrImageFromFs(fs, cand, materialConfig, palette, material.name()))
     {
-      if (auto loaded =
-            loadPbrImageFromFs(fs, material.bumpMapPath(), materialConfig, palette, material.name()))
-      {
-        return loaded;
-      }
-    }
-    if (!basePath.empty())
-    {
-      const auto stem = stripDiffuseSuffix(basePath.stem().string());
-      for (const auto* suffix : {"_local", "_n", "_norm", "_normal"})
-      {
-        auto guess = basePath;
-        guess.replace_filename(stem + suffix);
-        if (auto loaded =
-              loadPbrImageFromFs(fs, guess, materialConfig, palette, material.name()))
-        {
-          return loaded;
-        }
-      }
-    }
-    return std::nullopt;
-  }
-
-  if (kdl::ci::str_is_equal(channel, "rmao") || kdl::ci::str_is_equal(channel, "specular"))
-  {
-    if (!material.specularMapPath().empty())
-    {
-      if (auto loaded = loadPbrImageFromFs(
-            fs, material.specularMapPath(), materialConfig, palette, material.name()))
-      {
-        return loaded;
-      }
-    }
-    if (!basePath.empty())
-    {
-      const auto stem = stripDiffuseSuffix(basePath.stem().string());
-      for (const auto* suffix : {"_rmaod", "_rmao"})
-      {
-        auto guess = basePath;
-        guess.replace_filename(stem + suffix);
-        if (auto loaded =
-              loadPbrImageFromFs(fs, guess, materialConfig, palette, material.name()))
-        {
-          return loaded;
-        }
-      }
-    }
-    return std::nullopt;
-  }
-
-  // Colour / diffuse channel: prefer the exact resolved preview image path first so
-  // Doom 3 `_tb/`, classic `dds/`, WAD, WAL, M8, M32, and Q3 shaders all match the 3D view.
-  for (const auto& cand : {
-         material.previewImagePath(),
-         material.diffuseMapPath(),
-         material.relativePath(),
-         std::filesystem::path{material.name()}})
-  {
-    if (cand.empty())
-    {
-      continue;
-    }
-    if (auto loaded =
-          loadPbrImageFromFs(fs, cand, materialConfig, palette, material.name()))
-    {
-      return loaded;
+      return img;
     }
   }
   return std::nullopt;
@@ -1160,7 +1475,10 @@ Result<HotspotAtlasBakeResult> bakeHotspotAtlas(
     sheet.materials.empty() ? std::string{} : sheet.materials.front();
 
   const auto cropIfSingleSource =
-    [&](const img::Image& fullImg, const HotspotIsland& island) -> const img::Image {
+    [&](
+      const img::Image& fullImg,
+      const HotspotIsland& island,
+      std::optional<img::Image>& tempCrop) -> const img::Image* {
     if (!sheet.looseMode && island.sourceMaterial.empty() && sheet.imageWidth > 0
         && sheet.imageHeight > 0)
     {
@@ -1172,9 +1490,55 @@ Result<HotspotAtlasBakeResult> bakeHotspotAtlas(
       const int cy = static_cast<int>(std::lround(island.y * sy));
       const int cw = std::max(1, static_cast<int>(std::lround(island.width * sx)));
       const int ch = std::max(1, static_cast<int>(std::lround(island.height * sy)));
-      return cropSubImage(fullImg, cx, cy, cw, ch);
+      if (
+        cx == 0 && cy == 0 && static_cast<size_t>(cw) == fullImg.width
+        && static_cast<size_t>(ch) == fullImg.height)
+      {
+        return &fullImg;
+      }
+      tempCrop = cropSubImage(fullImg, cx, cy, cw, ch);
+      return &(*tempCrop);
     }
-    return fullImg;
+    return &fullImg;
+  };
+
+  // Pre-count material usage across islands so decoded PBR textures are cached across
+  // shared islands (e.g. 40-island single-source atlas decodes once instead of 3*40 times)
+  // and evicted immediately once a material's last island finishes (bounding peak RAM on
+  // large multi-material loose atlases).
+  auto remainingUses = std::unordered_map<const gl::Material*, size_t>{};
+  remainingUses.reserve(sheet.islands.size());
+  for (const auto& island : sheet.islands)
+  {
+    const auto& srcMatName =
+      !island.sourceMaterial.empty() ? island.sourceMaterial : defaultMatName;
+    if (!srcMatName.empty())
+    {
+      if (const auto* mat = materialManager.material(srcMatName))
+      {
+        ++remainingUses[mat];
+      }
+    }
+  }
+
+  struct CachedMaterialChannels
+  {
+    std::array<bool, 3> loaded = {false, false, false};
+    std::array<std::optional<img::Image>, 3> images;
+  };
+  auto channelCache = std::unordered_map<const gl::Material*, CachedMaterialChannels>{};
+
+  const auto loadCachedChannel =
+    [&](const gl::Material* mat, const size_t chIdx, const std::string_view chName)
+      -> const img::Image* {
+    auto& entry = channelCache[mat];
+    if (!entry.loaded[chIdx])
+    {
+      entry.loaded[chIdx] = true;
+      entry.images[chIdx] = loadMaterialPbrChannelImage(
+        *mat, fs, chName, options.materialConfig, options.palette);
+    }
+    return entry.images[chIdx] ? &(*entry.images[chIdx]) : nullptr;
   };
 
   for (const auto& island : sheet.islands)
@@ -1200,13 +1564,17 @@ Result<HotspotAtlasBakeResult> bakeHotspotAtlas(
                            ? std::optional<PolygonDilationMap>{buildPolygonDilationMap(
                                island, options.inset)}
                            : std::nullopt;
+    const int islandInsetU =
+      (island.kind == HotspotIslandKind::TrimU) ? 0 : options.inset;
+    const int islandInsetV =
+      (island.kind == HotspotIslandKind::TrimV) ? 0 : options.inset;
 
-    if (const auto diff = loadMaterialPbrChannelImage(
-          *mat, fs, "colour", options.materialConfig, options.palette))
+    if (const auto* diff = loadCachedChannel(mat, 0u, "colour"))
     {
-      const auto cropped = cropIfSingleSource(*diff, island);
+      auto tempCrop = std::optional<img::Image>{};
+      const auto* cropped = cropIfSingleSource(*diff, island, tempCrop);
       const auto fit = checkRegionImageFit(
-        island, static_cast<int>(cropped.width), static_cast<int>(cropped.height));
+        island, static_cast<int>(cropped->width), static_cast<int>(cropped->height));
       if (fit == HotspotRegionFit::ExceedsRegion)
       {
         result.warnings.push_back(fmt::format(
@@ -1214,19 +1582,26 @@ Result<HotspotAtlasBakeResult> bakeHotspotAtlas(
           "resizing",
           island.name,
           srcMatName,
-          cropped.width,
-          cropped.height,
+          cropped->width,
+          cropped->height,
           island.width,
           island.height));
       }
       if (polyMap)
       {
-        blitPolygonRegionWithInsetDilation(baseImg, cropped, *polyMap);
+        blitPolygonRegionWithInsetDilation(baseImg, *cropped, *polyMap);
       }
       else
       {
         blitRegionWithInsetPadding(
-          baseImg, cropped, island.x, island.y, island.width, island.height, options.inset);
+          baseImg,
+          *cropped,
+          island.x,
+          island.y,
+          island.width,
+          island.height,
+          islandInsetU,
+          islandInsetV);
       }
     }
     else
@@ -1235,49 +1610,60 @@ Result<HotspotAtlasBakeResult> bakeHotspotAtlas(
         fmt::format("Could not decode basecolor image for '{}'", srcMatName));
     }
 
-    if (const auto norm = loadMaterialPbrChannelImage(
-          *mat, fs, "normal", options.materialConfig, options.palette))
+    if (const auto* norm = loadCachedChannel(mat, 1u, "normal"))
     {
-      const auto cropped = cropIfSingleSource(*norm, island);
+      auto tempCrop = std::optional<img::Image>{};
+      const auto* cropped = cropIfSingleSource(*norm, island, tempCrop);
       if (polyMap)
       {
-        blitPolygonRegionWithInsetDilation(normalImg, cropped, *polyMap);
+        blitPolygonRegionWithInsetDilation(normalImg, *cropped, *polyMap);
       }
       else
       {
         blitRegionWithInsetPadding(
           normalImg,
-          cropped,
+          *cropped,
           island.x,
           island.y,
           island.width,
           island.height,
-          options.inset);
+          islandInsetU,
+          islandInsetV);
       }
     }
 
-    if (const auto rmao = loadMaterialPbrChannelImage(
-          *mat, fs, "rmao", options.materialConfig, options.palette))
+    if (const auto* rmao = loadCachedChannel(mat, 2u, "rmao"))
     {
-      const auto cropped = cropIfSingleSource(*rmao, island);
-      if (imageHasNonTrivialAlpha(cropped))
+      auto tempCrop = std::optional<img::Image>{};
+      const auto* cropped = cropIfSingleSource(*rmao, island, tempCrop);
+      if (imageHasNonTrivialAlpha(*cropped))
       {
         anyDisplacementAlpha = true;
       }
       if (polyMap)
       {
-        blitPolygonRegionWithInsetDilation(rmaoImg, cropped, *polyMap);
+        blitPolygonRegionWithInsetDilation(rmaoImg, *cropped, *polyMap);
       }
       else
       {
         blitRegionWithInsetPadding(
           rmaoImg,
-          cropped,
+          *cropped,
           island.x,
           island.y,
           island.width,
           island.height,
-          options.inset);
+          islandInsetU,
+          islandInsetV);
+      }
+    }
+
+    if (const auto useIt = remainingUses.find(mat);
+        useIt != remainingUses.end() && useIt->second > 0u)
+    {
+      if (--useIt->second == 0u)
+      {
+        channelCache.erase(mat);
       }
     }
   }

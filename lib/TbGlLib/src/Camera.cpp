@@ -363,10 +363,39 @@ void Camera::orbit(const vm::vec3f& center, const float horizontal, const float 
 
     const auto newDirection = rotation * m_direction;
     const auto newUp = rotation * m_up;
-    const auto offset = rotation * (m_position - center);
+    const auto newPosition = rotation * (m_position - center) + center;
 
-    setDirection(newDirection, newUp);
-    moveTo(offset + center);
+    auto changed = false;
+    if (newDirection != m_direction || newUp != m_up)
+    {
+      m_direction = newDirection;
+
+      const auto rightUnnormalized = vm::cross(m_direction, newUp);
+      if (vm::is_zero(rightUnnormalized, vm::Cf::almost_zero()))
+      {
+        // `direction` and `up` were colinear.
+        const auto axis = vm::get_abs_max_component_axis(m_direction, 2u);
+        m_right = vm::normalize(cross(m_direction, axis));
+      }
+      else
+      {
+        m_right = vm::normalize(rightUnnormalized);
+      }
+      m_up = vm::cross(m_right, m_direction);
+      changed = true;
+    }
+
+    if (newPosition != m_position)
+    {
+      m_position = newPosition;
+      changed = true;
+    }
+
+    if (changed)
+    {
+      m_valid = false;
+      cameraDidChangeNotifier(*this);
+    }
   }
 }
 

@@ -78,6 +78,11 @@ public:
   bool updateShapeVolumeExtrusion(const InputState& inputState, bool forceTrack = false);
   bool commitPendingShapeVolume();
   bool cancelPendingShapeVolume();
+  void handleShapeVolumeMouseDown(const InputState& inputState);
+  bool handleShapeVolumeMouseUp(const InputState& inputState);
+  bool handleShapeVolumeMouseClick(const InputState& inputState);
+  bool handleShapeVolumeMouseDoubleClick(const InputState& inputState);
+  bool canStartShapeVolumeDrag() const;
   std::string currentShapeName() const;
   std::optional<std::string> groupNameForCreatedBrushes() const;
   bool applyShapeToSelection();

@@ -23,10 +23,7 @@
 
 #include "ui/EntityBrowser.h"
 #include "ui/EntityDefinitionFileChooser.h"
-#include "ui/EntityPropertyEditor.h"
-#include "ui/Splitter.h"
 #include "ui/SwitchableTitledPanel.h"
-#include "ui/WidgetState.h"
 
 namespace tb::ui
 {
@@ -40,10 +37,7 @@ EntityInspector::EntityInspector(
   createGui(appController, document);
 }
 
-EntityInspector::~EntityInspector()
-{
-  saveWidgetState(m_splitter);
-}
+EntityInspector::~EntityInspector() = default;
 
 QString EntityInspector::panelId() const
 {
@@ -52,7 +46,7 @@ QString EntityInspector::panelId() const
 
 QString EntityInspector::title() const
 {
-  return tr("Entity Inspector");
+  return tr("Entity Palette");
 }
 
 std::filesystem::path EntityInspector::iconPath() const
@@ -67,37 +61,18 @@ bool EntityInspector::shownByDefault() const
 
 void EntityInspector::createGui(AppController& appController, MapDocument& document)
 {
-  m_splitter = new Splitter{Qt::Vertical};
-  m_splitter->setObjectName("EntityInspector_Splitter");
-
-  m_splitter->addWidget(createEntityPropertyEditor(document, m_splitter));
-  m_splitter->addWidget(createEntityBrowser(appController, document, m_splitter));
-
-  // when the window resizes, keep the attribute editor size constant
-  m_splitter->setStretchFactor(0, 0);
-  m_splitter->setStretchFactor(1, 1);
-
   auto* layout = new QVBoxLayout{};
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
-  layout->addWidget(m_splitter, 1);
+  layout->addWidget(createEntityBrowser(appController, document, this), 1);
   setLayout(layout);
-
-  restoreWidgetState(m_splitter);
-}
-
-QWidget* EntityInspector::createEntityPropertyEditor(
-  MapDocument& document, QWidget* parent)
-{
-  m_attributeEditor = new EntityPropertyEditor{document, parent};
-  return m_attributeEditor;
 }
 
 QWidget* EntityInspector::createEntityBrowser(
   AppController& appController, MapDocument& document, QWidget* parent)
 {
   auto* panel = new SwitchableTitledPanel{
-    tr("Entity Browser"), {{tr("Browser"), tr("Settings")}}, parent};
+    tr("Entity Palette"), {{tr("Palette"), tr("Settings")}}, parent};
 
   m_entityBrowser = new EntityBrowser{appController, document};
 

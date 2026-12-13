@@ -17,13 +17,20 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "SidebarTestUtils.h"
+#include "gl/FontDescriptor.h"
 #include "gl/Material.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "mdl/GameConfigFixture.h"
+#include "mdl/MapFormat.h"
 #include "mdl/UtilityMaterialConfig.h"
 #include "ui/CatchConfig.h"
+#include "ui/MapDocument.h"
 #include "ui/MaterialBrowserScope.h"
 #include "ui/MaterialBrowserView.h"
+
+#include "vm/bbox.h"
 
 #include <string>
 #include <vector>
@@ -213,6 +220,75 @@ TEST_CASE("MaterialBrowserView")
     // the selection wins over everything
     CHECK(materialBorder(plain, true) == MaterialBorder::Selected);
     CHECK(materialBorder(usedTranslucent, true) == MaterialBorder::Selected);
+  }
+
+  SECTION("utility materials tile with concise titles and keep hover tooltips")
+  {
+    struct TestableMaterialBrowserView : public MaterialBrowserView
+    {
+      using MaterialBrowserView::MaterialBrowserView;
+
+      void initLayoutForTest(Layout& layout) { doInitLayout(layout); }
+      std::string cellTitleForTest(
+        const gl::Material& material, float maxWidth, const gl::FontDescriptor& font)
+      {
+        return cellTitle(material, maxWidth, font);
+      }
+      QString tooltipForTest(const Cell& cell) { return tooltip(cell); }
+    };
+
+    auto fixture = SidebarContextFixture{};
+    const auto context = fixture.context();
+
+    // Load Doom3BFG game config without scanning disk materials (no GL font needed)
+    static const auto doom3GameInfo = [] {
+      auto result = mdl::Doom3BFGGameInfo;
+      result.gameConfig.materialConfig.root = "no_materials";
+      return result;
+    }();
+    REQUIRE(context.document.create(
+      context.appController.environmentConfig(),
+      doom3GameInfo,
+      mdl::MapFormat::Doom3_Valve,
+      vm::bbox3d{8192.0}));
+
+    auto regularView = TestableMaterialBrowserView{
+      context.appController, nullptr, context.document, MaterialBrowserScope::Regular};
+    auto utilityView = TestableMaterialBrowserView{
+      context.appController, nullptr, context.document, MaterialBrowserScope::Utility};
+
+    auto regularLayout = CellLayout{};
+    regularLayout.setWidth(320.0f);
+    regularView.initLayoutForTest(regularLayout);
+
+    auto utilityLayout = CellLayout{};
+    utilityLayout.setWidth(320.0f);
+    utilityView.initLayoutForTest(utilityLayout);
+
+    // Utility textures use the same compact tile width as regular materials
+    CHECK(utilityLayout.maxCellWidth() == regularLayout.maxCellWidth());
+
+    const auto caulk =
+      gl::Material{"common/caulk", gl::createTextureResource(gl::Texture{64, 64})};
+    const auto font = gl::FontDescriptor{"", 12u};
+
+    // Concise filename-only title (no description embedded in tile title)
+    const auto title =
+      utilityView.cellTitleForTest(caulk, utilityLayout.maxCellWidth() - 4.0f, font);
+    CHECK(title == "caulk");
+    CHECK(title.find('\n') == std::string::npos);
+
+    // Hover tooltip retains the full utility material name and description
+    utilityLayout.addItem(
+      &caulk, title, 64.0f, 64.0f, utilityLayout.maxCellWidth(), 16.0f);
+    REQUIRE(!utilityLayout.groups().empty());
+    REQUIRE(!utilityLayout.groups().front().rows().empty());
+    REQUIRE(!utilityLayout.groups().front().rows().front().cells().empty());
+
+    const auto tip = utilityView.tooltipForTest(
+      utilityLayout.groups().front().rows().front().cells().front());
+    CHECK(tip.contains("common/caulk"));
+    CHECK(tip.contains("Seals the map."));
   }
 }
 

@@ -19,6 +19,8 @@
 
 #include <QAbstractItemModel>
 #include <QApplication>
+#include <QGuiApplication>
+#include <QScreen>
 #include <QStringList>
 #include <QWidget>
 
@@ -29,11 +31,16 @@
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "ui/CatchConfig.h"
+#include "ui/EntityBrowser.h"
 #include "ui/EntityInspector.h"
+#include "ui/EntityPropertiesDialog.h"
 #include "ui/EntityPropertyModel.h"
 #include "ui/EntityPropertyTable.h"
 #include "ui/MapDocument.h"
 #include "ui/RenderView.h"
+
+#include <algorithm>
+#include <cmath>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -77,7 +84,7 @@ TEST_CASE("EntityInspector")
 
   SECTION("title")
   {
-    CHECK(panel.title() == "Entity Inspector");
+    CHECK(panel.title() == "Entity Palette");
   }
 
   SECTION("iconPath")
@@ -97,49 +104,83 @@ TEST_CASE("EntityInspector")
     CHECK(panel.minimumWidth() == 350);
   }
 
-  SECTION("the property table is not rebuilt while it cannot be seen")
+  SECTION("hosts EntityBrowser only, separated from EntityPropertyTable")
   {
-    auto& map = context.document.map();
-    auto* firstNode =
-      new mdl::EntityNode{mdl::Entity{{{"classname", "first"}, {"first_key", "1"}}}};
-    auto* secondNode =
-      new mdl::EntityNode{mdl::Entity{{{"classname", "second"}, {"second_key", "2"}}}};
-    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {firstNode, secondNode}}})
-               .empty());
+    CHECK(panel.findChild<EntityBrowser*>() != nullptr);
+    CHECK(panel.findChild<EntityPropertyTable*>() == nullptr);
+  }
+}
 
-    // the inspector in a window that never appears on the screen, which owns it; its GL
-    // views stay hidden, since the tests provide no renderer resources
-    auto window = QWidget{};
-    window.setAttribute(Qt::WA_DontShowOnScreen);
-    window.resize(400, 800);
-    auto* inspector =
-      new EntityInspector{context.appController, context.document, &window};
-    inspector->setGeometry(0, 0, 400, 800);
-    for (auto* view : inspector->findChildren<RenderView*>())
-    {
-      view->hide();
-    }
+TEST_CASE("EntityPropertiesDialog")
+{
+  auto fixture = SidebarContextFixture{};
+  const auto context = fixture.context();
+  auto& map = context.document.map();
 
-    const auto* table = inspector->findChild<EntityPropertyTable*>();
+  auto* firstNode =
+    new mdl::EntityNode{mdl::Entity{{{"classname", "first"}, {"first_key", "1"}}}};
+  auto* secondNode =
+    new mdl::EntityNode{mdl::Entity{{{"classname", "second"}, {"second_key", "2"}}}};
+  REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {firstNode, secondNode}}})
+             .empty());
+
+  SECTION("the property table is not rebuilt while the floating window is hidden")
+  {
+    auto dialog = EntityPropertiesDialog{context.document};
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+
+    const auto* table = dialog.findChild<EntityPropertyTable*>();
     REQUIRE(table != nullptr);
 
-    // a window that was never shown keeps its table up to date
+    // Selecting while the newly constructed dialog has never been shown defers rebuild
     selectOnly(map, firstNode);
+    CHECK(!propertyKeys(*table).contains("first_key"));
+
+    dialog.show();
+    QApplication::processEvents();
     CHECK(propertyKeys(*table).contains("first_key"));
 
-    window.show();
-    QApplication::processEvents();
-
-    // hidden, as in a closed dock or one behind another tab
-    inspector->hide();
+    // Hidden again: selection change defers rebuild until shown
+    dialog.hide();
     selectOnly(map, secondNode);
     CHECK(propertyKeys(*table).contains("first_key"));
     CHECK(!propertyKeys(*table).contains("second_key"));
 
-    inspector->show();
+    dialog.show();
     QApplication::processEvents();
     CHECK(!propertyKeys(*table).contains("first_key"));
     CHECK(propertyKeys(*table).contains("second_key"));
+  }
+
+  SECTION("openForViewport expands to 75% of the viewport size and updates title")
+  {
+    selectOnly(map, secondNode);
+
+    auto dummyViewport = QWidget{};
+    dummyViewport.setAttribute(Qt::WA_DontShowOnScreen);
+    dummyViewport.resize(1200, 800);
+
+    auto dialog = EntityPropertiesDialog{context.document};
+    dialog.setAttribute(Qt::WA_DontShowOnScreen);
+    dialog.openForViewport(&dummyViewport);
+    QApplication::processEvents();
+
+    const auto* screen = dummyViewport.screen() ? dummyViewport.screen()
+                                                : QGuiApplication::primaryScreen();
+    const auto avail = screen ? screen->availableGeometry() : QRect{0, 0, 1920, 1080};
+    const auto expectedW = std::clamp(
+      static_cast<int>(std::lround(1200.0 * 0.75)),
+      dialog.minimumWidth(),
+      std::max(dialog.minimumWidth(), static_cast<int>(avail.width() * 0.9)));
+    const auto expectedH = std::clamp(
+      static_cast<int>(std::lround(800.0 * 0.75)),
+      dialog.minimumHeight(),
+      std::max(dialog.minimumHeight(), static_cast<int>(avail.height() * 0.9)));
+
+    CHECK(!dialog.isHidden());
+    CHECK(dialog.width() == expectedW);
+    CHECK(dialog.height() == expectedH);
+    CHECK(dialog.windowTitle().contains("second"));
   }
 }
 

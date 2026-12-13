@@ -119,6 +119,8 @@ struct HotspotLayoutSnapshot
   int imageHeight = 2048;
   int inset = HotspotDefaultInset;
   std::vector<HotspotIsland> islands;
+  std::optional<bool> looseMode;
+  std::optional<double> density;
 
   bool operator==(const HotspotLayoutSnapshot&) const = default;
 };
@@ -245,6 +247,88 @@ std::vector<HotspotIsland> scaledIslandsForTextureSize(
   const HotspotSheet& sheet, const vm::vec2f& loadedSize, Logger* logger = nullptr);
 
 /**
+ * C++20 heterogeneous case-insensitive hash & equality for zero-allocation
+ * `std::string_view` lookups into `std::unordered_map<std::string, ...>` /
+ * `std::unordered_set<std::string, ...>`.
+ */
+struct CiStringHash
+{
+  using is_transparent = void;
+
+  static unsigned char foldChar(const char ch) noexcept
+  {
+    const auto u = static_cast<unsigned char>(ch);
+    return (u >= 'A' && u <= 'Z') ? static_cast<unsigned char>(u + ('a' - 'A')) : u;
+  }
+
+  size_t operator()(std::string_view sv) const noexcept
+  {
+    // 64-bit FNV-1a (or 32-bit on 32-bit platforms)
+    if constexpr (sizeof(size_t) >= 8)
+    {
+      size_t h = 14695981039346656037ull;
+      for (const char ch : sv)
+      {
+        h ^= static_cast<size_t>(foldChar(ch));
+        h *= 1099511628211ull;
+      }
+      return h;
+    }
+    else
+    {
+      size_t h = 2166136261u;
+      for (const char ch : sv)
+      {
+        h ^= static_cast<size_t>(foldChar(ch));
+        h *= 16777619u;
+      }
+      return h;
+    }
+  }
+};
+
+struct CiStringEqual
+{
+  using is_transparent = void;
+
+  bool operator()(std::string_view lhs, std::string_view rhs) const noexcept
+  {
+    if (lhs.size() != rhs.size())
+    {
+      return false;
+    }
+    for (size_t i = 0u; i < lhs.size(); ++i)
+    {
+      if (CiStringHash::foldChar(lhs[i]) != CiStringHash::foldChar(rhs[i]))
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+};
+
+struct TransparentStringHash
+{
+  using is_transparent = void;
+
+  size_t operator()(std::string_view sv) const noexcept
+  {
+    return std::hash<std::string_view>{}(sv);
+  }
+};
+
+struct TransparentStringEqual
+{
+  using is_transparent = void;
+
+  bool operator()(std::string_view lhs, std::string_view rhs) const noexcept
+  {
+    return lhs == rhs;
+  }
+};
+
+/**
  * Session-only runtime state for hotspot sheets owned by a `Map`.
  * Stores which UV regions are currently enabled/disabled for auto-UV application,
  * the active selected hotspot sheet in the Face Inspector, and per-material last-used
@@ -261,7 +345,8 @@ private:
   std::unordered_map<std::string, uint32_t> m_lastCycledIslandBySheetKey;
   uint64_t m_applicationCounter = 0;
   std::string m_selectedSheetKey;
-  std::unordered_map<std::string, std::string> m_lastUsedSheetByMaterial;
+  std::unordered_map<std::string, std::string, CiStringHash, CiStringEqual>
+    m_lastUsedSheetByMaterial;
 
 public:
   bool isIslandEnabled(const std::string& sheetKey, uint32_t islandId) const;
@@ -269,6 +354,7 @@ public:
   bool toggleIslandEnabled(const std::string& sheetKey, uint32_t islandId);
   void resetSheetRegions(const std::string& sheetKey);
   size_t disabledIslandCount(const std::string& sheetKey) const;
+  size_t disabledIslandCount(const std::string& sheetKey, const HotspotSheet& sheet) const;
 
   bool isIslandRandomRotation(const std::string& sheetKey, uint32_t islandId) const;
   void setIslandRandomRotation(

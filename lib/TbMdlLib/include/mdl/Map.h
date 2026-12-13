@@ -69,6 +69,7 @@ enum class PasteType;
 enum class TransactionScope;
 enum class WrapStyle;
 
+class BrushNode;
 class BrushVertexIndex;
 class Command;
 class CommandProcessor;
@@ -100,6 +101,7 @@ enum class VisualEffect;
 
 struct EnvironmentConfig;
 struct GameInfo;
+struct HotspotFittedFaceRecord;
 struct MapReadProgress;
 struct SelectionChange;
 struct SoftMapBounds;
@@ -252,6 +254,8 @@ private:
 
   struct AsyncSaveState;
   mutable std::unique_ptr<AsyncSaveState> m_asyncSave;
+  struct HotspotDragCache;
+  std::unique_ptr<HotspotDragCache> m_hotspotDragCache;
 
   struct PlaceholderTag
   {
@@ -392,6 +396,18 @@ public: // misc
   void resetHotspotSheetRegions(const std::string& sheetKey);
   const std::string& selectedHotspotSheetKey() const;
   void setSelectedHotspotSheetKey(std::string sheetKey);
+
+  // Thread-safe drag-scoped cache of pre-drag hotspot fits per BrushNode
+  // (populated on drag tick 1 and cleared when the long-running drag ends).
+  bool lookupHotspotDragFits(
+    const BrushNode* brushNode,
+    uint64_t geometryId,
+    std::vector<std::optional<HotspotFittedFaceRecord>>& outRecords) const;
+  void storeHotspotDragFits(
+    const BrushNode* brushNode,
+    uint64_t geometryId,
+    std::vector<std::optional<HotspotFittedFaceRecord>> records);
+  void clearHotspotDragCache();
 
   gl::MaterialManager& materialManager();
   const gl::MaterialManager& materialManager() const;

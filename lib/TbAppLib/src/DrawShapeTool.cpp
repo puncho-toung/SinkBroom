@@ -29,6 +29,7 @@
 #include "mdl/Transaction.h"
 #include "prefs/Preferences.h"
 #include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/InputState.h"
 #include "ui/MapDocument.h"
 
 #include "kd/ranges/to.h"
@@ -100,6 +101,7 @@ void DrawShapeTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
   m_pendingShapeVolume = std::move(draft);
   update(m_pendingShapeVolume->currentBounds);
   refreshViews();
+  pendingShapeVolumeDidChangeNotifier();
 }
 
 bool DrawShapeTool::updateShapeVolumeExtrusion(
@@ -136,6 +138,7 @@ bool DrawShapeTool::commitPendingShapeVolume()
     update(bounds);
   }
   createBrushes(groupNameForCreatedBrushes());
+  pendingShapeVolumeDidChangeNotifier();
   return true;
 }
 
@@ -148,23 +151,57 @@ bool DrawShapeTool::cancelPendingShapeVolume()
   m_pendingShapeVolume.reset();
   clearBrushes();
   refreshViews();
+  pendingShapeVolumeDidChangeNotifier();
   return true;
 }
 
-bool DrawShapeTool::cancel()
+void DrawShapeTool::handleShapeVolumeMouseDown(const InputState& inputState)
 {
-  if (cancelPendingShapeVolume())
+  if (m_pendingShapeVolume)
   {
-    return true;
+    noteShapeVolumeMouseDown(*m_pendingShapeVolume, inputState);
   }
+}
 
-  if (m_document.map().selection().hasAny())
+bool DrawShapeTool::handleShapeVolumeMouseUp(const InputState& inputState)
+{
+  if (m_pendingShapeVolume && consumeShapeVolumeMouseUp(*m_pendingShapeVolume, inputState))
   {
-    // Let the map view deselect before we switch the shapes
+    return commitPendingShapeVolume();
+  }
+  return false;
+}
+
+bool DrawShapeTool::handleShapeVolumeMouseClick(const InputState& inputState)
+{
+  if (!m_pendingShapeVolume)
+  {
     return false;
   }
+  if (inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    if (canCommitShapeVolumeOnClick(*m_pendingShapeVolume, inputState))
+    {
+      commitPendingShapeVolume();
+    }
+    return true;
+  }
+  if (inputState.mouseButtonsDown(MouseButtons::Right))
+  {
+    cancelPendingShapeVolume();
+    return true;
+  }
+  return false;
+}
 
-  return m_extensionManager.setCurrentExtensionIndex(0);
+bool DrawShapeTool::handleShapeVolumeMouseDoubleClick(const InputState& inputState)
+{
+  return handleShapeVolumeMouseClick(inputState);
+}
+
+bool DrawShapeTool::canStartShapeVolumeDrag() const
+{
+  return m_pendingShapeVolume.has_value() && m_pendingShapeVolume->stage1Released;
 }
 
 DrawShapeToolExtensionManager& DrawShapeTool::extensionManager()
@@ -180,9 +217,20 @@ DrawShapeToolExtensionKind DrawShapeTool::currentExtensionKind() const
            : DrawShapeToolExtensionKind::Cuboid;
 }
 
+bool DrawShapeTool::doDeactivate()
+{
+  cancelPendingShapeVolume();
+  clearBrushes();
+  return true;
+}
+
 void DrawShapeTool::doBrushesWereCreated()
 {
-  m_pendingShapeVolume.reset();
+  if (m_pendingShapeVolume.has_value())
+  {
+    m_pendingShapeVolume.reset();
+    pendingShapeVolumeDidChangeNotifier();
+  }
 }
 
 std::optional<std::string> DrawShapeTool::groupNameForCreatedBrushes() const

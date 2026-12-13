@@ -76,7 +76,7 @@ constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
    "TwistTool.svg",
    "Click and hold any corner vertex or face center, then drag to twist around its "
    "orthogonal axis"},
-  {GeometryToolsPalette::ToolSlot::Bend, "Bend", "BendTool.svg", "Drag a face handle to bend selected brushes/patches in a cantilever arc"},
+  {GeometryToolsPalette::ToolSlot::Bend, "Bend", "BendTool.svg", "Click/box-select vertex or face handles, then use Arrow keys / PgUp / PgDn or drag to bend"},
   {GeometryToolsPalette::ToolSlot::Inset, "Inset", "InsetTool.svg", "Draw and sculpt a transparent subtraction volume; Enter subtracts, Esc cancels"},
 }};
 
@@ -412,8 +412,8 @@ void GeometryToolsPalette::createGui()
   m_bendSnapCheck = new QCheckBox{tr("Snap to Grid"), bendPage};
   m_bendSnapCheck->setFocusPolicy(Qt::NoFocus);
   auto* bendHint = new QLabel{
-    tr("Drag any highlighted face handle to arc the selection. Brushes closer to the "
-       "handle move furthest with minimal internal distortion."),
+    tr("Click or box-select any vertex or face handle, then use Arrow keys + PgUp/PgDn "
+       "or drag (Alt for vertical in 3D) to arc the selection."),
     bendPage};
   bendHint->setWordWrap(true);
   bendForm->addRow(tr("Slices"), m_bendSlicesSpin);

@@ -705,6 +705,16 @@ void AssemblePatchToolController2D::modifierKeyChange(const InputState& inputSta
   }
 }
 
+void AssemblePatchToolController2D::mouseDown(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseDown(inputState);
+}
+
+void AssemblePatchToolController2D::mouseUp(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseUp(inputState);
+}
+
 void AssemblePatchToolController2D::mouseMove(const InputState& inputState)
 {
   if (m_tool.hasPendingShapeVolume())
@@ -715,18 +725,9 @@ void AssemblePatchToolController2D::mouseMove(const InputState& inputState)
 
 bool AssemblePatchToolController2D::mouseClick(const InputState& inputState)
 {
-  if (m_tool.hasPendingShapeVolume())
+  if (m_tool.handleShapeVolumeMouseClick(inputState))
   {
-    if (inputState.mouseButtonsDown(MouseButtons::Left))
-    {
-      m_tool.commitPendingShapeVolume();
-      return true;
-    }
-    if (inputState.mouseButtonsDown(MouseButtons::Right))
-    {
-      m_tool.cancelPendingShapeVolume();
-      return true;
-    }
+    return true;
   }
 
   if (
@@ -753,6 +754,11 @@ bool AssemblePatchToolController2D::mouseClick(const InputState& inputState)
   return false;
 }
 
+bool AssemblePatchToolController2D::mouseDoubleClick(const InputState& inputState)
+{
+  return m_tool.handleShapeVolumeMouseDoubleClick(inputState);
+}
+
 std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
   const InputState& inputState)
 {
@@ -773,6 +779,10 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
 
     if (m_tool.hasPendingShapeVolume())
     {
+      if (!m_tool.canStartShapeVolumeDrag())
+      {
+        return nullptr;
+      }
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },
@@ -889,6 +899,16 @@ void AssemblePatchToolController3D::modifierKeyChange(const InputState& inputSta
   }
 }
 
+void AssemblePatchToolController3D::mouseDown(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseDown(inputState);
+}
+
+void AssemblePatchToolController3D::mouseUp(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseUp(inputState);
+}
+
 void AssemblePatchToolController3D::mouseMove(const InputState& inputState)
 {
   if (m_tool.hasPendingShapeVolume())
@@ -899,18 +919,9 @@ void AssemblePatchToolController3D::mouseMove(const InputState& inputState)
 
 bool AssemblePatchToolController3D::mouseClick(const InputState& inputState)
 {
-  if (m_tool.hasPendingShapeVolume())
+  if (m_tool.handleShapeVolumeMouseClick(inputState))
   {
-    if (inputState.mouseButtonsDown(MouseButtons::Left))
-    {
-      m_tool.commitPendingShapeVolume();
-      return true;
-    }
-    if (inputState.mouseButtonsDown(MouseButtons::Right))
-    {
-      m_tool.cancelPendingShapeVolume();
-      return true;
-    }
+    return true;
   }
 
   if (
@@ -968,6 +979,11 @@ bool AssemblePatchToolController3D::mouseClick(const InputState& inputState)
 
 bool AssemblePatchToolController3D::mouseDoubleClick(const InputState& inputState)
 {
+  if (m_tool.handleShapeVolumeMouseDoubleClick(inputState))
+  {
+    return true;
+  }
+
   if (
     m_tool.shapeKind() != PatchShapeKind::Freeform
     || !inputState.mouseButtonsDown(MouseButtons::Left)
@@ -1039,6 +1055,10 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController3D::acceptMouseDrag(
 
     if (m_tool.hasPendingShapeVolume())
     {
+      if (!m_tool.canStartShapeVolumeDrag())
+      {
+        return nullptr;
+      }
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },

@@ -46,6 +46,7 @@
 #include "vm/util.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdlib>
 #include <iterator>
@@ -138,6 +139,12 @@ BrushGeometry snappedGeometry(const BrushGeometry& geometry, const double snapTo
   return BrushGeometry{std::move(points)};
 }
 
+uint64_t nextBrushGeometryId()
+{
+  static std::atomic<uint64_t> counter{1u};
+  return counter.fetch_add(1u, std::memory_order_relaxed);
+}
+
 } // namespace
 
 kdl_reflect_impl(Brush);
@@ -150,6 +157,7 @@ Brush::Brush(const Brush& other)
       other.m_geometry
         ? std::make_unique<BrushGeometry>(*other.m_geometry, CopyCallback())
         : nullptr}
+  , m_geometryId{other.m_geometryId}
 {
   if (m_geometry)
   {
@@ -268,6 +276,7 @@ Result<std::vector<uint16_t>> Brush::updateGeometryFromFacesWithMap(
 
   m_faces = std::move(remainingFaces);
   m_geometry = std::move(geometry);
+  m_geometryId = nextBrushGeometryId();
 
   // too expensive for contract_post
   assert(checkFaceLinks());
@@ -1452,18 +1461,42 @@ Result<Brush> Brush::transformFrom(
          | kdl::transform([](auto&& pair) { return std::move(pair.first); });
 }
 
+Result<Brush> Brush::transformFrom(
+  const Brush& source,
+  const vm::bbox3d& worldBounds,
+  const vm::mat4x4d& transformation,
+  const std::function<bool(size_t)>& lockMaterialForFace)
+{
+  return transformFromWithFaceMap(
+           source, worldBounds, transformation, lockMaterialForFace)
+         | kdl::transform([](auto&& pair) { return std::move(pair.first); });
+}
+
 Result<std::pair<Brush, std::vector<uint16_t>>> Brush::transformFromWithFaceMap(
   const Brush& source,
   const vm::bbox3d& worldBounds,
   const vm::mat4x4d& transformation,
   const bool lockMaterials)
 {
+  return transformFromWithFaceMap(
+    source,
+    worldBounds,
+    transformation,
+    [lockMaterials](const size_t) { return lockMaterials; });
+}
+
+Result<std::pair<Brush, std::vector<uint16_t>>> Brush::transformFromWithFaceMap(
+  const Brush& source,
+  const vm::bbox3d& worldBounds,
+  const vm::mat4x4d& transformation,
+  const std::function<bool(size_t)>& lockMaterialForFace)
+{
   auto faces = source.m_faces;
   for (size_t i = 0u; i < faces.size(); ++i)
   {
     auto& face = faces[i];
     face.setGeometry(source.m_faces[i].geometry());
-    const auto result = face.transform(transformation, lockMaterials);
+    const auto result = face.transform(transformation, lockMaterialForFace(i));
     face.setGeometry(nullptr);
     if (!result)
     {
@@ -1500,6 +1533,7 @@ void Brush::swapTranslationRecord(CompactBrushState& state)
   }
 
   m_geometry->swapVertexPositions(state.vertexPositions);
+  m_geometryId = nextBrushGeometryId();
 }
 
 Result<std::pair<Brush, CompactBrushState>> Brush::buildCompactTransformSwapBrush(

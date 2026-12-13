@@ -130,13 +130,18 @@ void MaterialAssemblerPreviewWindow::toggleFullScreenMode()
 void MaterialAssemblerPreviewWindow::closeEvent(QCloseEvent* event)
 {
   // Re-dock instead of hiding/destroying so the preview is never lost.
+  // Emit redockRequested() BEFORE hide() so setPreviewDocked(true) activates the
+  // reparenting guard before hideEvent() runs on the preview widget.
   event->ignore();
   if (isFullScreen())
   {
     showNormal();
   }
-  hide();
   emit redockRequested();
+  if (isVisible())
+  {
+    hide();
+  }
 }
 
 } // namespace tb::ui

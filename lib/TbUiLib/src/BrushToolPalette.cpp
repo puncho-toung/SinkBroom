@@ -317,8 +317,12 @@ void BrushToolPalette::createGui()
     m_stairDirCombo = new QComboBox{page};
     m_stairDirCombo->setFocusPolicy(Qt::NoFocus);
     m_stairDirCombo->addItems({"+X", "-X", "+Y", "-Y"});
+    m_stairStyleCombo = new QComboBox{page};
+    m_stairStyleCombo->setFocusPolicy(Qt::NoFocus);
+    m_stairStyleCombo->addItems({tr("Horizontal Layers"), tr("Vertical Columns")});
     form->addRow(tr("Step Height"), m_stairStepHeightSpin);
     form->addRow(tr("Direction"), m_stairDirCombo);
+    form->addRow(tr("Style"), m_stairStyleCombo);
     m_paramStack->addWidget(page);
 
     connect(
@@ -342,6 +346,17 @@ void BrushToolPalette::createGui()
           DrawShapeToolParameters::StairDirection::NegY};
         m_tool.extensionManager().parameters().setStairDirection(
           dirs[std::clamp(static_cast<size_t>(idx), size_t{0}, dirs.size() - 1u)]);
+        emit requestMapViewFocus();
+      });
+    connect(
+      m_stairStyleCombo,
+      QOverload<int>::of(&QComboBox::currentIndexChanged),
+      this,
+      [this](const int idx) {
+        const auto style =
+          idx == 1 ? DrawShapeToolParameters::StairStyle::VerticalColumns
+                   : DrawShapeToolParameters::StairStyle::HorizontalLayers;
+        m_tool.extensionManager().parameters().setStairStyle(style);
         emit requestMapViewFocus();
       });
   }
@@ -715,12 +730,15 @@ void BrushToolPalette::syncFromTool()
     m_archSpandrelCheck->setChecked(params.createSpandrel());
   }
 
-  if (m_stairStepHeightSpin && m_stairDirCombo)
+  if (m_stairStepHeightSpin && m_stairDirCombo && m_stairStyleCombo)
   {
     const QSignalBlocker b1{m_stairStepHeightSpin};
     const QSignalBlocker b2{m_stairDirCombo};
+    const QSignalBlocker b3{m_stairStyleCombo};
     m_stairStepHeightSpin->setValue(std::max(1.0, std::abs(params.stepHeight())));
     m_stairDirCombo->setCurrentIndex(static_cast<int>(params.stairDirection()));
+    m_stairStyleCombo->setCurrentIndex(
+      params.stairStyle() == DrawShapeToolParameters::StairStyle::VerticalColumns ? 1 : 0);
   }
 
   if (m_uvSphereAxisCombo)

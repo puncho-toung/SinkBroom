@@ -399,10 +399,11 @@ void EntityPropertyGrid::connectObservers()
 
 void EntityPropertyGrid::updateControls()
 {
-  if (window()->isVisible() && !isVisible())
+  const auto* topWindow = window();
+  if (isHidden() || (topWindow && (topWindow->isHidden() || (topWindow->isVisible() && !isVisible()))))
   {
     // A selection change would rebuild a table that nobody sees, as in a closed inspector
-    // or one behind another tab, so the table is updated when the grid is shown again.
+    // window or one behind another tab, so the table is updated when the grid is shown again.
     m_tableUpdateDue = true;
   }
   else

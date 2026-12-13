@@ -219,6 +219,7 @@ void CellView::mousePressEvent(QMouseEvent* event)
   validate();
   if (event->button() == Qt::LeftButton)
   {
+    m_suppressNextLeftRelease = false;
     m_pressPos = event->pos();
     m_potentialDrag = true;
   }
@@ -237,6 +238,11 @@ void CellView::mouseReleaseEvent(QMouseEvent* event)
   if (event->button() == Qt::LeftButton)
   {
     m_potentialDrag = false;
+    if (m_suppressNextLeftRelease)
+    {
+      m_suppressNextLeftRelease = false;
+      return;
+    }
     const auto top = m_scrollBar ? m_scrollBar->value() : 0;
     const auto x = float(event->position().x());
     const auto y = float(event->position().y() + top);
@@ -250,6 +256,7 @@ void CellView::mouseDoubleClickEvent(QMouseEvent* event)
   if (event->button() == Qt::LeftButton)
   {
     m_potentialDrag = false;
+    m_suppressNextLeftRelease = true;
     const auto top = m_scrollBar ? m_scrollBar->value() : 0;
     const auto x = float(event->position().x());
     const auto y = float(event->position().y() + top);
@@ -266,8 +273,8 @@ void CellView::mouseMoveEvent(QMouseEvent* event)
       m_potentialDrag
       && (event->pos() - m_pressPos).manhattanLength() >= QApplication::startDragDistance())
     {
-      startDrag(event);
       m_potentialDrag = false;
+      startDrag(event);
     }
   }
   else if ((event->buttons() & Qt::RightButton) && (event->modifiers() & Qt::AltModifier))
@@ -312,7 +319,7 @@ void CellView::contextMenuEvent(QContextMenuEvent* event)
   doContextMenu(m_layout, x, y, event);
 }
 
-void CellView::startDrag(const QMouseEvent* event)
+bool CellView::startDrag(const QMouseEvent* event)
 {
   validate();
   if (dndEnabled())
@@ -336,9 +343,12 @@ void CellView::startDrag(const QMouseEvent* event)
       auto* drag = new QDrag{this};
       drag->setMimeData(mimeData);
 
+      m_suppressNextLeftRelease = true;
       drag->exec(Qt::CopyAction);
+      return true;
     }
   }
+  return false;
 }
 
 void CellView::scroll(const QMouseEvent* event)

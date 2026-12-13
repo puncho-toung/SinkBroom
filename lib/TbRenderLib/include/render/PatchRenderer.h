@@ -86,6 +86,7 @@ private:
   bool m_tint = false;
   Color m_tintColor;
   float m_alpha = 1.0f;
+  bool m_forceTransparent = false;
 
   bool m_showEdges = true;
   Color m_edgeColor;
@@ -100,6 +101,7 @@ public:
   void setTint(bool tint);
   void setTintColor(const Color& color);
   void setTransparencyAlpha(float alpha);
+  void setForceTransparent(bool forceTransparent);
 
   /**
    * Specifies whether or not patch edges should be rendered.
@@ -149,6 +151,7 @@ public:
   void renderTransparent(RenderContext& renderContext, RenderBatch& renderBatch);
 
 private:
+  bool shouldDrawInTransparentPass(const mdl::PatchNode& patchNode) const;
   void validate();
   void renderMesh(
     RenderContext& renderContext,

@@ -738,12 +738,80 @@ TEST_CASE("BrushBuilder")
 
     SECTION("scalable")
     {
-      builder.createUvSphere(bounds, ScalableCircle{0}, 2, vm::axis::z, "someName")
-        | kdl::transform([&](const auto& sphere) {
-            CHECK(sphere.fullySpecified());
-            CHECK(vm::approx{bounds, vertexEpsilon} == sphere.bounds());
-          })
-        | kdl::transform_error([](const auto& e) { FAIL(e); });
+      for (const auto precision : {size_t{0u}, size_t{1u}, size_t{2u}})
+      {
+        CAPTURE(precision);
+        builder.createUvSphere(bounds, ScalableCircle{precision}, 2, vm::axis::z, "someName")
+          | kdl::transform([&](const auto& sphere) {
+              CHECK(sphere.fullySpecified());
+              CHECK(vm::approx{bounds, vertexEpsilon} == sphere.bounds());
+            })
+          | kdl::transform_error([](const auto& e) { FAIL(e); });
+      }
+    }
+
+    SECTION("zero rings returns error")
+    {
+      CHECK(
+        builder.createUvSphere(bounds, EdgeAlignedCircle{8}, 0, vm::axis::z, "someName")
+          .is_error());
+    }
+
+    SECTION("tiny 0.125^3 bounds primitives")
+    {
+      const auto tinyBounds = vm::bbox3d{{0.0, 0.0, 0.0}, {0.125, 0.125, 0.125}};
+
+      const auto edgeSphere =
+        builder.createUvSphere(tinyBounds, EdgeAlignedCircle{8}, 8, vm::axis::z, "someName");
+      REQUIRE(edgeSphere.is_success());
+      CHECK(edgeSphere.value().fullySpecified());
+      CHECK(edgeSphere.value().faceCount() >= 4u);
+
+      const auto vertexSphere = builder.createUvSphere(
+        tinyBounds, VertexAlignedCircle{8}, 8, vm::axis::z, "someName");
+      REQUIRE(vertexSphere.is_success());
+      CHECK(vertexSphere.value().fullySpecified());
+      CHECK(vertexSphere.value().faceCount() >= 4u);
+
+      const auto scalable0 =
+        builder.createUvSphere(tinyBounds, ScalableCircle{0}, 8, vm::axis::z, "someName");
+      REQUIRE(scalable0.is_success());
+      CHECK(scalable0.value().fullySpecified());
+      CHECK(scalable0.value().faceCount() >= 4u);
+
+      for (const auto precision : {size_t{1u}, size_t{2u}})
+      {
+        CAPTURE(precision);
+        const auto scalableSphere = builder.createUvSphere(
+          tinyBounds, ScalableCircle{precision}, 8, vm::axis::z, "someName");
+        if (scalableSphere.is_success())
+        {
+          CHECK(scalableSphere.value().fullySpecified());
+          CHECK(scalableSphere.value().faceCount() >= 4u);
+        }
+      }
+
+      const auto tinyCone =
+        builder.createCone(tinyBounds, EdgeAlignedCircle{8}, vm::axis::z, "someName");
+      REQUIRE(tinyCone.is_success());
+      CHECK(tinyCone.value().fullySpecified());
+      CHECK(tinyCone.value().faceCount() >= 4u);
+
+      const auto tinyCylinder =
+        builder.createCylinder(tinyBounds, EdgeAlignedCircle{8}, vm::axis::z, "someName");
+      REQUIRE(tinyCylinder.is_success());
+      CHECK(tinyCylinder.value().fullySpecified());
+      CHECK(tinyCylinder.value().faceCount() >= 4u);
+
+      const auto tinyWedgeArch =
+        builder.createArch(tinyBounds, 16.0, EdgeAlignedCircle{8}, vm::axis::y, "someName");
+      REQUIRE(tinyWedgeArch.is_success());
+      CHECK_FALSE(tinyWedgeArch.value().empty());
+
+      const auto tinyThinArch = builder.createArch(
+        tinyBounds, 0.03125, EdgeAlignedCircle{8}, vm::axis::y, "someName");
+      REQUIRE(tinyThinArch.is_success());
+      CHECK_FALSE(tinyThinArch.value().empty());
     }
   }
 

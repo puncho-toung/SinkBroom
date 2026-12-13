@@ -32,6 +32,7 @@
 #include "vm/vec.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <utility>
@@ -61,6 +62,7 @@ public:
 private:
   std::vector<BrushFace> m_faces;
   std::unique_ptr<BrushGeometry> m_geometry;
+  uint64_t m_geometryId = 0u;
 
   kdl_reflect_decl(Brush, m_faces);
 
@@ -87,6 +89,7 @@ private:
 
 public:
   const vm::bbox3d& bounds() const;
+  uint64_t geometryId() const { return m_geometryId; }
 
 public: // face management:
   std::optional<size_t> findFace(const std::string& materialName) const;
@@ -147,6 +150,7 @@ public: // move face along normal
 
 public:
   // geometry access
+  const BrushGeometry* geometry() const { return m_geometry.get(); }
   size_t vertexCount() const;
   const VertexList& vertices() const;
   const std::vector<vm::vec3d> vertexPositions() const;
@@ -349,11 +353,23 @@ public:
     const vm::mat4x4d& transformation,
     bool lockMaterials);
 
+  static Result<Brush> transformFrom(
+    const Brush& source,
+    const vm::bbox3d& worldBounds,
+    const vm::mat4x4d& transformation,
+    const std::function<bool(size_t)>& lockMaterialForFace);
+
   static Result<std::pair<Brush, std::vector<uint16_t>>> transformFromWithFaceMap(
     const Brush& source,
     const vm::bbox3d& worldBounds,
     const vm::mat4x4d& transformation,
     bool lockMaterials);
+
+  static Result<std::pair<Brush, std::vector<uint16_t>>> transformFromWithFaceMap(
+    const Brush& source,
+    const vm::bbox3d& worldBounds,
+    const vm::mat4x4d& transformation,
+    const std::function<bool(size_t)>& lockMaterialForFace);
 
   /**
    * ES S3: swaps the compact translation record (per-face points/boundary/UV and the

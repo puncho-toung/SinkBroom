@@ -381,4 +381,90 @@ TEST_CASE("MaterialAssembler.perChannelRmaoAdjustmentsAndBaking")
   }
 }
 
+TEST_CASE("MaterialAssembler.loadMtrPbrAtlasAndSingleLineBraces")
+{
+  auto modDir = TempDirGuard{"mtr_pbr_single"};
+  const auto texDir = modDir.path / "textures" / "wall";
+  const auto matDir = modDir.path / "materials";
+  std::filesystem::create_directories(texDir);
+  std::filesystem::create_directories(matDir);
+
+  REQUIRE(img::savePng(makeSolid(8, 8, 180, 140, 120, 255), texDir / "brick.png").is_success());
+  REQUIRE(img::savePng(makeSolid(8, 8, 128, 128, 255, 255), texDir / "brick_local.png").is_success());
+  REQUIRE(img::savePng(makeSolid(8, 8, 160, 20, 240, 255), texDir / "brick_rmao.png").is_success());
+
+  SECTION("RBDOOM-3-BFG PBR atlas with basecolormap + specularmap *_rmao and single-line braces")
+  {
+    const auto mtrPath = matDir / "brick_pbr.mtr";
+    {
+      auto out = std::ofstream{mtrPath};
+      out << "textures/wall/brick {\n"
+          << "  stone\n"
+          << "  basecolormap textures/wall/brick\n"
+          << "  bumpmap textures/wall/brick_local\n"
+          << "  specularmap textures/wall/brick_rmao\n"
+          << "}\n";
+    }
+
+    const auto loaded = loadAssembledMaterialFromMtr(modDir.path, mtrPath);
+    REQUIRE(loaded.is_success());
+    CHECK(loaded.value().spec.name == "brick");
+    CHECK(loaded.value().spec.folder == "wall");
+    CHECK(loaded.value().spec.workflow == MaterialWorkflowMode::PbrRmao);
+    CHECK(loaded.value().spec.includeDisplacementAlpha == false);
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::Normal));
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::RmaoPacked));
+    CHECK_FALSE(loaded.value().images.hasSlot(MaterialComponentSlot::LegacySpecular));
+  }
+
+  SECTION("single-line stage brace and *_rmaod displacement detection")
+  {
+    REQUIRE(
+      img::savePng(makeSolid(8, 8, 140, 10, 230, 90), texDir / "brick_rmaod.png").is_success());
+    const auto mtrPath = matDir / "brick_stage.mtr";
+    {
+      auto out = std::ofstream{mtrPath};
+      out << "textures/wall/brick {\n"
+          << "  {\n"
+          << "    blend basecolormap\n"
+          << "    map textures/wall/brick\n"
+          << "  }\n"
+          << "  {\n"
+          << "    blend specularmap\n"
+          << "    map textures/wall/brick_rmaod\n"
+          << "  }\n"
+          << "}\n";
+    }
+
+    const auto loaded = loadAssembledMaterialFromMtr(modDir.path, mtrPath);
+    REQUIRE(loaded.is_success());
+    CHECK(loaded.value().spec.workflow == MaterialWorkflowMode::PbrRmao);
+    CHECK(loaded.value().spec.includeDisplacementAlpha == true);
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::RmaoPacked));
+  }
+
+  SECTION("[F1-L3] diffusemap + specularmap *_rmao classifies as PbrRmao")
+  {
+    const auto mtrPath = matDir / "brick_diffuse_rmao.mtr";
+    {
+      auto out = std::ofstream{mtrPath};
+      out << "textures/wall/brick {\n"
+          << "  diffusemap textures/wall/brick\n"
+          << "  bumpmap textures/wall/brick_local\n"
+          << "  specularmap textures/wall/brick_rmao\n"
+          << "}\n";
+    }
+
+    const auto loaded = loadAssembledMaterialFromMtr(modDir.path, mtrPath);
+    REQUIRE(loaded.is_success());
+    CHECK(loaded.value().spec.workflow == MaterialWorkflowMode::PbrRmao);
+    CHECK(loaded.value().spec.includeDisplacementAlpha == false);
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+    CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::RmaoPacked));
+    CHECK_FALSE(loaded.value().images.hasSlot(MaterialComponentSlot::LegacySpecular));
+  }
+}
+
 } // namespace tb::mdl

@@ -35,6 +35,7 @@
 #include "ui/CreateEntityTool.h"
 #include "ui/CreatePrefabTool.h"
 #include "ui/DrawShapeTool.h"
+#include "ui/DrawShapeToolPage.h"
 #include "ui/EdgeTool.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
@@ -343,19 +344,20 @@ DefaultToolMode MapViewToolBox::defaultToolMode() const
 
 void MapViewToolBox::setDefaultToolMode(const DefaultToolMode mode)
 {
-  (void)mode;
-  if (m_defaultToolMode != DefaultToolMode::Select)
+  if (m_defaultToolMode != mode)
   {
-    m_defaultToolMode = DefaultToolMode::Select;
+    m_defaultToolMode = mode;
+    updateDefaultTools();
+    updateToolPage();
     defaultToolModeDidChangeNotifier(m_defaultToolMode);
   }
-  updateDefaultTools();
-  updateToolPage();
 }
 
 void MapViewToolBox::toggleDefaultToolMode()
 {
-  setDefaultToolMode(DefaultToolMode::Select);
+  setDefaultToolMode(
+    m_defaultToolMode == DefaultToolMode::Select ? DefaultToolMode::DrawShape
+                                                 : DefaultToolMode::Select);
 }
 
 bool MapViewToolBox::canToggleAssembleBrushTool() const
@@ -420,10 +422,18 @@ void MapViewToolBox::performAssemblePatch()
   m_assemblePatchTool->createFlatPatchesFromPolyhedron();
 }
 
+void MapViewToolBox::performDrawShape()
+{
+  if (m_drawShapeTool->hasPendingShapeVolume())
+  {
+    m_drawShapeTool->commitPendingShapeVolume();
+  }
+}
+
 bool MapViewToolBox::canToggleClipTool() const
 {
   const auto& map = m_document.map();
-  return !dragging() && (clipToolActive() || map.selection().hasOnlyBrushes());
+  return !dragging() && (clipToolActive() || map.selection().hasOnlyGeometryNodes());
 }
 
 void MapViewToolBox::toggleClipTool()
@@ -652,6 +662,13 @@ void MapViewToolBox::toggleBendTool()
 bool MapViewToolBox::bendToolActive() const
 {
   return m_bendTool->active();
+}
+
+void MapViewToolBox::moveBendHandle(const vm::vec3d& delta)
+{
+  contract_pre(bendToolActive());
+
+  m_bendTool->moveSelectedHandle(delta);
 }
 
 bool MapViewToolBox::canToggleInsetTool() const
@@ -1138,6 +1155,9 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_selectToolPage = new SelectToolPage{marqueeSelectTool(), parent};
   bookCtrl->addWidget(m_selectToolPage);
 
+  m_drawShapeToolPage = new DrawShapeToolPage{drawShapeTool().extensionManager(), parent};
+  bookCtrl->addWidget(m_drawShapeToolPage);
+
   updateDefaultTools();
   updateToolPage();
 }
@@ -1166,7 +1186,9 @@ void MapViewToolBox::connectObservers()
 void MapViewToolBox::updateDefaultTools()
 {
   const bool modalSuppressed = hasActiveModalTool();
-  const bool wantSelect = !modalSuppressed;
+  const bool wantSelect = !modalSuppressed && m_defaultToolMode == DefaultToolMode::Select;
+  const bool wantDrawShape =
+    !modalSuppressed && m_defaultToolMode == DefaultToolMode::DrawShape;
 
   if (m_marqueeSelectTool)
   {
@@ -1179,9 +1201,16 @@ void MapViewToolBox::updateDefaultTools()
       m_marqueeSelectTool->deactivate();
     }
   }
-  if (m_drawShapeTool && m_drawShapeTool->active())
+  if (m_drawShapeTool)
   {
-    m_drawShapeTool->deactivate();
+    if (wantDrawShape && !m_drawShapeTool->active())
+    {
+      m_drawShapeTool->activate();
+    }
+    else if (!wantDrawShape && m_drawShapeTool->active())
+    {
+      m_drawShapeTool->deactivate();
+    }
   }
   if (m_extrudeTool)
   {
@@ -1280,7 +1309,9 @@ void MapViewToolBox::updateToolPage()
   }
   else
   {
-    m_bookCtrl->setCurrentWidget(m_selectToolPage);
+    m_bookCtrl->setCurrentWidget(
+      m_defaultToolMode == DefaultToolMode::Select ? m_selectToolPage
+                                                   : m_drawShapeToolPage);
   }
 }
 

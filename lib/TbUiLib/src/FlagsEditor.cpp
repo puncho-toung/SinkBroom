@@ -93,6 +93,16 @@ void FlagsEditor::setFlags(const QStringList& labels, const QStringList& tooltip
 void FlagsEditor::setFlags(
   const QList<int>& values, const QStringList& labels, const QStringList& tooltips)
 {
+  if (
+    !m_checkBoxes.empty() && values == m_cachedValues && labels == m_cachedLabels
+    && tooltips == m_cachedTooltips)
+  {
+    return;
+  }
+  m_cachedValues = values;
+  m_cachedLabels = labels;
+  m_cachedTooltips = tooltips;
+
   const auto count = static_cast<size_t>(values.size());
   const auto numRows = (count + (m_numCols - 1)) / m_numCols;
   contract_assert(numRows * m_numCols >= count);

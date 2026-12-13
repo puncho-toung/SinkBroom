@@ -193,6 +193,31 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_autosaveMaxBackups->setToolTip(
     "Sets the maximum number of numbered autosave backups kept per map.");
 
+  m_showViewportStats = new QCheckBox{};
+  m_showViewportStats->setToolTip(
+    "Toggle the bottom-left viewport overlay showing structural brush, entity, and "
+    "memory counters.");
+
+  m_maxStructuralBrushes = new QSpinBox{};
+  m_maxStructuralBrushes->setRange(1, 1000000);
+  m_maxStructuralBrushes->setSingleStep(1024);
+  m_maxStructuralBrushes->setToolTip(
+    "Maximum structural brush limit shown in the viewport stats overlay.");
+
+  m_maxEntities = new QSpinBox{};
+  m_maxEntities->setRange(1, 1000000);
+  m_maxEntities->setSingleStep(512);
+  m_maxEntities->setToolTip(
+    "Maximum entity limit shown in the viewport stats overlay.");
+
+  m_maxEditorMemoryMB = new QSpinBox{};
+  m_maxEditorMemoryMB->setRange(0, 1048576);
+  m_maxEditorMemoryMB->setSingleStep(512);
+  m_maxEditorMemoryMB->setSpecialValueText(tr("Auto (System RAM)"));
+  m_maxEditorMemoryMB->setSuffix(tr(" MB"));
+  m_maxEditorMemoryMB->setToolTip(
+    "Maximum editor memory shown in the viewport stats overlay (0 = system RAM).");
+
   auto* layout = new FormWithSectionsLayout{};
   layout->setContentsMargins(
     LayoutConstants::DialogOuterMargin,
@@ -223,6 +248,12 @@ QWidget* ViewPreferencePane::createViewPreferences()
 
   layout->addSection("Saving");
   layout->addRow("Autosave max backups", m_autosaveMaxBackups);
+
+  layout->addSection("Viewport Stats Overlay");
+  layout->addRow("Show viewport stats", m_showViewportStats);
+  layout->addRow("Max structural brushes", m_maxStructuralBrushes);
+  layout->addRow("Max entities", m_maxEntities);
+  layout->addRow("Max editor memory", m_maxEditorMemoryMB);
 
   viewBox->setLayout(layout);
 
@@ -288,6 +319,26 @@ void ViewPreferencePane::bindEvents()
     QOverload<int>::of(&QSpinBox::valueChanged),
     this,
     &ViewPreferencePane::autosaveMaxBackupsChanged);
+  connect(
+    m_showViewportStats,
+    &QCheckBox::checkStateChanged,
+    this,
+    &ViewPreferencePane::showViewportStatsChanged);
+  connect(
+    m_maxStructuralBrushes,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    &ViewPreferencePane::maxStructuralBrushesChanged);
+  connect(
+    m_maxEntities,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    &ViewPreferencePane::maxEntitiesChanged);
+  connect(
+    m_maxEditorMemoryMB,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    &ViewPreferencePane::maxEditorMemoryMBChanged);
 }
 
 bool ViewPreferencePane::canResetToDefaults()
@@ -311,6 +362,10 @@ void ViewPreferencePane::doResetToDefaults()
   prefs.resetToDefault(Preferences::MaterialBrowserIconSize);
   prefs.resetToDefault(Preferences::RendererFontSize);
   prefs.resetToDefault(Preferences::AutosaveMaxBackups);
+  prefs.resetToDefault(Preferences::ShowViewportStats);
+  prefs.resetToDefault(Preferences::MaxStructuralBrushes);
+  prefs.resetToDefault(Preferences::MaxEntities);
+  prefs.resetToDefault(Preferences::MaxEditorMemoryMB);
 }
 
 void ViewPreferencePane::updateControls()
@@ -332,6 +387,10 @@ void ViewPreferencePane::updateControls()
 
   const auto rendererFontSizeBlocker = QSignalBlocker{m_rendererFontSizeCombo};
   const auto autosaveMaxBackupsBlocker = QSignalBlocker{m_autosaveMaxBackups};
+  const auto showViewportStatsBlocker = QSignalBlocker{m_showViewportStats};
+  const auto maxStructuralBrushesBlocker = QSignalBlocker{m_maxStructuralBrushes};
+  const auto maxEntitiesBlocker = QSignalBlocker{m_maxEntities};
+  const auto maxEditorMemoryMBBlocker = QSignalBlocker{m_maxEditorMemoryMB};
 
   auto& prefs = PreferenceManager::instance();
 
@@ -390,6 +449,12 @@ void ViewPreferencePane::updateControls()
     QString::asprintf("%i", prefs.getPendingValue(Preferences::RendererFontSize)));
   m_autosaveMaxBackups->setValue(
     prefs.getPendingValue(Preferences::AutosaveMaxBackups));
+  m_showViewportStats->setChecked(
+    prefs.getPendingValue(Preferences::ShowViewportStats));
+  m_maxStructuralBrushes->setValue(
+    prefs.getPendingValue(Preferences::MaxStructuralBrushes));
+  m_maxEntities->setValue(prefs.getPendingValue(Preferences::MaxEntities));
+  m_maxEditorMemoryMB->setValue(prefs.getPendingValue(Preferences::MaxEditorMemoryMB));
 }
 
 bool ViewPreferencePane::validate()
@@ -515,6 +580,30 @@ void ViewPreferencePane::autosaveMaxBackupsChanged(const int value)
 {
   auto& prefs = PreferenceManager::instance();
   prefs.set(Preferences::AutosaveMaxBackups, value);
+}
+
+void ViewPreferencePane::showViewportStatsChanged(const int state)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::ShowViewportStats, state == Qt::Checked);
+}
+
+void ViewPreferencePane::maxStructuralBrushesChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::MaxStructuralBrushes, value);
+}
+
+void ViewPreferencePane::maxEntitiesChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::MaxEntities, value);
+}
+
+void ViewPreferencePane::maxEditorMemoryMBChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::MaxEditorMemoryMB, value);
 }
 
 } // namespace tb::ui

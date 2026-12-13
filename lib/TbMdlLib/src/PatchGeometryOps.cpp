@@ -34,7 +34,9 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <numeric>
 #include <optional>
+#include <tuple>
 #include <vector>
 
 namespace tb::mdl
@@ -1001,6 +1003,1242 @@ BezierPatch snapPatchControlPointsToGrid(const BezierPatch& patch, const double 
     std::move(newPts),
     patch.materialName(),
     patch.explicitSubdivisions()};
+}
+
+namespace
+{
+
+constexpr double kClipPlaneEps = 1e-4;
+
+BezierPatch makeClippedPatch(
+  const size_t rows,
+  const size_t cols,
+  std::vector<BezierPatch::Point> pts,
+  const BezierPatch& src)
+{
+  auto out = BezierPatch{
+    rows, cols, std::move(pts), src.materialName(), src.explicitSubdivisions()};
+  out.setMaterial(const_cast<gl::Material*>(src.material()));
+  return out;
+}
+
+bool isDegenerateClippedPatch(const BezierPatch& patch)
+{
+  if (vm::squared_length(patch.bounds().size()) <= 1e-6)
+  {
+    return true;
+  }
+  const auto p00 = patch.evaluateAt(0.0, 0.0).xyz();
+  const auto p10 = patch.evaluateAt(1.0, 0.0).xyz();
+  const auto p01 = patch.evaluateAt(0.0, 1.0).xyz();
+  const auto p11 = patch.evaluateAt(1.0, 1.0).xyz();
+  const auto pm = patch.evaluateAt(0.5, 0.5).xyz();
+  const double area = 0.5 * vm::length(vm::cross(p10 - p00, pm - p00))
+                      + 0.5 * vm::length(vm::cross(p11 - p10, pm - p10))
+                      + 0.5 * vm::length(vm::cross(p01 - p11, pm - p11))
+                      + 0.5 * vm::length(vm::cross(p00 - p01, pm - p01));
+  return area <= 1e-4;
+}
+
+std::pair<double, double> patchSignedDistanceRange(
+  const BezierPatch& patch, const vm::plane3d& clipPlane)
+{
+  double minD = std::numeric_limits<double>::max();
+  double maxD = -std::numeric_limits<double>::max();
+  for (const auto& cp : patch.controlPoints())
+  {
+    const double d = clipPlane.point_distance(cp.xyz());
+    minD = std::min(minD, d);
+    maxD = std::max(maxD, d);
+  }
+  const size_t nV = std::max<size_t>(5u, 4u * patch.surfaceRowCount() + 1u);
+  const size_t nU = std::max<size_t>(5u, 4u * patch.surfaceColumnCount() + 1u);
+  for (size_t r = 0u; r < nV; ++r)
+  {
+    const double v = static_cast<double>(r) / static_cast<double>(nV - 1u);
+    for (size_t c = 0u; c < nU; ++c)
+    {
+      const double u = static_cast<double>(c) / static_cast<double>(nU - 1u);
+      const double d = clipPlane.point_distance(patch.evaluateAt(u, v).xyz());
+      minD = std::min(minD, d);
+      maxD = std::max(maxD, d);
+    }
+  }
+  return {minD, maxD};
+}
+
+template <typename DistFn>
+double bisectZeroCrossing(DistFn&& distFn, double a, double b)
+{
+  double da = distFn(a);
+  double db = distFn(b);
+  if (std::abs(da) <= 1e-9)
+  {
+    return a;
+  }
+  if (std::abs(db) <= 1e-9)
+  {
+    return b;
+  }
+  for (int iter = 0; iter < 32; ++iter)
+  {
+    const double mid = 0.5 * (a + b);
+    const double dm = distFn(mid);
+    if (std::abs(dm) <= 1e-9)
+    {
+      return mid;
+    }
+    if ((da <= 0.0 && dm <= 0.0) || (da > 0.0 && dm > 0.0))
+    {
+      a = mid;
+      da = dm;
+    }
+    else
+    {
+      b = mid;
+      db = dm;
+    }
+  }
+  return 0.5 * (a + b);
+}
+
+BezierPatch refitGridToQuadraticPatch(
+  const size_t surfRows,
+  const size_t surfCols,
+  const std::vector<BezierPatch::Point>& samples,
+  const BezierPatch& src)
+{
+  const size_t rows = 2u * surfRows + 1u;
+  const size_t cols = 2u * surfCols + 1u;
+  auto at = [&](const size_t r, const size_t c) -> const BezierPatch::Point& {
+    return samples[r * cols + c];
+  };
+
+  std::vector<BezierPatch::Point> ctrl(rows * cols);
+  auto set = [&](const size_t r, const size_t c, const BezierPatch::Point& p) {
+    ctrl[r * cols + c] = p;
+  };
+
+  for (size_t sr = 0u; sr < surfRows; ++sr)
+  {
+    const size_t r0 = 2u * sr;
+    for (size_t sc = 0u; sc < surfCols; ++sc)
+    {
+      const size_t c0 = 2u * sc;
+      const auto& p00 = at(r0, c0);
+      const auto& p02 = at(r0, c0 + 2u);
+      const auto& p20 = at(r0 + 2u, c0);
+      const auto& p22 = at(r0 + 2u, c0 + 2u);
+
+      const auto p01 = 2.0 * at(r0, c0 + 1u) - 0.5 * (p00 + p02);
+      const auto p21 = 2.0 * at(r0 + 2u, c0 + 1u) - 0.5 * (p20 + p22);
+      const auto p10 = 2.0 * at(r0 + 1u, c0) - 0.5 * (p00 + p20);
+      const auto p12 = 2.0 * at(r0 + 1u, c0 + 2u) - 0.5 * (p02 + p22);
+      const auto p11 = 4.0 * at(r0 + 1u, c0 + 1u) - 0.5 * (p01 + p21 + p10 + p12)
+                       - 0.25 * (p00 + p02 + p20 + p22);
+
+      set(r0, c0, p00);
+      set(r0, c0 + 1u, p01);
+      set(r0, c0 + 2u, p02);
+      set(r0 + 1u, c0, p10);
+      set(r0 + 1u, c0 + 1u, p11);
+      set(r0 + 1u, c0 + 2u, p12);
+      set(r0 + 2u, c0, p20);
+      set(r0 + 2u, c0 + 1u, p21);
+      set(r0 + 2u, c0 + 2u, p22);
+    }
+  }
+
+  return makeClippedPatch(rows, cols, std::move(ctrl), src);
+}
+
+bool isPatchClosedU(const BezierPatch& patch)
+{
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    if (vm::distance(patch.controlPoint(r, 0u).xyz(), patch.controlPoint(r, cols - 1u).xyz())
+        > 1e-3)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool isPatchClosedV(const BezierPatch& patch)
+{
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  for (size_t c = 0u; c < cols; ++c)
+  {
+    if (vm::distance(patch.controlPoint(0u, c).xyz(), patch.controlPoint(rows - 1u, c).xyz())
+        > 1e-3)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+template <typename DistFn>
+std::optional<std::pair<double, double>> findSingleKeptInterval(
+  DistFn&& distFn, const size_t numSteps, const bool isClosed)
+{
+  std::vector<std::pair<double, double>> intervals;
+  bool inKept = false;
+  double segStart = 0.0;
+
+  double prevT = 0.0;
+  double prevD = distFn(0.0);
+  if (prevD <= kClipPlaneEps)
+  {
+    inKept = true;
+    segStart = 0.0;
+  }
+
+  for (size_t i = 1u; i <= numSteps; ++i)
+  {
+    const double curT = static_cast<double>(i) / static_cast<double>(numSteps);
+    const double curD = distFn(curT);
+    const bool curIn = curD <= kClipPlaneEps;
+
+    if (!inKept && curIn)
+    {
+      segStart = (prevD > 0.0 && curD < 0.0) ? bisectZeroCrossing(distFn, prevT, curT) : curT;
+      inKept = true;
+    }
+    else if (inKept && !curIn)
+    {
+      const double segEnd =
+        (prevD < 0.0 && curD > 0.0) ? bisectZeroCrossing(distFn, prevT, curT) : prevT;
+      if (segEnd - segStart > 1e-5)
+      {
+        intervals.emplace_back(segStart, segEnd);
+      }
+      inKept = false;
+    }
+
+    prevT = curT;
+    prevD = curD;
+  }
+  if (inKept && 1.0 - segStart > 1e-5)
+  {
+    intervals.emplace_back(segStart, 1.0);
+  }
+
+  // Merge adjacent intervals separated by numerical dust
+  std::vector<std::pair<double, double>> merged;
+  for (const auto& iv : intervals)
+  {
+    if (!merged.empty() && iv.first - merged.back().second <= 1e-4)
+    {
+      merged.back().second = std::max(merged.back().second, iv.second);
+    }
+    else
+    {
+      merged.push_back(iv);
+    }
+  }
+
+  if (merged.size() == 1u)
+  {
+    return merged.front();
+  }
+  if (
+    isClosed && merged.size() == 2u && merged[0].first <= 1e-4
+    && merged[1].second >= 1.0 - 1e-4)
+  {
+    return std::pair<double, double>{merged[1].first, 1.0 + merged[0].second};
+  }
+  return std::nullopt;
+}
+
+struct StripClipCandidate
+{
+  BezierPatch patch;
+  double maxError = 0.0;
+};
+
+std::optional<StripClipCandidate> tryClipStripAlongAxis(
+  const BezierPatch& patch, const vm::plane3d& clipPlane, const bool clipAlongU)
+{
+  const bool closedClip = clipAlongU ? isPatchClosedU(patch) : isPatchClosedV(patch);
+  const size_t keepSurfs = clipAlongU ? patch.surfaceRowCount() : patch.surfaceColumnCount();
+  const size_t clipSurfs = clipAlongU ? patch.surfaceColumnCount() : patch.surfaceRowCount();
+  const size_t numSteps = std::max<size_t>(32u, 8u * clipSurfs);
+
+  auto evalWrapped = [&](const double clipParam, const double keepParam) -> BezierPatch::Point {
+    const double kp = std::clamp(keepParam, 0.0, 1.0);
+    double wrapCount = std::floor(clipParam);
+    double frac = clipParam - wrapCount;
+    if (clipParam == 1.0)
+    {
+      wrapCount = 0.0;
+      frac = 1.0;
+    }
+    frac = std::clamp(frac, 0.0, 1.0);
+    auto p = clipAlongU ? patch.evaluateAt(frac, kp) : patch.evaluateAt(kp, frac);
+    if (wrapCount != 0.0)
+    {
+      const auto p0 = clipAlongU ? patch.evaluateAt(0.0, kp) : patch.evaluateAt(kp, 0.0);
+      const auto p1 = clipAlongU ? patch.evaluateAt(1.0, kp) : patch.evaluateAt(kp, 1.0);
+      p[3] += wrapCount * (p1[3] - p0[3]);
+      p[4] += wrapCount * (p1[4] - p0[4]);
+    }
+    return p;
+  };
+
+  const size_t keepSamples = 2u * keepSurfs + 1u;
+  std::vector<std::pair<double, double>> bounds(keepSamples);
+  double spanSum = 0.0;
+
+  for (size_t i = 0u; i < keepSamples; ++i)
+  {
+    const double kp = static_cast<double>(i) / static_cast<double>(keepSamples - 1u);
+    auto iv = findSingleKeptInterval(
+      [&](const double cp) {
+        return clipPlane.point_distance(evalWrapped(cp, kp).xyz());
+      },
+      numSteps,
+      closedClip);
+    if (!iv)
+    {
+      return std::nullopt;
+    }
+    if (i > 0u && closedClip)
+    {
+      const auto& prev = bounds[i - 1u];
+      if (std::abs((iv->first + 1.0) - prev.first) < std::abs(iv->first - prev.first))
+      {
+        iv->first += 1.0;
+        iv->second += 1.0;
+      }
+      else if (std::abs((iv->first - 1.0) - prev.first) < std::abs(iv->first - prev.first))
+      {
+        iv->first -= 1.0;
+        iv->second -= 1.0;
+      }
+    }
+    if (
+      i > 0u
+      && (std::abs(iv->first - bounds[i - 1u].first) > 0.35
+          || std::abs(iv->second - bounds[i - 1u].second) > 0.35))
+    {
+      return std::nullopt;
+    }
+    bounds[i] = *iv;
+    spanSum += (iv->second - iv->first);
+  }
+
+  const double avgSpan = spanSum / static_cast<double>(keepSamples);
+  if (avgSpan <= 1e-4)
+  {
+    return std::nullopt;
+  }
+
+  const size_t outClipSurfs = std::clamp<size_t>(
+    static_cast<size_t>(std::lround(avgSpan * static_cast<double>(clipSurfs))),
+    1u,
+    clipSurfs);
+  const size_t outRows = clipAlongU ? (2u * keepSurfs + 1u) : (2u * outClipSurfs + 1u);
+  const size_t outCols = clipAlongU ? (2u * outClipSurfs + 1u) : (2u * keepSurfs + 1u);
+
+  std::vector<BezierPatch::Point> samples(outRows * outCols);
+  for (size_t ki = 0u; ki < keepSamples; ++ki)
+  {
+    const double kp = static_cast<double>(ki) / static_cast<double>(keepSamples - 1u);
+    const double c0 = bounds[ki].first;
+    const double c1 = bounds[ki].second;
+    const size_t clipSamples = 2u * outClipSurfs + 1u;
+    for (size_t ci = 0u; ci < clipSamples; ++ci)
+    {
+      const double frac = static_cast<double>(ci) / static_cast<double>(clipSamples - 1u);
+      const double cp = c0 + (c1 - c0) * frac;
+      const auto pt = evalWrapped(cp, kp);
+      if (clipAlongU)
+      {
+        samples[ki * outCols + ci] = pt;
+      }
+      else
+      {
+        samples[ci * outCols + ki] = pt;
+      }
+    }
+  }
+
+  auto clipped = refitGridToQuadraticPatch(
+    clipAlongU ? keepSurfs : outClipSurfs,
+    clipAlongU ? outClipSurfs : keepSurfs,
+    samples,
+    patch);
+  if (isDegenerateClippedPatch(clipped))
+  {
+    return std::nullopt;
+  }
+
+  // Validate clipped patch stays on kept side and cut boundary lies close to clipPlane
+  double maxError = 0.0;
+  const size_t checkR = std::max<size_t>(5u, 2u * clipped.surfaceRowCount() + 1u);
+  const size_t checkC = std::max<size_t>(5u, 2u * clipped.surfaceColumnCount() + 1u);
+  for (size_t r = 0u; r < checkR; ++r)
+  {
+    const double v = static_cast<double>(r) / static_cast<double>(checkR - 1u);
+    for (size_t c = 0u; c < checkC; ++c)
+    {
+      const double u = static_cast<double>(c) / static_cast<double>(checkC - 1u);
+      const double d = clipPlane.point_distance(clipped.evaluateAt(u, v).xyz());
+      if (d > 0.25)
+      {
+        return std::nullopt;
+      }
+      if (d > 0.0)
+      {
+        maxError = std::max(maxError, d);
+      }
+    }
+  }
+
+  return StripClipCandidate{std::move(clipped), maxError};
+}
+
+vm::vec2d findZeroAlongParamRay(
+  const BezierPatch& patch,
+  const vm::plane3d& clipPlane,
+  const vm::vec2d& startUv,
+  const vm::vec2d& targetUv)
+{
+  const vm::vec2d dir = targetUv - startUv;
+  // Clamp boundT so startUv + t*dir stays inside [0, 1]^2
+  double boundT = 2.0;
+  for (size_t axis = 0u; axis < 2u; ++axis)
+  {
+    if (dir[axis] > 1e-9)
+    {
+      boundT = std::min(boundT, (1.0 - startUv[axis]) / dir[axis]);
+    }
+    else if (dir[axis] < -1e-9)
+    {
+      boundT = std::min(boundT, (0.0 - startUv[axis]) / dir[axis]);
+    }
+  }
+  boundT = std::max(boundT, 1.0);
+
+  auto distAt = [&](const double t) {
+    const vm::vec2d uv = vm::clamp(startUv + dir * t, vm::vec2d{0, 0}, vm::vec2d{1, 1});
+    return clipPlane.point_distance(patch.evaluateAt(uv.x(), uv.y()).xyz());
+  };
+
+  constexpr int Steps = 16;
+  double prevT = 0.0;
+  double prevD = distAt(0.0);
+  for (int i = 1; i <= Steps; ++i)
+  {
+    const double curT = boundT * static_cast<double>(i) / static_cast<double>(Steps);
+    const double curD = distAt(curT);
+    if ((prevD <= 0.0 && curD >= 0.0) || (prevD >= 0.0 && curD <= 0.0))
+    {
+      const double zeroT = bisectZeroCrossing(distAt, prevT, curT);
+      return vm::clamp(startUv + dir * zeroT, vm::vec2d{0, 0}, vm::vec2d{1, 1});
+    }
+    prevT = curT;
+    prevD = curD;
+  }
+  return vm::clamp(targetUv, vm::vec2d{0, 0}, vm::vec2d{1, 1});
+}
+
+BezierPatch buildQuadSubPatch(
+  const BezierPatch& patch,
+  vm::vec2d q00,
+  vm::vec2d q10,
+  vm::vec2d q11,
+  vm::vec2d q01,
+  const std::optional<vm::vec2d>& edgeMid00_01 = std::nullopt)
+{
+  // Verify positive (u,v) orientation Jacobian: det(q10 - q00, q01 - q00) > 0
+  const vm::vec2d eU = q10 - q00;
+  const vm::vec2d eV = q01 - q00;
+  const double det = eU.x() * eV.y() - eU.y() * eV.x();
+  bool transposed = false;
+  if (det < 0.0)
+  {
+    std::swap(q10, q01);
+    transposed = true;
+  }
+
+  auto uvAt = [&](const double s, const double t) -> vm::vec2d {
+    return (1.0 - s) * (1.0 - t) * q00 + s * (1.0 - t) * q10 + s * t * q11
+           + (1.0 - s) * t * q01;
+  };
+
+  std::vector<BezierPatch::Point> samples(9u);
+  for (size_t r = 0u; r < 3u; ++r)
+  {
+    const double t = static_cast<double>(r) * 0.5;
+    for (size_t c = 0u; c < 3u; ++c)
+    {
+      const double s = static_cast<double>(c) * 0.5;
+      vm::vec2d uv = uvAt(s, t);
+      if (edgeMid00_01)
+      {
+        if (!transposed && r == 1u && c == 0u)
+        {
+          uv = *edgeMid00_01;
+        }
+        else if (transposed && r == 0u && c == 1u)
+        {
+          uv = *edgeMid00_01;
+        }
+      }
+      samples[r * 3u + c] = patch.evaluateAt(
+        std::clamp(uv.x(), 0.0, 1.0), std::clamp(uv.y(), 0.0, 1.0));
+    }
+  }
+
+  return refitGridToQuadraticPatch(1u, 1u, samples, patch);
+}
+
+std::optional<std::vector<BezierPatch>> tryClipDiagonalCorner(
+  const BezierPatch& patch, const vm::plane3d& clipPlane)
+{
+  const std::array<vm::vec2d, 4u> corners{{
+    {0.0, 0.0},
+    {1.0, 0.0},
+    {1.0, 1.0},
+    {0.0, 1.0},
+  }};
+  std::array<bool, 4u> inside{};
+  int insideCount = 0;
+  for (size_t i = 0u; i < 4u; ++i)
+  {
+    const double d =
+      clipPlane.point_distance(patch.evaluateAt(corners[i].x(), corners[i].y()).xyz());
+    inside[i] = d <= kClipPlaneEps;
+    if (inside[i])
+    {
+      ++insideCount;
+    }
+  }
+  if (insideCount != 1 && insideCount != 3)
+  {
+    return std::nullopt;
+  }
+
+  struct EdgeCrossing
+  {
+    size_t edgeIdx = 0u;
+    vm::vec2d uv;
+  };
+  std::vector<EdgeCrossing> crossings;
+  for (size_t e = 0u; e < 4u; ++e)
+  {
+    const vm::vec2d a = corners[e];
+    const vm::vec2d b = corners[(e + 1u) % 4u];
+    auto distAt = [&](const double t) {
+      const vm::vec2d uv = a + (b - a) * t;
+      return clipPlane.point_distance(patch.evaluateAt(uv.x(), uv.y()).xyz());
+    };
+    int edgeCrossCount = 0;
+    constexpr int EdgeSteps = 16;
+    double prevT = 0.0;
+    double prevD = distAt(0.0);
+    for (int s = 1; s <= EdgeSteps; ++s)
+    {
+      const double curT = static_cast<double>(s) / static_cast<double>(EdgeSteps);
+      const double curD = distAt(curT);
+      if ((prevD <= 0.0 && curD > 0.0) || (prevD > 0.0 && curD <= 0.0))
+      {
+        const double zt = bisectZeroCrossing(distAt, prevT, curT);
+        crossings.push_back(EdgeCrossing{e, a + (b - a) * zt});
+        ++edgeCrossCount;
+      }
+      prevT = curT;
+      prevD = curD;
+    }
+    if (edgeCrossCount > 1)
+    {
+      return std::nullopt;
+    }
+  }
+  if (crossings.size() != 2u)
+  {
+    return std::nullopt;
+  }
+
+  auto findCrossingOnEdge = [&](const size_t e) -> std::optional<vm::vec2d> {
+    for (const auto& cr : crossings)
+    {
+      if (cr.edgeIdx == e)
+      {
+        return cr.uv;
+      }
+    }
+    return std::nullopt;
+  };
+
+  std::vector<BezierPatch> out;
+  if (insideCount == 1)
+  {
+    size_t k = 0u;
+    for (size_t i = 0u; i < 4u; ++i)
+    {
+      if (inside[i])
+      {
+        k = i;
+        break;
+      }
+    }
+    const auto eNext = findCrossingOnEdge(k);
+    const auto ePrev = findCrossingOnEdge((k + 3u) % 4u);
+    if (!eNext || !ePrev)
+    {
+      return std::nullopt;
+    }
+    const vm::vec2d ck = corners[k];
+    vm::vec2d ea = *ePrev;
+    vm::vec2d eb = *eNext;
+    const vm::vec2d midGuess = 0.5 * (ea + eb);
+    const vm::vec2d eMid = findZeroAlongParamRay(patch, clipPlane, ck, midGuess);
+
+    const vm::vec2d dS = eb - ea;
+    const vm::vec2d dT = midGuess - ck;
+    if (dS.x() * dT.y() - dS.y() * dT.x() < 0.0)
+    {
+      std::swap(ea, eb);
+    }
+
+    std::vector<BezierPatch::Point> samples(9u);
+    const auto pApex = patch.evaluateAt(ck.x(), ck.y());
+    samples[0] = pApex;
+    samples[1] = pApex;
+    samples[2] = pApex;
+    const vm::vec2d m0 = 0.5 * (ck + ea);
+    const vm::vec2d m1 = 0.5 * (ck + eMid);
+    const vm::vec2d m2 = 0.5 * (ck + eb);
+    samples[3] = patch.evaluateAt(m0.x(), m0.y());
+    samples[4] = patch.evaluateAt(m1.x(), m1.y());
+    samples[5] = patch.evaluateAt(m2.x(), m2.y());
+    samples[6] = patch.evaluateAt(ea.x(), ea.y());
+    samples[7] = patch.evaluateAt(eMid.x(), eMid.y());
+    samples[8] = patch.evaluateAt(eb.x(), eb.y());
+
+    auto tri = refitGridToQuadraticPatch(1u, 1u, samples, patch);
+    if (!isDegenerateClippedPatch(tri))
+    {
+      out.push_back(std::move(tri));
+    }
+    return out;
+  }
+
+  // insideCount == 3: one corner c is clipped away
+  size_t c = 0u;
+  for (size_t i = 0u; i < 4u; ++i)
+  {
+    if (!inside[i])
+    {
+      c = i;
+      break;
+    }
+  }
+  const auto eA = findCrossingOnEdge(c);
+  const auto eB = findCrossingOnEdge((c + 3u) % 4u);
+  if (!eA || !eB)
+  {
+    return std::nullopt;
+  }
+  const vm::vec2d c1 = corners[(c + 1u) % 4u];
+  const vm::vec2d c2 = corners[(c + 2u) % 4u]; // opposite clipped corner
+  const vm::vec2d c3 = corners[(c + 3u) % 4u];
+
+  const vm::vec2d eMid = findZeroAlongParamRay(patch, clipPlane, c2, 0.5 * (*eA + *eB));
+  const vm::vec2d eMid1 = findZeroAlongParamRay(patch, clipPlane, c2, 0.5 * (*eA + eMid));
+  const vm::vec2d eMid2 = findZeroAlongParamRay(patch, clipPlane, c2, 0.5 * (eMid + *eB));
+
+  auto q1 = buildQuadSubPatch(patch, *eA, c1, c2, eMid, eMid1);
+  auto q2 = buildQuadSubPatch(patch, eMid, c2, c3, *eB, eMid2);
+  if (!isDegenerateClippedPatch(q1))
+  {
+    out.push_back(std::move(q1));
+  }
+  if (!isDegenerateClippedPatch(q2))
+  {
+    out.push_back(std::move(q2));
+  }
+  return out;
+}
+
+BezierPatch extractSingleSurface3x3(
+  const BezierPatch& patch, const size_t sr, const size_t sc)
+{
+  std::vector<BezierPatch::Point> pts(9u);
+  for (size_t r = 0u; r < 3u; ++r)
+  {
+    for (size_t c = 0u; c < 3u; ++c)
+    {
+      pts[r * 3u + c] = patch.controlPoint(2u * sr + r, 2u * sc + c);
+    }
+  }
+  return makeClippedPatch(3u, 3u, std::move(pts), patch);
+}
+
+std::array<BezierPatch, 4u> subdivideSingleSurface2x2(const BezierPatch& patch)
+{
+  // Exact quadratic de Casteljau 2x2 subdivision of a 3x3 Bezier patch
+  auto splitCurve = [](
+                      const BezierPatch::Point& a,
+                      const BezierPatch::Point& b,
+                      const BezierPatch::Point& c)
+    -> std::array<BezierPatch::Point, 5u> {
+    const auto ab = 0.5 * (a + b);
+    const auto bc = 0.5 * (b + c);
+    const auto mid = 0.5 * (ab + bc);
+    return {a, ab, mid, bc, c};
+  };
+
+  std::array<std::array<BezierPatch::Point, 5u>, 3u> rowSplit{};
+  for (size_t r = 0u; r < 3u; ++r)
+  {
+    rowSplit[r] = splitCurve(
+      patch.controlPoint(r, 0u), patch.controlPoint(r, 1u), patch.controlPoint(r, 2u));
+  }
+
+  std::array<std::array<BezierPatch::Point, 5u>, 5u> grid{};
+  for (size_t c = 0u; c < 5u; ++c)
+  {
+    const auto col = splitCurve(rowSplit[0][c], rowSplit[1][c], rowSplit[2][c]);
+    for (size_t r = 0u; r < 5u; ++r)
+    {
+      grid[r][c] = col[r];
+    }
+  }
+
+  auto makeQuad = [&](const size_t r0, const size_t c0) {
+    std::vector<BezierPatch::Point> pts(9u);
+    for (size_t r = 0u; r < 3u; ++r)
+    {
+      for (size_t c = 0u; c < 3u; ++c)
+      {
+        pts[r * 3u + c] = grid[r0 + r][c0 + c];
+      }
+    }
+    return makeClippedPatch(3u, 3u, std::move(pts), patch);
+  };
+
+  return {makeQuad(0u, 0u), makeQuad(0u, 2u), makeQuad(2u, 0u), makeQuad(2u, 2u)};
+}
+
+std::vector<BezierPatch> clipPatchRecursive(
+  const BezierPatch& patch, const vm::plane3d& clipPlane, const int depth)
+{
+  const auto [minD, maxD] = patchSignedDistanceRange(patch, clipPlane);
+  if (maxD <= kClipPlaneEps)
+  {
+    auto copy = patch;
+    copy.setMaterial(const_cast<gl::Material*>(patch.material()));
+    return {std::move(copy)};
+  }
+  if (minD >= -kClipPlaneEps)
+  {
+    return {};
+  }
+
+  // Case A & B: clean strip along U or V (including closed-seam cylinder wrap)
+  auto stripU = tryClipStripAlongAxis(patch, clipPlane, true);
+  auto stripV = tryClipStripAlongAxis(patch, clipPlane, false);
+  if (stripU && stripV)
+  {
+    return {stripU->maxError <= stripV->maxError ? std::move(stripU->patch)
+                                                 : std::move(stripV->patch)};
+  }
+  if (stripU)
+  {
+    return {std::move(stripU->patch)};
+  }
+  if (stripV)
+  {
+    return {std::move(stripV->patch)};
+  }
+
+  // Case C: single-surface diagonal corner cut (1 corner or 3 corners kept)
+  if (patch.surfaceRowCount() == 1u && patch.surfaceColumnCount() == 1u)
+  {
+    if (auto diag = tryClipDiagonalCorner(patch, clipPlane))
+    {
+      return std::move(*diag);
+    }
+  }
+
+  // Case D: decompose multi-surface patches into 3x3 subsurfaces and clip each
+  if (patch.surfaceRowCount() > 1u || patch.surfaceColumnCount() > 1u)
+  {
+    std::vector<BezierPatch> result;
+    for (size_t sr = 0u; sr < patch.surfaceRowCount(); ++sr)
+    {
+      for (size_t sc = 0u; sc < patch.surfaceColumnCount(); ++sc)
+      {
+        auto sub = extractSingleSurface3x3(patch, sr, sc);
+        auto subClipped = clipPatchRecursive(sub, clipPlane, depth);
+        for (auto& piece : subClipped)
+        {
+          result.push_back(std::move(piece));
+        }
+      }
+    }
+    return result;
+  }
+
+  // Fallback for curved dome/S-curve intersections on a single 3x3 patch
+  if (depth < 2)
+  {
+    std::vector<BezierPatch> result;
+    for (auto& quad : subdivideSingleSurface2x2(patch))
+    {
+      auto subClipped = clipPatchRecursive(quad, clipPlane, depth + 1);
+      for (auto& piece : subClipped)
+      {
+        result.push_back(std::move(piece));
+      }
+    }
+    return result;
+  }
+
+  // Depth limit reached: keep sub-patch if center lies on kept half-space
+  if (clipPlane.point_distance(patch.evaluateAt(0.5, 0.5).xyz()) <= kClipPlaneEps)
+  {
+    auto copy = patch;
+    copy.setMaterial(const_cast<gl::Material*>(patch.material()));
+    return {std::move(copy)};
+  }
+  return {};
+}
+
+} // namespace
+
+std::vector<BezierPatch> clipPatchByPlane(
+  const BezierPatch& patch, const vm::plane3d& clipPlane)
+{
+  return clipPatchRecursive(patch, clipPlane, 0);
+}
+
+namespace
+{
+
+constexpr double kMergeEdgeMatchEps = 0.25;
+constexpr double kMergeUvTileMatchEps = 0.15;
+constexpr double kMergeUvAverageMaxDist = 0.25;
+constexpr size_t kMergeMaxDim = 63u;
+constexpr size_t kMergeMaxPoints = 2048u;
+constexpr size_t kMergeMaxResampleDim = 31u;
+
+BezierPatch rotatePatchGridCW(const BezierPatch& patch, const size_t turnsCW)
+{
+  const size_t turns = turnsCW % 4u;
+  if (turns == 0u)
+  {
+    auto copy = patch;
+    copy.setMaterial(const_cast<gl::Material*>(patch.material()));
+    return copy;
+  }
+
+  const size_t srcR = patch.pointRowCount();
+  const size_t srcC = patch.pointColumnCount();
+  const size_t dstR = (turns % 2u == 1u) ? srcC : srcR;
+  const size_t dstC = (turns % 2u == 1u) ? srcR : srcC;
+
+  auto points = std::vector<BezierPatch::Point>(dstR * dstC);
+  for (size_t r = 0u; r < dstR; ++r)
+  {
+    for (size_t c = 0u; c < dstC; ++c)
+    {
+      size_t sr = 0u;
+      size_t sc = 0u;
+      switch (turns)
+      {
+      case 1u:
+        sr = srcR - 1u - c;
+        sc = r;
+        break;
+      case 2u:
+        sr = srcR - 1u - r;
+        sc = srcC - 1u - c;
+        break;
+      case 3u:
+        sr = c;
+        sc = srcC - 1u - r;
+        break;
+      default:
+        sr = r;
+        sc = c;
+        break;
+      }
+      points[r * dstC + c] = patch.controlPoint(sr, sc);
+    }
+  }
+
+  auto sub = patch.explicitSubdivisions();
+  if (sub && turns % 2u == 1u)
+  {
+    sub = PatchSubdivisions{sub->vertical, sub->horizontal};
+  }
+  auto result = BezierPatch{dstR, dstC, std::move(points), patch.materialName(), sub};
+  result.setMaterial(const_cast<gl::Material*>(patch.material()));
+  return result;
+}
+
+BezierPatch flipPatchRows(const BezierPatch& patch)
+{
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  auto points = std::vector<BezierPatch::Point>(rows * cols);
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    for (size_t c = 0u; c < cols; ++c)
+    {
+      points[r * cols + c] = patch.controlPoint(rows - 1u - r, c);
+    }
+  }
+  auto result = BezierPatch{
+    rows, cols, std::move(points), patch.materialName(), patch.explicitSubdivisions()};
+  result.setMaterial(const_cast<gl::Material*>(patch.material()));
+  return result;
+}
+
+bool edgeColumnIsNonDegenerate(const BezierPatch& patch, const size_t col)
+{
+  const size_t rows = patch.pointRowCount();
+  const auto p0 = patch.controlPoint(0u, col).xyz();
+  for (size_t r = 1u; r < rows; ++r)
+  {
+    if (vm::distance(p0, patch.controlPoint(r, col).xyz()) > kMergeEdgeMatchEps)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+vm::vec3d averageColumnEdgeNormal(const BezierPatch& patch, const bool rightEdge)
+{
+  const size_t rows = patch.pointRowCount();
+  const size_t cols = patch.pointColumnCount();
+  const size_t c = rightEdge ? (cols - 2u) : 0u;
+
+  auto sum = vm::vec3d::zero();
+  for (size_t r = 0u; r + 1u < rows; ++r)
+  {
+    const auto p00 = patch.controlPoint(r, c).xyz();
+    const auto p01 = patch.controlPoint(r, c + 1u).xyz();
+    const auto p10 = patch.controlPoint(r + 1u, c).xyz();
+    const auto p11 = patch.controlPoint(r + 1u, c + 1u).xyz();
+
+    auto n = vm::cross(p10 - p00, p01 - p00);
+    if (vm::squared_length(n) <= 1e-12)
+    {
+      n = vm::cross(p01 - p11, p10 - p11);
+    }
+    const double len = vm::length(n);
+    if (len > 1e-6)
+    {
+      sum = sum + (n / len);
+    }
+  }
+  const double sumLen = vm::length(sum);
+  return sumLen > 1e-6 ? (sum / sumLen) : vm::vec3d::zero();
+}
+
+BezierPatch stitchRightToLeft(const BezierPatch& a, const BezierPatch& b)
+{
+  const size_t rows = a.pointRowCount();
+  const size_t colsA = a.pointColumnCount();
+  const size_t colsB = b.pointColumnCount();
+  const size_t outCols = colsA + colsB - 1u;
+
+  const auto uvA0 = vm::vec2d{
+    a.controlPoint(0u, colsA - 1u)[3], a.controlPoint(0u, colsA - 1u)[4]};
+  const auto uvB0 = vm::vec2d{b.controlPoint(0u, 0u)[3], b.controlPoint(0u, 0u)[4]};
+  const auto diff0 = uvB0 - uvA0;
+  const auto intShift = vm::vec2d{std::round(diff0.x()), std::round(diff0.y())};
+
+  bool shiftApplies = true;
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    const auto uvA = vm::vec2d{
+      a.controlPoint(r, colsA - 1u)[3], a.controlPoint(r, colsA - 1u)[4]};
+    const auto uvB = vm::vec2d{b.controlPoint(r, 0u)[3], b.controlPoint(r, 0u)[4]};
+    if (vm::length((uvB - intShift) - uvA) > kMergeUvTileMatchEps)
+    {
+      shiftApplies = false;
+      break;
+    }
+  }
+  const auto uvShift = shiftApplies ? intShift : vm::vec2d{0.0, 0.0};
+
+  auto points = std::vector<BezierPatch::Point>(rows * outCols);
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    for (size_t c = 0u; c + 1u < colsA; ++c)
+    {
+      points[r * outCols + c] = a.controlPoint(r, c);
+    }
+
+    const auto& ptA = a.controlPoint(r, colsA - 1u);
+    const auto& ptB = b.controlPoint(r, 0u);
+    const auto pos = 0.5 * (ptA.xyz() + ptB.xyz());
+    const auto uvA = vm::vec2d{ptA[3], ptA[4]};
+    const auto uvBShifted = vm::vec2d{ptB[3], ptB[4]} - uvShift;
+    const auto uv =
+      (vm::length(uvBShifted - uvA) <= kMergeUvAverageMaxDist) ? (0.5 * (uvA + uvBShifted))
+                                                               : uvA;
+    points[r * outCols + (colsA - 1u)] =
+      BezierPatch::Point{pos.x(), pos.y(), pos.z(), uv.x(), uv.y()};
+
+    for (size_t c = 1u; c < colsB; ++c)
+    {
+      auto pt = b.controlPoint(r, c);
+      pt[3] -= uvShift.x();
+      pt[4] -= uvShift.y();
+      points[r * outCols + (colsA - 1u + c)] = pt;
+    }
+  }
+
+  auto combinedSub = std::optional<PatchSubdivisions>{};
+  if (a.explicitSubdivisions() && b.explicitSubdivisions())
+  {
+    combinedSub = PatchSubdivisions{
+      std::max(a.explicitSubdivisions()->horizontal, b.explicitSubdivisions()->horizontal),
+      a.explicitSubdivisions()->vertical + b.explicitSubdivisions()->vertical};
+  }
+  auto result =
+    BezierPatch{rows, outCols, std::move(points), a.materialName(), combinedSub};
+  result.setMaterial(const_cast<gl::Material*>(a.material()));
+  return result;
+}
+
+struct MatchedPair
+{
+  BezierPatch merged;
+  bool exactRowCount = false;
+  double normalAlignmentDot = 0.0;
+};
+
+std::optional<MatchedPair> tryMatchRightToLeft(const BezierPatch& a, const BezierPatch& b)
+{
+  const size_t rowsA = a.pointRowCount();
+  const size_t colsA = a.pointColumnCount();
+  const size_t rowsB = b.pointRowCount();
+  const size_t colsB = b.pointColumnCount();
+
+  const size_t outCols = colsA + colsB - 1u;
+  if (outCols > kMergeMaxDim)
+  {
+    return std::nullopt;
+  }
+
+  // Quick endpoint check before full edge scan
+  if (
+    vm::distance(a.controlPoint(0u, colsA - 1u).xyz(), b.controlPoint(0u, 0u).xyz())
+      > kMergeEdgeMatchEps
+    || vm::distance(
+         a.controlPoint(rowsA - 1u, colsA - 1u).xyz(),
+         b.controlPoint(rowsB - 1u, 0u).xyz())
+         > kMergeEdgeMatchEps)
+  {
+    return std::nullopt;
+  }
+
+  if (!edgeColumnIsNonDegenerate(a, colsA - 1u) || !edgeColumnIsNonDegenerate(b, 0u))
+  {
+    return std::nullopt;
+  }
+
+  if (rowsA == rowsB)
+  {
+    if (rowsA > kMergeMaxDim || rowsA * outCols > kMergeMaxPoints)
+    {
+      return std::nullopt;
+    }
+    for (size_t r = 0u; r < rowsA; ++r)
+    {
+      if (
+        vm::distance(a.controlPoint(r, colsA - 1u).xyz(), b.controlPoint(r, 0u).xyz())
+        > kMergeEdgeMatchEps)
+      {
+        return std::nullopt;
+      }
+    }
+
+    const auto nA = averageColumnEdgeNormal(a, true);
+    const auto nB = averageColumnEdgeNormal(b, false);
+    const double alignDot =
+      (vm::squared_length(nA) > 1e-6 && vm::squared_length(nB) > 1e-6) ? vm::dot(nA, nB)
+                                                                       : 0.0;
+    return MatchedPair{stitchRightToLeft(a, b), true, alignDot};
+  }
+
+  // Different control-point counts: verify both boundary curves coincide geometrically
+  for (size_t k = 1u; k < 8u; ++k)
+  {
+    const double t = static_cast<double>(k) / 8.0;
+    if (
+      vm::distance(a.evaluateAt(1.0, t).xyz(), b.evaluateAt(0.0, t).xyz())
+      > kMergeEdgeMatchEps)
+    {
+      return std::nullopt;
+    }
+  }
+
+  const size_t lcmSurf = std::lcm(a.surfaceRowCount(), b.surfaceRowCount());
+  const size_t targetRows =
+    (2u * lcmSurf + 1u <= kMergeMaxResampleDim) ? (2u * lcmSurf + 1u)
+                                                : std::max(rowsA, rowsB);
+  if (targetRows > kMergeMaxDim || targetRows * outCols > kMergeMaxPoints)
+  {
+    return std::nullopt;
+  }
+
+  auto resampledA = (rowsA == targetRows) ? a : resamplePatch(a, targetRows, colsA);
+  resampledA.setMaterial(const_cast<gl::Material*>(a.material()));
+  auto resampledB = (rowsB == targetRows) ? b : resamplePatch(b, targetRows, colsB);
+  resampledB.setMaterial(const_cast<gl::Material*>(b.material()));
+
+  for (size_t r = 0u; r < targetRows; ++r)
+  {
+    if (
+      vm::distance(
+        resampledA.controlPoint(r, colsA - 1u).xyz(), resampledB.controlPoint(r, 0u).xyz())
+      > kMergeEdgeMatchEps)
+    {
+      return std::nullopt;
+    }
+  }
+
+  const auto nA = averageColumnEdgeNormal(resampledA, true);
+  const auto nB = averageColumnEdgeNormal(resampledB, false);
+  const double alignDot =
+    (vm::squared_length(nA) > 1e-6 && vm::squared_length(nB) > 1e-6) ? vm::dot(nA, nB)
+                                                                     : 0.0;
+  return MatchedPair{stitchRightToLeft(resampledA, resampledB), false, alignDot};
+}
+
+} // namespace
+
+std::vector<PatchMergeResult> mergePatches(const std::vector<const BezierPatch*>& patches)
+{
+  auto clusters = std::vector<PatchMergeResult>{};
+  clusters.reserve(patches.size());
+  for (size_t i = 0u; i < patches.size(); ++i)
+  {
+    if (!patches[i])
+    {
+      continue;
+    }
+    auto copy = *patches[i];
+    copy.setMaterial(const_cast<gl::Material*>(patches[i]->material()));
+    clusters.push_back(PatchMergeResult{std::move(copy), {i}});
+  }
+
+  struct ClusterCache
+  {
+    std::array<BezierPatch, 4> rotated;
+    std::array<BezierPatch, 4> rotatedFlipped;
+    vm::bbox3d paddedBounds;
+  };
+
+  const auto buildCache = [](const BezierPatch& patch) {
+    auto rot = std::array<BezierPatch, 4>{
+      rotatePatchGridCW(patch, 0u),
+      rotatePatchGridCW(patch, 1u),
+      rotatePatchGridCW(patch, 2u),
+      rotatePatchGridCW(patch, 3u),
+    };
+    auto rotFlip = std::array<BezierPatch, 4>{
+      flipPatchRows(rot[0]),
+      flipPatchRows(rot[1]),
+      flipPatchRows(rot[2]),
+      flipPatchRows(rot[3]),
+    };
+    return ClusterCache{
+      std::move(rot), std::move(rotFlip), patch.bounds().expand(kMergeEdgeMatchEps)};
+  };
+
+  auto caches = std::vector<ClusterCache>{};
+  caches.reserve(clusters.size());
+  for (const auto& cluster : clusters)
+  {
+    caches.push_back(buildCache(cluster.patch));
+  }
+
+  struct BestMerge
+  {
+    size_t idxA = 0u;
+    size_t idxB = 0u;
+    std::tuple<bool, bool, bool, double> score{false, false, false, -2.0};
+    BezierPatch merged;
+  };
+
+  while (clusters.size() >= 2u)
+  {
+    auto best = std::optional<BestMerge>{};
+    for (size_t i = 0u; i < clusters.size(); ++i)
+    {
+      for (size_t j = i + 1u; j < clusters.size(); ++j)
+      {
+        if (!caches[i].paddedBounds.intersects(caches[j].paddedBounds))
+        {
+          continue;
+        }
+        const bool sameMaterial =
+          clusters[i].patch.materialName() == clusters[j].patch.materialName();
+
+        for (const bool flipB : {false, true})
+        {
+          const auto upperBound = std::tuple{sameMaterial, !flipB, true, 1.1};
+          if (best && upperBound <= best->score)
+          {
+            continue;
+          }
+          for (size_t turnsA = 0u; turnsA < 4u; ++turnsA)
+          {
+            for (size_t turnsB = 0u; turnsB < 4u; ++turnsB)
+            {
+              const auto& candA = caches[i].rotated[turnsA];
+              const auto& candB =
+                flipB ? caches[j].rotatedFlipped[turnsB] : caches[j].rotated[turnsB];
+              if (auto matched = tryMatchRightToLeft(candA, candB))
+              {
+                const auto score = std::tuple{
+                  sameMaterial,
+                  !flipB,
+                  matched->exactRowCount,
+                  matched->normalAlignmentDot};
+                if (!best || score > best->score)
+                {
+                  best = BestMerge{i, j, score, std::move(matched->merged)};
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+
+    if (!best)
+    {
+      break;
+    }
+
+    clusters[best->idxA].patch = std::move(best->merged);
+    auto& dstSources = clusters[best->idxA].sourceIndices;
+    const auto& srcSources = clusters[best->idxB].sourceIndices;
+    dstSources.insert(dstSources.end(), srcSources.begin(), srcSources.end());
+    caches[best->idxA] = buildCache(clusters[best->idxA].patch);
+
+    clusters.erase(clusters.begin() + static_cast<std::ptrdiff_t>(best->idxB));
+    caches.erase(caches.begin() + static_cast<std::ptrdiff_t>(best->idxB));
+  }
+
+  return clusters;
 }
 
 } // namespace tb::mdl

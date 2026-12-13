@@ -69,6 +69,9 @@ public:
   size_t currentVboCount() const;
   size_t currentVboSize() const;
 
+  bool hasPendingDestroys() const;
+  size_t pendingDestroyCount() const;
+
   void destroyPendingVbos(Gl& gl);
 };
 

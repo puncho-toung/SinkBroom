@@ -27,7 +27,9 @@
 #include "vm/mat.h"
 #include "vm/vec.h"
 
+#include <functional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 
 namespace tb::gl
@@ -39,8 +41,20 @@ class Shader;
 class ShaderProgram
 {
 private:
-  using UniformVariableCache = std::unordered_map<std::string, GLint>;
-  using AttributeLocationCache = std::unordered_map<std::string, GLint>;
+  struct StringHash
+  {
+    using is_transparent = void;
+
+    size_t operator()(const std::string_view str) const noexcept
+    {
+      return std::hash<std::string_view>{}(str);
+    }
+  };
+
+  using UniformVariableCache =
+    std::unordered_map<std::string, GLint, StringHash, std::equal_to<>>;
+  using AttributeLocationCache =
+    std::unordered_map<std::string, GLint, StringHash, std::equal_to<>>;
 
   std::string m_name;
 
@@ -63,32 +77,32 @@ public:
   void activate(Gl& gl, ShaderManager& shaderManager);
   void deactivate(Gl& gl, ShaderManager& shaderManager);
 
-  void set(Gl& gl, const std::string& name, bool value);
-  void set(Gl& gl, const std::string& name, int value);
-  void set(Gl& gl, const std::string& name, size_t value);
-  void set(Gl& gl, const std::string& name, float value);
-  void set(Gl& gl, const std::string& name, const vm::vec2f& value);
-  void set(Gl& gl, const std::string& name, const vm::vec3f& value);
-  void set(Gl& gl, const std::string& name, const vm::vec4f& value);
-  void set(Gl& gl, const std::string& name, const vm::mat2x2f& value);
-  void set(Gl& gl, const std::string& name, const vm::mat3x3f& value);
-  void set(Gl& gl, const std::string& name, const vm::mat4x4f& value);
-  void set(Gl& gl, const std::string& name, const RgbF& value);
-  void set(Gl& gl, const std::string& name, const RgbaF& value);
+  void set(Gl& gl, std::string_view name, bool value);
+  void set(Gl& gl, std::string_view name, int value);
+  void set(Gl& gl, std::string_view name, size_t value);
+  void set(Gl& gl, std::string_view name, float value);
+  void set(Gl& gl, std::string_view name, const vm::vec2f& value);
+  void set(Gl& gl, std::string_view name, const vm::vec3f& value);
+  void set(Gl& gl, std::string_view name, const vm::vec4f& value);
+  void set(Gl& gl, std::string_view name, const vm::mat2x2f& value);
+  void set(Gl& gl, std::string_view name, const vm::mat3x3f& value);
+  void set(Gl& gl, std::string_view name, const vm::mat4x4f& value);
+  void set(Gl& gl, std::string_view name, const RgbF& value);
+  void set(Gl& gl, std::string_view name, const RgbaF& value);
 
   template <typename C>
-  void set(Gl& gl, const std::string& name, const C& value)
+  void set(Gl& gl, const std::string_view name, const C& value)
     requires(AnyColor<C>)
   {
     set(gl, name, value.template to<RgbaF>().toVec());
   }
 
-  GLint findAttributeLocation(Gl& gl, const std::string& name) const;
+  GLint findAttributeLocation(Gl& gl, std::string_view name) const;
 
   void destroy(Gl& gl);
 
 private:
-  GLint findUniformLocation(Gl& gl, const std::string& name) const;
+  GLint findUniformLocation(Gl& gl, std::string_view name) const;
   bool checkActive(Gl& gl) const;
 };
 

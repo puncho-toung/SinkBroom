@@ -52,11 +52,13 @@ public:
 
   void registerOpenSheet(const std::filesystem::path& path, QWidget* window);
   void unregisterOpenSheet(const std::filesystem::path& path, const QWidget* window);
+  void unregisterSheetsForWindow(const QWidget* window);
   void unregisterWindow(const QWidget* window);
 
   void registerTextureDocWindow(TextureDocWindow* window);
   void unregisterTextureDocWindow(const TextureDocWindow* window);
-  TextureDocWindow* activeMaterialAssemblerWindow() const;
+  TextureDocWindow* activeMaterialAssemblerWindow(
+    const MapDocument* document = nullptr) const;
   std::vector<TextureDocWindow*> textureDocWindowsForDocument(
     const MapDocument* document) const;
 

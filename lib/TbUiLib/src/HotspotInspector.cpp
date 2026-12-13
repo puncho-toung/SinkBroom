@@ -21,15 +21,23 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QCoreApplication>
+#include <QEvent>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QImage>
 #include <QLabel>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPixmap>
+#include <QPointer>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QSignalBlocker>
+#include <QThreadPool>
+#include <QTimer>
 #include <QVBoxLayout>
 
 #include "base/PreferenceManager.h"
@@ -59,19 +67,23 @@
 #include "ui/MapDocument.h"
 #include "ui/QStyleUtils.h"
 #include "ui/SidebarPanels.h"
+#include "ui/SignalDelayer.h"
 #include "ui/Splitter.h"
 #include "ui/TitledPanel.h"
 #include "ui/ViewConstants.h"
 #include "ui/WidgetState.h"
 
 #include "kd/set_temp.h"
+#include "kd/string_format.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstring>
 #include <functional>
 #include <limits>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace tb::ui
 {
@@ -109,41 +121,88 @@ private:
   HitZone m_hoverZone = HitZone::None;
   std::optional<uint32_t> m_selectedIslandId;
 
+  std::string m_trackedSheetKey;
+  std::string m_trackedSheetHash;
+  std::vector<uint32_t> m_trackedDisabledIds;
+  std::vector<uint32_t> m_trackedRandomRotIds;
+  bool m_trackedStateValid = false;
   std::string m_cachedKey;
   std::string m_cachedHash;
+  std::string m_pendingBgKey;
+  std::string m_pendingBgHash;
+  uint64_t m_bgGeneration = 0;
   QPixmap m_cachedBackground;
   std::optional<mdl::Palette> m_cachedPalette;
   bool m_paletteLoaded = false;
+  QTimer* m_bgRequestTimer = nullptr;
 
 public:
   explicit HotspotRegionPreviewWidget(MapDocument& document, QWidget* parent = nullptr)
     : QWidget{parent}
     , m_document{document}
+    , m_bgRequestTimer{new QTimer{this}}
   {
+    m_bgRequestTimer->setSingleShot(true);
+    m_bgRequestTimer->setInterval(0);
+    connect(m_bgRequestTimer, &QTimer::timeout, this, [this]() {
+      if (!isWindow() && !isVisible())
+      {
+        return;
+      }
+      if (const auto* entry = activeEntry())
+      {
+        requestBackgroundAsync(*entry);
+      }
+    });
     setObjectName("HotspotInspector_RegionPreview");
     setMouseTracking(true);
     setMinimumHeight(180);
     setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    if (const auto* entry = activeEntry())
+    {
+      m_trackedSheetKey = entry->pathKey;
+      m_trackedSheetHash = entry->hash;
+    }
   }
 
   void invalidateCache()
   {
+    ++m_bgGeneration;
     m_cachedKey.clear();
     m_cachedHash.clear();
+    m_pendingBgKey.clear();
+    m_pendingBgHash.clear();
+    m_trackedSheetHash.clear();
+    m_trackedDisabledIds.clear();
+    m_trackedRandomRotIds.clear();
+    m_trackedStateValid = false;
     m_cachedBackground = QPixmap{};
     m_cachedPalette.reset();
     m_paletteLoaded = false;
     m_hoveredIslandId.reset();
     m_hoverZone = HitZone::None;
-    m_selectedIslandId.reset();
     update();
   }
 
   void refresh()
   {
     const auto* entry = activeEntry();
-    if (!entry || entry->pathKey != m_cachedKey || entry->hash != m_cachedHash)
+    const auto newKey = entry ? entry->pathKey : std::string{};
+    const auto newHash = entry ? entry->hash : std::string{};
+    bool needsRepaint = !m_trackedStateValid;
+
+    if (newKey != m_trackedSheetKey)
     {
+      m_trackedSheetKey = newKey;
+      m_trackedSheetHash = newHash;
+      m_hoveredIslandId.reset();
+      m_hoverZone = HitZone::None;
+      m_selectedIslandId.reset();
+      needsRepaint = true;
+    }
+    else if (newHash != m_trackedSheetHash)
+    {
+      m_trackedSheetHash = newHash;
       m_hoveredIslandId.reset();
       m_hoverZone = HitZone::None;
       if (
@@ -155,8 +214,59 @@ public:
       {
         m_selectedIslandId.reset();
       }
+      needsRepaint = true;
     }
-    update();
+
+    auto disabledIds = std::vector<uint32_t>{};
+    auto randomRotIds = std::vector<uint32_t>{};
+    if (entry)
+    {
+      const auto& map = m_document.map();
+      for (const auto& isl : entry->sheet.islands)
+      {
+        if (!map.isHotspotIslandEnabled(entry->pathKey, isl.id))
+        {
+          disabledIds.push_back(isl.id);
+        }
+        if (map.isHotspotIslandRandomRotation(entry->pathKey, isl.id))
+        {
+          randomRotIds.push_back(isl.id);
+        }
+      }
+    }
+    if (disabledIds != m_trackedDisabledIds || randomRotIds != m_trackedRandomRotIds)
+    {
+      m_trackedDisabledIds = std::move(disabledIds);
+      m_trackedRandomRotIds = std::move(randomRotIds);
+      needsRepaint = true;
+    }
+    m_trackedStateValid = true;
+
+    if (entry)
+    {
+      if (m_bgRequestTimer)
+      {
+        m_bgRequestTimer->start(0);
+      }
+    }
+    else if (!m_cachedBackground.isNull() || !m_pendingBgKey.empty())
+    {
+      if (m_bgRequestTimer)
+      {
+        m_bgRequestTimer->stop();
+      }
+      ++m_bgGeneration;
+      m_cachedKey.clear();
+      m_cachedHash.clear();
+      m_pendingBgKey.clear();
+      m_pendingBgHash.clear();
+      m_cachedBackground = QPixmap{};
+      needsRepaint = true;
+    }
+    if (needsRepaint)
+    {
+      update();
+    }
   }
 
   std::optional<uint32_t> hoveredIslandId() const { return m_hoveredIslandId; }
@@ -176,6 +286,23 @@ public:
   }
 
 protected:
+  void showEvent(QShowEvent* event) override
+  {
+    QWidget::showEvent(event);
+    if (const auto* entry = activeEntry())
+    {
+      if (
+        m_cachedBackground.isNull() || m_cachedKey != entry->pathKey
+        || m_cachedHash != entry->hash)
+      {
+        if (m_bgRequestTimer)
+        {
+          m_bgRequestTimer->start(0);
+        }
+      }
+    }
+  }
+
   void paintEvent(QPaintEvent*) override
   {
     QPainter painter{this};
@@ -203,9 +330,11 @@ protected:
       return;
     }
 
-    ensureBackgroundCached(*entry);
+    requestBackgroundAsync(*entry);
     painter.fillRect(sheetRect, QColor{45, 48, 54});
-    if (!m_cachedBackground.isNull())
+    if (
+      !m_cachedBackground.isNull() && m_cachedKey == entry->pathKey
+      && m_cachedHash == entry->hash)
     {
       painter.drawPixmap(sheetRect, m_cachedBackground, QRectF{m_cachedBackground.rect()});
     }
@@ -271,7 +400,7 @@ protected:
       const QPointF center = toWidget(hotspotIslandVisualCenterTexel(isl));
       const double minSide = std::min(r.width(), r.height());
       const double dotRadius =
-        std::clamp(minSide * 0.16, 4.0, dotHovered ? 7.0 : 5.5);
+        std::min(std::clamp(minSide * 0.16, 2.0, dotHovered ? 7.0 : 5.5), minSide * 0.28);
 
       if (dotHovered)
       {
@@ -431,23 +560,43 @@ private:
         sheetRect.top() + (t.y() / sh) * sheetRect.height()};
     };
 
-    // Zone 1: tight center dot hit test (takes priority over body selection)
+    // Zone 1: tight center dot hit test (takes priority over body selection, clamped to
+    // keep body clicks accessible on small regions and strictly inside the island geometry)
+    const double texX = ((pos.x() - sheetRect.left()) / sheetRect.width()) * sw;
+    const double texY = ((pos.y() - sheetRect.top()) / sheetRect.height()) * sh;
+    const auto pointInsideIsland = [&](const mdl::HotspotIsland& isl) {
+      if (
+        texX < isl.x || texX > isl.x + isl.width || texY < isl.y
+        || texY > isl.y + isl.height)
+      {
+        return false;
+      }
+      return !isl.isPolygon() || mdl::pointInHotspotPolygon({texX, texY}, isl.vertices);
+    };
+
     std::optional<uint32_t> bestDotId;
     double bestDistSq = std::numeric_limits<double>::max();
-    for (const auto& isl : sheet.islands)
+    if (sheetRect.contains(pos))
     {
-      const double rw = std::max(2.0, (static_cast<double>(isl.width) / sw) * sheetRect.width());
-      const double rh = std::max(2.0, (static_cast<double>(isl.height) / sh) * sheetRect.height());
-      const QPointF center = toWidget(hotspotIslandVisualCenterTexel(isl));
-      const double minSide = std::min(rw, rh);
-      const double hitRadius = std::clamp(minSide * 0.25, 5.5, 9.5);
-      const double dx = pos.x() - center.x();
-      const double dy = pos.y() - center.y();
-      const double distSq = dx * dx + dy * dy;
-      if (distSq <= hitRadius * hitRadius && distSq < bestDistSq)
+      for (const auto& isl : sheet.islands)
       {
-        bestDistSq = distSq;
-        bestDotId = isl.id;
+        if (!pointInsideIsland(isl))
+        {
+          continue;
+        }
+        const double rw = std::max(2.0, (static_cast<double>(isl.width) / sw) * sheetRect.width());
+        const double rh = std::max(2.0, (static_cast<double>(isl.height) / sh) * sheetRect.height());
+        const QPointF center = toWidget(hotspotIslandVisualCenterTexel(isl));
+        const double minSide = std::min(rw, rh);
+        const double hitRadius = std::min(std::clamp(minSide * 0.25, 2.5, 9.5), minSide * 0.30);
+        const double dx = pos.x() - center.x();
+        const double dy = pos.y() - center.y();
+        const double distSq = dx * dx + dy * dy;
+        if (distSq <= hitRadius * hitRadius && distSq < bestDistSq)
+        {
+          bestDistSq = distSq;
+          bestDotId = isl.id;
+        }
       }
     }
     if (bestDotId.has_value())
@@ -460,24 +609,9 @@ private:
     {
       return {};
     }
-    const double texX = ((pos.x() - sheetRect.left()) / sheetRect.width()) * sw;
-    const double texY = ((pos.y() - sheetRect.top()) / sheetRect.height()) * sh;
     for (auto it = sheet.islands.rbegin(); it != sheet.islands.rend(); ++it)
     {
-      if (
-        texX < it->x || texX > it->x + it->width || texY < it->y
-        || texY > it->y + it->height)
-      {
-        continue;
-      }
-      if (it->isPolygon())
-      {
-        if (mdl::pointInHotspotPolygon({texX, texY}, it->vertices))
-        {
-          return HitResult{HitZone::RegionBody, it->id};
-        }
-      }
-      else
+      if (pointInsideIsland(*it))
       {
         return HitResult{HitZone::RegionBody, it->id};
       }
@@ -536,15 +670,21 @@ private:
     }
   }
 
-  void ensureBackgroundCached(const mdl::HotspotEntry& entry)
+  void requestBackgroundAsync(const mdl::HotspotEntry& entry)
   {
-    if (m_cachedKey == entry.pathKey && m_cachedHash == entry.hash)
+    if (
+      (m_cachedKey == entry.pathKey && m_cachedHash == entry.hash)
+      || (m_pendingBgKey == entry.pathKey && m_pendingBgHash == entry.hash))
     {
       return;
     }
 
-    m_cachedKey = entry.pathKey;
-    m_cachedHash = entry.hash;
+    ++m_bgGeneration;
+    const auto gen = m_bgGeneration;
+    m_cachedKey.clear();
+    m_cachedHash.clear();
+    m_pendingBgKey = entry.pathKey;
+    m_pendingBgHash = entry.hash;
     m_cachedBackground = QPixmap{};
 
     const auto& map = m_document.map();
@@ -556,103 +696,205 @@ private:
       m_paletteLoaded = true;
     }
 
-    constexpr int MaxPreviewDim = 512;
-    const double sw = static_cast<double>(std::max(1, sheet.imageWidth));
-    const double sh = static_cast<double>(std::max(1, sheet.imageHeight));
-    const double scale =
-      std::min(1.0, static_cast<double>(MaxPreviewDim) / std::max(sw, sh));
-    const int pixW = std::max(1, static_cast<int>(std::lround(sw * scale)));
-    const int pixH = std::max(1, static_cast<int>(std::lround(sh * scale)));
-
-    QPixmap pix{pixW, pixH};
-    pix.fill(QColor{45, 48, 54});
-
-    QPainter p{&pix};
-    p.setRenderHint(QPainter::Antialiasing, true);
-    p.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    const auto toPix = [&](const QPointF& t) {
-      return QPointF{t.x() * scale, t.y() * scale};
-    };
-
-    bool drewPerIsland = false;
-    if (sheet.looseMode)
-    {
-      auto imgCache = std::unordered_map<std::string, QImage>{};
-      for (const auto& isl : sheet.islands)
+    // Resolve and open ref-counted fs::File handles on the GUI thread (zero decoding here)
+    auto pendingFiles =
+      std::vector<std::pair<std::string, std::vector<mdl::ResolvedMaterialImageFile>>>{};
+    auto seenMats = std::unordered_set<std::string>{};
+    const auto addMat = [&](const std::string& matName) {
+      if (matName.empty())
       {
-        if (isl.sourceMaterial.empty())
+        return;
+      }
+      const auto lower = kdl::str_to_lower(matName);
+      if (!seenMats.insert(lower).second)
+      {
+        return;
+      }
+      if (const auto* mat = map.materialManager().material(matName))
+      {
+        auto resolved = mdl::resolveMaterialPbrChannelFiles(
+          *mat, map.gameFileSystem(), "colour", &matCfg);
+        if (!resolved.empty())
         {
-          continue;
-        }
-        auto it = imgCache.find(isl.sourceMaterial);
-        if (it == imgCache.end())
-        {
-          QImage loaded;
-          if (const auto* mat = map.materialManager().material(isl.sourceMaterial))
-          {
-            if (const auto img = mdl::loadMaterialPbrChannelImage(
-                  *mat, map.gameFileSystem(), "colour", &matCfg, m_cachedPalette))
-            {
-              loaded = imgToQImage(*img);
-            }
-          }
-          it = imgCache.emplace(isl.sourceMaterial, std::move(loaded)).first;
-        }
-        if (!it->second.isNull())
-        {
-          const auto r = QRectF{
-            isl.x * scale,
-            isl.y * scale,
-            std::max(1.0, isl.width * scale),
-            std::max(1.0, isl.height * scale)};
-          if (isl.isPolygon())
-          {
-            p.save();
-            QPainterPath clip;
-            clip.addPolygon(hotspotIslandToQPolygonF(isl, toPix));
-            clip.closeSubpath();
-            p.setClipPath(clip);
-            p.drawImage(r, it->second);
-            p.restore();
-          }
-          else
-          {
-            p.drawImage(r, it->second);
-          }
-          drewPerIsland = true;
+          pendingFiles.emplace_back(lower, std::move(resolved));
         }
       }
-    }
-    if (!drewPerIsland && !sheet.materials.empty())
+    };
+    if (sheet.looseMode)
     {
-      if (const auto* mat = map.materialManager().material(sheet.materials.front()))
+      for (const auto& isl : sheet.islands)
       {
-        if (const auto img = mdl::loadMaterialPbrChannelImage(
-              *mat, map.gameFileSystem(), "colour", &matCfg, m_cachedPalette))
+        addMat(isl.sourceMaterial);
+      }
+    }
+    if (!sheet.materials.empty())
+    {
+      addMat(sheet.materials.front());
+    }
+
+    if (pendingFiles.empty())
+    {
+      m_cachedKey = entry.pathKey;
+      m_cachedHash = entry.hash;
+      m_pendingBgKey.clear();
+      m_pendingBgHash.clear();
+      return;
+    }
+
+    const auto self = QPointer<HotspotRegionPreviewWidget>{this};
+    const auto keyCopy = entry.pathKey;
+    const auto hashCopy = entry.hash;
+    auto sheetCopy = sheet;
+    auto paletteCopy = m_cachedPalette;
+
+    QThreadPool::globalInstance()->start(
+      [self,
+       gen,
+       keyCopy,
+       hashCopy,
+       sheetCopy = std::move(sheetCopy),
+       paletteCopy = std::move(paletteCopy),
+       pendingFiles = std::move(pendingFiles)]() mutable {
+        constexpr int MaxPreviewDim = 512;
+        const double sw = static_cast<double>(std::max(1, sheetCopy.imageWidth));
+        const double sh = static_cast<double>(std::max(1, sheetCopy.imageHeight));
+        const double scale =
+          std::min(1.0, static_cast<double>(MaxPreviewDim) / std::max(sw, sh));
+        const int pixW = std::max(1, static_cast<int>(std::lround(sw * scale)));
+        const int pixH = std::max(1, static_cast<int>(std::lround(sh * scale)));
+
+        auto decodedMap = std::unordered_map<std::string, QImage>{};
+        decodedMap.reserve(pendingFiles.size());
+        for (const auto& [lowerKey, candidates] : pendingFiles)
         {
-          const auto qimg = imgToQImage(*img);
-          if (!qimg.isNull())
+          if (
+            const auto img =
+              mdl::decodeFirstResolvedPbrImageFile(candidates, paletteCopy))
+          {
+            auto qimg = imgToQImage(*img);
+            if (!qimg.isNull() && (qimg.width() > MaxPreviewDim || qimg.height() > MaxPreviewDim))
+            {
+              qimg = qimg.scaled(
+                MaxPreviewDim,
+                MaxPreviewDim,
+                Qt::KeepAspectRatio,
+                Qt::SmoothTransformation);
+            }
+            if (!qimg.isNull())
+            {
+              decodedMap.emplace(lowerKey, std::move(qimg));
+            }
+          }
+        }
+
+        QImage bg{pixW, pixH, QImage::Format_RGBA8888};
+        bg.fill(QColor{45, 48, 54});
+        QPainter p{&bg};
+        p.setRenderHint(QPainter::Antialiasing, true);
+        p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        const auto toPix = [&](const QPointF& t) {
+          return QPointF{t.x() * scale, t.y() * scale};
+        };
+
+        bool drewPerIsland = false;
+        if (sheetCopy.looseMode)
+        {
+          for (const auto& isl : sheetCopy.islands)
+          {
+            if (isl.sourceMaterial.empty())
+            {
+              continue;
+            }
+            const auto it = decodedMap.find(kdl::str_to_lower(isl.sourceMaterial));
+            if (it == decodedMap.end() || it->second.isNull())
+            {
+              continue;
+            }
+            const auto r = QRectF{
+              isl.x * scale,
+              isl.y * scale,
+              std::max(1.0, isl.width * scale),
+              std::max(1.0, isl.height * scale)};
+            if (isl.isPolygon())
+            {
+              p.save();
+              QPainterPath clip;
+              clip.addPolygon(hotspotIslandToQPolygonF(isl, toPix));
+              clip.closeSubpath();
+              p.setClipPath(clip);
+              p.drawImage(r, it->second);
+              p.restore();
+            }
+            else
+            {
+              p.drawImage(r, it->second);
+            }
+            drewPerIsland = true;
+          }
+        }
+        if (!drewPerIsland && !sheetCopy.materials.empty())
+        {
+          const auto it = decodedMap.find(kdl::str_to_lower(sheetCopy.materials.front()));
+          if (it != decodedMap.end() && !it->second.isNull())
           {
             p.drawImage(
               QRectF{0.0, 0.0, static_cast<double>(pixW), static_cast<double>(pixH)},
-              qimg);
+              it->second);
           }
         }
-      }
-    }
+        p.end();
 
-    m_cachedBackground = std::move(pix);
+        if (auto* app = QCoreApplication::instance())
+        {
+          QMetaObject::invokeMethod(
+            app,
+            [self,
+             gen,
+             keyCopy = std::move(keyCopy),
+             hashCopy = std::move(hashCopy),
+             bg = std::move(bg)]() mutable {
+              if (!self || self->m_bgGeneration != gen)
+              {
+                return;
+              }
+              self->m_cachedKey = std::move(keyCopy);
+              self->m_cachedHash = std::move(hashCopy);
+              self->m_pendingBgKey.clear();
+              self->m_pendingBgHash.clear();
+              self->m_cachedBackground = QPixmap::fromImage(bg);
+              self->update();
+            },
+            Qt::QueuedConnection);
+        }
+      });
   }
 };
 
 HotspotInspector::HotspotInspector(const SidebarContext& context, QWidget* parent)
   : SidebarPanel{parent}
   , m_document{context.document}
+  , m_fitUpdateDelayer{new SignalDelayer{std::chrono::milliseconds{100}, this}}
 {
   setMinimumWidth(320);
   createGui(context.appController);
+  connect(
+    m_fitUpdateDelayer,
+    &SignalDelayer::processSignal,
+    this,
+    &HotspotInspector::updateFitDependentControls);
   connectObservers();
-  updateControls();
+  if (isOutOfSight())
+  {
+    m_fitControlsStale = true;
+    if (m_hotspotBrowser)
+    {
+      m_hotspotBrowser->setDeferred(true);
+    }
+  }
+  else
+  {
+    updateControls();
+  }
 }
 
 HotspotInspector::~HotspotInspector()
@@ -678,6 +920,97 @@ std::filesystem::path HotspotInspector::iconPath() const
 bool HotspotInspector::shownByDefault() const
 {
   return false;
+}
+
+bool HotspotInspector::isOutOfSight() const
+{
+  if (isWindow())
+  {
+    return false;
+  }
+  const auto* topLevel = window();
+  return !isVisible()
+         || !QRect{mapTo(topLevel, QPoint{0, 0}), size()}.intersects(topLevel->rect());
+}
+
+void HotspotInspector::panelShown()
+{
+  if (m_hotspotBrowser)
+  {
+    m_hotspotBrowser->setDeferred(false);
+    m_hotspotBrowser->refreshIfStale();
+  }
+  if (m_fitControlsStale)
+  {
+    updateControls();
+  }
+}
+
+void HotspotInspector::panelHidden()
+{
+  if (m_hotspotBrowser)
+  {
+    m_hotspotBrowser->setDeferred(true);
+  }
+}
+
+void HotspotInspector::changeEvent(QEvent* event)
+{
+  SidebarPanel::changeEvent(event);
+  if (event && event->type() == QEvent::ParentChange)
+  {
+    if (isOutOfSight())
+    {
+      m_fitControlsStale = true;
+      if (m_hotspotBrowser)
+      {
+        m_hotspotBrowser->setDeferred(true);
+      }
+    }
+    else
+    {
+      if (m_hotspotBrowser)
+      {
+        m_hotspotBrowser->setDeferred(false);
+        m_hotspotBrowser->refreshIfStale();
+      }
+      if (m_fitControlsStale)
+      {
+        updateControls();
+      }
+    }
+  }
+}
+
+void HotspotInspector::showEvent(QShowEvent* event)
+{
+  SidebarPanel::showEvent(event);
+  if (!isOutOfSight())
+  {
+    if (m_hotspotBrowser)
+    {
+      m_hotspotBrowser->setDeferred(false);
+      m_hotspotBrowser->refreshIfStale();
+    }
+    if (m_fitControlsStale)
+    {
+      updateControls();
+    }
+  }
+}
+
+void HotspotInspector::hideEvent(QHideEvent* event)
+{
+  SidebarPanel::hideEvent(event);
+  if (m_hotspotBrowser && isOutOfSight())
+  {
+    m_hotspotBrowser->setDeferred(true);
+  }
+}
+
+bool HotspotInspector::isBrowserDeferredForTesting() const
+{
+  return m_hotspotBrowser && m_hotspotBrowser->isDeferred();
 }
 
 std::string HotspotInspector::activeHotspotSheetKey() const
@@ -742,7 +1075,7 @@ void HotspotInspector::createGui(AppController& appController)
 
   m_previewWidget = new HotspotRegionPreviewWidget{m_document};
   m_previewWidget->onSelectedRegionChanged = [this](std::optional<uint32_t>) {
-    updateControls();
+    updateFastControls();
   };
 
   m_selectedRegionLabel = new QLabel{tr("Click a region to select; click center dot for ON/OFF")};
@@ -855,7 +1188,8 @@ void HotspotInspector::createGui(AppController& appController)
 
   // Bottom pane: Hotspot sheet browser (select/preview only)
   auto* browserPanel = new TitledPanel{tr("Hotspot Sheets")};
-  m_hotspotBrowser = new HotspotBrowser{appController, m_document};
+  m_hotspotBrowser =
+    new HotspotBrowser{appController, m_document, nullptr, isOutOfSight()};
   m_hotspotBrowser->setObjectName("HotspotInspector_HotspotBrowser");
   auto* browserLayout = new QVBoxLayout{};
   browserLayout->setContentsMargins(0, 0, 0, 0);
@@ -932,13 +1266,13 @@ void HotspotInspector::connectObservers()
     {
       m_previewWidget->invalidateCache();
     }
-    updateControls();
+    scheduleControlsUpdate();
   });
   m_notifierConnection += m_document.documentDidChangeNotifier.connect([this]() {
-    updateControls();
+    scheduleControlsUpdate();
   });
   m_notifierConnection += m_document.nodesDidChangeNotifier.connect([this](const auto&) {
-    updateControls();
+    scheduleControlsUpdate();
   });
   m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect([this](const auto&) {
     m_lastUnmatchedFaces.clear();
@@ -951,28 +1285,24 @@ void HotspotInspector::connectObservers()
         m_lastUnmatchedFaces.clear();
         m_lastUnmatchedPatches.clear();
       }
-      updateControls();
+      scheduleControlsUpdate();
     });
   m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect([this]() {
     if (m_previewWidget)
     {
       m_previewWidget->invalidateCache();
     }
-    updateControls();
+    scheduleControlsUpdate();
   });
   m_notifierConnection += m_document.hotspotLibraryDidChangeNotifier.connect([this]() {
     if (m_previewWidget)
     {
       m_previewWidget->invalidateCache();
     }
-    updateControls();
+    scheduleControlsUpdate();
   });
   m_notifierConnection += m_document.hotspotSessionDidChangeNotifier.connect([this]() {
-    if (m_previewWidget)
-    {
-      m_previewWidget->refresh();
-    }
-    updateControls();
+    scheduleControlsUpdate();
   });
 
   auto& prefs = PreferenceManager::instance();
@@ -986,8 +1316,43 @@ void HotspotInspector::connectObservers()
     });
 }
 
+void HotspotInspector::scheduleControlsUpdate()
+{
+  if (isOutOfSight())
+  {
+    m_fitControlsStale = true;
+    return;
+  }
+  updateFastControls();
+  m_fitControlsStale = true;
+  if (m_fitUpdateDelayer)
+  {
+    m_fitUpdateDelayer->queueSignal();
+  }
+  else
+  {
+    updateFitDependentControls();
+  }
+}
+
 void HotspotInspector::updateControls()
 {
+  if (isOutOfSight())
+  {
+    m_fitControlsStale = true;
+    return;
+  }
+  updateFastControls();
+  updateFitDependentControls();
+}
+
+void HotspotInspector::updateFastControls()
+{
+  if (m_previewWidget)
+  {
+    m_previewWidget->refresh();
+  }
+
   const auto& map = m_document.map();
   const auto& lib = map.hotspotLibrary();
   const auto& session = map.hotspotSessionState();
@@ -1000,92 +1365,7 @@ void HotspotInspector::updateControls()
   const bool hasPatches = !selection.allPatches().empty();
   const bool hasTargets = hasBrushFaces || hasPatches;
 
-  size_t totalSelectedSurfaces = 0u;
-  size_t fittedCount = 0u;
-  const auto& matMgr = map.materialManager();
-  if (hasBrushFaces)
-  {
-    const auto faces = selection.allBrushFaces();
-    totalSelectedSurfaces += faces.size();
-    for (const auto& fh : faces)
-    {
-      for (const auto* cand : lib.sheetsForMaterial(fh.face().materialName()))
-      {
-        if (
-          cand && cand->isValid()
-          && mdl::detectHotspotFit(fh.face(), cand->sheet, &matMgr).has_value())
-        {
-          ++fittedCount;
-          break;
-        }
-      }
-    }
-  }
-  if (hasPatches)
-  {
-    const auto patches = selection.allPatches();
-    totalSelectedSurfaces += patches.size();
-    for (const auto* patchNode : patches)
-    {
-      if (!patchNode)
-      {
-        continue;
-      }
-      for (const auto* cand : lib.sheetsForMaterial(patchNode->patch().materialName()))
-      {
-        if (
-          cand && cand->isValid()
-          && mdl::detectHotspotFit(patchNode->patch(), cand->sheet, &matMgr).has_value())
-        {
-          ++fittedCount;
-          break;
-        }
-      }
-    }
-  }
-
-  const QString surfaceWord =
-    (hasBrushFaces && hasPatches) ? tr("surface(s)")
-    : hasPatches                  ? tr("patch(es)")
-                                  : tr("face(s)");
-
-  if (hasValidSheet)
-  {
-    const size_t totalRegions = entry->sheet.islands.size();
-    const size_t disabledRegions = session.disabledIslandCount(entry->pathKey);
-    const size_t enabledRegions =
-      totalRegions > disabledRegions ? (totalRegions - disabledRegions) : 0u;
-    const auto sheetName = !entry->sheet.name.empty()
-                             ? QString::fromStdString(entry->sheet.name)
-                             : QString::fromStdString(entry->relativePathString);
-    QString status =
-      tr("Sheet: %1 (%2/%3 regions ON)").arg(sheetName).arg(enabledRegions).arg(totalRegions);
-    if (totalSelectedSurfaces > 0u)
-    {
-      status += tr("  \u2022  %1/%2 %3 fitted")
-                  .arg(fittedCount)
-                  .arg(totalSelectedSurfaces)
-                  .arg(surfaceWord);
-    }
-    m_statusLabel->setText(status);
-  }
-  else
-  {
-    if (totalSelectedSurfaces > 0u)
-    {
-      m_statusLabel->setText(
-        tr("No hotspot sheet selected  \u2022  %1/%2 %3 fitted")
-          .arg(fittedCount)
-          .arg(totalSelectedSurfaces)
-          .arg(surfaceWord));
-    }
-    else
-    {
-      m_statusLabel->setText(tr("No hotspot sheet selected"));
-    }
-  }
-
-  // Update per-region selection bar + Random Rotation toggle
+  // Update per-region selection bar + Random Rotation toggle (O(1))
   const auto selRegionId = selectedRegionId();
   const mdl::HotspotIsland* selIsland = nullptr;
   if (hasValidSheet && selRegionId.has_value())
@@ -1125,11 +1405,20 @@ void HotspotInspector::updateControls()
   }
 
   m_applyButton->setEnabled(hasValidSheet && hasTargets);
-  m_nextIslandButton->setEnabled(hasTargets && (hasValidSheet || fittedCount > 0u));
-  m_rerollButton->setEnabled(hasTargets && (hasValidSheet || fittedCount > 0u));
-  m_releaseButton->setEnabled(fittedCount > 0u);
+  if (hasTargets && hasValidSheet)
+  {
+    m_nextIslandButton->setEnabled(true);
+    m_rerollButton->setEnabled(true);
+  }
+  else if (!hasTargets)
+  {
+    m_nextIslandButton->setEnabled(false);
+    m_rerollButton->setEnabled(false);
+    m_releaseButton->setEnabled(false);
+  }
 
-  const size_t disabledCount = hasValidSheet ? session.disabledIslandCount(activeKey) : 0u;
+  const size_t disabledCount =
+    hasValidSheet ? session.disabledIslandCount(activeKey, entry->sheet) : 0u;
   m_enableAllButton->setEnabled(disabledCount > 0u);
   m_enableAllButton->setText(
     disabledCount > 0u ? tr("Enable All (%1 off)").arg(disabledCount) : tr("Enable All"));
@@ -1145,11 +1434,125 @@ void HotspotInspector::updateControls()
     m_unmatchedLabel->setText(
       tr("%1 surface(s) found no enabled region within tolerance").arg(unmatchedTotal));
   }
+}
 
-  if (m_previewWidget)
+void HotspotInspector::updateFitDependentControls()
+{
+  if (isOutOfSight())
   {
-    m_previewWidget->refresh();
+    m_fitControlsStale = true;
+    return;
   }
+  m_fitControlsStale = false;
+  ++m_fitScanCount;
+
+  const auto& map = m_document.map();
+  const auto& lib = map.hotspotLibrary();
+  const auto& session = map.hotspotSessionState();
+  const auto activeKey = activeHotspotSheetKey();
+  const auto* entry = !activeKey.empty() ? lib.entryForKey(activeKey) : nullptr;
+  const bool hasValidSheet = entry != nullptr && entry->isValid();
+
+  const auto& selection = map.selection();
+  const bool hasBrushFaces = selection.hasAnyBrushFaces();
+  const auto& patches = selection.allPatches();
+  const bool hasPatches = !patches.empty();
+  const bool hasTargets = hasBrushFaces || hasPatches;
+
+  size_t totalSelectedSurfaces = 0u;
+  size_t fittedCount = 0u;
+  const bool hasLibraryEntries = !lib.entries().empty();
+  const auto& matMgr = map.materialManager();
+  if (hasBrushFaces)
+  {
+    const auto& faces = selection.allBrushFaces();
+    totalSelectedSurfaces += faces.size();
+    if (hasLibraryEntries)
+    {
+      for (const auto& fh : faces)
+      {
+        for (const auto* cand : lib.sheetsForMaterial(fh.face().materialName()))
+        {
+          if (
+            cand && cand->isValid()
+            && mdl::detectHotspotFit(fh.face(), cand->sheet, &matMgr).has_value())
+          {
+            ++fittedCount;
+            break;
+          }
+        }
+      }
+    }
+  }
+  if (hasPatches)
+  {
+    totalSelectedSurfaces += patches.size();
+    if (hasLibraryEntries)
+    {
+      for (const auto* patchNode : patches)
+      {
+        if (!patchNode)
+        {
+          continue;
+        }
+        for (const auto* cand : lib.sheetsForMaterial(patchNode->patch().materialName()))
+        {
+          if (
+            cand && cand->isValid()
+            && mdl::detectHotspotFit(patchNode->patch(), cand->sheet, &matMgr).has_value())
+          {
+            ++fittedCount;
+            break;
+          }
+        }
+      }
+    }
+  }
+
+  const QString surfaceWord =
+    (hasBrushFaces && hasPatches) ? tr("surface(s)")
+    : hasPatches                  ? tr("patch(es)")
+                                  : tr("face(s)");
+
+  if (hasValidSheet)
+  {
+    const size_t totalRegions = entry->sheet.islands.size();
+    const size_t disabledRegions = session.disabledIslandCount(entry->pathKey, entry->sheet);
+    const size_t enabledRegions =
+      totalRegions > disabledRegions ? (totalRegions - disabledRegions) : 0u;
+    const auto sheetName = !entry->sheet.name.empty()
+                             ? QString::fromStdString(entry->sheet.name)
+                             : QString::fromStdString(entry->relativePathString);
+    QString status =
+      tr("Sheet: %1 (%2/%3 regions ON)").arg(sheetName).arg(enabledRegions).arg(totalRegions);
+    if (totalSelectedSurfaces > 0u)
+    {
+      status += tr("  \u2022  %1/%2 %3 fitted")
+                  .arg(fittedCount)
+                  .arg(totalSelectedSurfaces)
+                  .arg(surfaceWord);
+    }
+    m_statusLabel->setText(status);
+  }
+  else
+  {
+    if (totalSelectedSurfaces > 0u)
+    {
+      m_statusLabel->setText(
+        tr("No hotspot sheet selected  \u2022  %1/%2 %3 fitted")
+          .arg(fittedCount)
+          .arg(totalSelectedSurfaces)
+          .arg(surfaceWord));
+    }
+    else
+    {
+      m_statusLabel->setText(tr("No hotspot sheet selected"));
+    }
+  }
+
+  m_nextIslandButton->setEnabled(hasTargets && (hasValidSheet || fittedCount > 0u));
+  m_rerollButton->setEnabled(hasTargets && (hasValidSheet || fittedCount > 0u));
+  m_releaseButton->setEnabled(fittedCount > 0u);
 }
 
 void HotspotInspector::applyHotspotClicked()

@@ -61,6 +61,8 @@ public:
   {
   }
 
+  bool needsPickResult() const override { return false; }
+
   bool update(const InputState& inputState) override
   {
     const auto currentMousePos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
@@ -90,6 +92,8 @@ public:
     , m_lastMousePos{lastMousePos}
   {
   }
+
+  bool needsPickResult() const override { return false; }
 
   bool update(const InputState& inputState) override
   {

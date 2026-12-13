@@ -28,6 +28,7 @@
 
 #include "base/PreferenceManager.h"
 #include "gl/ActiveShader.h"
+#include "gl/FontManager.h"
 #include "gl/GlManager.h"
 #include "gl/PrimType.h"
 #include "gl/ResourceManager.h"
@@ -36,6 +37,7 @@
 #include "gl/VboManager.h"
 #include "gl/VertexArray.h"
 #include "gl/VertexType.h"
+#include "kd/set_temp.h"
 #include "prefs/Preferences.h"
 #include "render/Transformation.h"
 #include "ui/AppController.h"
@@ -92,10 +94,19 @@ RenderView::RenderView(AppController& appController, QWidget* parent)
   // Update any render view when resources were processed to reflect any changes
   m_notifierConnection +=
     m_appController.glManager().resourceManager().resourcesWereProcessedNotifier.connect(
-      [this](const auto&) { update(); });
+      [this](const auto&) {
+        const auto* top = window();
+        if (!top || !top->isVisible() || isVisible())
+        {
+          update();
+        }
+      });
 }
 
-RenderView::~RenderView() = default;
+RenderView::~RenderView()
+{
+  m_focusIndicatorArray = gl::VertexArray{};
+}
 
 void RenderView::keyPressEvent(QKeyEvent* event)
 {
@@ -223,6 +234,9 @@ bool RenderView::multisample() const
 
 void RenderView::initializeGL()
 {
+  m_focusIndicatorArray = gl::VertexArray{};
+  m_focusIndicatorWidth = 0.0f;
+  m_focusIndicatorHeight = 0.0f;
   doInitializeGL();
 }
 
@@ -234,13 +248,18 @@ void RenderView::resizeGL(int w, int h)
 
 void RenderView::render()
 {
+  const auto inRender = kdl::set_temp{m_inRender};
   auto gl = GlQt{glFunctions()};
 
-  processInput();
+  {
+    const auto processingInput = kdl::set_temp{m_processingInput};
+    processInput();
+  }
   clearBackground(gl);
   renderContents(gl);
   renderFocusIndicator(gl);
 
+#if !defined(Q_OS_WIN) && !defined(Q_OS_MACOS)
   // Work around a Qt/Wayland bug (QTBUG-110014, QTBUG-132197, QTBUG-119214) where
   // non-opaque alpha values left in a QOpenGLWidget's framebuffer by translucent draws
   // cause the Wayland compositor to blend the whole window against the desktop behind it.
@@ -251,6 +270,12 @@ void RenderView::render()
   gl.clearColor(0.0f, 0.0f, 0.0f, 1.0f);
   gl.clear(GL_COLOR_BUFFER_BIT);
   gl.popAttrib();
+#endif
+
+  // Flush queued buffer/texture/font frees on the already-current shared GL context so
+  // AppController::processGlResources() does not need an offscreen context switch.
+  vboManager().destroyPendingVbos(gl);
+  fontManager().destroyPendingFonts(gl);
 }
 
 void RenderView::processInput()
@@ -294,40 +319,48 @@ void RenderView::renderFocusIndicator(gl::Gl& gl)
 
     gl.disable(GL_DEPTH_TEST);
 
-    using Vertex = gl::VertexTypes::P3C4::Vertex;
-    auto array = gl::VertexArray::move(std::vector{
-      // top
-      Vertex{{0.0f, 0.0f, 0.0f}, outer.toVec()},
-      Vertex{{w, 0.0f, 0.0f}, outer.toVec()},
-      Vertex{{w - t, t, 0.0f}, inner.toVec()},
-      Vertex{{t, t, 0.0f}, inner.toVec()},
+    if (
+      !m_focusIndicatorArray.prepared() || m_focusIndicatorWidth != w
+      || m_focusIndicatorHeight != h || m_focusIndicatorColor != m_focusColor)
+    {
+      using Vertex = gl::VertexTypes::P3C4::Vertex;
+      m_focusIndicatorArray = gl::VertexArray::move(std::vector{
+        // top
+        Vertex{{0.0f, 0.0f, 0.0f}, outer.toVec()},
+        Vertex{{w, 0.0f, 0.0f}, outer.toVec()},
+        Vertex{{w - t, t, 0.0f}, inner.toVec()},
+        Vertex{{t, t, 0.0f}, inner.toVec()},
 
-      // right
-      Vertex{{w, 0.0f, 0.0f}, outer.toVec()},
-      Vertex{{w, h, 0.0f}, outer.toVec()},
-      Vertex{{w - t, h - t, 0.0f}, inner.toVec()},
-      Vertex{{w - t, t, 0.0f}, inner.toVec()},
+        // right
+        Vertex{{w, 0.0f, 0.0f}, outer.toVec()},
+        Vertex{{w, h, 0.0f}, outer.toVec()},
+        Vertex{{w - t, h - t, 0.0f}, inner.toVec()},
+        Vertex{{w - t, t, 0.0f}, inner.toVec()},
 
-      // bottom
-      Vertex{{w, h, 0.0f}, outer.toVec()},
-      Vertex{{0.0f, h, 0.0f}, outer.toVec()},
-      Vertex{{t, h - t, 0.0f}, inner.toVec()},
-      Vertex{{w - t, h - t, 0.0f}, inner.toVec()},
+        // bottom
+        Vertex{{w, h, 0.0f}, outer.toVec()},
+        Vertex{{0.0f, h, 0.0f}, outer.toVec()},
+        Vertex{{t, h - t, 0.0f}, inner.toVec()},
+        Vertex{{w - t, h - t, 0.0f}, inner.toVec()},
 
-      // left
-      Vertex{{0.0f, h, 0.0f}, outer.toVec()},
-      Vertex{{0.0f, 0.0f, 0.0f}, outer.toVec()},
-      Vertex{{t, t, 0.0f}, inner.toVec()},
-      Vertex{{t, h - t, 0.0f}, inner.toVec()},
-    });
+        // left
+        Vertex{{0.0f, h, 0.0f}, outer.toVec()},
+        Vertex{{0.0f, 0.0f, 0.0f}, outer.toVec()},
+        Vertex{{t, t, 0.0f}, inner.toVec()},
+        Vertex{{t, h - t, 0.0f}, inner.toVec()},
+      });
 
-    array.prepare(gl, vboManager());
+      m_focusIndicatorArray.prepare(gl, vboManager());
+      m_focusIndicatorWidth = w;
+      m_focusIndicatorHeight = h;
+      m_focusIndicatorColor = m_focusColor;
+    }
 
     auto shader = gl::ActiveShader{gl, shaderManager(), gl::Shaders::VaryingPCShader};
-    if (array.setup(gl, shader.program()))
+    if (m_focusIndicatorArray.setup(gl, shader.program()))
     {
-      array.render(gl, gl::PrimType::Quads);
-      array.cleanup(gl, shader.program());
+      m_focusIndicatorArray.render(gl, gl::PrimType::Quads);
+      m_focusIndicatorArray.cleanup(gl, shader.program());
     }
     gl.enable(GL_DEPTH_TEST);
   }

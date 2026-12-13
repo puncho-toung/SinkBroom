@@ -117,8 +117,23 @@ private:
   std::filesystem::path m_userRoot;
 
   std::vector<std::unique_ptr<HotspotEntry>> m_entries;
-  std::unordered_map<std::string, HotspotEntry*> m_entriesByKey;
-  std::unordered_map<std::string, std::vector<const HotspotEntry*>> m_entriesByMaterial;
+#ifdef _WIN32
+  std::unordered_map<std::string, HotspotEntry*, CiStringHash, CiStringEqual>
+    m_entriesByKey;
+#else
+  std::unordered_map<
+    std::string,
+    HotspotEntry*,
+    TransparentStringHash,
+    TransparentStringEqual>
+    m_entriesByKey;
+#endif
+  std::unordered_map<
+    std::string,
+    std::vector<const HotspotEntry*>,
+    CiStringHash,
+    CiStringEqual>
+    m_entriesByMaterial;
   std::vector<std::filesystem::path> m_directories;
 
   std::shared_ptr<std::atomic<std::uint64_t>> m_generation;
@@ -157,6 +172,7 @@ public:
   void processPendingResults();
 
   bool scanning() const;
+  bool scannedOnce() const;
   const std::vector<std::unique_ptr<HotspotEntry>>& entries() const;
   const std::vector<std::filesystem::path>& directories() const;
 

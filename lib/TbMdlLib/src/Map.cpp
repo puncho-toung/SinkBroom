@@ -92,6 +92,7 @@
 #include "mdl/NodeWriter.h"
 #include "mdl/NonIntegerVerticesValidator.h"
 #include "mdl/ObjSerializer.h"
+#include "mdl/HotspotFitter.h"
 #include "mdl/HotspotLibrary.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PointEntityWithBrushesValidator.h"
@@ -822,6 +823,19 @@ struct Map::AsyncSaveState
       }
     }
   }
+};
+
+struct Map::HotspotDragCache
+{
+  struct Entry
+  {
+    uint64_t baseId = 0u;
+    std::vector<std::optional<HotspotFittedFaceRecord>> baseRecords;
+    uint64_t latestId = 0u;
+    std::vector<std::optional<HotspotFittedFaceRecord>> latestRecords;
+  };
+  mutable std::mutex mutex;
+  std::unordered_map<const BrushNode*, Entry> entries;
 };
 
 Map::Map(
@@ -2850,12 +2864,87 @@ void Map::clearRepeatableCommands()
   m_repeatStack->clear();
 }
 
+bool Map::lookupHotspotDragFits(
+  const BrushNode* brushNode,
+  const uint64_t geometryId,
+  std::vector<std::optional<HotspotFittedFaceRecord>>& outRecords) const
+{
+  if (
+    !m_hotspotDragCache || !m_editorContext || !m_editorContext->hotspotDragInProgress()
+    || !brushNode || geometryId == 0u)
+  {
+    return false;
+  }
+  std::scoped_lock lock{m_hotspotDragCache->mutex};
+  const auto it = m_hotspotDragCache->entries.find(brushNode);
+  if (it == m_hotspotDragCache->entries.end())
+  {
+    return false;
+  }
+  if (it->second.baseId == geometryId)
+  {
+    outRecords = it->second.baseRecords;
+    return true;
+  }
+  if (it->second.latestId == geometryId)
+  {
+    outRecords = it->second.latestRecords;
+    return true;
+  }
+  return false;
+}
+
+void Map::storeHotspotDragFits(
+  const BrushNode* brushNode,
+  const uint64_t geometryId,
+  std::vector<std::optional<HotspotFittedFaceRecord>> records)
+{
+  if (
+    !m_hotspotDragCache || !m_editorContext || !m_editorContext->hotspotDragInProgress()
+    || !brushNode || geometryId == 0u)
+  {
+    return;
+  }
+  std::scoped_lock lock{m_hotspotDragCache->mutex};
+  auto& entry = m_hotspotDragCache->entries[brushNode];
+  if (entry.baseId == 0u)
+  {
+    entry.baseId = geometryId;
+    entry.baseRecords = std::move(records);
+    entry.latestId = 0u;
+    entry.latestRecords.clear();
+  }
+  else if (entry.baseId == geometryId)
+  {
+    entry.baseRecords = std::move(records);
+  }
+  else
+  {
+    entry.latestId = geometryId;
+    entry.latestRecords = std::move(records);
+  }
+}
+
+void Map::clearHotspotDragCache()
+{
+  if (!m_hotspotDragCache)
+  {
+    return;
+  }
+  std::scoped_lock lock{m_hotspotDragCache->mutex};
+  m_hotspotDragCache->entries.clear();
+}
+
 void Map::startTransaction(std::string name, const TransactionScope scope)
 {
   logger().debug() << "Starting transaction '" + name + "'";
   m_transactionScopeStack.push_back(scope);
   if (scope == TransactionScope::LongRunning)
   {
+    if (!m_hotspotDragCache)
+    {
+      m_hotspotDragCache = std::make_unique<HotspotDragCache>();
+    }
     m_editorContext->setHotspotDragInProgress(true);
   }
   m_commandProcessor->startTransaction(std::move(name), scope);
@@ -2888,6 +2977,7 @@ bool Map::commitTransaction()
       {
         shouldRefitAtRelease = m_editorContext->hotspotGeometryEditedDuringDrag();
         m_editorContext->setHotspotDragInProgress(false);
+        clearHotspotDragCache();
       }
     }
   }
@@ -2924,6 +3014,7 @@ void Map::cancelTransaction()
     if (!stillLongRunning)
     {
       m_editorContext->setHotspotDragInProgress(false);
+      clearHotspotDragCache();
     }
   }
   m_commandProcessor->rollbackTransaction();
@@ -2959,6 +3050,10 @@ bool Map::executeAndStore(std::unique_ptr<UndoableCommand>&& command)
 
 void Map::connectObservers()
 {
+  if (!m_hotspotDragCache)
+  {
+    m_hotspotDragCache = std::make_unique<HotspotDragCache>();
+  }
   m_notifierConnection += nodesWereAddedNotifier.connect(this, &Map::nodesWereAdded);
   m_notifierConnection +=
     nodesWillBeRemovedNotifier.connect(this, &Map::nodesWillBeRemoved);
@@ -3079,6 +3174,22 @@ void Map::nodesWereAdded(const std::vector<Node*>& nodes)
 
 void Map::nodesWillBeRemoved(const std::vector<Node*>& nodes)
 {
+  if (m_hotspotDragCache)
+  {
+    std::scoped_lock lock{m_hotspotDragCache->mutex};
+    if (!m_hotspotDragCache->entries.empty())
+    {
+      Node::visitAll(
+        nodes,
+        kdl::overload(
+          [](auto&& self, const WorldNode& w) { w.visitChildren(self); },
+          [](auto&& self, const LayerNode& l) { l.visitChildren(self); },
+          [](auto&& self, const GroupNode& g) { g.visitChildren(self); },
+          [](auto&& self, const EntityNode& e) { e.visitChildren(self); },
+          [&](const BrushNode& b) { m_hotspotDragCache->entries.erase(&b); },
+          [](const PatchNode&) {}));
+    }
+  }
   m_brushVertexIndex->onNodesWillBeRemoved(nodes);
   removeEntityLinks(nodes, true);
   invalidateEntityNameCollisions(nodes, true);
@@ -3292,6 +3403,7 @@ void Map::materialCollectionsWillChange()
 
 void Map::materialCollectionsDidChange()
 {
+  clearHotspotDragCache();
   m_tagManager->invalidateCache();
   // a material script added on disk is only found after the refresh
   refreshMaterialFileSystems();

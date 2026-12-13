@@ -51,6 +51,7 @@ class PickResult;
 namespace render
 {
 class BrushRenderer;
+class PatchRenderer;
 class RenderBatch;
 class RenderContext;
 } // namespace render
@@ -84,6 +85,8 @@ private:
 
   std::unique_ptr<render::BrushRenderer> m_remainingBrushRenderer;
   std::unique_ptr<render::BrushRenderer> m_clippedBrushRenderer;
+  std::unique_ptr<render::PatchRenderer> m_remainingPatchRenderer;
+  std::unique_ptr<render::PatchRenderer> m_clippedPatchRenderer;
 
   bool m_ignoreNotifications = false;
   bool m_dragging = false;
@@ -122,6 +125,7 @@ public:
 
 public:
   bool hasBrushes() const;
+  bool hasGeometry() const;
   bool canClip() const;
   void performClip();
 
@@ -161,7 +165,8 @@ private:
   void updateRenderers();
   void addBrushesToRenderer(
     const kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>>& map,
-    render::BrushRenderer& renderer);
+    render::BrushRenderer& brushRenderer,
+    render::PatchRenderer& patchRenderer);
 
   bool keepFrontBrushes() const;
   bool keepBackBrushes() const;

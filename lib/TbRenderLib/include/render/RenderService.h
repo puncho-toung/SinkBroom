@@ -87,6 +87,11 @@ public:
   void renderString(const gl::AttrString& string, const vm::vec3f& position);
   void renderString(const gl::AttrString& string, const TextAnchor& position);
   void renderHeadsUp(const gl::AttrString& string);
+  void renderBottomLeftOverlay(
+    const gl::AttrString& string,
+    float leftMargin,
+    float bottomMargin,
+    float opacity);
 
   void renderString(const std::string& string, const vm::vec3f& position);
   void renderString(const std::string& string, const TextAnchor& position);

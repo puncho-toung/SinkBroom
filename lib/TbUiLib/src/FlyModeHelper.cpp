@@ -19,7 +19,6 @@
 
 #include "ui/FlyModeHelper.h"
 
-#include <QElapsedTimer>
 #include <QMouseEvent>
 
 #include "base/PreferenceManager.h"
@@ -29,17 +28,12 @@
 
 #include "vm/vec.h"
 
+#include <algorithm>
+
 namespace tb::ui
 {
 namespace
 {
-
-qint64 msecsSinceReference()
-{
-  auto timer = QElapsedTimer{};
-  timer.start();
-  return timer.msecsSinceReference();
-}
 
 bool eventMatchesShortcut(
   const std::vector<KeySequence>& shortcuts, const QKeyEvent& event)
@@ -64,14 +58,17 @@ bool eventMatchesShortcut(
 
 FlyModeHelper::FlyModeHelper(gl::Camera& camera)
   : m_camera{camera}
-  , m_lastPollTime{msecsSinceReference()}
+  , m_lastPollTime{std::chrono::steady_clock::now()}
 {
 }
 
 void FlyModeHelper::pollAndUpdate()
 {
-  const auto currentTime = msecsSinceReference();
-  const auto time = float(currentTime - m_lastPollTime);
+  const auto currentTime = std::chrono::steady_clock::now();
+  const auto time = std::clamp(
+    std::chrono::duration<float, std::milli>(currentTime - m_lastPollTime).count(),
+    0.0f,
+    100.0f);
   m_lastPollTime = currentTime;
 
   if (anyKeyDown())
@@ -131,7 +128,7 @@ void FlyModeHelper::keyDown(QKeyEvent* event)
   if (anyKeyDown() && !wasAnyKeyDown)
   {
     // Reset the last polling time, otherwise the view will jump!
-    m_lastPollTime = msecsSinceReference();
+    m_lastPollTime = std::chrono::steady_clock::now();
   }
 }
 

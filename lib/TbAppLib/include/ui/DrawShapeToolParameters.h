@@ -36,6 +36,12 @@ public:
     NegY,
   };
 
+  enum class StairStyle
+  {
+    HorizontalLayers,
+    VerticalColumns
+  };
+
 private:
   // For axis aligned shapes
   vm::axis::type m_axis = vm::axis::z;
@@ -62,6 +68,7 @@ private:
   // For stair shapes
   double m_stepHeight = 16.0;
   StairDirection m_stairDirection = StairDirection::PosX;
+  StairStyle m_stairStyle = StairStyle::HorizontalLayers;
 
 public:
   Notifier<> parametersDidChangeNotifier;
@@ -95,6 +102,9 @@ public:
 
   StairDirection stairDirection() const;
   void setStairDirection(StairDirection stairDirection);
+
+  StairStyle stairStyle() const;
+  void setStairStyle(StairStyle stairStyle);
 };
 
 } // namespace tb::ui

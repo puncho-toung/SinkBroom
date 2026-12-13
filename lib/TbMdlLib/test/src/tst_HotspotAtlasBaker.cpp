@@ -498,4 +498,242 @@ TEST_CASE("HotspotAtlasBaker.bakeLoosePolygonAtlasWithDiagonalIsolationAndInsetD
   }
 }
 
+TEST_CASE("HotspotAtlasBaker.trimInsetDoesNotSmearTilingSeams")
+{
+  auto dir = ScopedTempDir{"trim_inset"};
+  const auto texDir = dir.path / "textures" / "src";
+  std::filesystem::create_directories(texDir);
+
+  // Horizontal gradient (R = x*4, G = y*4) for TrimU and TrimV verification
+  auto grad = img::Image{
+    64, 64, std::vector<unsigned char>(64 * 64 * 4u, 255u), img::ImageAlphaDomain::Opaque};
+  for (size_t y = 0; y < 64; ++y)
+  {
+    for (size_t x = 0; x < 64; ++x)
+    {
+      const size_t i = (y * 64 + x) * 4u;
+      grad.pixels[i + 0] = static_cast<unsigned char>(x * 4u);
+      grad.pixels[i + 1] = static_cast<unsigned char>(y * 4u);
+      grad.pixels[i + 2] = 100u;
+      grad.pixels[i + 3] = 255u;
+    }
+  }
+  REQUIRE(img::savePng(grad, texDir / "grad.png").is_success());
+
+  auto diskFs = fs::DiskFileSystem{dir.path};
+  auto logger = NullLogger{};
+  auto matMgr = gl::MaterialManager{logger};
+  auto mGrad = gl::Material{"textures/src/grad", gl::createTextureResource(gl::Texture{64, 64})};
+  mGrad.setDiffuseMapPath("textures/src/grad.png");
+  auto mats = std::vector<gl::Material>{};
+  mats.push_back(std::move(mGrad));
+  auto collections = std::vector<gl::MaterialCollection>{};
+  collections.emplace_back("src", std::move(mats));
+  matMgr.setMaterialCollections(std::move(collections));
+
+  auto sheet = HotspotSheet{};
+  sheet.name = "trim_seam_test";
+  sheet.looseMode = true;
+  sheet.imageWidth = 128;
+  sheet.imageHeight = 64;
+  sheet.inset = 4;
+  sheet.islands = {
+    HotspotIsland{
+      .id = 1,
+      .x = 0,
+      .y = 0,
+      .width = 64,
+      .height = 64,
+      .kind = HotspotIslandKind::TrimU,
+      .name = "TrimUStrip",
+      .sourceMaterial = "textures/src/grad"},
+    HotspotIsland{
+      .id = 2,
+      .x = 64,
+      .y = 0,
+      .width = 64,
+      .height = 64,
+      .kind = HotspotIslandKind::TrimV,
+      .name = "TrimVStrip",
+      .sourceMaterial = "textures/src/grad"},
+  };
+
+  const auto bakeOpts = HotspotAtlasBakeOptions{
+    .outputMaterialsDir = dir.path / "materials",
+    .outputTexturesDir = dir.path,
+    .materialName = "textures/hotspots/trim_seam_test",
+    .layoutWidth = 128,
+    .layoutHeight = 64,
+    .inset = 4};
+
+  const auto res = bakeHotspotAtlas(sheet, matMgr, diskFs, bakeOpts);
+  REQUIRE(res.is_success());
+
+  auto in = std::ifstream{res.value().baseColorPath, std::ios::binary};
+  const auto bytes = std::vector<unsigned char>{
+    std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+  const auto decoded = img::decodeImage(bytes.data(), bytes.size());
+  REQUIRE(decoded.is_success());
+  const auto& px = decoded.value().pixels;
+
+  // TrimU (x=0..63, y=0..63): U tiles seamlessly (no horizontal inset smear!), V has inset=4 padding.
+  // At y=32, x=0 must stay R=0 and x=1 must stay R=4 (not clamped/duplicated across x=0..3).
+  CHECK(px[(32u * 128u + 0u) * 4u + 0u] == 0u);
+  CHECK(px[(32u * 128u + 1u) * 4u + 0u] == 4u);
+  CHECK(px[(32u * 128u + 63u) * 4u + 0u] == 252u);
+  // Along V (non-tiling), top padding rows y=0..4 should be clamped equal to the first inner row y=4.
+  CHECK(px[(0u * 128u + 32u) * 4u + 1u] == px[(4u * 128u + 32u) * 4u + 1u]);
+
+  // TrimV (x=64..127, y=0..63): V tiles seamlessly (no vertical inset smear!), U has inset=4 padding.
+  // At x=96, y=0 must stay G=0 and y=1 must stay G=4.
+  CHECK(px[(0u * 128u + 96u) * 4u + 1u] == 0u);
+  CHECK(px[(1u * 128u + 96u) * 4u + 1u] == 4u);
+  CHECK(px[(63u * 128u + 96u) * 4u + 1u] == 252u);
+  // Along U (non-tiling), left padding cols x=64..68 should be clamped equal to x=68.
+  CHECK(px[(32u * 128u + 64u) * 4u + 0u] == px[(32u * 128u + 68u) * 4u + 0u]);
+}
+
+TEST_CASE("HotspotAtlasBaker.perfFreeSlotParityAndMultiIslandCache")
+{
+  SECTION("[P4] findFirstFreeHotspotSlot interval-skip matches brute force for snap 1/16/64")
+  {
+    const auto existing = std::vector<HotspotIsland>{
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 137, .height = 93},
+      HotspotIsland{.id = 2, .x = 137, .y = 11, .width = 119, .height = 70},
+      HotspotIsland{
+        .id = 3,
+        .x = 0,
+        .y = 93,
+        .width = 200,
+        .height = 100,
+        .vertices = {{0, 93}, {200, 93}, {100, 193}}},
+      HotspotIsland{.id = 4, .x = 256, .y = 0, .width = 128, .height = 128},
+      HotspotIsland{.id = 5, .x = 384, .y = 0, .width = 128, .height = 64},
+    };
+
+    const auto bruteForce =
+      [&](const int reqW, const int reqH, const int layoutW, const int layoutH, const int snap)
+      -> std::optional<std::pair<int, int>> {
+      const int step = std::max(1, snap);
+      for (int y = 0; y + reqH <= layoutH; y += step)
+      {
+        for (int x = 0; x + reqW <= layoutW; x += step)
+        {
+          auto cand = HotspotIsland{.x = x, .y = y, .width = reqW, .height = reqH};
+          bool overlaps = false;
+          for (const auto& isl : existing)
+          {
+            if (hotspotIslandsOverlap(cand, isl))
+            {
+              overlaps = true;
+              break;
+            }
+          }
+          if (!overlaps)
+          {
+            return std::pair<int, int>{x, y};
+          }
+        }
+      }
+      return std::nullopt;
+    };
+
+    for (const int snap : {1, 16, 64})
+    {
+      for (const auto& [reqW, reqH] :
+           std::vector<std::pair<int, int>>{{64, 64}, {128, 64}, {96, 96}, {256, 128}})
+      {
+        const auto expected = bruteForce(reqW, reqH, 512, 256, snap);
+        const auto actual = findFirstFreeHotspotSlot(
+          existing, "textures/new", reqW, reqH, 512, 256, snap, 8.0, 99u);
+        REQUIRE(actual.has_value() == expected.has_value());
+        if (expected.has_value())
+        {
+          CHECK(actual->x == expected->first);
+          CHECK(actual->y == expected->second);
+        }
+      }
+    }
+  }
+
+  SECTION("[P4] multi-island single-source bake and pad==0 polygon bake are exact")
+  {
+    auto dir = ScopedTempDir{"p4_multi_cache"};
+    const auto texDir = dir.path / "textures";
+    std::filesystem::create_directories(texDir);
+
+    // 128x128 quadrant image: TL red, TR green, BL blue, BR yellow
+    auto quad = img::Image{
+      128, 128, std::vector<unsigned char>(128 * 128 * 4u, 255u), img::ImageAlphaDomain::Opaque};
+    for (size_t y = 0; y < 128; ++y)
+    {
+      for (size_t x = 0; x < 128; ++x)
+      {
+        const size_t i = (y * 128 + x) * 4u;
+        quad.pixels[i + 0] = (y < 64) ? (x < 64 ? 220u : 20u) : (x < 64 ? 20u : 230u);
+        quad.pixels[i + 1] = (y < 64) ? (x < 64 ? 20u : 210u) : (x < 64 ? 30u : 220u);
+        quad.pixels[i + 2] = (y < 64) ? 20u : (x < 64 ? 225u : 20u);
+        quad.pixels[i + 3] = 255u;
+      }
+    }
+    REQUIRE(img::savePng(quad, texDir / "quad.png").is_success());
+
+    auto diskFs = fs::DiskFileSystem{dir.path};
+    auto logger = NullLogger{};
+    auto matMgr = gl::MaterialManager{logger};
+    auto m = gl::Material{"textures/quad", gl::createTextureResource(gl::Texture{128, 128})};
+    m.setDiffuseMapPath("textures/quad.png");
+    auto mats = std::vector<gl::Material>{};
+    mats.push_back(std::move(m));
+    auto cols = std::vector<gl::MaterialCollection>{};
+    cols.emplace_back("root", std::move(mats));
+    matMgr.setMaterialCollections(std::move(cols));
+
+    auto sheet = HotspotSheet{};
+    sheet.name = "quad_sheet";
+    sheet.looseMode = false;
+    sheet.materials = {"textures/quad"};
+    sheet.imageWidth = 128;
+    sheet.imageHeight = 128;
+    sheet.islands = {
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 64, .height = 64},
+      HotspotIsland{.id = 2, .x = 64, .y = 0, .width = 64, .height = 64},
+      HotspotIsland{.id = 3, .x = 0, .y = 64, .width = 64, .height = 64},
+      HotspotIsland{
+        .id = 4,
+        .x = 64,
+        .y = 64,
+        .width = 64,
+        .height = 64,
+        .vertices = {{64, 64}, {128, 64}, {128, 128}}},
+    };
+
+    const auto res = bakeHotspotAtlas(
+      sheet,
+      matMgr,
+      diskFs,
+      HotspotAtlasBakeOptions{
+        .outputMaterialsDir = dir.path / "materials",
+        .outputTexturesDir = dir.path,
+        .materialName = "textures/hotspots/quad_baked",
+        .layoutWidth = 128,
+        .layoutHeight = 128,
+        .inset = 0});
+    REQUIRE(res.is_success());
+
+    auto in = std::ifstream{res.value().baseColorPath, std::ios::binary};
+    const auto bytes = std::vector<unsigned char>{
+      std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    const auto dec = img::decodeImage(bytes.data(), bytes.size());
+    REQUIRE(dec.is_success());
+    const auto& px = dec.value().pixels;
+    // TL red, TR green, BL blue, BR upper-right triangle yellow
+    CHECK(px[(16u * 128u + 16u) * 4u + 0u] == 220u);
+    CHECK(px[(16u * 128u + 80u) * 4u + 1u] == 210u);
+    CHECK(px[(80u * 128u + 16u) * 4u + 2u] == 225u);
+    CHECK(px[(72u * 128u + 116u) * 4u + 0u] == 230u);
+    CHECK(px[(72u * 128u + 116u) * 4u + 1u] == 220u);
+  }
+}
+
 } // namespace tb::mdl

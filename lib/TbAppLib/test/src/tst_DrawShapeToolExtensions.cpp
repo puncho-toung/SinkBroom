@@ -469,6 +469,142 @@ TEST_CASE("DrawShapeToolStairsExtension")
       REQUIRE(result.is_success());
     }
   }
+
+  SECTION("HorizontalLayers and VerticalColumns exact step bounds across directions")
+  {
+    const auto bounds = vm::bbox3d{{0, 0, 0}, {128, 64, 64}};
+    parameters.setStepHeight(16.0);
+
+    SECTION("HorizontalLayers")
+    {
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::HorizontalLayers);
+
+      SECTION("+X")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::PosX);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{32.0 * double(i), 0.0, 16.0 * double(i)}, {128.0, 64.0, 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("-X")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::NegX);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{0.0, 0.0, 16.0 * double(i)}, {128.0 - 32.0 * double(i), 64.0, 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("+Y")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::PosY);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{0.0, 16.0 * double(i), 16.0 * double(i)}, {128.0, 64.0, 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("-Y")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::NegY);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{0.0, 0.0, 16.0 * double(i)}, {128.0, 64.0 - 16.0 * double(i), 16.0 * double(i + 1)}});
+        }
+      }
+    }
+
+    SECTION("VerticalColumns")
+    {
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
+
+      SECTION("+X")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::PosX);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{32.0 * double(i), 0.0, 0.0}, {32.0 * double(i + 1), 64.0, 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("-X")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::NegX);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{128.0 - 32.0 * double(i + 1), 0.0, 0.0}, {128.0 - 32.0 * double(i), 64.0, 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("+Y")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::PosY);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{0.0, 16.0 * double(i), 0.0}, {128.0, 16.0 * double(i + 1), 16.0 * double(i + 1)}});
+        }
+      }
+
+      SECTION("-Y")
+      {
+        parameters.setStairDirection(DrawShapeToolParameters::StairDirection::NegY);
+        const auto result = extension.createBrushes(bounds, parameters);
+        REQUIRE(result.is_success());
+        const auto& brushes = result.value();
+        REQUIRE(brushes.size() == 4u);
+        for (size_t i = 0u; i < 4u; ++i)
+        {
+          CHECK(
+            brushes[i].bounds()
+            == vm::bbox3d{{0.0, 64.0 - 16.0 * double(i + 1), 0.0}, {128.0, 64.0 - 16.0 * double(i), 16.0 * double(i + 1)}});
+        }
+      }
+    }
+  }
 }
 
 TEST_CASE("DrawShapeToolArchExtension")
@@ -527,6 +663,8 @@ TEST_CASE("DrawShapeToolParameters")
     REQUIRE(parameters.accuracy() == 1);
     REQUIRE(parameters.stepHeight() == 16.0);
     REQUIRE(parameters.stairDirection() == DrawShapeToolParameters::StairDirection::PosX);
+    REQUIRE(
+      parameters.stairStyle() == DrawShapeToolParameters::StairStyle::HorizontalLayers);
   }
 
   SECTION("Axis modifications")
@@ -683,6 +821,22 @@ TEST_CASE("DrawShapeToolParameters")
     parameters.setStairDirection(DrawShapeToolParameters::StairDirection::PosY);
     REQUIRE(parameters.stairDirection() == DrawShapeToolParameters::StairDirection::PosY);
     CHECK(parametersDidChange.notifications.size() == 2u);
+  }
+
+  SECTION("StairStyle modifications")
+  {
+    auto parametersDidChange = Observer<>{parameters.parametersDidChangeNotifier};
+
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::HorizontalLayers);
+    CHECK(parametersDidChange.notifications.empty());
+
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
+    REQUIRE(
+      parameters.stairStyle() == DrawShapeToolParameters::StairStyle::VerticalColumns);
+    CHECK(parametersDidChange.notifications.size() == 1u);
+
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
+    CHECK(parametersDidChange.notifications.size() == 1u);
   }
 
   SECTION("CircleShape modifications")

@@ -74,6 +74,7 @@ private:
   std::function<void(const InputState&)> m_onUpdate;
   std::function<void()> m_onCommit;
   std::function<void()> m_onCancel;
+  std::chrono::steady_clock::time_point m_startedAt = std::chrono::steady_clock::now();
 
 public:
   ShapeVolumeExtrudeTracker(
@@ -113,6 +114,13 @@ public:
 
   void cancel() override
   {
+    // InputEventRecorder turns a quick (<100ms) click with >=2px cursor drift into
+    // DragStart + CancelEvent (suppressing Click). Do not destroy the pending shape
+    // draft in that window so the immediately following Click/Up commits cleanly.
+    if (std::chrono::steady_clock::now() - m_startedAt < std::chrono::milliseconds{110})
+    {
+      return;
+    }
     if (m_onCancel)
     {
       m_onCancel();
@@ -177,7 +185,63 @@ ShapeVolumeDraft makeShapeVolumeDraft(
     .startMouseY = releaseMouseY,
     .heightMoved = false,
     .sheetAxis = sheetAxis,
+    .stage1Released = false,
+    .confirmClickArmed = false,
+    .createdAt = std::chrono::steady_clock::now(),
   };
+}
+
+bool isShapeVolumeConfirmGateOpen(const ShapeVolumeDraft& draft)
+{
+  return draft.stage1Released
+         && (draft.confirmClickArmed || draft.heightMoved
+             || (std::chrono::steady_clock::now() - draft.createdAt
+                 >= ShapeVolumeConfirmBounceGuard));
+}
+
+void noteShapeVolumeMouseDown(ShapeVolumeDraft& draft, const InputState& inputState)
+{
+  if (
+    inputState.mouseButtonsPressed(MouseButtons::Left) && draft.stage1Released
+    && (draft.heightMoved
+        || (std::chrono::steady_clock::now() - draft.createdAt
+            >= ShapeVolumeConfirmBounceGuard)))
+  {
+    draft.confirmClickArmed = true;
+  }
+}
+
+bool consumeShapeVolumeMouseUp(ShapeVolumeDraft& draft, const InputState& inputState)
+{
+  if (!inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    return false;
+  }
+  if (!draft.stage1Released)
+  {
+    draft.stage1Released = true;
+    return false;
+  }
+  if (draft.confirmClickArmed)
+  {
+    draft.confirmClickArmed = false;
+    return true;
+  }
+  return false;
+}
+
+bool canCommitShapeVolumeOnClick(ShapeVolumeDraft& draft, const InputState& inputState)
+{
+  if (!inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    return false;
+  }
+  if (!isShapeVolumeConfirmGateOpen(draft))
+  {
+    return false;
+  }
+  draft.confirmClickArmed = false;
+  return true;
 }
 
 bool updateShapeVolumeDraftFromInput(
@@ -187,6 +251,10 @@ bool updateShapeVolumeDraftFromInput(
   const vm::bbox3d& worldBounds,
   const bool forceTrack)
 {
+  if (!inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    draft.stage1Released = true;
+  }
   const float disp = std::hypot(
     inputState.mouseX() - draft.startMouseX, inputState.mouseY() - draft.startMouseY);
   const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
@@ -210,7 +278,9 @@ bool updateShapeVolumeDraftFromInput(
   {
     const auto line = vm::line3d{draft.extrusionAnchor, axisVec};
     const auto dist = vm::distance(inputState.pickRay(), line);
-    if (!dist.parallel)
+    if (
+      !dist.parallel && dist.position1 > 1e-4
+      && std::abs(vm::dot(inputState.pickRay().direction, axisVec)) < 0.995)
     {
       const auto hitPt = line.point + line.direction * dist.position2;
       targetCoord = grid.snap(hitPt[axis]);
@@ -280,7 +350,7 @@ void renderShapeVolumeOverlay(
   renderService.setForegroundColor(pref(Preferences::InfoOverlayTextColor));
   renderService.setBackgroundColor(pref(Preferences::InfoOverlayBackgroundColor));
   renderService.renderHeadsUp(fmt::format(
-    "{} 3D Volume ({:.0f} x {:.0f} x {:.0f}) | Move: Height, Shift: 1:1, Click/Enter: Create, Esc/RMB: Cancel",
+    "{} 3D Volume ({:.0f} x {:.0f} x {:.0f}) | Move: Height, Shift: 1:1, Left Click/Enter: Create, Esc/RMB: Cancel",
     shapeName,
     sz.x(),
     sz.y(),

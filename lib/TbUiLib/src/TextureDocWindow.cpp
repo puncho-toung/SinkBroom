@@ -26,6 +26,7 @@
 #include <QGuiApplication>
 #include <QKeySequence>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMenuBar>
 #include <QMessageBox>
 #include <QMoveEvent>
@@ -50,6 +51,7 @@
 #include "ui/AppController.h"
 #include "ui/HotspotEditorRegistry.h"
 #include "ui/HotspotLibraryController.h"
+#include "ui/HotspotSheetCanvas.h"
 #include "ui/HotspotSheetEditorWidget.h"
 #include "ui/MapDocument.h"
 #include "ui/MaterialAssemblerPreviewWindow.h"
@@ -140,6 +142,7 @@ TextureDocWindow::TextureDocWindow(
   connect(m_tabs, &QTabWidget::currentChanged, this, [this](int) {
     updateWindowTitle();
     updateUndoRedoActions();
+    updateTabActionStates();
     syncPreviewWindowVisibility();
   });
   connect(
@@ -204,13 +207,11 @@ TextureDocWindow::TextureDocWindow(
     &MaterialAssemblerWidget::createHotspotSheetRequested,
     this,
     [this](const std::string& registeredMaterialName, const double defaultDensity) {
-      openNewSingleSource(registeredMaterialName);
-      if (m_hotspotEditor)
+      if (!confirmCloseHotspotEditor())
       {
-        auto sheet = m_hotspotEditor->sheet();
-        sheet.density = defaultDensity;
-        m_hotspotEditor->loadSheet(sheet, {});
+        return;
       }
+      openNewSingleSource(registeredMaterialName, defaultDensity);
       m_tabs->setCurrentWidget(m_hotspotEditor);
       updateWindowTitle();
     });
@@ -347,10 +348,27 @@ TextureDocWindow::TextureDocWindow(
 
   updateWindowTitle();
   updateUndoRedoActions();
+  updateTabActionStates();
 }
 
 TextureDocWindow::~TextureDocWindow()
 {
+  if (m_hotspotEditor)
+  {
+    m_hotspotEditor->disconnect(this);
+    if (auto* stack = m_hotspotEditor->undoStack())
+    {
+      stack->disconnect(this);
+    }
+  }
+  if (m_materialAssembler)
+  {
+    m_materialAssembler->disconnect(this);
+    if (auto* stack = m_materialAssembler->undoStack())
+    {
+      stack->disconnect(this);
+    }
+  }
   HotspotEditorRegistry::instance().unregisterTextureDocWindow(this);
   HotspotEditorRegistry::instance().unregisterWindow(this);
   if (m_assemblerPreviewWindow)
@@ -394,6 +412,54 @@ bool TextureDocWindow::isMaterialAssemblerTabActive() const
   return m_tabs && m_materialAssembler && m_tabs->currentWidget() == m_materialAssembler;
 }
 
+bool TextureDocWindow::isClosing() const
+{
+  return m_closing;
+}
+
+void TextureDocWindow::updateTabActionStates()
+{
+  const bool onHotspotTab = !isMaterialAssemblerTabActive();
+  for (auto* act : {
+         m_saveAsAction,
+         m_bakeAction,
+         m_duplicateAction,
+         m_deleteAction,
+         m_splitAction,
+         m_zoomFitAction,
+         m_multiSourceAction})
+  {
+    if (act)
+    {
+      act->setEnabled(onHotspotTab);
+    }
+  }
+}
+
+bool TextureDocWindow::confirmCloseHotspotEditor()
+{
+  if (!m_hotspotEditor || !m_hotspotEditor->isDirty())
+  {
+    return true;
+  }
+  const auto choice = QMessageBox::question(
+    this,
+    tr("Unsaved Hotspot Sheet"),
+    tr("Save changes to '%1' before closing?")
+      .arg(QString::fromStdString(m_hotspotEditor->sheet().name)),
+    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+    QMessageBox::Save);
+  if (choice == QMessageBox::Cancel)
+  {
+    return false;
+  }
+  if (choice == QMessageBox::Save && !m_hotspotEditor->saveLooseSheet(false))
+  {
+    return false;
+  }
+  return true;
+}
+
 void TextureDocWindow::createMenus()
 {
   auto* fileMenu = menuBar()->addMenu(tr("&File"));
@@ -410,15 +476,21 @@ void TextureDocWindow::createMenus()
     }
   });
 
-  auto* saveAsAct = fileMenu->addAction(tr("Save &As..."));
-  saveAsAct->setShortcut(QKeySequence::SaveAs);
-  connect(saveAsAct, &QAction::triggered, this, [this]() {
-    m_hotspotEditor->saveLooseSheet(true);
+  m_saveAsAction = fileMenu->addAction(tr("Save &As..."));
+  m_saveAsAction->setShortcut(QKeySequence::SaveAs);
+  connect(m_saveAsAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
+    {
+      m_hotspotEditor->saveLooseSheet(true);
+    }
   });
 
-  auto* bakeAct = fileMenu->addAction(tr("&Bake as Unified Atlas..."));
-  connect(bakeAct, &QAction::triggered, this, [this]() {
-    m_hotspotEditor->bakeUnifiedAtlas();
+  m_bakeAction = fileMenu->addAction(tr("&Bake as Unified Atlas..."));
+  connect(m_bakeAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
+    {
+      m_hotspotEditor->bakeUnifiedAtlas();
+    }
   });
 
   fileMenu->addSeparator();
@@ -511,55 +583,65 @@ void TextureDocWindow::createMenus()
     }
   });
 
-  const auto textInputFocused = []() {
-    auto* fw = QApplication::focusWidget();
-    return qobject_cast<QLineEdit*>(fw) != nullptr
-           || qobject_cast<QAbstractSpinBox*>(fw) != nullptr
-           || qobject_cast<QPlainTextEdit*>(fw) != nullptr;
-  };
-
   editMenu->addSeparator();
-  auto* dupAct = editMenu->addAction(tr("&Duplicate"));
-  dupAct->setShortcut(QKeySequence{Qt::CTRL | Qt::Key_D});
-  connect(dupAct, &QAction::triggered, this, [this, textInputFocused]() {
-    if (!textInputFocused() && !isMaterialAssemblerTabActive())
+  m_duplicateAction = editMenu->addAction(tr("&Duplicate"));
+  m_duplicateAction->setShortcut(QKeySequence{Qt::CTRL | Qt::Key_D});
+  m_duplicateAction->setShortcutContext(Qt::WidgetShortcut);
+  connect(m_duplicateAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
     {
       m_hotspotEditor->duplicateSelectedIslands();
     }
   });
 
-  auto* delAct = editMenu->addAction(tr("De&lete"));
-  delAct->setShortcut(QKeySequence::Delete);
-  connect(delAct, &QAction::triggered, this, [this, textInputFocused]() {
-    if (!textInputFocused() && !isMaterialAssemblerTabActive())
+  m_deleteAction = editMenu->addAction(tr("De&lete"));
+  m_deleteAction->setShortcut(QKeySequence::Delete);
+  m_deleteAction->setShortcutContext(Qt::WidgetShortcut);
+  connect(m_deleteAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
     {
       m_hotspotEditor->deleteSelectedIslands();
     }
   });
 
-  auto* splitAct = editMenu->addAction(tr("&Split into Rows && Columns..."));
-  connect(
-    splitAct,
-    &QAction::triggered,
-    m_hotspotEditor,
-    &HotspotSheetEditorWidget::splitSelectedIsland);
+  m_splitAction = editMenu->addAction(tr("&Split into Rows && Columns..."));
+  connect(m_splitAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
+    {
+      m_hotspotEditor->splitSelectedIsland();
+    }
+  });
 
   auto* viewMenu = menuBar()->addMenu(tr("&View"));
-  auto* fitAct = viewMenu->addAction(tr("Zoom to &Fit"));
-  fitAct->setShortcut(QKeySequence{Qt::Key_Home});
-  connect(fitAct, &QAction::triggered, this, [this, textInputFocused]() {
-    if (!textInputFocused() && !isMaterialAssemblerTabActive())
+  m_zoomFitAction = viewMenu->addAction(tr("Zoom to &Fit"));
+  m_zoomFitAction->setShortcut(QKeySequence{Qt::Key_Home});
+  m_zoomFitAction->setShortcutContext(Qt::WidgetShortcut);
+  connect(m_zoomFitAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
     {
       m_hotspotEditor->zoomToFit();
     }
   });
 
-  auto* multiAct = viewMenu->addAction(tr("&Multi-Source Material Picker..."));
-  connect(
-    multiAct,
-    &QAction::triggered,
-    m_hotspotEditor,
-    &HotspotSheetEditorWidget::openMultiSourceBrowser);
+  if (auto* canvas = m_hotspotEditor->canvas())
+  {
+    canvas->addAction(m_duplicateAction);
+    canvas->addAction(m_deleteAction);
+    canvas->addAction(m_zoomFitAction);
+  }
+  if (auto* list = m_hotspotEditor->islandList())
+  {
+    list->addAction(m_duplicateAction);
+    list->addAction(m_deleteAction);
+  }
+
+  m_multiSourceAction = viewMenu->addAction(tr("&Multi-Source Material Picker..."));
+  connect(m_multiSourceAction, &QAction::triggered, this, [this]() {
+    if (!isMaterialAssemblerTabActive())
+    {
+      m_hotspotEditor->openMultiSourceBrowser();
+    }
+  });
 
   viewMenu->addSeparator();
   m_dockPreviewAction = viewMenu->addAction(tr("&Dock Material Preview"));
@@ -845,6 +927,10 @@ void TextureDocWindow::syncPreviewWindowVisibility()
 
 void TextureDocWindow::saveWindowSettings()
 {
+  if (!m_initialLayoutApplied)
+  {
+    return;
+  }
   saveWidgetGeometry(this);
   if (m_assemblerPreviewWindow && m_previewGeometryPlaced)
   {
@@ -857,11 +943,16 @@ void TextureDocWindow::saveWindowSettings()
   }
 }
 
-void TextureDocWindow::openNewSingleSource(const std::string& baseMaterialName)
+void TextureDocWindow::openNewSingleSource(
+  const std::string& baseMaterialName, const std::optional<double> defaultDensity)
 {
   auto sheet = mdl::HotspotSheet{};
   sheet.name = "Untitled";
   sheet.looseMode = false;
+  if (defaultDensity.has_value() && *defaultDensity > 0.0)
+  {
+    sheet.density = *defaultDensity;
+  }
   if (!baseMaterialName.empty())
   {
     sheet.materials = {baseMaterialName};
@@ -1036,50 +1127,28 @@ void TextureDocWindow::moveEvent(QMoveEvent* event)
 
 void TextureDocWindow::closeEvent(QCloseEvent* event)
 {
-  if (m_hotspotEditor->isDirty())
+  if (m_closing)
   {
-    const auto choice = QMessageBox::question(
-      this,
-      tr("Unsaved Hotspot Sheet"),
-      tr("Save changes to '%1' before closing?")
-        .arg(QString::fromStdString(m_hotspotEditor->sheet().name)),
-      QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
-      QMessageBox::Save);
-    if (choice == QMessageBox::Cancel)
-    {
-      event->ignore();
-      return;
-    }
-    if (choice == QMessageBox::Save && !m_hotspotEditor->saveLooseSheet(false))
-    {
-      event->ignore();
-      return;
-    }
+    event->accept();
+    return;
   }
-  if (m_materialAssembler && m_materialAssembler->isDirty())
+  if (!confirmCloseHotspotEditor())
   {
-    const auto matName = m_materialAssembler->spec().name.empty()
-                           ? tr("Untitled Material")
-                           : QString::fromStdString(m_materialAssembler->spec().name);
-    const auto choice = QMessageBox::question(
-      this,
-      tr("Unsaved Material"),
-      tr("Save changes to material '%1' before closing?").arg(matName),
-      QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
-      QMessageBox::Save);
-    if (choice == QMessageBox::Cancel)
-    {
-      event->ignore();
-      return;
-    }
-    if (choice == QMessageBox::Save && !m_materialAssembler->saveMaterial())
-    {
-      event->ignore();
-      return;
-    }
+    event->ignore();
+    return;
+  }
+  if (m_materialAssembler && !m_materialAssembler->confirmDiscardChanges())
+  {
+    event->ignore();
+    return;
   }
 
+  m_closing = true;
   saveWindowSettings();
+  if (m_hotspotEditor)
+  {
+    m_hotspotEditor->closeMultiSourceBrowser();
+  }
   if (m_assemblerPreviewWindow)
   {
     if (m_materialAssembler && !m_materialAssembler->isPreviewDocked())
@@ -1090,8 +1159,11 @@ void TextureDocWindow::closeEvent(QCloseEvent* event)
     m_assemblerPreviewWindow = nullptr;
   }
 
-  HotspotEditorRegistry::instance().unregisterTextureDocWindow(this);
-  HotspotEditorRegistry::instance().unregisterWindow(this);
+  // Unregister open sheet keys immediately so reopening/deleting the file won't target a
+  // pending-delete window, but keep this window registered in m_textureDocWindows until
+  // ~TextureDocWindow() so ~MapWindow() still synchronously deletes it before tearing
+  // down m_document.
+  HotspotEditorRegistry::instance().unregisterSheetsForWindow(this);
   event->accept();
 }
 

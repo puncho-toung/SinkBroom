@@ -572,6 +572,7 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
   }
 
   m_showSoftBoundsCheckBox = new QCheckBox{tr("Show soft bounds")};
+  m_showViewportStatsCheckBox = new QCheckBox{tr("Show viewport stats")};
 
   auto* restoreDefualtsButton = new QPushButton{tr("Restore Defaults")};
   setEmphasizedStyle(restoreDefualtsButton);
@@ -611,6 +612,11 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
     this,
     &ViewEditor::showSoftMapBoundsChanged);
   connect(
+    m_showViewportStatsCheckBox,
+    &QAbstractButton::clicked,
+    this,
+    &ViewEditor::showViewportStatsChanged);
+  connect(
     restoreDefualtsButton,
     &QAbstractButton::clicked,
     this,
@@ -643,6 +649,7 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
   }
 
   layout->addWidget(m_showSoftBoundsCheckBox);
+  layout->addWidget(m_showViewportStatsCheckBox);
   layout->addSpacing(LayoutConstants::MediumVMargin);
   layout->addWidget(restoreDefualtsButton, 0, Qt::AlignHCenter);
 
@@ -718,6 +725,7 @@ void ViewEditor::refreshRendererPanel()
       true);
   }
   m_showSoftBoundsCheckBox->setChecked(pref(Preferences::ShowSoftMapBounds));
+  m_showViewportStatsCheckBox->setChecked(pref(Preferences::ShowViewportStats));
 }
 
 void ViewEditor::showEntityClassnamesChanged(const bool checked)
@@ -851,6 +859,11 @@ void ViewEditor::showSoftMapBoundsChanged(const bool checked)
   setPref(Preferences::ShowSoftMapBounds, checked);
 }
 
+void ViewEditor::showViewportStatsChanged(const bool checked)
+{
+  setPref(Preferences::ShowViewportStats, checked);
+}
+
 void ViewEditor::restoreDefaultsClicked()
 {
   auto& prefs = PreferenceManager::instance();
@@ -864,6 +877,7 @@ void ViewEditor::restoreDefaultsClicked()
   prefs.resetToDefault(Preferences::ShowFog);
   prefs.resetToDefault(Preferences::ShowEdges);
   prefs.resetToDefault(Preferences::ShowSoftMapBounds);
+  prefs.resetToDefault(Preferences::ShowViewportStats);
   prefs.resetToDefault(Preferences::ShowPointEntities);
   prefs.resetToDefault(Preferences::ShowBrushes);
   prefs.resetToDefault(Preferences::EntityLinkMode);

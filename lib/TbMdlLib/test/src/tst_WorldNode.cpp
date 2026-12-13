@@ -510,6 +510,69 @@ TEST_CASE("WorldNode")
     CHECK(worldNode.groupCount() == 0u);
     delete g1;
   }
+
+  SECTION("entityCount and structuralBrushCount track add, remove, and reparent")
+  {
+    auto worldNode = WorldNode{{}, Entity{{{"classname", "worldspawn"}}}, mapFormat};
+    CHECK(worldNode.entityCount() == 1u);
+    CHECK(worldNode.structuralBrushCount() == 0u);
+
+    const auto builder = BrushBuilder{mapFormat, worldBounds};
+    auto* worldBrush1 = new BrushNode{builder.createCube(64.0, "material") | kdl::value()};
+    auto* worldBrush2 = new BrushNode{builder.createCube(64.0, "material") | kdl::value()};
+    auto* entityBrush = new BrushNode{builder.createCube(64.0, "material") | kdl::value()};
+    auto* groupNode = new GroupNode{Group{"g"}};
+    auto* pointEntity = new EntityNode{Entity{}};
+    auto* brushEntity = new EntityNode{Entity{}};
+
+    worldNode.defaultLayer()->addChild(worldBrush1);
+    CHECK(worldNode.entityCount() == 1u);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+
+    groupNode->addChild(worldBrush2);
+    worldNode.defaultLayer()->addChild(groupNode);
+    CHECK(worldNode.entityCount() == 1u);
+    CHECK(worldNode.structuralBrushCount() == 2u);
+
+    worldNode.defaultLayer()->addChild(pointEntity);
+    CHECK(worldNode.entityCount() == 2u);
+    CHECK(worldNode.structuralBrushCount() == 2u);
+
+    brushEntity->addChild(entityBrush);
+    worldNode.defaultLayer()->addChild(brushEntity);
+    CHECK(worldNode.entityCount() == 3u);
+    CHECK(worldNode.structuralBrushCount() == 2u);
+
+    // Reparent world brush into brush entity
+    worldNode.defaultLayer()->removeChild(worldBrush1);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+    brushEntity->addChild(worldBrush1);
+    CHECK(worldNode.entityCount() == 3u);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+
+    // Reparent brush back out of brush entity into world
+    brushEntity->removeChild(worldBrush1);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+    worldNode.defaultLayer()->addChild(worldBrush1);
+    CHECK(worldNode.entityCount() == 3u);
+    CHECK(worldNode.structuralBrushCount() == 2u);
+
+    // Remove brush entity, group, and point entity
+    worldNode.defaultLayer()->removeChild(brushEntity);
+    CHECK(worldNode.entityCount() == 2u);
+    CHECK(worldNode.structuralBrushCount() == 2u);
+    delete brushEntity;
+
+    worldNode.defaultLayer()->removeChild(groupNode);
+    CHECK(worldNode.entityCount() == 2u);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+    delete groupNode;
+
+    worldNode.defaultLayer()->removeChild(pointEntity);
+    CHECK(worldNode.entityCount() == 1u);
+    CHECK(worldNode.structuralBrushCount() == 1u);
+    delete pointEntity;
+  }
 }
 
 } // namespace tb::mdl

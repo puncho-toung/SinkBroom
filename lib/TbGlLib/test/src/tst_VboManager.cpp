@@ -127,6 +127,29 @@ TEST_CASE("VboManager")
     vboManager.destroyPendingVbos(gl);
     CHECK(deletedTextures.size() == 2u);
   }
+
+  SECTION("hasPendingDestroys and pendingDestroyCount track queued VBOs and textures")
+  {
+    gl.onDeleteTextures = [](GLsizei, const GLuint*) {};
+
+    CHECK_FALSE(vboManager.hasPendingDestroys());
+    CHECK(vboManager.pendingDestroyCount() == 0u);
+
+    auto vbo = vboManager.allocateVbo(gl, VboType::ArrayBuffer, 64u);
+    CHECK_FALSE(vboManager.hasPendingDestroys());
+
+    vboManager.destroyVbo(std::move(vbo));
+    CHECK(vboManager.hasPendingDestroys());
+    CHECK(vboManager.pendingDestroyCount() == 1u);
+
+    vboManager.destroyTexture(7u);
+    CHECK(vboManager.hasPendingDestroys());
+    CHECK(vboManager.pendingDestroyCount() == 2u);
+
+    vboManager.destroyPendingVbos(gl);
+    CHECK_FALSE(vboManager.hasPendingDestroys());
+    CHECK(vboManager.pendingDestroyCount() == 0u);
+  }
 }
 
 } // namespace tb::gl

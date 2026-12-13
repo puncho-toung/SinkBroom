@@ -22,6 +22,7 @@
 #include <QImage>
 #include <QPointF>
 #include <QRectF>
+#include <QSize>
 #include <QWidget>
 
 #include "mdl/HotspotSheet.h"
@@ -90,7 +91,11 @@ private:
   bool m_hasHoverSnap = false;
 
   QImage m_baseImage;
+  QSize m_baseNativeSize;
+  QImage m_mipBaseImage;
   std::unordered_map<std::string, QImage> m_regionImages;
+  std::unordered_map<std::string, QSize> m_regionNativeSizes;
+  std::unordered_map<std::string, QImage> m_mipRegionImages;
   HotspotPreviewChannel m_channel = HotspotPreviewChannel::Colour;
   int m_mipLevel = 0;
 
@@ -98,12 +103,14 @@ private:
   QPointF m_pan{24.0, 24.0};
 
   DragMode m_dragMode = DragMode::None;
+  Qt::MouseButton m_dragButton = Qt::NoButton;
   QPointF m_pressWidgetPos;
   QPointF m_lastWidgetPos;
   QPointF m_pressTexelPos;
   QPointF m_currentTexelPos;
   bool m_panMoved = false;
   bool m_ctrlDuplicateActive = false;
+  std::optional<uint32_t> m_ctrlToggleDeselectId;
 
   uint32_t m_resizeIslandId = 0;
   unsigned m_resizeEdges = EdgeNone;
@@ -133,10 +140,14 @@ public:
   bool commitDraftPolygon();
   void cancelDraftPolygon();
 
-  void setBaseImage(const QImage& image);
-  void setRegionImages(std::unordered_map<std::string, QImage> images);
+  void setBaseImage(const QImage& image, const QSize& nativeSize = {});
+  void setRegionImages(
+    std::unordered_map<std::string, QImage> images,
+    std::unordered_map<std::string, QSize> nativeSizes = {});
   void setPreviewChannel(HotspotPreviewChannel channel);
   void setMipLevel(int mipLevel);
+  int mipLevel() const { return m_mipLevel; }
+  const QImage& cachedMipBaseImage() const { return m_mipBaseImage; }
 
   void zoomToFit();
 
@@ -161,16 +172,20 @@ protected:
   void mouseMoveEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
+  void focusOutEvent(QFocusEvent* event) override;
   void dragEnterEvent(QDragEnterEvent* event) override;
   void dropEvent(QDropEvent* event) override;
 
 private:
+  void cancelActiveDrag();
   QPointF widgetToTexel(const QPointF& p) const;
   QPointF texelToWidget(const QPointF& t) const;
   vm::vec2i snappedTexelFromWidget(const QPointF& widgetPos) const;
   QRectF islandWidgetRect(const mdl::HotspotIsland& island) const;
   QPolygonF islandWidgetPolygon(const mdl::HotspotIsland& island) const;
-  QImage applyMipPreview(const QImage& src) const;
+  QImage computeMipImage(const QImage& src, const QSize& nativeSize) const;
+  void rebuildMipBaseImage();
+  void rebuildMipRegionImages();
 
   unsigned hitTestResizeHandles(const mdl::HotspotIsland& island, const QPointF& widgetPos) const;
   std::optional<size_t> hitTestPolygonVertex(

@@ -21,7 +21,7 @@
 
 #include "vm/vec.h"
 
-#include <cstdint>
+#include <chrono>
 
 class QKeyEvent;
 
@@ -49,7 +49,7 @@ private:
   bool m_fast = false;
   bool m_slow = false;
 
-  int64_t m_lastPollTime;
+  std::chrono::steady_clock::time_point m_lastPollTime;
 
 public:
   explicit FlyModeHelper(gl::Camera& camera);

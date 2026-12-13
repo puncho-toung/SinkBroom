@@ -92,7 +92,8 @@ mdl::HitFilter isFaceSelectable(const mdl::EditorContext& editorContext)
     if (hit.hasType(mdl::PatchNode::PatchHitType))
     {
       const auto* patchNode = hit.target<mdl::PatchNode*>();
-      return patchNode != nullptr && editorContext.selectablePatchFace(*patchNode);
+      return patchNode != nullptr && editorContext.selectablePatchFace(*patchNode)
+             && editorContext.selectable(*findOutermostClosedGroupOrNode(patchNode));
     }
     return false;
   };
@@ -340,10 +341,9 @@ bool SelectionTool::mouseClick(const InputState& inputState)
         {
           if (map.selection().hasNodes())
           {
-            const auto wasSelected = patchNode->selected();
             auto transaction = mdl::Transaction{map, "Select Patch Face"};
             convertToFaceSelection(map);
-            if (wasSelected)
+            if (patchNode->faceSelected())
             {
               deselectPatchFaces(map, {patchNode});
             }

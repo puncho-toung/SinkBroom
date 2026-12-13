@@ -239,6 +239,33 @@ void ParallelUvCoordSystem::transform(
     return;
   }
 
+  // Pure translation fast path: compute the offset shift directly in double precision
+  // without depending on the magnitude of oldInvariant (avoids float cancellation drift
+  // at large world coordinates and skips 4x4 matrix inversion).
+  if (
+    transformation[3][3] == 1.0
+    && vm::strip_translation(transformation) == vm::mat4x4d::identity())
+  {
+    const auto newAngle =
+      vm::correct(vm::normalize_degrees(m_uvAttributes.rotation), 4);
+    contract_assert(!vm::is_nan(newAngle));
+    m_uvAttributes.rotation = newAngle;
+
+    const auto delta =
+      vm::vec3d{transformation[3][0], transformation[3][1], transformation[3][2]};
+    const auto du = -vm::dot(delta, safeScaleAxis(m_uAxis, m_uvAttributes.scale.x()));
+    const auto dv = -vm::dot(delta, safeScaleAxis(m_vAxis, m_uvAttributes.scale.y()));
+    const auto offsetD = vm::vec2d{
+      static_cast<double>(m_uvAttributes.offset.x()) + du,
+      static_cast<double>(m_uvAttributes.offset.y()) + dv};
+    const auto sizeD = vm::vec2d{textureSize};
+    const auto wrappedD = offsetD - vm::snapDown(offsetD, sizeD);
+    const auto newOffset = vm::correct(vm::vec2f{wrappedD}, 4);
+    contract_assert(!vm::is_nan(newOffset));
+    m_uvAttributes.offset = newOffset;
+    return;
+  }
+
   const auto effectiveTransformation = transformation;
 
   // determine the rotation by which the UV coordinate system will be rotated about

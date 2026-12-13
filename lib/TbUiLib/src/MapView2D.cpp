@@ -52,6 +52,7 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
+#include "ui/DrawShapeToolController2D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeToolController.h"
@@ -184,6 +185,8 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
     std::make_unique<CreatePrefabToolController2D>(toolBox.createPrefabTool()));
   addToolController(
     std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
+  addToolController(
+    std::make_unique<DrawShapeToolController2D>(toolBox.drawShapeTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
 }
 
@@ -197,7 +200,10 @@ void MapView2D::connectObservers()
 
 void MapView2D::cameraDidChange(const gl::Camera&)
 {
-  update();
+  if (!isRendering())
+  {
+    update();
+  }
 }
 
 // The views outlive the map they show: opening or creating a document in a window that

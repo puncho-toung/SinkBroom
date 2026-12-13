@@ -30,6 +30,7 @@
 
 #include <vector>
 
+class QShowEvent;
 class QWidget;
 
 namespace tb
@@ -50,6 +51,7 @@ namespace ui
 {
 class AppController;
 class MapDocument;
+class SignalDelayer;
 class UvRotateTool;
 class UvOriginTool;
 class UvScaleTool;
@@ -80,6 +82,8 @@ private:
   bool m_patchZoomValid = false;
 
   ToolBox m_toolBox;
+  SignalDelayer* m_reloadSignalDelayer = nullptr;
+  bool m_reloadDirty = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -90,12 +94,16 @@ public:
 
   bool event(QEvent* event) override;
 
+protected:
+  void showEvent(QShowEvent* event) override;
+
 private:
   void createTools();
 
   void connectObservers();
 
   void reload();
+  void reloadDelayed();
 
   void updateViewport(int x, int y, int width, int height) override;
   void renderContents(gl::Gl& gl) override;

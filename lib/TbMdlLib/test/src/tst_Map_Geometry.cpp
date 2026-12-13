@@ -42,7 +42,9 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/Matchers.h"
 #include "mdl/NodeHandles.h"
+#include "mdl/PatchGeometryOps.h"
 #include "mdl/PatchNode.h"
+#include "mdl/PatchUtils.h"
 #include "mdl/TestFactory.h"
 #include "mdl/TestUtils.h"
 #include "mdl/UvCoordSystem.h"
@@ -2419,6 +2421,207 @@ TEST_CASE("Map_Geometry")
       REQUIRE(result);
       CHECK(result->brush().fullySpecified());
     }
+
+    SECTION("Merge Bezier patches")
+    {
+      auto makeFlatGridPatch = [](
+                                 const double x0,
+                                 const double y0,
+                                 const double x1,
+                                 const double y1,
+                                 const double z = 0.0,
+                                 const size_t rows = 3u,
+                                 const size_t cols = 3u,
+                                 const std::string& mat = "stone") {
+        std::vector<BezierPatch::Point> pts;
+        pts.reserve(rows * cols);
+        for (size_t r = 0u; r < rows; ++r)
+        {
+          const double v = static_cast<double>(r) / static_cast<double>(rows - 1u);
+          const double y = y1 + v * (y0 - y1);
+          for (size_t c = 0u; c < cols; ++c)
+          {
+            const double u = static_cast<double>(c) / static_cast<double>(cols - 1u);
+            const double x = x0 + u * (x1 - x0);
+            pts.push_back(BezierPatch::Point{x, y, z, x / 64.0, y / 64.0});
+          }
+        }
+        return BezierPatch{rows, cols, std::move(pts), mat};
+      };
+
+      SECTION("Merge two adjacent 3x3 patches and undo")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto* p1 = new PatchNode{makeFlatGridPatch(0.0, 0.0, 64.0, 64.0)};
+        auto* p2 = new PatchNode{makeFlatGridPatch(64.0, 0.0, 128.0, 64.0)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectNodes(map, {p1, p2});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto& merged = map.selection().patches.front()->patch();
+        CHECK(merged.pointRowCount() == 3u);
+        CHECK(merged.pointColumnCount() == 5u);
+        CHECK(merged.materialName() == "stone");
+        CHECK(merged.bounds() == vm::bbox3d{{0, 0, 0}, {128, 64, 0}});
+
+        map.undoCommand();
+        CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+      }
+
+      SECTION("Merge rotated adjacent patches preserves consistent outward normal")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto patch1 = makeFlatGridPatch(0.0, 0.0, 64.0, 64.0);
+        // Build patch2 rotated 90 degrees in grid space (still facing +Z) on [64..128]x[0..64]
+        std::vector<BezierPatch::Point> pts2;
+        for (size_t r = 0u; r < 3u; ++r)
+        {
+          const double x = 64.0 + 32.0 * static_cast<double>(r);
+          for (size_t c = 0u; c < 3u; ++c)
+          {
+            const double y = 32.0 * static_cast<double>(c);
+            pts2.push_back(BezierPatch::Point{x, y, 0.0, x / 64.0, y / 64.0});
+          }
+        }
+        auto patch2 = BezierPatch{3u, 3u, std::move(pts2), "stone"};
+
+        auto* p1 = new PatchNode{std::move(patch1)};
+        auto* p2 = new PatchNode{std::move(patch2)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectNodes(map, {p1, p2});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto* mergedNode = map.selection().patches.front();
+        CHECK(mergedNode->patch().bounds() == vm::bbox3d{{0, 0, 0}, {128, 64, 0}});
+        // Every grid point normal must point +Z (consistent, non-twisted)
+        for (const auto& pt : mergedNode->grid().points)
+        {
+          CHECK(pt.normal.z() > 0.9);
+        }
+      }
+
+      SECTION("Merge opposite-facing adjacent patches produces uniform non-twisted normals")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto patch1 = makeFlatGridPatch(0.0, 0.0, 64.0, 64.0);
+        auto patch2 = makeFlatGridPatch(64.0, 0.0, 128.0, 64.0);
+        patch2.invert();
+
+        auto* p1 = new PatchNode{std::move(patch1)};
+        auto* p2 = new PatchNode{std::move(patch2)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectNodes(map, {p1, p2});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto* mergedNode = map.selection().patches.front();
+        const double firstZ = mergedNode->grid().points.front().normal.z();
+        REQUIRE(std::abs(firstZ) > 0.9);
+        for (const auto& pt : mergedNode->grid().points)
+        {
+          CHECK(pt.normal.z() * firstZ > 0.8);
+        }
+      }
+
+      SECTION("Merge adjacent patches with different edge resolutions resamples coarser edge")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto* p1 = new PatchNode{makeFlatGridPatch(0.0, 0.0, 64.0, 64.0, 0.0, 3u, 3u)};
+        auto* p2 = new PatchNode{makeFlatGridPatch(64.0, 0.0, 128.0, 64.0, 0.0, 5u, 3u)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectNodes(map, {p1, p2});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto& merged = map.selection().patches.front()->patch();
+        CHECK(merged.pointRowCount() == 5u);
+        CHECK(merged.pointColumnCount() == 5u);
+        CHECK(vm::is_equal(merged.bounds().min, vm::vec3d{0, 0, 0}, 1e-4));
+        CHECK(vm::is_equal(merged.bounds().max, vm::vec3d{128, 64, 0}, 1e-4));
+      }
+
+      SECTION("Merge 2x2 grid of 4 patches into one 5x5 patch")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto* p00 = new PatchNode{makeFlatGridPatch(0.0, 0.0, 64.0, 64.0)};
+        auto* p10 = new PatchNode{makeFlatGridPatch(64.0, 0.0, 128.0, 64.0)};
+        auto* p01 = new PatchNode{makeFlatGridPatch(0.0, 64.0, 64.0, 128.0)};
+        auto* p11 = new PatchNode{makeFlatGridPatch(64.0, 64.0, 128.0, 128.0)};
+        addNodes(map, {{&parentForNodes(map), {p00, p10, p01, p11}}});
+
+        selectNodes(map, {p00, p10, p01, p11});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto& merged = map.selection().patches.front()->patch();
+        CHECK(merged.pointRowCount() == 5u);
+        CHECK(merged.pointColumnCount() == 5u);
+        CHECK(merged.bounds() == vm::bbox3d{{0, 0, 0}, {128, 128, 0}});
+      }
+
+      SECTION("Merge two clipped halves of a curved patch stitches them back into one")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto curved = makeFlatGridPatch(0.0, 0.0, 128.0, 64.0);
+        // Arch upward along X
+        for (size_t r = 0u; r < 3u; ++r)
+        {
+          auto pt = curved.controlPoint(r, 1u);
+          pt[2] = 64.0;
+          curved.setControlPoint(r, 1u, pt);
+        }
+
+        const auto cutPlane = vm::plane3d{vm::vec3d{64.0, 0.0, 0.0}, vm::vec3d{1.0, 0.0, 0.0}};
+        auto leftHalves = clipPatchByPlane(curved, cutPlane);
+        auto rightHalves = clipPatchByPlane(curved, cutPlane.flip());
+        REQUIRE(leftHalves.size() == 1u);
+        REQUIRE(rightHalves.size() == 1u);
+
+        auto* pLeft = new PatchNode{std::move(leftHalves.front())};
+        auto* pRight = new PatchNode{std::move(rightHalves.front())};
+        addNodes(map, {{&parentForNodes(map), {pLeft, pRight}}});
+
+        selectNodes(map, {pLeft, pRight});
+        REQUIRE(csgConvexMerge(map));
+
+        REQUIRE(map.selection().patches.size() == 1u);
+        const auto& stitched = map.selection().patches.front()->patch();
+        CHECK(stitched.bounds().min.x() == vm::approx(0.0, 0.5));
+        CHECK(stitched.bounds().max.x() == vm::approx(128.0, 0.5));
+      }
+
+      SECTION("Disconnected patches do not merge and stay intact")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto* p1 = new PatchNode{makeFlatGridPatch(0.0, 0.0, 64.0, 64.0)};
+        auto* p2 = new PatchNode{makeFlatGridPatch(128.0, 0.0, 192.0, 64.0)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectNodes(map, {p1, p2});
+        CHECK_FALSE(csgConvexMerge(map));
+        CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+        CHECK(map.selection().patches.size() == 2u);
+      }
+
+      SECTION("Patch face selection supports csgConvexMerge")
+      {
+        auto& map = fixture.create({.mapFormat = MapFormat::Doom3_Valve});
+        auto* p1 = new PatchNode{makeFlatGridPatch(0.0, 0.0, 64.0, 64.0)};
+        auto* p2 = new PatchNode{makeFlatGridPatch(64.0, 0.0, 128.0, 64.0)};
+        addNodes(map, {{&parentForNodes(map), {p1, p2}}});
+
+        selectPatchFaces(map, {p1, p2});
+        REQUIRE(csgConvexMerge(map));
+        CHECK(map.selection().patchFaces.size() == 1u);
+        CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+      }
+    }
   }
 
   SECTION("csgSubtract")
@@ -3027,6 +3230,116 @@ TEST_CASE("Map_Geometry.canUsePictureDragUnlinkedGroups")
 
   selectNodes(map, {group1});
   CHECK(canUsePictureDrag(map, 0u));
+}
+
+TEST_CASE("Map_Geometry.patchOpsSubdivisionsNullGuardWrappedSeamAndSelectionHasAnyBrushFaces")
+{
+  SECTION("mergePatches skips nullptrs and preserves explicitSubdivisions across rotation")
+  {
+    // Two 3x3 patches touching along a horizontal seam (Y = 64):
+    // Patch A covers X=[0..64], Y=[0..64]; Patch B covers X=[0..64], Y=[64..128].
+    // Stitching A's top edge to B's bottom edge rotates both grids 90 deg internally
+    // (to right-to-left stitch), exercising subdivision swap & preservation.
+    auto makeQuadPatch = [](const double y0, const double y1) {
+      std::vector<BezierPatch::Point> pts;
+      for (size_t r = 0; r < 3; ++r)
+      {
+        const double v = static_cast<double>(r) * 0.5;
+        const double y = y0 + (y1 - y0) * v;
+        for (size_t c = 0; c < 3; ++c)
+        {
+          const double u = static_cast<double>(c) * 0.5;
+          const double x = 64.0 * u;
+          pts.emplace_back(x, y, 0.0, u, v);
+        }
+      }
+      return BezierPatch{3u, 3u, std::move(pts), "stone", PatchSubdivisions{6u, 2u}};
+    };
+
+    const auto patchA = makeQuadPatch(0.0, 64.0);
+    const auto patchB = makeQuadPatch(64.0, 128.0);
+    const auto merged = mergePatches({&patchA, nullptr, &patchB});
+    REQUIRE(merged.size() == 1u);
+    CHECK(merged.front().sourceIndices.size() == 2u);
+    REQUIRE(merged.front().patch.explicitSubdivisions().has_value());
+    const auto sub = *merged.front().patch.explicitSubdivisions();
+    CHECK(merged.front().patch.pointRowCount() == 3u);
+    CHECK(merged.front().patch.pointColumnCount() == 5u);
+    CHECK(sub.horizontal == 2u);
+    CHECK(sub.vertical == 12u);
+  }
+
+  SECTION("clipPatchByPlane clips closed cylinder obliquely across periodic seam")
+  {
+    // Closed 3x9 cylinder around Z axis (radius 64, Z in [0..128]), periodic in columns
+    constexpr size_t rows = 3u;
+    constexpr size_t cols = 9u;
+    std::vector<BezierPatch::Point> pts;
+    pts.reserve(rows * cols);
+    const double r = 64.0;
+    const double ringX[9] = {r, r, 0, -r, -r, -r, 0, r, r};
+    const double ringY[9] = {0, r, r, r, 0, -r, -r, -r, 0};
+    for (size_t row = 0; row < rows; ++row)
+    {
+      const double z = static_cast<double>(row) * 64.0;
+      for (size_t col = 0; col < cols; ++col)
+      {
+        pts.emplace_back(
+          ringX[col], ringY[col], z, static_cast<double>(col) / 8.0, static_cast<double>(row) / 2.0);
+      }
+    }
+    const auto cyl = BezierPatch{rows, cols, std::move(pts), "metal"};
+    const auto clipPlane = vm::plane3d{vm::vec3d{0, 0, 64}, vm::normalize(vm::vec3d{0.6, 0.2, 1.0})};
+
+    const auto clipped = clipPatchByPlane(cyl, clipPlane);
+    REQUIRE(!clipped.empty());
+    for (const auto& piece : clipped)
+    {
+      CHECK(piece.pointRowCount() >= 3u);
+      CHECK(piece.pointColumnCount() >= 3u);
+      for (const auto& pt : piece.controlPoints())
+      {
+        CHECK(clipPlane.point_distance(pt.xyz()) <= 2.0);
+      }
+    }
+  }
+
+  SECTION("Selection::hasAnyBrushFaces handles groups, brush entities, and patch-only groups")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create();
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushGroup = new GroupNode{Group{"brush_group"}};
+    brushGroup->addChild(new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "stone") | kdl::value()});
+
+    auto* patchGroup = new GroupNode{Group{"patch_group"}};
+    patchGroup->addChild(createPatchNode("stone"));
+
+    auto* brushEntity = new EntityNode{Entity{{{"classname", "func_static"}}}};
+    brushEntity->addChild(new BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {96, 32, 32}}, "stone") | kdl::value()});
+
+    auto* pointEntity = new EntityNode{Entity{{{"classname", "info_player_start"}}}};
+
+    addNodes(map, {{&parentForNodes(map), {brushGroup, patchGroup, brushEntity, pointEntity}}});
+
+    selectNodes(map, {brushGroup});
+    CHECK(map.selection().hasAnyBrushFaces());
+
+    deselectAll(map);
+    selectNodes(map, {brushEntity});
+    CHECK(map.selection().hasAnyBrushFaces());
+
+    deselectAll(map);
+    selectNodes(map, {patchGroup});
+    CHECK_FALSE(map.selection().hasAnyBrushFaces());
+
+    deselectAll(map);
+    selectNodes(map, {pointEntity});
+    CHECK_FALSE(map.selection().hasAnyBrushFaces());
+  }
 }
 
 } // namespace tb::mdl

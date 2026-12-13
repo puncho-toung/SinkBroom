@@ -42,6 +42,7 @@
 #include "render/RenderService.h"
 #include "render/SelectionBoundsRenderer.h"
 #include "ui/DrawShapeToolExtensionKind.h"
+#include "ui/InputState.h"
 #include "ui/MapDocument.h"
 
 #include "kd/ranges/as_rvalue_view.h"
@@ -487,6 +488,55 @@ bool AssemblePatchTool::cancelPendingShapeVolume()
   return true;
 }
 
+void AssemblePatchTool::handleShapeVolumeMouseDown(const InputState& inputState)
+{
+  if (m_pendingShapeVolume)
+  {
+    noteShapeVolumeMouseDown(*m_pendingShapeVolume, inputState);
+  }
+}
+
+bool AssemblePatchTool::handleShapeVolumeMouseUp(const InputState& inputState)
+{
+  if (m_pendingShapeVolume && consumeShapeVolumeMouseUp(*m_pendingShapeVolume, inputState))
+  {
+    return commitPendingShapeVolume();
+  }
+  return false;
+}
+
+bool AssemblePatchTool::handleShapeVolumeMouseClick(const InputState& inputState)
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  if (inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    if (canCommitShapeVolumeOnClick(*m_pendingShapeVolume, inputState))
+    {
+      commitPendingShapeVolume();
+    }
+    return true;
+  }
+  if (inputState.mouseButtonsDown(MouseButtons::Right))
+  {
+    cancelPendingShapeVolume();
+    return true;
+  }
+  return false;
+}
+
+bool AssemblePatchTool::handleShapeVolumeMouseDoubleClick(const InputState& inputState)
+{
+  return handleShapeVolumeMouseClick(inputState);
+}
+
+bool AssemblePatchTool::canStartShapeVolumeDrag() const
+{
+  return m_pendingShapeVolume.has_value() && m_pendingShapeVolume->stage1Released;
+}
+
 bool AssemblePatchTool::createPatches(std::optional<std::string> groupName)
 {
   m_pendingShapeVolume.reset();
@@ -748,6 +798,7 @@ void AssemblePatchTool::render(
       pref(Preferences::OccludedSelectedEdgeAlpha)});
     m_patchRenderer->setTint(true);
     m_patchRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
+    m_patchRenderer->setForceTransparent(true);
     m_patchRenderer->setTransparencyAlpha(0.7f);
     m_patchRenderer->renderOpaque(renderContext, renderBatch);
     m_patchRenderer->renderTransparent(renderContext, renderBatch);

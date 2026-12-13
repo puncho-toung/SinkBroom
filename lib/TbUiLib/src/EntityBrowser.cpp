@@ -125,8 +125,8 @@ void EntityBrowser::createGui(AppController& appController)
   auto* outerSizer = new QVBoxLayout{};
   outerSizer->setContentsMargins(0, 0, 0, 0);
   outerSizer->setSpacing(0);
-  outerSizer->addWidget(browserPanel, 1);
   outerSizer->addLayout(controlSizer, 0);
+  outerSizer->addWidget(browserPanel, 1);
 
   setLayout(outerSizer);
 }

@@ -24,6 +24,7 @@
 #include "kd/result.h"
 
 #include "vm/bbox.h"
+#include "vm/plane.h"
 #include "vm/ray.h"
 #include "vm/vec.h"
 
@@ -133,5 +134,32 @@ Result<BezierPatch> insetPatchWithVolume(
   const vm::bbox3d& worldBounds);
 
 BezierPatch snapPatchControlPointsToGrid(const BezierPatch& patch, double gridStep);
+
+/**
+ * Clips a Bezier patch against `clipPlane`, keeping the half-space where
+ * `clipPlane.point_distance(p) <= 0.0` (matching `Brush::clip`).
+ * Returns 0, 1, or more valid quadratic Bezier patches preserving material,
+ * explicit subdivisions, UVs, and surface orientation.
+ */
+std::vector<BezierPatch> clipPatchByPlane(
+  const BezierPatch& patch, const vm::plane3d& clipPlane);
+
+struct PatchMergeResult
+{
+  BezierPatch patch;
+  std::vector<size_t> sourceIndices;
+};
+
+/**
+ * Greedily stitches Bezier patches that share an outer boundary edge (with matching
+ * control-point counts or exact shared boundary curve via L2 resampling) into larger
+ * continuous Bezier patches. Preserves surface orientation using orientation-preserving
+ * 90-degree grid rotations (only inverting a patch if its shared seam runs in opposite
+ * order and no orientation-preserving match exists) and keeps UVs continuous across
+ * integer tile wraps. Unmerged patches are returned as single-element entries with
+ * `sourceIndices.size() == 1`.
+ */
+std::vector<PatchMergeResult> mergePatches(
+  const std::vector<const BezierPatch*>& patches);
 
 } // namespace tb::mdl

@@ -225,6 +225,64 @@ TEST_CASE("GeometryDeformOps.twistBrush")
     }
     CHECK(preservedEastWall);
   }
+
+  SECTION("snapToGrid preserves axial slab height when slabHeight < gridStep")
+  {
+    const auto shortColumn =
+      builder.createCuboid(vm::bbox3d{{-32, -32, 0}, {32, 32, 64}}, "metal")
+      | kdl::value();
+
+    const auto slabs = twistBrush(
+      shortColumn,
+      2u,
+      vm::vec3d{0, 0, 32},
+      0.0,
+      64.0,
+      vm::Cd::half_pi(),
+      8,
+      true,
+      true,
+      16.0,
+      MapFormat::Standard,
+      worldBounds);
+    REQUIRE(slabs.size() == 8u);
+    double minZ = 1e9;
+    double maxZ = -1e9;
+    for (const auto& slab : slabs)
+    {
+      CHECK(slab.closed());
+      CHECK(slab.faceCount() >= 4u);
+      CHECK(std::abs(slab.bounds().size().z() - 8.0) < 1e-2);
+      minZ = std::min(minZ, slab.bounds().min.z());
+      maxZ = std::max(maxZ, slab.bounds().max.z());
+    }
+    CHECK(std::abs(minZ - 0.0) < 1e-2);
+    CHECK(std::abs(maxZ - 64.0) < 1e-2);
+  }
+
+  SECTION("large twist angle auto-subdivides to keep per-slab twist convex")
+  {
+    const auto slabs = twistBrush(
+      column,
+      2u,
+      vm::vec3d{0, 0, 64},
+      0.0,
+      128.0,
+      vm::Cd::pi(),
+      2,
+      true,
+      false,
+      16.0,
+      MapFormat::Standard,
+      worldBounds);
+    REQUIRE(slabs.size() == 6u);
+    for (const auto& slab : slabs)
+    {
+      CHECK(slab.closed());
+      CHECK(slab.faceCount() >= 4u);
+      CHECK(slab.bounds().size().z() > 1.0);
+    }
+  }
 }
 
 TEST_CASE("GeometryDeformOps.bendBrushCantileverLaw")

@@ -584,6 +584,10 @@ private:
 
     if (m_tool.hasPendingShapeVolume())
     {
+      if (!m_tool.canStartShapeVolumeDrag())
+      {
+        return nullptr;
+      }
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },
@@ -654,6 +658,18 @@ void AssembleBrushToolController3D::modifierKeyChange(const InputState& inputSta
   }
 }
 
+void AssembleBrushToolController3D::mouseDown(const InputState& inputState)
+{
+  ToolControllerGroup::mouseDown(inputState);
+  m_tool.handleShapeVolumeMouseDown(inputState);
+}
+
+void AssembleBrushToolController3D::mouseUp(const InputState& inputState)
+{
+  ToolControllerGroup::mouseUp(inputState);
+  m_tool.handleShapeVolumeMouseUp(inputState);
+}
+
 void AssembleBrushToolController3D::mouseMove(const InputState& inputState)
 {
   ToolControllerGroup::mouseMove(inputState);
@@ -665,18 +681,9 @@ void AssembleBrushToolController3D::mouseMove(const InputState& inputState)
 
 bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
 {
-  if (m_tool.hasPendingShapeVolume())
+  if (m_tool.handleShapeVolumeMouseClick(inputState))
   {
-    if (inputState.mouseButtonsDown(MouseButtons::Left))
-    {
-      m_tool.commitPendingShapeVolume();
-      return true;
-    }
-    if (inputState.mouseButtonsDown(MouseButtons::Right))
-    {
-      m_tool.cancelPendingShapeVolume();
-      return true;
-    }
+    return true;
   }
 
   if (
@@ -710,6 +717,11 @@ bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
 
 bool AssembleBrushToolController3D::mouseDoubleClick(const InputState& inputState)
 {
+  if (m_tool.handleShapeVolumeMouseDoubleClick(inputState))
+  {
+    return true;
+  }
+
   if (
     m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
     || !inputState.checkModifierKeys(

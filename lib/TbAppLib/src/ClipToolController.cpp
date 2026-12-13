@@ -29,6 +29,8 @@
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "render/RenderContext.h"
 #include "ui/ClipTool.h"
@@ -246,6 +248,19 @@ std::vector<vm::vec3d> selectHelpVectors(
   return kdl::vec_sort_and_remove_duplicates(std::move(result));
 }
 
+vm::vec3d patchHitNormal(const mdl::PatchNode& patchNode, const vm::ray3d& pickRay)
+{
+  if (const auto surfaceHit = mdl::pickPatchSurfaceClosest(patchNode, pickRay))
+  {
+    if (!vm::is_zero(surfaceHit->normal, 1e-4))
+    {
+      return vm::normalize(surfaceHit->normal);
+    }
+  }
+  const auto dom = mdl::patchDominantNormal(patchNode.patch());
+  return !vm::is_zero(dom, 1e-4) ? vm::normalize(dom) : vm::vec3d{0, 0, 1};
+}
+
 class PartDelegate3D : public PartDelegateBase
 {
 public:
@@ -259,7 +274,34 @@ public:
     const vm::vec3d& /* initialHandlePosition */,
     const vm::vec3d& /* handleOffset */) const override
   {
-    return makeBrushFaceHandleProposer(m_tool.grid());
+    const auto& grid = m_tool.grid();
+    return [&grid](
+             const InputState& inputState,
+             const DragState& dragState) -> std::optional<vm::vec3d> {
+      using namespace mdl::HitFilters;
+      const auto& hit = inputState.pickResult().first(
+        type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+      if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+      {
+        return grid.snap(hit.hitPoint(), faceHandle->face().boundary());
+      }
+      if (hit.hasType(mdl::PatchNode::PatchHitType))
+      {
+        if (const auto* patchNode = hit.target<mdl::PatchNode*>())
+        {
+          const auto normal = patchHitNormal(*patchNode, inputState.pickRay());
+          return grid.snap(hit.hitPoint(), vm::plane3d{hit.hitPoint(), normal});
+        }
+        return grid.snap(hit.hitPoint());
+      }
+      const auto fallbackPlane = vm::plane3d{
+        dragState.initialHandlePosition, vm::vec3d{inputState.camera().direction()}};
+      if (const auto dist = vm::intersect_ray_plane(inputState.pickRay(), fallbackPlane))
+      {
+        return grid.snap(vm::point_at_distance(inputState.pickRay(), *dist));
+      }
+      return std::nullopt;
+    };
   }
 
   std::vector<vm::vec3d> getHelpVectors(
@@ -267,17 +309,28 @@ public:
   {
     using namespace mdl::HitFilters;
 
-    auto hit =
-      inputState.pickResult().first(type(mdl::BrushNode::BrushHitType) && selected());
+    const auto geomType =
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType);
+    auto hit = inputState.pickResult().first(geomType && selected());
     if (!hit.isMatch())
     {
-      hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
+      hit = inputState.pickResult().first(geomType);
     }
 
-    const auto faceHandle = mdl::hitToFaceHandle(hit);
-    contract_assert(faceHandle);
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      return selectHelpVectors(faceHandle->node(), faceHandle->face(), clipPoint);
+    }
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      if (const auto* patchNode = hit.target<mdl::PatchNode*>())
+      {
+        const auto normal = patchHitNormal(*patchNode, inputState.pickRay());
+        return {vm::get_abs_max_component_axis(normal)};
+      }
+    }
 
-    return selectHelpVectors(faceHandle->node(), faceHandle->face(), clipPoint);
+    return {vm::get_abs_max_component_axis(vm::vec3d{inputState.camera().direction()})};
   }
 
   std::optional<std::tuple<vm::vec3d, vm::vec3d>> doGetNewClipPointPositionAndHitPoint(
@@ -285,12 +338,25 @@ public:
   {
     using namespace mdl::HitFilters;
 
-    const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
+    const auto& hit = inputState.pickResult().first(
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
     if (const auto faceHandle = mdl::hitToFaceHandle(hit))
     {
       const auto& grid = m_tool.grid();
       const auto position = grid.snap(hit.hitPoint(), faceHandle->face().boundary());
       return {{position, hit.hitPoint()}};
+    }
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      const auto& grid = m_tool.grid();
+      if (const auto* patchNode = hit.target<mdl::PatchNode*>())
+      {
+        const auto normal = patchHitNormal(*patchNode, inputState.pickRay());
+        const auto position =
+          grid.snap(hit.hitPoint(), vm::plane3d{hit.hitPoint(), normal});
+        return {{position, hit.hitPoint()}};
+      }
+      return {{grid.snap(hit.hitPoint()), hit.hitPoint()}};
     }
     return std::nullopt;
   }
@@ -557,7 +623,7 @@ void ClipToolControllerBase::pick(
 void ClipToolControllerBase::setRenderOptions(
   const InputState&, render::RenderContext& renderContext) const
 {
-  if (m_tool.hasBrushes())
+  if (m_tool.hasGeometry())
   {
     renderContext.setHideSelection();
     renderContext.setForceHideSelectionGuide();

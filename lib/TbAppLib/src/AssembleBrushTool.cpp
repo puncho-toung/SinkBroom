@@ -34,6 +34,7 @@
 #include "mdl/Transaction.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
+#include "ui/InputState.h"
 #include "ui/MapDocument.h"
 
 #include "kd/ranges/to.h"
@@ -185,6 +186,55 @@ bool AssembleBrushTool::cancelPendingShapeVolume()
   clearBrushes();
   refreshViews();
   return true;
+}
+
+void AssembleBrushTool::handleShapeVolumeMouseDown(const InputState& inputState)
+{
+  if (m_pendingShapeVolume)
+  {
+    noteShapeVolumeMouseDown(*m_pendingShapeVolume, inputState);
+  }
+}
+
+bool AssembleBrushTool::handleShapeVolumeMouseUp(const InputState& inputState)
+{
+  if (m_pendingShapeVolume && consumeShapeVolumeMouseUp(*m_pendingShapeVolume, inputState))
+  {
+    return commitPendingShapeVolume();
+  }
+  return false;
+}
+
+bool AssembleBrushTool::handleShapeVolumeMouseClick(const InputState& inputState)
+{
+  if (!m_pendingShapeVolume)
+  {
+    return false;
+  }
+  if (inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    if (canCommitShapeVolumeOnClick(*m_pendingShapeVolume, inputState))
+    {
+      commitPendingShapeVolume();
+    }
+    return true;
+  }
+  if (inputState.mouseButtonsDown(MouseButtons::Right))
+  {
+    cancelPendingShapeVolume();
+    return true;
+  }
+  return false;
+}
+
+bool AssembleBrushTool::handleShapeVolumeMouseDoubleClick(const InputState& inputState)
+{
+  return handleShapeVolumeMouseClick(inputState);
+}
+
+bool AssembleBrushTool::canStartShapeVolumeDrag() const
+{
+  return m_pendingShapeVolume.has_value() && m_pendingShapeVolume->stage1Released;
 }
 
 std::string AssembleBrushTool::currentShapeName() const

@@ -17,9 +17,14 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "img/DecodeImage.h"
 #include "img/ImageFilters.h"
+#include "img/SaveImage.h"
 
+#include <chrono>
 #include <cmath>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 
 #include <catch2/catch_approx.hpp>
@@ -103,6 +108,29 @@ TEST_CASE("ImageFilters.identityAndColorTransforms")
     {
       CHECK(lut[i] >= lut[i - 1] - 1e-4f);
     }
+  }
+
+  SECTION("diagonal curves with inset or single endpoints are not treated as identity")
+  {
+    auto identityParams = ImageFilterParams{};
+    identityParams.curve = {{0.0f, 0.0f}, {0.5f, 0.5f}, {1.0f, 1.0f}};
+    CHECK(identityParams.isIdentity());
+
+    auto singlePtParams = ImageFilterParams{};
+    singlePtParams.curve = {{0.5f, 0.5f}};
+    CHECK_FALSE(singlePtParams.isIdentity());
+    const auto flatOut = applyImageFilters(makeSolidImage(2, 2, 0, 128, 255, 255), singlePtParams, false);
+    CHECK(std::abs(static_cast<int>(flatOut.pixels[0]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(flatOut.pixels[1]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(flatOut.pixels[2]) - 128) <= 1);
+
+    auto clampParams = ImageFilterParams{};
+    clampParams.curve = {{0.25f, 0.25f}, {0.75f, 0.75f}};
+    CHECK_FALSE(clampParams.isIdentity());
+    const auto clampedOut = applyImageFilters(makeSolidImage(2, 2, 0, 128, 255, 255), clampParams, false);
+    CHECK(std::abs(static_cast<int>(clampedOut.pixels[0]) - 64) <= 1);
+    CHECK(std::abs(static_cast<int>(clampedOut.pixels[1]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(clampedOut.pixels[2]) - 191) <= 1);
   }
 }
 
@@ -460,6 +488,130 @@ TEST_CASE("ImageFilters.blurAndUnsharpMask")
     auto safeCopy = rmao;
     applyChannelAdjustInPlace(safeCopy, 0u, bad);
     CHECK(safeCopy.pixels == rmao.pixels);
+  }
+
+  SECTION("[P1-Img] fused saturation==1.0 LUT parity & row-major vertical blur on thin/1x1 images")
+  {
+    // Build a 4x512 gradient image covering all 256 byte values and non-uniform alpha
+    auto thin = Image{};
+    thin.width = 4;
+    thin.height = 512;
+    thin.alphaDomain = ImageAlphaDomain::Graduated;
+    thin.pixels.resize(4 * 512 * 4);
+    for (size_t y = 0; y < 512; ++y)
+    {
+      for (size_t x = 0; x < 4; ++x)
+      {
+        const size_t o = (y * 4 + x) * 4;
+        thin.pixels[o + 0] = static_cast<unsigned char>((y + x * 17) & 255);
+        thin.pixels[o + 1] = static_cast<unsigned char>((255 - (y & 255)));
+        thin.pixels[o + 2] = static_cast<unsigned char>(((y * 3 + x * 41) & 255));
+        thin.pixels[o + 3] = static_cast<unsigned char>((y & 1) ? 123 : 241);
+      }
+    }
+
+    // Compare saturation == 1.0 (fused LUT path) vs saturation == 1.0002 (general path)
+    auto pLut = ImageFilterParams{};
+    pLut.brightness = 0.08f;
+    pLut.contrast = 1.25f;
+    pLut.gamma = 0.85f;
+    pLut.tintR = 1.15f;
+    pLut.tintG = 0.90f;
+    pLut.tintB = 0.80f;
+    pLut.invert = true;
+    pLut.curve = {{0.0f, 0.05f}, {0.5f, 0.70f}, {1.0f, 0.95f}};
+    pLut.saturation = 1.0f;
+
+    auto pRef = pLut;
+    pRef.saturation = 1.0002f; // just above Epsilon so general path executes
+
+    const auto outLut = applyImageFilters(thin, pLut, false);
+    const auto outRef = applyImageFilters(thin, pRef, false);
+    REQUIRE(outLut.pixels.size() == outRef.pixels.size());
+    for (size_t i = 0; i < 4 * 512; ++i)
+    {
+      const size_t o = i * 4;
+      CHECK(std::abs(int(outLut.pixels[o + 0]) - int(outRef.pixels[o + 0])) <= 1);
+      CHECK(std::abs(int(outLut.pixels[o + 1]) - int(outRef.pixels[o + 1])) <= 1);
+      CHECK(std::abs(int(outLut.pixels[o + 2]) - int(outRef.pixels[o + 2])) <= 1);
+      CHECK(outLut.pixels[o + 3] == thin.pixels[o + 3]);
+    }
+
+    // Row-major vertical blur on 4x512 vertical step & 1x1 image
+    auto vStep = Image{};
+    vStep.width = 4;
+    vStep.height = 512;
+    vStep.alphaDomain = ImageAlphaDomain::Opaque;
+    vStep.pixels.resize(4 * 512 * 4, 255u);
+    for (size_t y = 0; y < 512; ++y)
+    {
+      const unsigned char v = (y < 256) ? 30u : 230u;
+      for (size_t x = 0; x < 4; ++x)
+      {
+        const size_t o = (y * 4 + x) * 4;
+        vStep.pixels[o + 0] = v;
+        vStep.pixels[o + 1] = v;
+        vStep.pixels[o + 2] = v;
+      }
+    }
+    auto pBlur = ImageFilterParams{};
+    pBlur.blurSharpen = -1.0f;
+    pBlur.blurRadius = 6.0f;
+    const auto vBlurred = applyImageFilters(vStep, pBlur, false);
+    // Smooth transition across y=255..256, identical across all 4 columns, flat at far ends
+    CHECK(vBlurred.pixels[(0 * 4 + 0) * 4] == 30u);
+    CHECK(vBlurred.pixels[(511 * 4 + 0) * 4] == 230u);
+    CHECK(vBlurred.pixels[(255 * 4 + 0) * 4] > 70u);
+    CHECK(vBlurred.pixels[(256 * 4 + 0) * 4] < 190u);
+    for (size_t x = 1; x < 4; ++x)
+    {
+      CHECK(vBlurred.pixels[(255 * 4 + x) * 4] == vBlurred.pixels[(255 * 4 + 0) * 4]);
+    }
+
+    // 1x1 image remains unchanged under blur
+    const auto onePx = makeSolidImage(1, 1, 77, 88, 99, 200);
+    const auto oneOut = applyImageFilters(onePx, pBlur, false);
+    CHECK(oneOut.pixels == onePx.pixels);
+  }
+
+  SECTION("[P12-SaveImage] zero-copy savePng round-trips non-power-of-2 RGBA8 byte-for-byte")
+  {
+    auto src = Image{};
+    src.width = 17;
+    src.height = 13;
+    src.alphaDomain = ImageAlphaDomain::Graduated;
+    src.pixels.resize(17 * 13 * 4);
+    for (size_t y = 0; y < 13; ++y)
+    {
+      for (size_t x = 0; x < 17; ++x)
+      {
+        const size_t o = (y * 17 + x) * 4;
+        src.pixels[o + 0] = static_cast<unsigned char>((x * 13 + y * 5) & 255);
+        src.pixels[o + 1] = static_cast<unsigned char>((y * 19 + x * 3) & 255);
+        src.pixels[o + 2] = static_cast<unsigned char>((255 - x * 11) & 255);
+        src.pixels[o + 3] = static_cast<unsigned char>(((x + y) % 2 == 0) ? 255 : 117);
+      }
+    }
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto pngPath =
+      std::filesystem::temp_directory_path() / ("tb_savepng_rt_" + std::to_string(stamp) + ".png");
+    REQUIRE(savePng(src, pngPath).is_success());
+
+    auto in = std::ifstream{pngPath, std::ios::binary};
+    REQUIRE(in.is_open());
+    const auto bytes = std::vector<unsigned char>{
+      std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>()};
+    in.close();
+    auto ec = std::error_code{};
+    std::filesystem::remove(pngPath, ec);
+
+    const auto dec = decodeImage(bytes.data(), bytes.size());
+    REQUIRE(dec.is_success());
+    CHECK(dec.value().width == 17u);
+    CHECK(dec.value().height == 13u);
+    CHECK(dec.value().alphaDomain == ImageAlphaDomain::Graduated);
+    CHECK(dec.value().pixels == src.pixels);
   }
 }
 

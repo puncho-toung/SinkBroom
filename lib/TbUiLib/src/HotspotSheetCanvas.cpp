@@ -22,6 +22,7 @@
 
 #include <QDragEnterEvent>
 #include <QDropEvent>
+#include <QFocusEvent>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMimeData>
@@ -29,6 +30,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
+#include <QVarLengthArray>
 #include <QWheelEvent>
 
 #include <algorithm>
@@ -63,10 +65,20 @@ HotspotSheetCanvas::HotspotSheetCanvas(QWidget* parent)
   setMinimumSize(360, 360);
 }
 
+void HotspotSheetCanvas::cancelActiveDrag()
+{
+  m_dragMode = DragMode::None;
+  m_dragButton = Qt::NoButton;
+  m_previewIslands.clear();
+  m_moveOrigIslands.clear();
+  m_ctrlDuplicateActive = false;
+  m_ctrlToggleDeselectId.reset();
+}
+
 void HotspotSheetCanvas::setSheet(const mdl::HotspotSheet& sheet)
 {
+  cancelActiveDrag();
   m_sheet = sheet;
-  m_previewIslands.clear();
   auto validIds = std::unordered_set<uint32_t>{};
   validIds.reserve(m_sheet.islands.size());
   for (const auto& isl : m_sheet.islands)
@@ -84,6 +96,10 @@ const mdl::HotspotSheet& HotspotSheetCanvas::sheet() const
 
 void HotspotSheetCanvas::setSelectedIslandIds(const std::unordered_set<uint32_t>& ids)
 {
+  if (m_selectedIds == ids)
+  {
+    return;
+  }
   m_selectedIds = ids;
   update();
 }
@@ -99,6 +115,7 @@ void HotspotSheetCanvas::setDrawTool(const DrawTool tool)
   {
     return;
   }
+  cancelActiveDrag();
   m_drawTool = tool;
   if (tool != DrawTool::DrawPolygon)
   {
@@ -165,27 +182,95 @@ void HotspotSheetCanvas::cancelDraftPolygon()
   }
 }
 
-void HotspotSheetCanvas::setBaseImage(const QImage& image)
+void HotspotSheetCanvas::setBaseImage(const QImage& image, const QSize& nativeSize)
 {
+  const auto effNative =
+    (nativeSize.width() > 0 && nativeSize.height() > 0) ? nativeSize : image.size();
+  if (
+    image.cacheKey() == m_baseImage.cacheKey() && effNative == m_baseNativeSize
+    && image.isNull() == m_baseImage.isNull())
+  {
+    return;
+  }
   m_baseImage = image;
+  m_baseNativeSize = effNative;
+  rebuildMipBaseImage();
   update();
 }
 
-void HotspotSheetCanvas::setRegionImages(std::unordered_map<std::string, QImage> images)
+void HotspotSheetCanvas::setRegionImages(
+  std::unordered_map<std::string, QImage> images,
+  std::unordered_map<std::string, QSize> nativeSizes)
 {
+  bool unchanged = (images.size() == m_regionImages.size());
+  if (unchanged)
+  {
+    for (const auto& [key, img] : images)
+    {
+      const auto it = m_regionImages.find(key);
+      if (
+        it == m_regionImages.end() || it->second.cacheKey() != img.cacheKey()
+        || it->second.isNull() != img.isNull())
+      {
+        unchanged = false;
+        break;
+      }
+      const auto newNsIt = nativeSizes.find(key);
+      const auto newNs = (newNsIt != nativeSizes.end() && newNsIt->second.width() > 0
+                          && newNsIt->second.height() > 0)
+                           ? newNsIt->second
+                           : img.size();
+      const auto oldNsIt = m_regionNativeSizes.find(key);
+      const auto oldNs =
+        (oldNsIt != m_regionNativeSizes.end()) ? oldNsIt->second : it->second.size();
+      if (newNs != oldNs)
+      {
+        unchanged = false;
+        break;
+      }
+    }
+  }
+  if (unchanged)
+  {
+    return;
+  }
+
   m_regionImages = std::move(images);
+  m_regionNativeSizes.clear();
+  m_regionNativeSizes.reserve(m_regionImages.size());
+  for (const auto& [key, img] : m_regionImages)
+  {
+    const auto nsIt = nativeSizes.find(key);
+    const auto ns = (nsIt != nativeSizes.end() && nsIt->second.width() > 0
+                     && nsIt->second.height() > 0)
+                      ? nsIt->second
+                      : img.size();
+    m_regionNativeSizes.emplace(key, ns);
+  }
+  rebuildMipRegionImages();
   update();
 }
 
 void HotspotSheetCanvas::setPreviewChannel(const HotspotPreviewChannel channel)
 {
+  if (m_channel == channel)
+  {
+    return;
+  }
   m_channel = channel;
   update();
 }
 
 void HotspotSheetCanvas::setMipLevel(const int mipLevel)
 {
-  m_mipLevel = std::clamp(mipLevel, 0, 4);
+  const int clamped = std::clamp(mipLevel, 0, 4);
+  if (m_mipLevel == clamped)
+  {
+    return;
+  }
+  m_mipLevel = clamped;
+  rebuildMipBaseImage();
+  rebuildMipRegionImages();
   update();
 }
 
@@ -244,17 +329,39 @@ QPolygonF HotspotSheetCanvas::islandWidgetPolygon(const mdl::HotspotIsland& isla
     island, [this](const QPointF& t) { return texelToWidget(t); });
 }
 
-QImage HotspotSheetCanvas::applyMipPreview(const QImage& src) const
+QImage HotspotSheetCanvas::computeMipImage(
+  const QImage& src, const QSize& nativeSize) const
 {
   if (src.isNull() || m_mipLevel <= 0)
   {
     return src;
   }
-  const int div = 1 << m_mipLevel;
-  const int mw = std::max(1, src.width() / div);
-  const int mh = std::max(1, src.height() / div);
-  const auto down = src.scaled(mw, mh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
-  return down.scaled(src.width(), src.height(), Qt::IgnoreAspectRatio, Qt::FastTransformation);
+  const int baseW = nativeSize.width() > 0 ? nativeSize.width() : src.width();
+  const int baseH = nativeSize.height() > 0 ? nativeSize.height() : src.height();
+  const int mw = std::min(src.width(), std::max(1, baseW >> m_mipLevel));
+  const int mh = std::min(src.height(), std::max(1, baseH >> m_mipLevel));
+  if (mw == src.width() && mh == src.height())
+  {
+    return src;
+  }
+  return src.scaled(mw, mh, Qt::IgnoreAspectRatio, Qt::SmoothTransformation);
+}
+
+void HotspotSheetCanvas::rebuildMipBaseImage()
+{
+  m_mipBaseImage = computeMipImage(m_baseImage, m_baseNativeSize);
+}
+
+void HotspotSheetCanvas::rebuildMipRegionImages()
+{
+  m_mipRegionImages.clear();
+  m_mipRegionImages.reserve(m_regionImages.size());
+  for (const auto& [key, img] : m_regionImages)
+  {
+    const auto nsIt = m_regionNativeSizes.find(key);
+    const auto ns = (nsIt != m_regionNativeSizes.end()) ? nsIt->second : img.size();
+    m_mipRegionImages.emplace(key, computeMipImage(img, ns));
+  }
 }
 
 unsigned HotspotSheetCanvas::hitTestResizeHandles(
@@ -361,9 +468,9 @@ void HotspotSheetCanvas::paintEvent(QPaintEvent*)
   painter.fillRect(sheetRect, QColor{48, 50, 56});
 
   // Base image (ONLY for single-source or baked atlas sheets; never in loose multi-source mode)
-  if (!m_sheet.looseMode && !m_baseImage.isNull())
+  if (!m_sheet.looseMode && !m_mipBaseImage.isNull())
   {
-    painter.drawImage(sheetRect, applyMipPreview(m_baseImage));
+    painter.drawImage(sheetRect, m_mipBaseImage);
   }
 
   // Draw per-region source textures ONLY for loose multi-source sheets
@@ -383,8 +490,8 @@ void HotspotSheetCanvas::paintEvent(QPaintEvent*)
       {
         continue;
       }
-      if (const auto it = m_regionImages.find(island.sourceMaterial);
-          it != m_regionImages.end() && !it->second.isNull())
+      if (const auto it = m_mipRegionImages.find(island.sourceMaterial);
+          it != m_mipRegionImages.end() && !it->second.isNull())
       {
         if (island.isPolygon())
         {
@@ -393,35 +500,53 @@ void HotspotSheetCanvas::paintEvent(QPaintEvent*)
           clipPath.addPolygon(islandWidgetPolygon(island));
           clipPath.closeSubpath();
           painter.setClipPath(clipPath);
-          painter.drawImage(r, applyMipPreview(it->second));
+          painter.drawImage(r, it->second);
           painter.restore();
         }
         else
         {
-          painter.drawImage(r, applyMipPreview(it->second));
+          painter.drawImage(r, it->second);
         }
       }
     }
   }
 
-  // 64-texel (or sheet.snap) snap grid
+  // 64-texel (or sheet.snap) snap grid (viewport-culled and batched)
   const int snap = std::max(1, m_sheet.snap);
   if (snap * m_zoom >= 4.0)
   {
-    painter.setPen(QPen{QColor{255, 255, 255, 42}, 1.0});
-    for (int x = 0; x <= m_sheet.imageWidth; x += snap)
+    const auto vis = sheetRect.intersected(viewRect);
+    if (!vis.isEmpty())
     {
-      const auto p0 = texelToWidget(QPointF{static_cast<double>(x), 0.0});
-      const auto p1 =
-        texelToWidget(QPointF{static_cast<double>(x), static_cast<double>(m_sheet.imageHeight)});
-      painter.drawLine(p0, p1);
-    }
-    for (int y = 0; y <= m_sheet.imageHeight; y += snap)
-    {
-      const auto p0 = texelToWidget(QPointF{0.0, static_cast<double>(y)});
-      const auto p1 =
-        texelToWidget(QPointF{static_cast<double>(m_sheet.imageWidth), static_cast<double>(y)});
-      painter.drawLine(p0, p1);
+      const auto tlTex = widgetToTexel(vis.topLeft());
+      const auto brTex = widgetToTexel(vis.bottomRight());
+      const int minX =
+        std::max(0, static_cast<int>(std::floor(tlTex.x() / static_cast<double>(snap))) * snap);
+      const int maxX = std::min(
+        m_sheet.imageWidth,
+        static_cast<int>(std::ceil(brTex.x() / static_cast<double>(snap))) * snap);
+      const int minY =
+        std::max(0, static_cast<int>(std::floor(tlTex.y() / static_cast<double>(snap))) * snap);
+      const int maxY = std::min(
+        m_sheet.imageHeight,
+        static_cast<int>(std::ceil(brTex.y() / static_cast<double>(snap))) * snap);
+
+      QVarLengthArray<QLineF, 256> gridLines;
+      for (int x = minX; x <= maxX; x += snap)
+      {
+        const double wx = m_pan.x() + static_cast<double>(x) * m_zoom;
+        gridLines.append(QLineF{wx, vis.top(), wx, vis.bottom()});
+      }
+      for (int y = minY; y <= maxY; y += snap)
+      {
+        const double wy = m_pan.y() + static_cast<double>(y) * m_zoom;
+        gridLines.append(QLineF{vis.left(), wy, vis.right(), wy});
+      }
+      if (!gridLines.isEmpty())
+      {
+        painter.setPen(QPen{QColor{255, 255, 255, 42}, 1.0});
+        painter.drawLines(gridLines.constData(), static_cast<int>(gridLines.size()));
+      }
     }
   }
 
@@ -619,6 +744,22 @@ void HotspotSheetCanvas::wheelEvent(QWheelEvent* event)
 void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
 {
   setFocus();
+
+  if (m_dragMode != DragMode::None)
+  {
+    if (event->button() == Qt::RightButton && m_dragButton == Qt::LeftButton)
+    {
+      cancelActiveDrag();
+      update();
+      event->accept();
+    }
+    else
+    {
+      event->ignore();
+    }
+    return;
+  }
+
   m_pressWidgetPos = event->position();
   m_lastWidgetPos = event->position();
   m_pressTexelPos = widgetToTexel(event->position());
@@ -627,6 +768,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
   if (event->button() == Qt::MiddleButton || event->button() == Qt::RightButton)
   {
     m_dragMode = DragMode::Pan;
+    m_dragButton = event->button();
     m_panMoved = false;
     event->accept();
     return;
@@ -640,6 +782,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
   if (m_drawTool == DrawTool::DrawRect)
   {
     m_dragMode = DragMode::DrawIsland;
+    m_dragButton = Qt::LeftButton;
     update();
     event->accept();
     return;
@@ -689,6 +832,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
       if (const auto vIdx = hitTestPolygonVertex(island, event->position()))
       {
         m_dragMode = DragMode::MoveVertex;
+        m_dragButton = Qt::LeftButton;
         m_moveVertexIslandId = island.id;
         m_moveVertexIndex = *vIdx;
         m_moveVertexOrigIsland = island;
@@ -702,6 +846,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
     if (edges != EdgeNone)
     {
       m_dragMode = DragMode::ResizeIsland;
+      m_dragButton = Qt::LeftButton;
       m_resizeIslandId = island.id;
       m_resizeEdges = edges;
       m_resizeOrigIsland = island;
@@ -715,18 +860,20 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
   const bool ctrlDown = event->modifiers().testFlag(Qt::ControlModifier);
   if (const auto* hit = hitTestIsland(m_pressTexelPos))
   {
+    m_ctrlToggleDeselectId.reset();
     if (ctrlDown)
     {
       if (m_selectedIds.contains(hit->id))
       {
-        m_selectedIds.erase(hit->id);
+        // Defer toggle-deselect until release so Ctrl+drag duplicates selected islands.
+        m_ctrlToggleDeselectId = hit->id;
       }
       else
       {
         m_selectedIds.insert(hit->id);
+        emit selectionChanged(m_selectedIds);
       }
-      emit selectionChanged(m_selectedIds);
-      m_ctrlDuplicateActive = m_selectedIds.contains(hit->id);
+      m_ctrlDuplicateActive = true;
     }
     else
     {
@@ -741,6 +888,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
     if (!m_selectedIds.empty())
     {
       m_dragMode = DragMode::MoveIslands;
+      m_dragButton = Qt::LeftButton;
       m_moveOrigIslands = m_sheet.islands;
       m_previewIslands = m_sheet.islands;
     }
@@ -756,6 +904,7 @@ void HotspotSheetCanvas::mousePressEvent(QMouseEvent* event)
     emit selectionChanged(m_selectedIds);
   }
   m_dragMode = DragMode::Lasso;
+  m_dragButton = Qt::LeftButton;
   update();
   event->accept();
 }
@@ -989,12 +1138,20 @@ void HotspotSheetCanvas::mouseMoveEvent(QMouseEvent* event)
 
 void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
 {
+  if (m_dragMode != DragMode::None && m_dragButton != Qt::NoButton
+      && event->button() != m_dragButton)
+  {
+    event->ignore();
+    return;
+  }
+
   const int snap = std::max(1, m_sheet.snap);
 
   if (m_dragMode == DragMode::Pan)
   {
     const bool openMenu = event->button() == Qt::RightButton && !m_panMoved;
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
     if (openMenu)
     {
       if (const auto* hit = hitTestIsland(widgetToTexel(event->position())))
@@ -1035,6 +1192,7 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
     const int w = std::abs(x1 - x0);
     const int h = std::abs(y1 - y0);
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
 
     if (w >= snap && h >= snap)
     {
@@ -1077,6 +1235,7 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
       emit selectionChanged(m_selectedIds);
     }
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
     update();
     event->accept();
     return;
@@ -1086,9 +1245,13 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
   {
     const auto committed = std::move(m_previewIslands);
     m_previewIslands.clear();
+    m_moveOrigIslands.clear();
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
     const bool wasDuplicate = m_ctrlDuplicateActive;
     m_ctrlDuplicateActive = false;
+    const auto deferredDeselect = m_ctrlToggleDeselectId;
+    m_ctrlToggleDeselectId.reset();
     if (!committed.empty() && committed != m_sheet.islands)
     {
       if (wasDuplicate && committed.size() > m_sheet.islands.size())
@@ -1108,6 +1271,11 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
         emit selectionChanged(m_selectedIds);
       }
     }
+    else if (deferredDeselect.has_value())
+    {
+      m_selectedIds.erase(*deferredDeselect);
+      emit selectionChanged(m_selectedIds);
+    }
     update();
     event->accept();
     return;
@@ -1118,6 +1286,7 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
     const auto committed = std::move(m_previewIslands);
     m_previewIslands.clear();
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
     if (!committed.empty() && committed != m_sheet.islands)
     {
       emit islandsCommitted(committed, tr("Resize Region"));
@@ -1132,6 +1301,7 @@ void HotspotSheetCanvas::mouseReleaseEvent(QMouseEvent* event)
     auto committed = std::move(m_previewIslands);
     m_previewIslands.clear();
     m_dragMode = DragMode::None;
+    m_dragButton = Qt::NoButton;
     bool validCommit = !committed.empty() && committed != m_sheet.islands;
     if (validCommit)
     {
@@ -1189,8 +1359,7 @@ void HotspotSheetCanvas::keyPressEvent(QKeyEvent* event)
     }
     else if (m_dragMode != DragMode::None)
     {
-      m_dragMode = DragMode::None;
-      m_previewIslands.clear();
+      cancelActiveDrag();
       update();
     }
     else if (m_drawTool != DrawTool::Select)
@@ -1273,6 +1442,16 @@ void HotspotSheetCanvas::keyPressEvent(QKeyEvent* event)
   }
 
   QWidget::keyPressEvent(event);
+}
+
+void HotspotSheetCanvas::focusOutEvent(QFocusEvent* event)
+{
+  if (m_dragMode != DragMode::None)
+  {
+    cancelActiveDrag();
+    update();
+  }
+  QWidget::focusOutEvent(event);
 }
 
 void HotspotSheetCanvas::dragEnterEvent(QDragEnterEvent* event)

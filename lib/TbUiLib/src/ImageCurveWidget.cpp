@@ -191,6 +191,7 @@ void ImageCurveWidget::mousePressEvent(QMouseEvent* event)
       m_dragIndex = -1;
       update();
       emit curveChanged(m_points);
+      emit curveEditFinished();
     }
     event->accept();
     return;
@@ -206,10 +207,14 @@ void ImageCurveWidget::mousePressEvent(QMouseEvent* event)
     {
       auto pt = fromWidget(event->position());
       pt.x = std::clamp(pt.x, 0.02f, 0.98f);
-      m_points.push_back(pt);
-      normalizePoints();
-      // Find newly inserted point
-      m_dragIndex = hitTestPoint(toWidget(pt));
+      const auto insertIt = std::upper_bound(
+        m_points.begin() + 1,
+        m_points.end() - 1,
+        pt.x,
+        [](const float x, const img::CurvePoint& p) { return x < p.x; });
+      const auto idx = static_cast<int>(std::distance(m_points.begin(), insertIt));
+      m_points.insert(insertIt, pt);
+      m_dragIndex = idx;
       emit curveChanged(m_points);
     }
     update();
@@ -235,9 +240,13 @@ void ImageCurveWidget::mouseMoveEvent(QMouseEvent* event)
     }
     else
     {
-      const float minX = m_points[static_cast<size_t>(m_dragIndex - 1)].x + 0.02f;
-      const float maxX = m_points[static_cast<size_t>(m_dragIndex + 1)].x - 0.02f;
-      pt.x = std::clamp(pt.x, minX, std::max(minX, maxX));
+      const float prevX = m_points[static_cast<size_t>(m_dragIndex - 1)].x;
+      const float nextX = m_points[static_cast<size_t>(m_dragIndex + 1)].x;
+      const float span = std::max(0.0f, nextX - prevX);
+      const float margin = std::min(0.02f, span * 0.25f);
+      const float lo = prevX + margin;
+      const float hi = nextX - margin;
+      pt.x = (lo <= hi) ? std::clamp(pt.x, lo, hi) : 0.5f * (prevX + nextX);
     }
     m_points[static_cast<size_t>(m_dragIndex)] = pt;
     update();
@@ -254,6 +263,7 @@ void ImageCurveWidget::mouseReleaseEvent(QMouseEvent* event)
   {
     m_dragIndex = -1;
     update();
+    emit curveEditFinished();
     event->accept();
     return;
   }

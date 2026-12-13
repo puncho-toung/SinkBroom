@@ -112,88 +112,89 @@ void ShaderProgram::deactivate(Gl& gl, ShaderManager& shaderManager)
   shaderManager.setCurrentProgram(nullptr);
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const bool value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const bool value)
 {
   return set(gl, name, int(value));
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const int value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const int value)
 {
   assert(checkActive(gl));
   gl.uniform1i(findUniformLocation(gl, name), value);
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const size_t value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const size_t value)
 {
   assert(checkActive(gl));
   gl.uniform1i(findUniformLocation(gl, name), int(value));
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const float value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const float value)
 {
   assert(checkActive(gl));
   gl.uniform1f(findUniformLocation(gl, name), value);
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::vec2f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::vec2f& value)
 {
   assert(checkActive(gl));
   gl.uniform2f(findUniformLocation(gl, name), value.x(), value.y());
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::vec3f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::vec3f& value)
 {
   assert(checkActive(gl));
   gl.uniform3f(findUniformLocation(gl, name), value.x(), value.y(), value.z());
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::vec4f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::vec4f& value)
 {
   assert(checkActive(gl));
   gl.uniform4f(findUniformLocation(gl, name), value.x(), value.y(), value.z(), value.w());
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::mat2x2f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::mat2x2f& value)
 {
   assert(checkActive(gl));
   gl.uniformMatrix2fv(
     findUniformLocation(gl, name), 1, false, reinterpret_cast<const float*>(value.v));
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::mat3x3f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::mat3x3f& value)
 {
   assert(checkActive(gl));
   gl.uniformMatrix3fv(
     findUniformLocation(gl, name), 1, false, reinterpret_cast<const float*>(value.v));
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const vm::mat4x4f& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const vm::mat4x4f& value)
 {
   assert(checkActive(gl));
   gl.uniformMatrix4fv(
     findUniformLocation(gl, name), 1, false, reinterpret_cast<const float*>(value.v));
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const RgbF& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const RgbF& value)
 {
   set(gl, name, value.toVec());
 }
 
-void ShaderProgram::set(Gl& gl, const std::string& name, const RgbaF& value)
+void ShaderProgram::set(Gl& gl, const std::string_view name, const RgbaF& value)
 {
   set(gl, name, value.toVec());
 }
 
-GLint ShaderProgram::findAttributeLocation(Gl& gl, const std::string& name) const
+GLint ShaderProgram::findAttributeLocation(Gl& gl, const std::string_view name) const
 {
   auto it = m_attributeCache.find(name);
   if (it == std::end(m_attributeCache))
   {
-    auto index = gl.getAttribLocation(m_programId, name.c_str());
+    auto key = std::string{name};
+    auto index = gl.getAttribLocation(m_programId, key.c_str());
     contract_assert(index != -1);
 
     auto inserted = false;
-    std::tie(it, inserted) = m_attributeCache.emplace(name, index);
+    std::tie(it, inserted) = m_attributeCache.emplace(std::move(key), index);
     contract_assert(inserted);
   }
 
@@ -209,16 +210,17 @@ void ShaderProgram::destroy(Gl& gl)
   }
 }
 
-GLint ShaderProgram::findUniformLocation(Gl& gl, const std::string& name) const
+GLint ShaderProgram::findUniformLocation(Gl& gl, const std::string_view name) const
 {
   auto it = m_variableCache.find(name);
   if (it == std::end(m_variableCache))
   {
-    auto index = gl.getUniformLocation(m_programId, name.c_str());
+    auto key = std::string{name};
+    auto index = gl.getUniformLocation(m_programId, key.c_str());
     contract_assert(index != -1);
 
     auto inserted = false;
-    std::tie(it, inserted) = m_variableCache.emplace(name, index);
+    std::tie(it, inserted) = m_variableCache.emplace(std::move(key), index);
     contract_assert(inserted);
   }
 

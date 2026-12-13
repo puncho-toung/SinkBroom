@@ -62,6 +62,7 @@ private:
   QPoint m_pressPos;
   QPoint m_lastMousePos;
   bool m_potentialDrag = false;
+  bool m_suppressNextLeftRelease = false;
 
   void updateScrollBar();
   void initLayout();
@@ -116,7 +117,7 @@ public: // QWidget overrides
   void contextMenuEvent(QContextMenuEvent* event) override;
 
 public:
-  void startDrag(const QMouseEvent* event);
+  bool startDrag(const QMouseEvent* event);
 
 private:
   void scroll(const QMouseEvent* event);

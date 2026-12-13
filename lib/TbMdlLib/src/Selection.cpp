@@ -764,7 +764,49 @@ bool Selection::hasBrushFaces() const
 
 bool Selection::hasAnyBrushFaces() const
 {
-  return hasBrushFaces() || hasBrushes();
+  if (hasBrushFaces() || hasBrushes())
+  {
+    return true;
+  }
+  if (!hasGroups() && !hasEntities())
+  {
+    return false;
+  }
+  if (m_cachedAllBrushes)
+  {
+    return !m_cachedAllBrushes->empty();
+  }
+  bool found = false;
+  auto check = [&](auto&& self, const Node& node) -> void {
+    if (found)
+    {
+      return;
+    }
+    node.accept(kdl::overload(
+      [](const WorldNode&) {},
+      [](const LayerNode&) {},
+      [&](const GroupNode& g) { g.visitChildren(self); },
+      [&](const EntityNode& e) { e.visitChildren(self); },
+      [&](const BrushNode&) { found = true; },
+      [](const PatchNode&) {}));
+  };
+  for (const auto* g : groups)
+  {
+    check(check, *g);
+    if (found)
+    {
+      return true;
+    }
+  }
+  for (const auto* e : entities)
+  {
+    check(check, *e);
+    if (found)
+    {
+      return true;
+    }
+  }
+  return false;
 }
 
 bool Selection::hasPatchFaces() const

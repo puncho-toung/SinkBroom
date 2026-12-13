@@ -67,6 +67,13 @@ public:
   virtual void cancel() = 0;
 
   /**
+   * Returns whether this tracker requires an up-to-date pick result during drag updates
+   * and rendering. Camera navigation trackers override this to return false so dragging
+   * the camera does not raycast the scene every frame.
+   */
+  virtual bool needsPickResult() const { return true; }
+
+  /**
    * Called prior to a rendering pass.
    */
   virtual void setRenderOptions(

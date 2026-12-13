@@ -18,6 +18,7 @@
  */
 
 #include "gl/OrthographicCamera.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
@@ -32,10 +33,13 @@
 #include "mdl/Group.h"
 #include "mdl/GroupNode.h"
 #include "mdl/Hit.h"
+#include "mdl/LockState.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Groups.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Picking.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/TestUtils.h"
 #include "mdl/WorldNode.h"
@@ -867,6 +871,85 @@ TEST_CASE("SelectionTool")
         }
       }
     }
+  }
+
+  SECTION("[M2a] patch face selection respects open-group isolation, linked-group locking, and Ctrl+Shift")
+  {
+    auto tool = SelectionTool{document};
+    auto makeFlatPatch = [](const double ox, const double oy) {
+      auto pts = std::vector<mdl::BezierPatch::Point>{};
+      for (size_t r = 0; r < 3; ++r)
+      {
+        for (size_t c = 0; c < 3; ++c)
+        {
+          pts.emplace_back(
+            ox + static_cast<double>(c) * 16.0,
+            oy + static_cast<double>(r) * 16.0,
+            0.0,
+            static_cast<double>(c),
+            static_cast<double>(r));
+        }
+      }
+      return new mdl::PatchNode{mdl::BezierPatch{3, 3, std::move(pts), "material"}};
+    };
+
+    auto* insidePatch = makeFlatPatch(0.0, 0.0);
+    auto* outsidePatch = makeFlatPatch(128.0, 0.0);
+    auto* groupA = new mdl::GroupNode{mdl::Group{"GroupA"}};
+    groupA->addChild(insidePatch);
+    addNodes(map, {{&parentForNodes(map), {groupA, outsidePatch}}});
+
+    // 1. Open groupA -> outsidePatch must NOT be face-selectable via Shift+click
+    openGroup(map, *groupA);
+
+    auto camera = gl::OrthographicCamera{};
+    camera.moveTo({144, 16, 128});
+    camera.setDirection({0, 0, -1}, {0, 1, 0});
+    const auto outsideRay = vm::ray3d{camera.pickRay({144, 16, 0})};
+
+    auto outPick = mdl::PickResult{};
+    outPick.addHit(mdl::Hit{mdl::PatchNode::PatchHitType, 128.0, vm::vec3d{144, 16, 0}, outsidePatch});
+    auto stOut = InputState{0.0f, 0.0f};
+    stOut.setPickRequest({outsideRay, camera});
+    stOut.setPickResult(std::move(outPick));
+    stOut.setModifierKeys(ModifierKeys::Shift);
+    stOut.mouseDown(MouseButtons::Left);
+    tool.mouseClick(stOut);
+    stOut.mouseUp(MouseButtons::Left);
+    CHECK(map.selection().patchFaces.empty());
+    closeGroup(map);
+
+    // 2. Linked-group locking when selecting/deselecting patch face
+    deselectAll(map);
+    selectNodes(map, {groupA});
+    auto* linkedGroupB = createLinkedDuplicate(map);
+    REQUIRE(linkedGroupB != nullptr);
+    auto* patchInA = dynamic_cast<mdl::PatchNode*>(groupA->children().front());
+    REQUIRE(patchInA != nullptr);
+
+    deselectAll(map);
+    selectPatchFaces(map, {patchInA});
+    CHECK(linkedGroupB->locked());
+
+    deselectPatchFaces(map, {patchInA});
+    CHECK_FALSE(linkedGroupB->locked());
+
+    // 3. Ctrl+Shift clicking transitively selected patch inside selected group toggles cleanly
+    deselectAll(map);
+    selectNodes(map, {groupA});
+    REQUIRE(patchInA->transitivelySelected());
+    auto inPick = mdl::PickResult{};
+    inPick.addHit(mdl::Hit{mdl::PatchNode::PatchHitType, 128.0, vm::vec3d{16, 16, 0}, patchInA});
+    auto stIn = InputState{0.0f, 0.0f};
+    stIn.setPickRequest({outsideRay, camera});
+    stIn.setPickResult(std::move(inPick));
+    stIn.setModifierKeys(ModifierKeys::Shift | ModifierKeys::CtrlCmd);
+    stIn.mouseDown(MouseButtons::Left);
+    tool.mouseClick(stIn);
+    stIn.mouseUp(MouseButtons::Left);
+    // Converted to face selection and toggled patchInA off
+    CHECK_FALSE(map.selection().hasNodes());
+    CHECK(map.selection().patchFaces.empty());
   }
 }
 

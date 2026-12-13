@@ -253,8 +253,23 @@ void TwistToolController::pick(const InputState& inputState, mdl::PickResult& pi
   }
 }
 
-bool TwistToolController::mouseClick(const InputState&)
+bool TwistToolController::mouseClick(const InputState& inputState)
 {
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left)
+      || !inputState.modifierKeysPressed(ModifierKeys::None))
+  {
+    return false;
+  }
+
+  using namespace mdl::HitFilters;
+  if (const auto& anchorHit =
+        inputState.pickResult().first(type(TwistTool::AnchorHitType));
+      anchorHit.isMatch())
+  {
+    m_tool.selectAnchor(anchorHit.target<TwistAnchor>());
+    return true;
+  }
+
   return false;
 }
 

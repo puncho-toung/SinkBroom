@@ -47,6 +47,7 @@
 #include <cmath>
 #include <numeric>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace tb::mdl
 {
@@ -106,36 +107,143 @@ std::vector<FaceClusterInfo> computeAdjoiningClusters(
   constexpr double distTol = 0.25;
   constexpr double touchEps = 0.5;
 
-  for (size_t i = 0u; i < n; ++i)
-  {
+  const auto checkPair = [&](const size_t i, const size_t j) {
     const auto& fi = faces[i].face();
-    const auto ni = fi.boundary().normal;
-    const auto di = fi.boundary().distance;
-
-    for (size_t j = i + 1u; j < n; ++j)
+    const auto& fj = faces[j].face();
+    if (vm::dot(fi.boundary().normal, fj.boundary().normal) < normalCosTol)
     {
-      const auto& fj = faces[j].face();
-      if (vm::dot(ni, fj.boundary().normal) < normalCosTol)
-      {
-        continue;
-      }
-      if (std::abs(di - fj.boundary().distance) > distTol)
-      {
-        continue;
-      }
+      return;
+    }
+    if (std::abs(fi.boundary().distance - fj.boundary().distance) > distTol)
+    {
+      return;
+    }
 
-      // Project fj's vertices onto fi's frame to check 2D AABB touch/overlap
-      const auto& ref = frames[i];
-      const auto fjInRef =
-        computeHotspotGroupFrame(ref.uAxis, ref.vAxis, fj.vertexPositions());
+    // Zero-alloc projection of fj's vertices onto fi's frame to check 2D AABB touch/overlap
+    const auto& ref = frames[i];
+    double fjUMin = std::numeric_limits<double>::max();
+    double fjUMax = std::numeric_limits<double>::lowest();
+    double fjVMin = std::numeric_limits<double>::max();
+    double fjVMax = std::numeric_limits<double>::lowest();
+    for (const auto* v : fj.vertices())
+    {
+      const auto p = v->position();
+      const double u = vm::dot(p, ref.uAxis);
+      const double w = vm::dot(p, ref.vAxis);
+      fjUMin = std::min(fjUMin, u);
+      fjUMax = std::max(fjUMax, u);
+      fjVMin = std::min(fjVMin, w);
+      fjVMax = std::max(fjVMax, w);
+    }
+    if (fjUMin > fjUMax)
+    {
+      return;
+    }
 
-      const bool overlapU =
-        fjInRef.uMin <= ref.uMax + touchEps && fjInRef.uMax >= ref.uMin - touchEps;
-      const bool overlapV =
-        fjInRef.vMin <= ref.vMax + touchEps && fjInRef.vMax >= ref.vMin - touchEps;
-      if (overlapU && overlapV)
+    const bool overlapU =
+      fjUMin <= ref.uMax + touchEps && fjUMax >= ref.uMin - touchEps;
+    const bool overlapV =
+      fjVMin <= ref.vMax + touchEps && fjVMax >= ref.vMin - touchEps;
+    if (overlapU && overlapV)
+    {
+      dsu.unite(i, j);
+    }
+  };
+
+  if (n <= 64u)
+  {
+    for (size_t i = 0u; i < n; ++i)
+    {
+      for (size_t j = i + 1u; j < n; ++j)
       {
-        dsu.unite(i, j);
+        checkPair(i, j);
+      }
+    }
+  }
+  else
+  {
+    // Bucket faces by quantized normal (cell width 0.05 > sqrt(2*(1 - 0.999)) = 0.04472)
+    // and sort each bucket by plane distance so coplanar neighbors are found in O(N log N).
+    struct NormalBucketKey
+    {
+      int nx;
+      int ny;
+      int nz;
+      bool operator==(const NormalBucketKey&) const = default;
+    };
+    struct NormalBucketHash
+    {
+      size_t operator()(const NormalBucketKey& k) const noexcept
+      {
+        size_t h = static_cast<size_t>(k.nx) * 73856093u;
+        h ^= static_cast<size_t>(k.ny) * 19349663u;
+        h ^= static_cast<size_t>(k.nz) * 83492791u;
+        return h;
+      }
+    };
+    struct BucketEntry
+    {
+      double dist;
+      size_t faceIdx;
+    };
+
+    constexpr double NormalQuant = 20.0;
+    auto buckets =
+      std::unordered_map<NormalBucketKey, std::vector<BucketEntry>, NormalBucketHash>{};
+    buckets.reserve(n);
+    auto keys = std::vector<NormalBucketKey>{};
+    keys.reserve(n);
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+      const auto& b = faces[i].face().boundary();
+      const auto key = NormalBucketKey{
+        static_cast<int>(std::lround(b.normal.x() * NormalQuant)),
+        static_cast<int>(std::lround(b.normal.y() * NormalQuant)),
+        static_cast<int>(std::lround(b.normal.z() * NormalQuant))};
+      keys.push_back(key);
+      buckets[key].push_back(BucketEntry{b.distance, i});
+    }
+
+    for (auto& [key, list] : buckets)
+    {
+      std::ranges::sort(list, [](const auto& a, const auto& b) {
+        return a.dist < b.dist || (a.dist == b.dist && a.faceIdx < b.faceIdx);
+      });
+    }
+
+    for (size_t i = 0u; i < n; ++i)
+    {
+      const double di = faces[i].face().boundary().distance;
+      const auto& baseKey = keys[i];
+      for (int dx = -1; dx <= 1; ++dx)
+      {
+        for (int dy = -1; dy <= 1; ++dy)
+        {
+          for (int dz = -1; dz <= 1; ++dz)
+          {
+            const auto nk =
+              NormalBucketKey{baseKey.nx + dx, baseKey.ny + dy, baseKey.nz + dz};
+            const auto bIt = buckets.find(nk);
+            if (bIt == buckets.end())
+            {
+              continue;
+            }
+            const auto& list = bIt->second;
+            auto it = std::lower_bound(
+              list.begin(),
+              list.end(),
+              di - distTol,
+              [](const BucketEntry& e, const double v) { return e.dist < v; });
+            for (; it != list.end() && it->dist <= di + distTol; ++it)
+            {
+              if (it->faceIdx > i)
+              {
+                checkPair(i, it->faceIdx);
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -150,16 +258,27 @@ std::vector<FaceClusterInfo> computeAdjoiningClusters(
   for (const auto& [root, members] : membersByRoot)
   {
     const auto& refFrame = frames[root];
-    auto allPoints = std::vector<vm::vec3d>{};
+    auto mergedFrame = refFrame;
+    mergedFrame.uMin = std::numeric_limits<double>::max();
+    mergedFrame.uMax = std::numeric_limits<double>::lowest();
+    mergedFrame.vMin = std::numeric_limits<double>::max();
+    mergedFrame.vMax = std::numeric_limits<double>::lowest();
     auto centerSum = vm::vec3d{0.0, 0.0, 0.0};
     for (const auto idx : members)
     {
-      const auto pts = faces[idx].face().vertexPositions();
-      allPoints.insert(allPoints.end(), pts.begin(), pts.end());
-      centerSum = centerSum + faces[idx].face().boundsCenter();
+      const auto& f = faces[idx].face();
+      for (const auto* v : f.vertices())
+      {
+        const auto p = v->position();
+        const double u = vm::dot(p, refFrame.uAxis);
+        const double w = vm::dot(p, refFrame.vAxis);
+        mergedFrame.uMin = std::min(mergedFrame.uMin, u);
+        mergedFrame.uMax = std::max(mergedFrame.uMax, u);
+        mergedFrame.vMin = std::min(mergedFrame.vMin, w);
+        mergedFrame.vMax = std::max(mergedFrame.vMax, w);
+      }
+      centerSum = centerSum + f.boundsCenter();
     }
-    const auto mergedFrame =
-      computeHotspotGroupFrame(refFrame.uAxis, refFrame.vAxis, allPoints);
     const auto avgCenter = centerSum / static_cast<double>(members.size());
     clusterByRoot.emplace(root, FaceClusterInfo{mergedFrame, avgCenter});
   }
@@ -260,6 +379,7 @@ HotspotFitReport fitFacesToHotspotSheet(
   bool loggedDisabledWarning = false;
   bool loggedUnloadedWarning = false;
   bool loggedRefusalWarning = false;
+  bool loggedScalingInfo = false;
 
   std::optional<uint32_t> lastAppliedIslandId;
   for (size_t i = 0u; i < faces.size(); ++i)
@@ -278,6 +398,7 @@ HotspotFitReport fitFacesToHotspotSheet(
     const auto* overrideCenter =
       !clusters.empty() ? &clusters[i].hashCenter : nullptr;
 
+    Logger* faceLogger = loggedScalingInfo ? nullptr : &map.logger();
     const auto fitRes = fitBrushFaceToHotspotSheet(
       face,
       entry.sheet,
@@ -287,10 +408,11 @@ HotspotFitReport fitFacesToHotspotSheet(
       &map.materialManager(),
       overrideFrame,
       overrideCenter,
-      &map.logger());
+      faceLogger);
 
     if (fitRes.applied)
     {
+      loggedScalingInfo = true;
       ++report.fittedFaces;
       if (fitRes.choice.has_value())
       {
@@ -400,6 +522,7 @@ HotspotFitReport fitPatchesToHotspotSheet(
   bool loggedDisabledWarning = false;
   bool loggedUnloadedWarning = false;
   bool loggedRefusalWarning = false;
+  bool loggedScalingInfo = false;
   std::optional<uint32_t> lastAppliedIslandId;
 
   for (auto* patchNode : patches)
@@ -409,6 +532,7 @@ HotspotFitReport fitPatchesToHotspotSheet(
       continue;
     }
     auto patchCopy = patchNode->patch();
+    Logger* patchLogger = loggedScalingInfo ? nullptr : &map.logger();
     const auto fitRes = fitPatchToHotspotSheet(
       patchCopy,
       entry.sheet,
@@ -416,10 +540,11 @@ HotspotFitReport fitPatchesToHotspotSheet(
       &map.hotspotSessionState(),
       effectiveOptions,
       &map.materialManager(),
-      &map.logger());
+      patchLogger);
 
     if (fitRes.applied)
     {
+      loggedScalingInfo = true;
       ++report.fittedPatches;
       if (fitRes.choice.has_value())
       {
@@ -578,13 +703,29 @@ HotspotFitReport cycleSelectedHotspotIsland(
   const auto cmdName =
     delta > 0 ? std::string{"Next Hotspot Island"} : std::string{"Previous Hotspot Island"};
 
+  // Snapshot every sheet's cycle cursor BEFORE applying any face or patch group so
+  // cycling faces + patches on the same loose sheet does not double-step patches.
+  auto initialCursors = std::unordered_map<std::string, std::optional<uint32_t>>{};
+  for (const auto& [entry, _] : groupedFaces)
+  {
+    initialCursors.try_emplace(
+      entry->pathKey, map.hotspotSessionState().lastCycledIslandId(entry->pathKey));
+  }
+  for (const auto& [entry, _] : groupedPatches)
+  {
+    initialCursors.try_emplace(
+      entry->pathKey, map.hotspotSessionState().lastCycledIslandId(entry->pathKey));
+  }
+
   const auto resolveCycleStart =
     [&](const HotspotEntry& entry, const std::string& matName) -> std::optional<uint32_t> {
     if (!entry.sheet.looseMode)
     {
       return std::nullopt;
     }
-    const auto lastId = map.hotspotSessionState().lastCycledIslandId(entry.pathKey);
+    const auto it = initialCursors.find(entry.pathKey);
+    const auto lastId =
+      (it != initialCursors.end()) ? it->second : std::optional<uint32_t>{};
     if (!lastId.has_value())
     {
       return std::nullopt;
@@ -604,30 +745,89 @@ HotspotFitReport cycleSelectedHotspotIsland(
   auto transaction = Transaction{map, cmdName};
   for (const auto& [entry, groupFaces] : groupedFaces)
   {
-    auto opts = HotspotFitOptions{};
-    opts.allowTurns = allowTurns;
-    opts.treatAdjoiningAsOne = treatAdjoiningAsOne;
-    opts.islandCycleDelta = delta;
-    if (!groupFaces.empty())
+    if (entry->sheet.looseMode)
     {
-      opts.cycleFromIslandId =
-        resolveCycleStart(*entry, groupFaces.front().face().materialName());
+      // Partition loose-sheet faces by material (preserving encounter order) so faces
+      // with distinct loose materials each advance from their own material's cursor.
+      auto byMaterial = std::vector<std::pair<std::string, std::vector<BrushFaceHandle>>>{};
+      for (const auto& fh : groupFaces)
+      {
+        const auto& matName = fh.face().materialName();
+        auto bucketIt = std::ranges::find_if(byMaterial, [&](const auto& pair) {
+          return kdl::ci::str_is_equal(pair.first, matName);
+        });
+        if (bucketIt == byMaterial.end())
+        {
+          byMaterial.emplace_back(matName, std::vector<BrushFaceHandle>{fh});
+        }
+        else
+        {
+          bucketIt->second.push_back(fh);
+        }
+      }
+      for (const auto& [matName, matFaces] : byMaterial)
+      {
+        auto opts = HotspotFitOptions{};
+        opts.allowTurns = allowTurns;
+        opts.treatAdjoiningAsOne = treatAdjoiningAsOne;
+        opts.islandCycleDelta = delta;
+        opts.cycleFromIslandId = resolveCycleStart(*entry, matName);
+        mergeFitReport(
+          combined, fitFacesToHotspotSheet(map, matFaces, *entry, opts, cmdName));
+      }
     }
-    mergeFitReport(
-      combined, fitFacesToHotspotSheet(map, groupFaces, *entry, opts, cmdName));
+    else
+    {
+      auto opts = HotspotFitOptions{};
+      opts.allowTurns = allowTurns;
+      opts.treatAdjoiningAsOne = treatAdjoiningAsOne;
+      opts.islandCycleDelta = delta;
+      mergeFitReport(
+        combined, fitFacesToHotspotSheet(map, groupFaces, *entry, opts, cmdName));
+    }
   }
   for (const auto& [entry, groupPatches] : groupedPatches)
   {
-    auto opts = HotspotFitOptions{};
-    opts.allowTurns = allowTurns;
-    opts.islandCycleDelta = delta;
-    if (!groupPatches.empty() && groupPatches.front() != nullptr)
+    if (entry->sheet.looseMode)
     {
-      opts.cycleFromIslandId =
-        resolveCycleStart(*entry, groupPatches.front()->patch().materialName());
+      auto byMaterial = std::vector<std::pair<std::string, std::vector<PatchNode*>>>{};
+      for (auto* patchNode : groupPatches)
+      {
+        if (!patchNode)
+        {
+          continue;
+        }
+        const auto& matName = patchNode->patch().materialName();
+        auto bucketIt = std::ranges::find_if(byMaterial, [&](const auto& pair) {
+          return kdl::ci::str_is_equal(pair.first, matName);
+        });
+        if (bucketIt == byMaterial.end())
+        {
+          byMaterial.emplace_back(matName, std::vector<PatchNode*>{patchNode});
+        }
+        else
+        {
+          bucketIt->second.push_back(patchNode);
+        }
+      }
+      for (const auto& [matName, matPatches] : byMaterial)
+      {
+        auto opts = HotspotFitOptions{};
+        opts.allowTurns = allowTurns;
+        opts.islandCycleDelta = delta;
+        opts.cycleFromIslandId = resolveCycleStart(*entry, matName);
+        mergeFitReport(
+          combined, fitPatchesToHotspotSheet(map, matPatches, *entry, opts, cmdName));
+      }
     }
-    mergeFitReport(
-      combined, fitPatchesToHotspotSheet(map, groupPatches, *entry, opts, cmdName));
+    else
+    {
+      auto opts = HotspotFitOptions{};
+      opts.allowTurns = allowTurns;
+      opts.islandCycleDelta = delta;
+      mergeFitReport(
+        combined, fitPatchesToHotspotSheet(map, groupPatches, *entry, opts, cmdName));
+    }
   }
   transaction.commit();
   return combined;
@@ -748,6 +948,7 @@ HotspotFitReport autoFitFacesIfHotspotMaterial(
     return combined;
   }
 
+  auto transaction = Transaction{map, "Fit to Hotspot Sheet"};
   for (const auto& [entry, groupFaces] : grouped)
   {
     auto groupOpts = options;
@@ -776,6 +977,14 @@ HotspotFitReport autoFitFacesIfHotspotMaterial(
       rep.unmatchedFaceHandles.end());
   }
 
+  if (combined.fittedFaces > 0u)
+  {
+    transaction.commit();
+  }
+  else
+  {
+    transaction.cancel();
+  }
   return combined;
 }
 
@@ -902,29 +1111,36 @@ ChangedHotspotSheetMatches findFacesFittedToPreviousLayouts(
     s.imageWidth = snap.imageWidth;
     s.imageHeight = snap.imageHeight;
     s.inset = snap.inset;
+    if (snap.looseMode.has_value())
+    {
+      s.looseMode = *snap.looseMode;
+    }
+    if (snap.density.has_value() && *snap.density > 1e-6)
+    {
+      s.density = *snap.density;
+    }
     s.islands = snap.islands;
     s.previousLayouts.clear();
     prevSheets.push_back(std::move(s));
   }
 
-  // Union of material names across current and previous layouts
-  auto relevantMaterials = allSheetMaterials(entry.sheet);
+  // Union of material names across current and previous layouts (O(1) case-insensitive lookup)
+  auto relevantMaterials =
+    std::unordered_set<std::string, CiStringHash, CiStringEqual>{};
+  for (const auto& m : allSheetMaterials(entry.sheet))
+  {
+    relevantMaterials.insert(m);
+  }
   for (const auto& ps : prevSheets)
   {
     for (const auto& m : allSheetMaterials(ps))
     {
-      const bool exists = std::ranges::any_of(
-        relevantMaterials, [&](const auto& x) { return kdl::ci::str_is_equal(x, m); });
-      if (!exists)
-      {
-        relevantMaterials.push_back(m);
-      }
+      relevantMaterials.insert(m);
     }
   }
 
-  const auto isRelevantMat = [&](const std::string& matName) {
-    return std::ranges::any_of(
-      relevantMaterials, [&](const auto& m) { return kdl::ci::str_is_equal(m, matName); });
+  const auto isRelevantMat = [&](std::string_view matName) {
+    return relevantMaterials.contains(matName);
   };
 
   const auto& matMgr = map.materialManager();
@@ -1026,8 +1242,8 @@ HotspotFitReport refitSelectedHotspotFittedFaces(Map& map)
     if (newBrush != brushNode->brush())
     {
       newNodes.emplace_back(brushNode, NodeContents{std::move(newBrush)});
-      report.fittedFaces += static_cast<size_t>(
-        std::ranges::count_if(beforeFits, [](const auto& r) { return r.has_value(); }));
+      report.fittedFaces += static_cast<size_t>(std::ranges::count_if(
+        beforeFits, [](const auto& r) { return r.has_value() && r->fitted; }));
     }
   }
 

@@ -72,6 +72,31 @@ private:
   }
 };
 
+class BottomLeftTextAnchor : public TextAnchor
+{
+private:
+  float m_leftMargin;
+  float m_bottomMargin;
+
+public:
+  BottomLeftTextAnchor(const float leftMargin, const float bottomMargin)
+    : m_leftMargin{leftMargin}
+    , m_bottomMargin{bottomMargin}
+  {
+  }
+
+private:
+  vm::vec3f offset(const gl::Camera&, const vm::vec2f&) const override
+  {
+    return vm::vec3f{m_leftMargin, m_bottomMargin, 0.0f};
+  }
+
+  vm::vec3f position(const gl::Camera& camera) const override
+  {
+    return camera.unproject(vm::vec3f{m_leftMargin, m_bottomMargin, 0.0f});
+  }
+};
+
 } // namespace
 
 RenderService::RenderService(RenderContext& renderContext, RenderBatch& renderBatch)
@@ -154,6 +179,20 @@ void RenderService::renderHeadsUp(const gl::AttrString& string)
 {
   m_textRenderer->renderStringOnTop(
     m_renderContext, m_foregroundColor, m_backgroundColor, string, HeadsUpTextAnchor());
+}
+
+void RenderService::renderBottomLeftOverlay(
+  const gl::AttrString& string,
+  const float leftMargin,
+  const float bottomMargin,
+  const float opacity)
+{
+  m_textRenderer->renderStringOnTop(
+    m_renderContext,
+    RgbaF{1.0f, 1.0f, 1.0f, opacity},
+    RgbaF{0.08f, 0.09f, 0.11f, opacity},
+    string,
+    BottomLeftTextAnchor{leftMargin, bottomMargin});
 }
 
 void RenderService::renderString(const std::string& string, const vm::vec3f& position)

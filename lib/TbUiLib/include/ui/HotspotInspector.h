@@ -32,8 +32,11 @@
 #include <vector>
 
 class QCheckBox;
+class QEvent;
+class QHideEvent;
 class QLabel;
 class QPushButton;
+class QShowEvent;
 class QSplitter;
 class QWidget;
 
@@ -48,6 +51,7 @@ class AppController;
 class HotspotBrowser;
 class HotspotRegionPreviewWidget;
 class MapDocument;
+class SignalDelayer;
 struct SidebarContext;
 
 /**
@@ -90,6 +94,9 @@ private:
   std::vector<mdl::BrushFaceHandle> m_lastUnmatchedFaces;
   std::vector<mdl::PatchNode*> m_lastUnmatchedPatches;
   bool m_selectingUnmatchedFaces = false;
+  bool m_fitControlsStale = false;
+  size_t m_fitScanCount = 0u;
+  SignalDelayer* m_fitUpdateDelayer = nullptr;
 
   NotifierConnection m_notifierConnection;
 
@@ -101,21 +108,34 @@ public:
   QString title() const override;
   std::filesystem::path iconPath() const override;
   bool shownByDefault() const override;
+  void panelShown() override;
+  void panelHidden() override;
 
   std::string activeHotspotSheetKey() const;
   bool toggleRegionById(uint32_t islandId);
   std::optional<uint32_t> hoveredRegionId() const;
   std::optional<uint32_t> selectedRegionId() const;
   void selectRegionById(std::optional<uint32_t> islandId);
+  size_t fitScanCountForTesting() const { return m_fitScanCount; }
+  bool isBrowserDeferredForTesting() const;
 
 signals:
   void createHotspotRequested();
   void editHotspotSheetRequested(const std::filesystem::path& absolutePath);
 
+protected:
+  void changeEvent(QEvent* event) override;
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
+
 private:
+  bool isOutOfSight() const;
   void createGui(AppController& appController);
   void connectObservers();
+  void scheduleControlsUpdate();
   void updateControls();
+  void updateFastControls();
+  void updateFitDependentControls();
 
   void applyHotspotClicked();
   void nextIslandClicked();

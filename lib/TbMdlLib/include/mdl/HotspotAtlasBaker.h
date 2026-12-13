@@ -26,6 +26,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -35,6 +36,7 @@ namespace tb
 {
 namespace fs
 {
+class File;
 class FileSystem;
 } // namespace fs
 
@@ -157,6 +159,38 @@ std::optional<img::Image> loadMaterialPbrChannelImage(
   const fs::FileSystem& fs,
   std::string_view channel,
   const MaterialConfig* materialConfig = nullptr,
+  const std::optional<Palette>& palette = std::nullopt);
+
+/**
+ * Self-contained file handle opened on the GUI/owner thread so image decoding can run
+ * safely on a background worker thread without touching FileSystem, MaterialManager,
+ * or gl::Material.
+ */
+struct ResolvedMaterialImageFile
+{
+  std::shared_ptr<fs::File> file;
+  std::filesystem::path virtualPath;
+  std::string materialName;
+};
+
+std::optional<ResolvedMaterialImageFile> resolveMaterialPbrChannelFile(
+  const gl::Material& material,
+  const fs::FileSystem& fs,
+  std::string_view channel,
+  const MaterialConfig* materialConfig = nullptr);
+
+std::vector<ResolvedMaterialImageFile> resolveMaterialPbrChannelFiles(
+  const gl::Material& material,
+  const fs::FileSystem& fs,
+  std::string_view channel,
+  const MaterialConfig* materialConfig = nullptr);
+
+std::optional<img::Image> decodeResolvedPbrImageFile(
+  const ResolvedMaterialImageFile& resolved,
+  const std::optional<Palette>& palette = std::nullopt);
+
+std::optional<img::Image> decodeFirstResolvedPbrImageFile(
+  const std::vector<ResolvedMaterialImageFile>& candidates,
   const std::optional<Palette>& palette = std::nullopt);
 
 /**

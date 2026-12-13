@@ -216,6 +216,11 @@ HotspotSheetEditorWidget::HotspotSheetEditorWidget(
 
 HotspotSheetEditorWidget::~HotspotSheetEditorWidget()
 {
+  if (m_undoStack)
+  {
+    m_undoStack->disconnect(this);
+    m_undoStack->clear();
+  }
   if (m_multiSourceBrowserWindow)
   {
     delete m_multiSourceBrowserWindow;
@@ -761,7 +766,15 @@ void HotspotSheetEditorWidget::createGui()
       isl.weight = w;
     });
   });
+  connect(m_islandSeed, QOverload<int>::of(&QSpinBox::valueChanged), this, [this](int) {
+    m_seedEdited = true;
+  });
   connect(m_islandSeed, &QSpinBox::editingFinished, this, [this, editSelectedField]() {
+    if (!m_seedEdited)
+    {
+      return;
+    }
+    m_seedEdited = false;
     const auto s = static_cast<uint32_t>(std::max(0, m_islandSeed->value()));
     editSelectedField(tr("Edit Region Seed"), [&](mdl::HotspotSheet&, mdl::HotspotIsland& isl, const bool single) {
       if (single)
@@ -771,12 +784,9 @@ void HotspotSheetEditorWidget::createGui()
     });
   });
   connect(m_islandShuffleSeedBtn, &QPushButton::clicked, this, [this, editSelectedField]() {
+    m_seedEdited = false;
     editSelectedField(tr("Shuffle Region Seed"), [&](mdl::HotspotSheet&, mdl::HotspotIsland& isl, const bool) {
-      isl.seed = mdl::generateRandomHotspotSeed() & 0x7FFFFFFFu;
-      if (isl.seed == 0u)
-      {
-        isl.seed = 1u;
-      }
+      isl.seed = mdl::generateRandomHotspotSeed();
     });
   });
 
@@ -807,8 +817,14 @@ void HotspotSheetEditorWidget::createGui()
 void HotspotSheetEditorWidget::loadSheet(
   const mdl::HotspotSheet& sheet, const std::filesystem::path& filePath)
 {
+  if (!m_filePath.empty() && m_filePath != filePath)
+  {
+    HotspotEditorRegistry::instance().unregisterOpenSheet(m_filePath, window());
+  }
   m_filePath = filePath;
   m_undoStack->clear();
+  prunePreviewCacheForSheet(sheet);
+  m_lastPreviewSignature.clear();
   applySheetSnapshot(sheet);
   m_undoStack->setClean();
   setDirty(false);
@@ -838,6 +854,16 @@ QUndoStack* HotspotSheetEditorWidget::undoStack() const
   return m_undoStack;
 }
 
+HotspotSheetCanvas* HotspotSheetEditorWidget::canvas() const
+{
+  return m_canvas;
+}
+
+QListWidget* HotspotSheetEditorWidget::islandList() const
+{
+  return m_islandList;
+}
+
 void HotspotSheetEditorWidget::pushSheetEdit(
   const mdl::HotspotSheet& nextSheet, const QString& label)
 {
@@ -847,7 +873,13 @@ void HotspotSheetEditorWidget::pushSheetEdit(
   }
   const auto before = m_sheet;
   m_undoStack->push(new HotspotSheetUndoCommand{
-    [this](const mdl::HotspotSheet& snap) { applySheetSnapshot(snap); },
+    [this](const mdl::HotspotSheet& snap) {
+      auto merged = snap;
+      merged.name = m_sheet.name;
+      merged.tags = m_sheet.tags;
+      merged.description = m_sheet.description;
+      applySheetSnapshot(merged);
+    },
     before,
     nextSheet,
     label});
@@ -858,9 +890,9 @@ void HotspotSheetEditorWidget::applySheetSnapshot(const mdl::HotspotSheet& sheet
   m_sheet = sheet;
   m_canvas->setSheet(m_sheet);
   reloadPreviewImages();
+  syncSheetPropertyFields();
   syncIslandList();
   syncIslandPropertyFields();
-  syncSheetPropertyFields();
   updateValidationBanner();
 }
 
@@ -879,8 +911,51 @@ void HotspotSheetEditorWidget::connectObservers()
 void HotspotSheetEditorWidget::invalidatePreviewCache()
 {
   m_previewImageCache.clear();
+  m_previewCacheLru.clear();
+  m_previewCacheBytes = 0;
+  m_lastPreviewSignature.clear();
   m_cachedPalette.reset();
   m_paletteLoaded = false;
+}
+
+void HotspotSheetEditorWidget::prunePreviewCacheForSheet(const mdl::HotspotSheet& sheet)
+{
+  if (m_previewImageCache.empty())
+  {
+    return;
+  }
+  auto referenced = std::unordered_set<std::string>{};
+  for (const auto& mat : sheet.materials)
+  {
+    if (!mat.empty())
+    {
+      referenced.insert(kdl::str_to_lower(mat));
+    }
+  }
+  for (const auto& isl : sheet.islands)
+  {
+    if (!isl.sourceMaterial.empty())
+    {
+      referenced.insert(kdl::str_to_lower(isl.sourceMaterial));
+    }
+  }
+
+  for (auto it = m_previewImageCache.begin(); it != m_previewImageCache.end();)
+  {
+    const auto sep = it->first.find('|');
+    const auto matLower =
+      (sep != std::string::npos) ? it->first.substr(sep + 1u) : it->first;
+    if (!referenced.contains(matLower))
+    {
+      m_previewCacheBytes -= std::min(m_previewCacheBytes, it->second.byteSize);
+      m_previewCacheLru.erase(it->second.lruIt);
+      it = m_previewImageCache.erase(it);
+    }
+    else
+    {
+      ++it;
+    }
+  }
 }
 
 const std::optional<mdl::Palette>& HotspotSheetEditorWidget::cachedPalette()
@@ -895,7 +970,8 @@ const std::optional<mdl::Palette>& HotspotSheetEditorWidget::cachedPalette()
   return m_cachedPalette;
 }
 
-QImage HotspotSheetEditorWidget::loadCachedPreviewImage(
+HotspotSheetEditorWidget::LoadedPreviewImage
+HotspotSheetEditorWidget::loadCachedPreviewImage(
   const std::string& materialName, const std::string& chStr)
 {
   if (materialName.empty())
@@ -905,10 +981,18 @@ QImage HotspotSheetEditorWidget::loadCachedPreviewImage(
   const auto cacheKey = chStr + "|" + kdl::str_to_lower(materialName);
   if (const auto it = m_previewImageCache.find(cacheKey); it != m_previewImageCache.end())
   {
-    return it->second;
+    m_previewCacheLru.splice(m_previewCacheLru.begin(), m_previewCacheLru, it->second.lruIt);
+    return LoadedPreviewImage{
+      it->second.image, it->second.nativeWidth, it->second.nativeHeight};
   }
 
+  constexpr int MaxPreviewDim = 2048;
+  constexpr size_t MaxPreviewCacheBytes = 128u * 1024u * 1024u;
+  constexpr size_t MaxPreviewCacheEntries = 64u;
+
   auto result = QImage{};
+  int nativeW = 0;
+  int nativeH = 0;
   const auto& map = m_document.map();
   const auto& matMgr = map.materialManager();
   if (const auto* mat = matMgr.material(materialName))
@@ -917,11 +1001,73 @@ QImage HotspotSheetEditorWidget::loadCachedPreviewImage(
     if (const auto loaded = mdl::loadMaterialPbrChannelImage(
           *mat, map.gameFileSystem(), chStr, &matCfg, cachedPalette()))
     {
+      nativeW = static_cast<int>(loaded->width);
+      nativeH = static_cast<int>(loaded->height);
       result = toQImage(*loaded);
+      if (
+        !result.isNull()
+        && (result.width() > MaxPreviewDim || result.height() > MaxPreviewDim))
+      {
+        result = result.scaled(
+          MaxPreviewDim, MaxPreviewDim, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+      }
     }
   }
-  m_previewImageCache.emplace(cacheKey, result);
-  return result;
+
+  const size_t entryBytes =
+    result.isNull() ? 0u : static_cast<size_t>(std::max<qsizetype>(0, result.sizeInBytes()));
+  m_previewCacheLru.push_front(cacheKey);
+  m_previewImageCache.emplace(
+    cacheKey,
+    CachedPreviewEntry{result, nativeW, nativeH, entryBytes, m_previewCacheLru.begin()});
+  m_previewCacheBytes += entryBytes;
+
+  const auto needsEvict = [&]() {
+    return m_previewImageCache.size() > MaxPreviewCacheEntries
+           || (m_previewCacheBytes > MaxPreviewCacheBytes && m_previewImageCache.size() > 1u);
+  };
+  if (needsEvict())
+  {
+    // Pin materials referenced by the currently open sheet on this channel so loose
+    // sheets with many large sources do not thrash cache entries held by the canvas.
+    auto activeKeys = std::unordered_set<std::string>{cacheKey};
+    for (const auto& m : m_sheet.materials)
+    {
+      if (!m.empty())
+      {
+        activeKeys.insert(chStr + "|" + kdl::str_to_lower(m));
+      }
+    }
+    if (m_sheet.looseMode)
+    {
+      for (const auto& isl : m_sheet.islands)
+      {
+        if (!isl.sourceMaterial.empty())
+        {
+          activeKeys.insert(chStr + "|" + kdl::str_to_lower(isl.sourceMaterial));
+        }
+      }
+    }
+
+    auto it = m_previewCacheLru.end();
+    while (it != m_previewCacheLru.begin() && needsEvict())
+    {
+      --it;
+      if (activeKeys.contains(*it))
+      {
+        continue;
+      }
+      if (const auto evIt = m_previewImageCache.find(*it);
+          evIt != m_previewImageCache.end())
+      {
+        m_previewCacheBytes -= std::min(m_previewCacheBytes, evIt->second.byteSize);
+        m_previewImageCache.erase(evIt);
+      }
+      it = m_previewCacheLru.erase(it);
+    }
+  }
+
+  return LoadedPreviewImage{std::move(result), nativeW, nativeH};
 }
 
 void HotspotSheetEditorWidget::reloadPreviewImages()
@@ -930,32 +1076,68 @@ void HotspotSheetEditorWidget::reloadPreviewImages()
     static_cast<HotspotPreviewChannel>(m_channelCombo->currentData().toInt());
   const auto chStr = channelName(channel);
 
+  // Build preview signature so micro-edits (move/resize/tag/weight/seed) that do not
+  // alter referenced materials or channel skip redundant image reloads and repaints.
+  auto signature = chStr;
+  signature += m_sheet.looseMode ? "|L|" : "|A|";
+  auto uniqueLooseMats = std::vector<std::string>{};
+  if (!m_sheet.looseMode)
+  {
+    if (!m_sheet.materials.empty())
+    {
+      signature += kdl::str_to_lower(m_sheet.materials.front());
+    }
+  }
+  else
+  {
+    auto seen = std::unordered_set<std::string>{};
+    for (const auto& island : m_sheet.islands)
+    {
+      if (!island.sourceMaterial.empty() && seen.insert(island.sourceMaterial).second)
+      {
+        uniqueLooseMats.push_back(island.sourceMaterial);
+      }
+    }
+    auto sortedMats = uniqueLooseMats;
+    std::ranges::sort(sortedMats);
+    for (const auto& mat : sortedMats)
+    {
+      signature += mat;
+      signature.push_back('\n');
+    }
+  }
+
+  if (signature == m_lastPreviewSignature)
+  {
+    return;
+  }
+  m_lastPreviewSignature = std::move(signature);
+
   // Only load and draw a full-sheet base image for single-source or baked atlas sheets.
   // Loose multi-source sheets render only per-region sourceMaterial images so deleting a
   // region never leaves a stretched base texture across the entire sheet.
-  auto baseImg = QImage{};
+  auto baseLoaded = LoadedPreviewImage{};
   if (!m_sheet.looseMode && !m_sheet.materials.empty())
   {
-    baseImg = loadCachedPreviewImage(m_sheet.materials.front(), chStr);
+    baseLoaded = loadCachedPreviewImage(m_sheet.materials.front(), chStr);
   }
-  m_canvas->setBaseImage(baseImg);
+  m_canvas->setBaseImage(
+    baseLoaded.image, QSize{baseLoaded.nativeWidth, baseLoaded.nativeHeight});
 
   auto regionImages = std::unordered_map<std::string, QImage>{};
+  auto regionNativeSizes = std::unordered_map<std::string, QSize>{};
   if (m_sheet.looseMode)
   {
-    for (const auto& island : m_sheet.islands)
+    for (const auto& matName : uniqueLooseMats)
     {
-      if (island.sourceMaterial.empty() || regionImages.contains(island.sourceMaterial))
+      if (auto loaded = loadCachedPreviewImage(matName, chStr); !loaded.image.isNull())
       {
-        continue;
-      }
-      if (auto qimg = loadCachedPreviewImage(island.sourceMaterial, chStr); !qimg.isNull())
-      {
-        regionImages[island.sourceMaterial] = std::move(qimg);
+        regionNativeSizes.emplace(matName, QSize{loaded.nativeWidth, loaded.nativeHeight});
+        regionImages.emplace(matName, std::move(loaded.image));
       }
     }
   }
-  m_canvas->setRegionImages(std::move(regionImages));
+  m_canvas->setRegionImages(std::move(regionImages), std::move(regionNativeSizes));
 }
 
 void HotspotSheetEditorWidget::syncIslandList()
@@ -1037,18 +1219,19 @@ void HotspotSheetEditorWidget::syncIslandPropertyFields()
 
   m_islandName->setEnabled(hasSel);
   m_islandTag->setEnabled(hasSel);
-  m_islandX->setEnabled(hasSel);
-  m_islandY->setEnabled(hasSel);
-  m_islandW->setEnabled(hasSel && !anyPolygon);
-  m_islandH->setEnabled(hasSel && !anyPolygon);
-  m_islandWorldW->setEnabled(hasSel);
-  m_islandWorldH->setEnabled(hasSel);
+  m_islandX->setEnabled(single);
+  m_islandY->setEnabled(single);
+  m_islandW->setEnabled(single && !anyPolygon);
+  m_islandH->setEnabled(single && !anyPolygon);
+  m_islandWorldW->setEnabled(single);
+  m_islandWorldH->setEnabled(single);
   m_islandKind->setEnabled(hasSel && !anyPolygon);
   m_islandTurns->setEnabled(hasSel);
   m_islandMirror->setEnabled(hasSel);
   m_islandWeight->setEnabled(hasSel);
   m_islandSeed->setEnabled(single);
   m_islandShuffleSeedBtn->setEnabled(hasSel);
+  m_seedEdited = false;
 
   if (!hasSel)
   {
@@ -1093,7 +1276,8 @@ void HotspotSheetEditorWidget::syncIslandPropertyFields()
   m_islandTurns->setChecked(first->allowTurns);
   m_islandMirror->setChecked(first->allowMirror);
   m_islandWeight->setValue(first->weight);
-  m_islandSeed->setValue(static_cast<int>(first->seed & 0x7FFFFFFFu));
+  m_islandSeed->setValue(
+    static_cast<int>(std::min<uint32_t>(first->seed, 0x7FFFFFFFu)));
 
   // Source material & fit indicator (D28: mapper assigns textures that fit; surface fit status)
   const auto& srcMatName = !first->sourceMaterial.empty() ? first->sourceMaterial
@@ -1174,10 +1358,16 @@ void HotspotSheetEditorWidget::syncSheetPropertyFields()
   m_snapSpin->setValue(m_sheet.snap);
   m_insetSpin->setValue(m_sheet.inset);
 
-  m_islandX->setMaximum(std::max(0, m_sheet.imageWidth - 1));
-  m_islandY->setMaximum(std::max(0, m_sheet.imageHeight - 1));
-  m_islandW->setMaximum(std::max(1, m_sheet.imageWidth));
-  m_islandH->setMaximum(std::max(1, m_sheet.imageHeight));
+  {
+    const auto bx = QSignalBlocker{m_islandX};
+    const auto by = QSignalBlocker{m_islandY};
+    const auto bw = QSignalBlocker{m_islandW};
+    const auto bh = QSignalBlocker{m_islandH};
+    m_islandX->setMaximum(std::max(0, m_sheet.imageWidth - 1));
+    m_islandY->setMaximum(std::max(0, m_sheet.imageHeight - 1));
+    m_islandW->setMaximum(std::max(1, m_sheet.imageWidth));
+    m_islandH->setMaximum(std::max(1, m_sheet.imageHeight));
+  }
 
   m_saveLooseBtn->setText(
     m_sheet.looseMode ? tr("Save Loose Sheet") : tr("Save Sheet"));
@@ -1426,53 +1616,119 @@ void HotspotSheetEditorWidget::splitSelectedIsland()
     return;
   }
 
-  auto dlg = QDialog{this};
-  dlg.setWindowTitle(tr("Split Region into Rows & Columns"));
+  const auto origPreview = *it;
+  const int previewSnap = std::max(1, m_sheet.snap);
+  const int maxCols = std::min(32, std::max(1, origPreview.width / previewSnap));
+  const int maxRows = std::min(32, std::max(1, origPreview.height / previewSnap));
+  if (maxCols * maxRows <= 1)
+  {
+    QMessageBox::information(
+      this,
+      tr("Split Region"),
+      tr("This region is too small to split at the current grid snap (%1 px).")
+        .arg(previewSnap));
+    return;
+  }
+
+  auto* dlg = new QDialog{this};
+  const auto dlgGuard = QPointer<QDialog>{dlg};
+  dlg->setWindowTitle(tr("Split Region into Rows & Columns"));
   auto* rowsSpin = new QSpinBox{};
-  rowsSpin->setRange(1, 32);
-  rowsSpin->setValue(2);
+  rowsSpin->setRange(1, maxRows);
+  rowsSpin->setValue(std::min(2, maxRows));
+  const auto rowsGuard = QPointer<QSpinBox>{rowsSpin};
   auto* colsSpin = new QSpinBox{};
-  colsSpin->setRange(1, 32);
-  colsSpin->setValue(2);
+  colsSpin->setRange(1, maxCols);
+  colsSpin->setValue(std::min(2, maxCols));
+  const auto colsGuard = QPointer<QSpinBox>{colsSpin};
   auto* form = new QFormLayout{};
   form->addRow(tr("Rows"), rowsSpin);
   form->addRow(tr("Columns"), colsSpin);
   auto* btns = new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel};
-  connect(btns, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
-  connect(btns, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
-  auto* lay = new QVBoxLayout{&dlg};
+  connect(btns, &QDialogButtonBox::accepted, dlg, &QDialog::accept);
+  connect(btns, &QDialogButtonBox::rejected, dlg, &QDialog::reject);
+  auto* lay = new QVBoxLayout{dlg};
   lay->addLayout(form);
   lay->addWidget(btns);
-  if (dlg.exec() != QDialog::Accepted)
+  const auto self = QPointer<HotspotSheetEditorWidget>{this};
+  const int res = dlg->exec();
+  int rows = 0;
+  int cols = 0;
+  const bool accepted =
+    res == QDialog::Accepted && dlgGuard && self && rowsGuard && colsGuard;
+  if (accepted)
+  {
+    rows = rowsGuard->value();
+    cols = colsGuard->value();
+  }
+  if (dlgGuard)
+  {
+    delete dlgGuard.data();
+  }
+  if (!accepted)
   {
     return;
   }
 
-  const int rows = rowsSpin->value();
-  const int cols = colsSpin->value();
   if (rows * cols <= 1)
   {
     return;
   }
 
-  const auto orig = *it;
-  const int snap = std::max(1, m_sheet.snap);
-  auto next = m_sheet;
-  std::erase_if(next.islands, [&](const auto& is) { return is.id == targetId; });
+  const auto freshIt = std::ranges::find_if(
+    m_sheet.islands, [&](const auto& is) { return is.id == targetId; });
+  if (freshIt == m_sheet.islands.end() || freshIt->isPolygon())
+  {
+    return;
+  }
 
-  const int cellW = std::max(snap, mdl::snapTexelCoord(orig.width / cols, snap));
-  const int cellH = std::max(snap, mdl::snapTexelCoord(orig.height / rows, snap));
+  const auto orig = *freshIt;
+  const int snap = std::max(1, m_sheet.snap);
+  const int effCols = std::min(cols, std::max(1, orig.width / snap));
+  const int effRows = std::min(rows, std::max(1, orig.height / snap));
+  if (effCols * effRows <= 1)
+  {
+    return;
+  }
+
+  auto xs = std::vector<int>(static_cast<size_t>(effCols + 1), orig.x);
+  const int unitsX = orig.width / snap;
+  for (int c = 0; c < effCols; ++c)
+  {
+    xs[static_cast<size_t>(c)] = orig.x + (unitsX * c / effCols) * snap;
+  }
+  xs[static_cast<size_t>(effCols)] = orig.x + orig.width;
+
+  auto ys = std::vector<int>(static_cast<size_t>(effRows + 1), orig.y);
+  const int unitsY = orig.height / snap;
+  for (int r = 0; r < effRows; ++r)
+  {
+    ys[static_cast<size_t>(r)] = orig.y + (unitsY * r / effRows) * snap;
+  }
+  ys[static_cast<size_t>(effRows)] = orig.y + orig.height;
+
+  auto next = m_sheet;
+  uint32_t maxExistingId = 0u;
+  for (const auto& is : next.islands)
+  {
+    maxExistingId = std::max(maxExistingId, is.id);
+  }
+  next.nextIslandId = std::max(next.nextIslandId, maxExistingId + 1u);
+  std::erase_if(next.islands, [&](const auto& is) { return is.id == targetId; });
   auto newSel = std::unordered_set<uint32_t>{};
 
-  for (int r = 0; r < rows; ++r)
+  for (int r = 0; r < effRows; ++r)
   {
-    for (int c = 0; c < cols; ++c)
+    const int y = ys[static_cast<size_t>(r)];
+    const int h = ys[static_cast<size_t>(r + 1)] - y;
+    for (int c = 0; c < effCols; ++c)
     {
-      const int x = orig.x + c * cellW;
-      const int y = orig.y + r * cellH;
-      const int w = (c + 1 == cols) ? std::max(snap, orig.x + orig.width - x) : cellW;
-      const int h = (r + 1 == rows) ? std::max(snap, orig.y + orig.height - y) : cellH;
-      if (x + w > next.imageWidth || y + h > next.imageHeight)
+      const int x = xs[static_cast<size_t>(c)];
+      const int w = xs[static_cast<size_t>(c + 1)] - x;
+      if (
+        w <= 0 || h <= 0 || x < orig.x || y < orig.y || x + w > orig.x + orig.width
+        || y + h > orig.y + orig.height || x + w > next.imageWidth
+        || y + h > next.imageHeight)
       {
         continue;
       }
@@ -1491,6 +1747,11 @@ void HotspotSheetEditorWidget::splitSelectedIsland()
     }
   }
 
+  if (newSel.empty())
+  {
+    return;
+  }
+
   pushSheetEdit(next, tr("Split Region"));
   m_canvas->setSelectedIslandIds(newSel);
   syncIslandList();
@@ -1500,6 +1761,15 @@ void HotspotSheetEditorWidget::splitSelectedIsland()
 void HotspotSheetEditorWidget::zoomToFit()
 {
   m_canvas->zoomToFit();
+}
+
+void HotspotSheetEditorWidget::closeMultiSourceBrowser()
+{
+  if (m_multiSourceBrowserWindow)
+  {
+    delete m_multiSourceBrowserWindow.data();
+    m_multiSourceBrowserWindow = nullptr;
+  }
 }
 
 void HotspotSheetEditorWidget::openMultiSourceBrowser()
@@ -1629,11 +1899,16 @@ void HotspotSheetEditorWidget::addMaterialAsPackedRegion(const std::string& mate
     }
     if (!resolvedDims)
     {
-      const auto qimg = loadCachedPreviewImage(materialName, "colour");
-      if (!qimg.isNull() && qimg.width() > 1 && qimg.height() > 1)
+      const auto loaded = loadCachedPreviewImage(materialName, "colour");
+      if (loaded.nativeWidth > 1 && loaded.nativeHeight > 1)
       {
-        nw = qimg.width();
-        nh = qimg.height();
+        nw = loaded.nativeWidth;
+        nh = loaded.nativeHeight;
+      }
+      else if (!loaded.image.isNull() && loaded.image.width() > 1 && loaded.image.height() > 1)
+      {
+        nw = loaded.image.width();
+        nh = loaded.image.height();
       }
     }
   }
@@ -1769,10 +2044,11 @@ void HotspotSheetEditorWidget::assignMaterialToIsland(
 bool HotspotSheetEditorWidget::confirm4096AtlasBake(
   QWidget* parent, const int width, const int height)
 {
-  auto box = QMessageBox{parent};
-  box.setIcon(QMessageBox::Warning);
-  box.setWindowTitle(tr("Bake %1x%2 Unified Atlas?").arg(width).arg(height));
-  box.setText(tr(
+  auto* box = new QMessageBox{parent};
+  const auto boxGuard = QPointer<QMessageBox>{box};
+  box->setIcon(QMessageBox::Warning);
+  box->setWindowTitle(tr("Bake %1x%2 Unified Atlas?").arg(width).arg(height));
+  box->setText(tr(
     "You selected a 4096-family unified atlas (%1x%2).\n\n"
     "Dangers & trade-offs:\n"
     "• A 4096 PBR atlas (Basecolor + Normal + RMAO) uses ~4× the VRAM of a 2048 sheet.\n"
@@ -1781,11 +2057,16 @@ bool HotspotSheetEditorWidget::confirm4096AtlasBake(
     "atlas material to collapse draw binds.")
                 .arg(width)
                 .arg(height));
-  auto* stitchBtn = box.addButton(tr("Stitch"), QMessageBox::AcceptRole);
-  box.addButton(QMessageBox::Cancel);
-  box.setDefaultButton(QMessageBox::Cancel);
-  box.exec();
-  return box.clickedButton() == stitchBtn;
+  auto* stitchBtn = box->addButton(tr("Stitch"), QMessageBox::AcceptRole);
+  box->addButton(QMessageBox::Cancel);
+  box->setDefaultButton(QMessageBox::Cancel);
+  box->exec();
+  const bool accepted = boxGuard && boxGuard->clickedButton() == stitchBtn;
+  if (boxGuard)
+  {
+    delete boxGuard.data();
+  }
+  return accepted;
 }
 
 bool HotspotSheetEditorWidget::saveLooseSheet(const bool saveAs)
@@ -1809,6 +2090,7 @@ bool HotspotSheetEditorWidget::saveLooseSheet(const bool saveAs)
   opts.tags = sheetToSave.tags;
   opts.description = sheetToSave.description;
 
+  bool insideWriteRoot = false;
   if (!saveAs && !m_filePath.empty())
   {
     if (const auto rootOpt = lib.writeRoot())
@@ -1816,24 +2098,36 @@ bool HotspotSheetEditorWidget::saveLooseSheet(const bool saveAs)
       auto ec = std::error_code{};
       const auto rel =
         std::filesystem::relative(m_filePath, lib.writeRootFor(*rootOpt), ec);
-      if (!ec && !rel.empty())
+      if (!ec && !rel.empty() && !rel.is_absolute() && *rel.begin() != "..")
       {
         opts.category = rel.parent_path();
         if (opts.name.empty())
         {
           opts.name = rel.stem().string();
         }
+        insideWriteRoot = true;
       }
     }
   }
-  else
+  if (!insideWriteRoot)
   {
-    auto dlg = SaveHotspotDialog{lib, opts, window(), this};
-    if (dlg.exec() != QDialog::Accepted)
+    const auto self = QPointer<HotspotSheetEditorWidget>{this};
+    auto* dlg = new SaveHotspotDialog{lib, opts, window(), this};
+    const auto dlgGuard = QPointer<SaveHotspotDialog>{dlg};
+    const int res = dlg->exec();
+    const bool accepted = res == QDialog::Accepted && dlgGuard && self;
+    if (accepted)
+    {
+      opts = dlgGuard->options();
+    }
+    if (dlgGuard)
+    {
+      delete dlgGuard.data();
+    }
+    if (!accepted)
     {
       return false;
     }
-    opts = dlg.options();
   }
 
   auto saveRes = mdl::saveHotspotSheet(lib, sheetToSave, opts);
@@ -1857,6 +2151,7 @@ bool HotspotSheetEditorWidget::saveLooseSheet(const bool saveAs)
   m_sheet.name = opts.name;
   m_sheet.tags = opts.tags;
   m_sheet.description = opts.description;
+  m_canvas->setSheet(m_sheet);
   m_undoStack->setClean();
   setDirty(false);
   emit sheetTitleChanged(QString::fromStdString(m_sheet.name));
@@ -1881,9 +2176,10 @@ bool HotspotSheetEditorWidget::bakeUnifiedAtlas()
     return false;
   }
 
+  const auto self = QPointer<HotspotSheetEditorWidget>{this};
   if (mdl::is4096FamilyLayout(m_sheet.imageWidth, m_sheet.imageHeight))
   {
-    if (!confirm4096AtlasBake(this, m_sheet.imageWidth, m_sheet.imageHeight))
+    if (!confirm4096AtlasBake(this, m_sheet.imageWidth, m_sheet.imageHeight) || !self)
     {
       return false;
     }
@@ -1895,13 +2191,23 @@ bool HotspotSheetEditorWidget::bakeUnifiedAtlas()
   opts.tags = m_sheet.tags;
   opts.description = m_sheet.description;
 
-  auto dlg = SaveHotspotDialog{lib, opts, window(), this};
-  dlg.setWindowTitle(tr("Bake Unified Atlas & Save Hotspot Sheet"));
-  if (dlg.exec() != QDialog::Accepted)
+  auto* dlg = new SaveHotspotDialog{lib, opts, window(), this};
+  const auto dlgGuard = QPointer<SaveHotspotDialog>{dlg};
+  dlg->setWindowTitle(tr("Bake Unified Atlas & Save Hotspot Sheet"));
+  const int res = dlg->exec();
+  const bool accepted = res == QDialog::Accepted && dlgGuard && self;
+  if (accepted)
+  {
+    opts = dlgGuard->options();
+  }
+  if (dlgGuard)
+  {
+    delete dlgGuard.data();
+  }
+  if (!accepted)
   {
     return false;
   }
-  opts = dlg.options();
 
   const auto modDir = lib.modFolder();
   const auto baseOutDir =

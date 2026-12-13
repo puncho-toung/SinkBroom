@@ -24,18 +24,22 @@
 #include <QDebug>
 #include <QMenu>
 #include <QMimeData>
+#include <QPointer>
 #include <QShortcut>
 #include <QString>
+#include <QTimer>
 #include <QUrl>
 #include <QtGlobal>
 
 #include "base/Logger.h"
 #include "base/PreferenceManager.h"
+#include "gl/AttrString.h"
 #include "gl/Camera.h"
 #include "gl/FontDescriptor.h"
 #include "gl/FontManager.h"
 #include "gl/GlInterface.h"
 #include "gl/GlManager.h"
+#include "gl/MaterialManager.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/EditorContext.h"
@@ -82,8 +86,14 @@
 #include "ui/ActionManager.h"
 #include "ui/AnimationManager.h"
 #include "ui/AppController.h"
+#include "ui/AssembleBrushTool.h"
+#include "ui/BendTool.h"
+#include "ui/DrawShapeTool.h"
+#include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/EnableDisableTagCallback.h"
+#include "ui/FaceInspector.h"
 #include "ui/FlashSelectionAnimation.h"
+#include "ui/ImageUtils.h"
 #include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewActivationTracker.h"
@@ -92,11 +102,13 @@
 #include "ui/MaterialAssemblerWidget.h"
 #include "ui/QPathUtils.h"
 #include "ui/QKeySequenceUtils.h"
+#include "ui/RadialMenuWidget.h"
 #include "ui/SculptPaintTool.h"
 #include "ui/SelectionTool.h"
 #include "ui/SignalDelayer.h"
 
 #include "kd/contracts.h"
+#include "kd/path_utils.h"
 #include "kd/ranges/to.h"
 #include "kd/string_compare.h"
 #include "kd/string_format.h"
@@ -105,9 +117,31 @@
 #include "vm/polygon.h"
 #include "vm/util.h"
 
+#include <fmt/format.h>
+
 #include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
 #include <ranges>
 #include <vector>
+
+#ifdef _WIN32
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <sys/sysctl.h>
+#elif defined(__linux__)
+#include <fstream>
+#include <unistd.h>
+#endif
 
 namespace tb::ui
 {
@@ -164,6 +198,182 @@ void applySurfaceUvAction(
   {
     patchFn();
   }
+}
+
+struct MemorySample
+{
+  uint64_t processBytes = 0u;
+  uint64_t systemRamBytes = 0u;
+};
+
+uint64_t querySystemRamBytes()
+{
+  static const uint64_t totalRam = []() -> uint64_t {
+#ifdef _WIN32
+    MEMORYSTATUSEX memStatus{};
+    memStatus.dwLength = sizeof(memStatus);
+    if (GlobalMemoryStatusEx(&memStatus))
+    {
+      return static_cast<uint64_t>(memStatus.ullTotalPhys);
+    }
+    return 0u;
+#elif defined(__APPLE__)
+    uint64_t memSize = 0u;
+    size_t len = sizeof(memSize);
+    int mib[2] = {CTL_HW, HW_MEMSIZE};
+    if (sysctl(mib, 2, &memSize, &len, nullptr, 0) == 0)
+    {
+      return memSize;
+    }
+    return 0u;
+#elif defined(__linux__)
+    const long pages = sysconf(_SC_PHYS_PAGES);
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    if (pages > 0 && pageSize > 0)
+    {
+      return static_cast<uint64_t>(pages) * static_cast<uint64_t>(pageSize);
+    }
+    return 0u;
+#else
+    return 0u;
+#endif
+  }();
+  return totalRam;
+}
+
+uint64_t queryProcessMemoryBytes()
+{
+#ifdef _WIN32
+  PROCESS_MEMORY_COUNTERS counters{};
+  counters.cb = sizeof(counters);
+  if (K32GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters)))
+  {
+    return static_cast<uint64_t>(counters.WorkingSetSize);
+  }
+  return 0u;
+#elif defined(__APPLE__)
+  mach_task_basic_info info{};
+  mach_msg_type_number_t count = MACH_TASK_BASIC_INFO_COUNT;
+  if (
+    task_info(
+      mach_task_self(),
+      MACH_TASK_BASIC_INFO,
+      reinterpret_cast<task_info_t>(&info),
+      &count)
+    == KERN_SUCCESS)
+  {
+    return static_cast<uint64_t>(info.resident_size);
+  }
+  return 0u;
+#elif defined(__linux__)
+  auto statm = std::ifstream{"/proc/self/statm"};
+  uint64_t sizePages = 0u;
+  uint64_t rssPages = 0u;
+  if (statm >> sizePages >> rssPages)
+  {
+    const long pageSize = sysconf(_SC_PAGE_SIZE);
+    if (pageSize > 0)
+    {
+      return rssPages * static_cast<uint64_t>(pageSize);
+    }
+  }
+  return 0u;
+#else
+  return 0u;
+#endif
+}
+
+MemorySample sampleEditorMemoryThrottled()
+{
+  using Clock = std::chrono::steady_clock;
+  static auto lastSampleTime = Clock::time_point{};
+  static auto cachedSample = MemorySample{};
+
+  const auto now = Clock::now();
+  if (
+    lastSampleTime == Clock::time_point{}
+    || (now - lastSampleTime) >= std::chrono::seconds{1})
+  {
+    cachedSample.processBytes = queryProcessMemoryBytes();
+    cachedSample.systemRamBytes = querySystemRamBytes();
+    lastSampleTime = now;
+  }
+  return cachedSample;
+}
+
+std::string formatBytesShort(const uint64_t bytes)
+{
+  constexpr double MiB = 1024.0 * 1024.0;
+  constexpr double GiB = 1024.0 * MiB;
+  if (static_cast<double>(bytes) >= GiB)
+  {
+    return fmt::format("{:.1f} GB", static_cast<double>(bytes) / GiB);
+  }
+  return fmt::format("{} MB", static_cast<uint64_t>(std::llround(static_cast<double>(bytes) / MiB)));
+}
+
+std::string formatMemoryCounter(const uint64_t processBytes, const uint64_t maxBytes)
+{
+  if (maxBytes == 0u)
+  {
+    return fmt::format("{}/?", formatBytesShort(processBytes));
+  }
+  return fmt::format("{}/{}", formatBytesShort(processBytes), formatBytesShort(maxBytes));
+}
+
+const mdl::EntityDefinition* findQuickPointEntityDefinition(
+  const mdl::EntityDefinitionManager& manager, const bool isLight)
+{
+  const auto defs = manager.definitions(
+    mdl::EntityDefinitionType::Point, mdl::EntityDefinitionSortOrder::Name);
+  const auto findExact = [&](const std::string_view name) -> const mdl::EntityDefinition* {
+    for (const auto* def : defs)
+    {
+      if (kdl::ci::str_is_equal(def->name, name))
+      {
+        return def;
+      }
+    }
+    return nullptr;
+  };
+  const auto findPrefix =
+    [&](const std::string_view prefix) -> const mdl::EntityDefinition* {
+    for (const auto* def : defs)
+    {
+      if (kdl::ci::str_is_prefix(def->name, prefix))
+      {
+        return def;
+      }
+    }
+    return nullptr;
+  };
+
+  if (isLight)
+  {
+    if (const auto* def = findExact("light"))
+    {
+      return def;
+    }
+    if (const auto* def = findExact("idLight"))
+    {
+      return def;
+    }
+    return findPrefix("light_");
+  }
+
+  if (const auto* def = findExact("speaker"))
+  {
+    return def;
+  }
+  if (const auto* def = findExact("idSound"))
+  {
+    return def;
+  }
+  if (const auto* def = findExact("ambient_sound"))
+  {
+    return def;
+  }
+  return findPrefix("sound_");
 }
 
 } // namespace
@@ -269,7 +479,10 @@ void MapViewBase::connectObservers()
   m_notifierConnection +=
     m_toolBox.toolDeactivatedNotifier.connect(this, &MapViewBase::toolChanged);
   m_notifierConnection += m_toolBox.insetTool().volumeDidChangeNotifier.connect(
-    [this]() { updateActionStates(); });
+    [this]() { updateActionStatesDelayed(); });
+  m_notifierConnection +=
+    m_toolBox.drawShapeTool().pendingShapeVolumeDidChangeNotifier.connect(
+      [this]() { updateActionStatesDelayed(); });
 
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
@@ -297,7 +510,7 @@ void MapViewBase::documentWasLoaded()
 void MapViewBase::documentDidChange()
 {
   invalidatePickResult();
-  updateActionStates();
+  updateActionStatesDelayed();
   update();
 }
 
@@ -305,7 +518,7 @@ void MapViewBase::selectionDidChange(const mdl::SelectionChange&)
 {
   m_lightVolumeRenderer->invalidateSelection();
   invalidatePickResult();
-  updateActionStates();
+  updateActionStatesDelayed();
   update();
 }
 
@@ -339,7 +552,7 @@ void MapViewBase::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 void MapViewBase::toolChanged(Tool&)
 {
   invalidatePickResult();
-  updateActionStates();
+  updateActionStatesDelayed();
   update();
 }
 
@@ -423,8 +636,36 @@ void MapViewBase::preferenceDidChange(const std::filesystem::path& path)
     m_lightVolumeRenderer->invalidate();
   }
 
-  updateActionBindings();
-  update();
+  if (m_actionPrefPaths.contains(path))
+  {
+    auto updatedInPlace = false;
+    for (auto& [shortcut, action] : m_shortcuts)
+    {
+      if (action->preference().path == path)
+      {
+        const auto& keySequences = pref(action->preference());
+        if (!keySequences.empty())
+        {
+          shortcut->setKeys(
+            keySequences | std::views::transform(toQKeySequence)
+            | kdl::ranges::to<QList>());
+          updatedInPlace = true;
+        }
+        break;
+      }
+    }
+    if (!updatedInPlace)
+    {
+      createActions();
+      updateActionStates();
+    }
+  }
+
+  if (
+    !kdl::path_has_prefix(path, "Controls/Camera") || path == Preferences::CameraFov.path)
+  {
+    update();
+  }
 }
 
 void MapViewBase::createActions()
@@ -436,9 +677,16 @@ void MapViewBase::createActions()
     delete shortcut;
   }
   m_shortcuts.clear();
+  m_actionPrefPaths.clear();
+  m_shortcutsDisabledWhenUnfocused = false;
 
   auto visitor = [this](const Action& action) {
+    m_actionPrefPaths.insert(action.preference().path);
     const auto& keySequences = pref(action.preference());
+    if (keySequences.empty())
+    {
+      return;
+    }
 
     auto* shortcut = new QShortcut{this};
     shortcut->setContext(Qt::WidgetWithChildrenShortcut);
@@ -473,11 +721,27 @@ void MapViewBase::updateActionBindings()
 
 void MapViewBase::updateActionStates()
 {
+  if (!hasFocus())
+  {
+    if (m_shortcutsDisabledWhenUnfocused)
+    {
+      return;
+    }
+    for (auto& [shortcut, action] : m_shortcuts)
+    {
+      unused(action);
+      shortcut->setEnabled(false);
+    }
+    m_shortcutsDisabledWhenUnfocused = true;
+    return;
+  }
+
+  m_shortcutsDisabledWhenUnfocused = false;
   auto* mapWindow = dynamic_cast<MapWindow*>(window());
   auto context = ActionExecutionContext{m_appController, mapWindow, this};
   for (auto& [shortcut, action] : m_shortcuts)
   {
-    shortcut->setEnabled(hasFocus() && action->enabled(context));
+    shortcut->setEnabled(action->enabled(context));
   }
 }
 
@@ -505,6 +769,13 @@ void MapViewBase::move(const vm::direction direction)
     if (!m_toolBox.insetTool().dragging())
     {
       moveInsetVolume(direction);
+    }
+  }
+  else if ((actionContext() & ActionContext::BendTool) != 0)
+  {
+    if (!m_toolBox.bendTool().dragging() && m_toolBox.bendTool().hasSelectedHandle())
+    {
+      moveBendHandle(direction);
     }
   }
   else if ((actionContext() & ActionContext::RotateTool) != 0)
@@ -540,6 +811,15 @@ void MapViewBase::moveSweepCenter(const vm::direction direction)
   const auto& grid = map.grid();
   const auto delta = moveDirection(direction) * double(grid.actualSize());
   m_toolBox.moveSweepCenter(delta);
+  update();
+}
+
+void MapViewBase::moveBendHandle(const vm::direction direction)
+{
+  const auto& map = m_document.map();
+  const auto& grid = map.grid();
+  const auto delta = moveDirection(direction) * double(grid.actualSize());
+  m_toolBox.moveBendHandle(delta);
   update();
 }
 
@@ -869,6 +1149,14 @@ void MapViewBase::assemblePatch()
   }
 }
 
+void MapViewBase::drawShape()
+{
+  if (m_toolBox.drawShapeTool().active() && m_toolBox.drawShapeTool().hasPendingShapeVolume())
+  {
+    m_toolBox.performDrawShape();
+  }
+}
+
 void MapViewBase::toggleClipSide()
 {
   m_toolBox.toggleClipSide();
@@ -911,6 +1199,10 @@ void MapViewBase::cancel()
     else if (map.editorContext().currentGroup())
     {
       closeGroup(map);
+    }
+    else if (!m_toolBox.dragging())
+    {
+      m_toolBox.toggleDefaultToolMode();
     }
   }
 }
@@ -1233,7 +1525,10 @@ void MapViewBase::flashSelection()
 
 void MapViewBase::refreshViews()
 {
-  update();
+  if (!isProcessingInput())
+  {
+    update();
+  }
 }
 
 void MapViewBase::initializeGL()
@@ -1308,6 +1603,7 @@ void MapViewBase::renderContents(gl::Gl& gl)
   renderAasOverlay(renderContext, renderBatch);
   renderCompass(renderBatch);
   renderFPS(renderContext, renderBatch);
+  renderViewportStats(renderContext, renderBatch);
 
   renderBatch.render(renderContext);
 }
@@ -1470,6 +1766,38 @@ void MapViewBase::renderFPS(
   }
 }
 
+void MapViewBase::renderViewportStats(
+  render::RenderContext& renderContext, render::RenderBatch& renderBatch)
+{
+  if (!pref(Preferences::ShowViewportStats))
+  {
+    return;
+  }
+
+  const auto& worldNode = m_document.map().worldNode();
+  const auto brushes = worldNode.structuralBrushCount();
+  const auto maxBrushes = std::max(1, pref(Preferences::MaxStructuralBrushes));
+
+  const auto entities = worldNode.entityCount();
+  const auto maxEntities = std::max(1, pref(Preferences::MaxEntities));
+
+  const auto memSample = sampleEditorMemoryThrottled();
+  const auto maxMemMb = pref(Preferences::MaxEditorMemoryMB);
+  const auto maxMemBytes = maxMemMb > 0
+                             ? static_cast<uint64_t>(maxMemMb) * 1024u * 1024u
+                             : memSample.systemRamBytes;
+
+  auto stats = gl::AttrString{};
+  stats.appendLeftJustified(fmt::format("Brushes: {}/{}", brushes, maxBrushes));
+  stats.appendLeftJustified(fmt::format("Entities: {}/{}", entities, maxEntities));
+  stats.appendLeftJustified(
+    fmt::format("Memory: {}", formatMemoryCounter(memSample.processBytes, maxMemBytes)));
+
+  auto renderService = render::RenderService{renderContext, renderBatch};
+  // Offset past the bottom-left compass widget ([10..100, 10..100]) at 50% opacity.
+  renderService.renderBottomLeftOverlay(stats, 108.0f, 12.0f, 0.5f);
+}
+
 void MapViewBase::processEvent(const KeyEvent& event)
 {
   ToolBoxConnector::processEvent(event);
@@ -1506,6 +1834,17 @@ void MapViewBase::showPopupMenuLater()
 {
   beforePopupMenu();
 
+  auto self = QPointer<MapViewBase>{this};
+  auto* mapWindow = dynamic_cast<MapWindow*>(window());
+  auto win = QPointer<MapWindow>{mapWindow};
+
+  bool nodesValid = true;
+  auto validityConn = NotifierConnection{};
+  validityConn += m_document.nodesWillBeRemovedNotifier.connect(
+    [&](const auto&) { nodesValid = false; });
+  validityConn +=
+    m_document.documentWasLoadedNotifier.connect([&]() { nodesValid = false; });
+
   auto& map = m_document.map();
   const auto& nodes = map.selection().nodes;
   auto& newNodeParent = findNewParentEntityForNodes(nodes);
@@ -1513,263 +1852,874 @@ void MapViewBase::showPopupMenuLater()
   auto* newGroup = findNewGroupForObjects(nodes);
   auto* mergeGroup = findGroupToMergeGroupsInto(map.selection());
 
-  auto* mapWindow = dynamic_cast<MapWindow*>(window());
-
-  auto menu = QMenu{};
-  const auto addMainMenuAction = [&](const auto& path) -> QAction* {
-    auto* groupAction = mapWindow->findAction(path);
-    contract_assert(groupAction);
-
-    menu.addAction(groupAction);
-    return groupAction;
-  };
-
-  addMainMenuAction("Menu/Edit/Group");
-  addMainMenuAction("Menu/Edit/Ungroup");
-
-  auto* mergeGroupAction = menu.addAction(
-    mergeGroup
-      ? tr("Merge Groups into %1").arg(QString::fromStdString(mergeGroup->name()))
-      : tr("Merge Groups"),
-    this,
-    &MapViewBase::mergeSelectedGroups);
-  mergeGroupAction->setEnabled(canMergeGroups());
-
-  addMainMenuAction("Menu/Edit/Rename Groups");
-
-  if (newGroup && canReparentNodes(nodes, newGroup))
-  {
-    menu.addAction(
-      tr("Add Objects to Group %1").arg(QString::fromStdString(newGroup->name())),
-      this,
-      &MapViewBase::addSelectedObjectsToGroup);
-  }
-  if (currentGroup && map.selection().hasNodes())
-  {
-    menu.addAction(
-      tr("Remove Objects from Group %1")
-        .arg(QString::fromStdString(currentGroup->name())),
-      this,
-      &MapViewBase::removeSelectedObjectsFromGroup);
-  }
-  menu.addSeparator();
-
-  // Linked group operations
-
-  addMainMenuAction("Menu/Edit/Create Linked Duplicate");
-  addMainMenuAction("Menu/Edit/Select Linked Groups");
-  addMainMenuAction("Menu/Edit/Separate Linked Groups");
-  addMainMenuAction("Menu/Edit/Extract Linked Groups");
-  addMainMenuAction("Menu/Edit/Save Selection as Prefab...");
-  menu.addSeparator();
-
-  // Layer operations
-
-  const auto selectedObjectLayers = mdl::collectContainingLayersUserSorted(nodes);
-
-  auto* moveSelectionTo = menu.addMenu(tr("Move to Layer"));
-  for (auto* layerNode : map.worldNode().allLayersUserSorted())
-  {
-    auto* action = moveSelectionTo->addAction(
-      QString::fromStdString(layerNode->name()), this, [&map, layerNode] {
-        moveSelectedNodesToLayer(map, layerNode);
-      });
-    action->setEnabled(canMoveSelectedNodesToLayer(map, layerNode));
-  }
-
-  const auto moveSelectionToItems = moveSelectionTo->actions();
-  moveSelectionTo->setEnabled(std::ranges::any_of(
-    moveSelectionToItems, [](QAction* action) { return action->isEnabled(); }));
-
-  if (selectedObjectLayers.size() == 1u)
-  {
-    auto* layerNode = selectedObjectLayers[0];
-    auto* action = menu.addAction(
-      tr("Make Layer %1 Active").arg(QString::fromStdString(layerNode->name())),
-      this,
-      [&map, layerNode]() { setCurrentLayer(map, layerNode); });
-    action->setEnabled(canSetCurrentLayer(map, layerNode));
-  }
-  else
-  {
-    auto* makeLayerActive = menu.addMenu(tr("Make Layer Active"));
-    for (auto* layerNode : selectedObjectLayers)
-    {
-      auto* action = makeLayerActive->addAction(
-        QString::fromStdString(layerNode->name()), this, [&map, layerNode]() {
-          setCurrentLayer(map, layerNode);
-        });
-      action->setEnabled(canSetCurrentLayer(map, layerNode));
-    }
-    if (makeLayerActive->isEmpty())
-    {
-      makeLayerActive->setDisabled(true);
-    }
-  }
-
-  auto* hideLayersAction =
-    menu.addAction(tr("Hide Layers"), this, [&map, selectedObjectLayers]() {
-      hideLayers(map, selectedObjectLayers);
-    });
-  hideLayersAction->setEnabled(canHideLayers(selectedObjectLayers));
-  auto* isolateLayersAction =
-    menu.addAction(tr("Isolate Layers"), this, [&map, selectedObjectLayers]() {
-      isolateLayers(map, selectedObjectLayers);
-    });
-  isolateLayersAction->setEnabled(canIsolateLayers(map, selectedObjectLayers));
-  auto* selectAllInLayersAction =
-    menu.addAction(tr("Select All in Layers"), this, [&map, selectedObjectLayers]() {
-      selectAllInLayers(map, selectedObjectLayers);
-    });
-  selectAllInLayersAction->setEnabled(canSelectAllInLayers(map, selectedObjectLayers));
-
-  menu.addSeparator();
-
-  if (map.selection().hasOnlyGeometryNodes())
-  {
-    auto* moveToWorldAction =
-      menu.addAction(tr("Make Structural"), this, &MapViewBase::makeSelectionStructural);
-    moveToWorldAction->setEnabled(canMakeSelectionStructural());
-
-    const auto isEntity = newNodeParent.accept(kdl::overload(
-      [](const mdl::WorldNode&) { return false; },
-      [](const mdl::LayerNode&) { return false; },
-      [](const mdl::GroupNode&) { return false; },
-      [](const mdl::EntityNode&) { return true; },
-      [](const mdl::BrushNode&) { return false; },
-      [](const mdl::PatchNode&) { return false; }));
-
-    if (isEntity)
-    {
-      menu.addAction(
-        tr("Move to Entity %1").arg(QString::fromStdString(newNodeParent.name())),
-        this,
-        &MapViewBase::moveSelectedNodesToEntity);
-    }
-  }
-
-  menu.addSeparator();
-
   using namespace mdl::HitFilters;
 
-  if (const auto* hitNode = mdl::hitToNode(pickResult().first(type(mdl::nodeHitType()))))
-  {
-    // brushes and patches report their containing entity, while a point entity is hit
-    // directly
-    const auto* entityNode = dynamic_cast<const mdl::EntityNodeBase*>(hitNode);
-    if (!entityNode)
+  auto* hitNode = mdl::hitToNode(pickResult().first(type(mdl::nodeHitType())));
+  auto* clickedGroup = hitNode ? mdl::findOutermostClosedGroup(hitNode) : nullptr;
+  mdl::Node* clickedTarget =
+    clickedGroup ? static_cast<mdl::Node*>(clickedGroup) : hitNode;
+  const bool clickedSelectable =
+    clickedTarget && map.editorContext().selectable(*clickedTarget);
+  const bool clickedIsBrush =
+    clickedSelectable && dynamic_cast<mdl::BrushNode*>(clickedTarget) != nullptr;
+  const bool clickedIsPatch =
+    clickedSelectable && dynamic_cast<mdl::PatchNode*>(clickedTarget) != nullptr;
+  const bool clickedIsGeometry = clickedIsBrush || clickedIsPatch;
+
+  const auto ensureClickedNodeSelected = [&]() -> bool {
+    if (!self || !nodesValid || !clickedTarget || !clickedSelectable)
     {
-      entityNode = mdl::findContainingEntity(hitNode);
+      return false;
     }
-
-    if (entityNode && entityNode != &map.worldNode())
+    if (clickedTarget->selected())
     {
-      const auto& classname = entityNode->entity().classname();
-      auto* selectEntitiesWithClassnameAction = menu.addAction(
-        tr("Select All %1").arg(QString::fromStdString(classname)),
-        this,
-        [&map, classname] { selectEntitiesWithClassname(map, classname); });
-      selectEntitiesWithClassnameAction->setEnabled(
-        canSelectEntitiesWithClassname(map, classname));
-
-      menu.addSeparator();
+      return false;
     }
-  }
+    auto& curMap = self->m_document.map();
+    auto transaction = mdl::Transaction{curMap, "Select Object"};
+    mdl::deselectAll(curMap);
+    mdl::selectNodes(curMap, {clickedTarget});
+    transaction.commit();
+    return true;
+  };
 
-  const auto& hit =
-    pickResult().first(type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
-  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
-  {
-    const auto* material = faceHandle->face().material();
-    menu.addAction(
-      tr("Reveal %1 in Material Browser")
-        .arg(QString::fromStdString(faceHandle->face().materialName())),
-      mapWindow,
-      [=] { mapWindow->revealMaterial(material); });
-
-    menu.addAction(tr("Copy Material Name"), mapWindow, [=] {
-      auto* clipboard = QApplication::clipboard();
-      clipboard->setText(QString::fromStdString(faceHandle->face().materialName()));
-    });
-
-    menu.addSeparator();
-  }
-  else if (hit.type() == mdl::PatchNode::PatchHitType)
-  {
-    const auto& patch = hit.target<mdl::PatchNode*>()->patch();
-    const auto* material = patch.material();
-    menu.addAction(
-      tr("Reveal %1 in Material Browser")
-        .arg(QString::fromStdString(patch.materialName())),
-      mapWindow,
-      [=] { mapWindow->revealMaterial(material); });
-
-    menu.addAction(
-      tr("Copy Material Name"), mapWindow, [materialName = patch.materialName()] {
-        auto* clipboard = QApplication::clipboard();
-        clipboard->setText(QString::fromStdString(materialName));
-      });
-
-    menu.addSeparator();
-  }
-
-  const auto canConvertPatches =
-    mdl::hasPatchSupport(map.worldNode().mapFormat())
-    && !map.selection().allBrushes().empty();
-  const auto canInvertPatches = !map.selection().allPatches().empty();
-  const auto canWrapUv =
-    (mdl::isParallelUvCoordSystem(map.worldNode().mapFormat())
-     && map.selection().hasAnyBrushFaces())
-    || !map.selection().allPatches().empty();
-  if (canConvertPatches || canInvertPatches || canWrapUv)
-  {
-    if (canConvertPatches)
-    {
-      addMainMenuAction("Menu/Edit/Convert and Merge Brushes to Patches");
-    }
-    if (canInvertPatches)
-    {
-      addMainMenuAction("Menu/Edit/Invert Patch Facing");
-    }
-    if (canWrapUv)
-    {
-      auto* wrapUvMenu = menu.addMenu(tr("Wrap UV"));
-      for (const auto* path : {
-             "Menu/Edit/Wrap UV/Cylindrical",
-             "Menu/Edit/Wrap UV/Spherical",
-             "Menu/Edit/Wrap UV/Planar",
-             "Menu/Edit/Wrap UV/Box",
-           })
+  const auto activateToolWithAutoSelect =
+    [&](auto canToggleFn, auto isActiveFn, auto toggleFn) {
+      if (!self)
       {
-        auto* action = mapWindow->findAction(path);
-        contract_assert(action);
-        wrapUvMenu->addAction(action);
+        return;
+      }
+      const bool changed = ensureClickedNodeSelected();
+      if (!canToggleFn())
+      {
+        return;
+      }
+      if (changed)
+      {
+        if (!isActiveFn())
+        {
+          toggleFn();
+        }
+      }
+      else
+      {
+        toggleFn();
+      }
+    };
+
+  const auto addMainMenuAction =
+    [&](std::vector<RadialMenuAction>& target, const std::filesystem::path& path) {
+      if (!mapWindow)
+      {
+        return;
+      }
+      auto* qAct = mapWindow->findAction(path);
+      contract_assert(qAct);
+
+      auto item = RadialMenuAction{};
+      item.label = qAct->text();
+      item.icon = qAct->icon();
+      item.enabled = qAct->isEnabled();
+      item.checked = qAct->isCheckable() && qAct->isChecked();
+      item.callback = [win, path]() {
+        if (win)
+        {
+          if (auto* a = win->findAction(path); a && a->isEnabled())
+          {
+            a->trigger();
+          }
+        }
+      };
+      target.push_back(std::move(item));
+    };
+
+  const auto buildEntityGroupsActions =
+    [&](const mdl::EntityDefinitionType defType, const bool enableBrush) {
+      auto groupItems = std::vector<RadialMenuAction>{};
+      const auto& curMap = m_document.map();
+      for (const auto& group : curMap.entityDefinitionManager().groups())
+      {
+        auto creatableDefinitions =
+          filterAndSort(group.definitions, defType, mdl::EntityDefinitionSortOrder::Name)
+          | std::views::filter([](const auto* d) {
+              return !kdl::cs::str_is_equal(
+                d->name, mdl::EntityPropertyValues::WorldspawnClassname);
+            });
+
+        if (!std::ranges::empty(creatableDefinitions))
+        {
+          auto groupAction = RadialMenuAction{};
+          groupAction.label = QString::fromStdString(displayName(group));
+          groupAction.enabled =
+            defType == mdl::EntityDefinitionType::Point || enableBrush;
+
+          for (const auto* definition : creatableDefinitions)
+          {
+            auto defAction = RadialMenuAction{};
+            defAction.label =
+              QString::fromStdString(std::string{mdl::getShortName(*definition)});
+            const auto defName = definition->name;
+
+            if (defType == mdl::EntityDefinitionType::Point)
+            {
+              defAction.enabled = true;
+              defAction.callback = [self, defName]() {
+                if (!self)
+                {
+                  return;
+                }
+                if (const auto* def =
+                      self->m_document.map().entityDefinitionManager().definition(
+                        defName))
+                {
+                  self->createPointEntity(*def);
+                }
+              };
+            }
+            else
+            {
+              defAction.enabled = enableBrush;
+              defAction.callback = [self, &ensureClickedNodeSelected, defName]() {
+                if (!self)
+                {
+                  return;
+                }
+                if (!self->canCreateBrushEntity())
+                {
+                  ensureClickedNodeSelected();
+                }
+                if (!self->canCreateBrushEntity())
+                {
+                  return;
+                }
+                if (const auto* def =
+                      self->m_document.map().entityDefinitionManager().definition(
+                        defName))
+                {
+                  self->createBrushEntity(*def);
+                }
+              };
+            }
+
+            groupAction.submenu.push_back(std::move(defAction));
+          }
+
+          groupItems.push_back(std::move(groupAction));
+        }
+      }
+      return groupItems;
+    };
+
+  auto sectors = std::vector<RadialMenuSector>{};
+  sectors.reserve(7u);
+
+  // Sector 0 (12 o'clock): Properties (direct click)
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Properties");
+    sector.icon = loadSVGIcon("EntityInspector.svg");
+    sector.enabled = mapWindow != nullptr;
+    sector.callback = [self, win, &ensureClickedNodeSelected]() {
+      if (!self || !win)
+      {
+        return;
+      }
+      ensureClickedNodeSelected();
+      win->openEntityProperties();
+    };
+    sectors.push_back(std::move(sector));
+  }
+
+  // Sector 1: Geometry Tools
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Geometry");
+    sector.icon = loadSVGIcon("GeometryTools.svg");
+
+    auto addGeometryTool = [&](
+                             const QString& label,
+                             const char* iconFile,
+                             const bool enabled,
+                             const bool checked,
+                             auto canToggleFn,
+                             auto isActiveFn,
+                             auto toggleFn) {
+      auto item = RadialMenuAction{};
+      item.label = label;
+      item.icon = loadSVGIcon(iconFile);
+      item.enabled = enabled;
+      item.checked = checked;
+      item.callback = [&, canToggleFn, isActiveFn, toggleFn]() {
+        activateToolWithAutoSelect(canToggleFn, isActiveFn, toggleFn);
+      };
+      sector.items.push_back(std::move(item));
+    };
+
+    addGeometryTool(
+      tr("Shear"),
+      "ShearTool.svg",
+      m_toolBox.canToggleShearTool() || clickedIsBrush,
+      m_toolBox.shearToolActive(),
+      [self]() { return self->m_toolBox.canToggleShearTool(); },
+      [self]() { return self->m_toolBox.shearToolActive(); },
+      [self]() { self->m_toolBox.toggleShearTool(); });
+    addGeometryTool(
+      tr("Sweep"),
+      "SweepTool.svg",
+      m_toolBox.canToggleSweepTool() || clickedIsBrush,
+      m_toolBox.sweepToolActive(),
+      [self]() { return self->m_toolBox.canToggleSweepTool(); },
+      [self]() { return self->m_toolBox.sweepToolActive(); },
+      [self]() { self->m_toolBox.toggleSweepTool(); });
+    addGeometryTool(
+      tr("Bevel"),
+      "BevelTool.svg",
+      m_toolBox.canToggleBevelTool() || clickedIsBrush,
+      m_toolBox.bevelToolActive(),
+      [self]() { return self->m_toolBox.canToggleBevelTool(); },
+      [self]() { return self->m_toolBox.bevelToolActive(); },
+      [self]() { self->m_toolBox.toggleBevelTool(); });
+    addGeometryTool(
+      tr("Twist"),
+      "TwistTool.svg",
+      m_toolBox.canToggleTwistTool() || clickedIsBrush,
+      m_toolBox.twistToolActive(),
+      [self]() { return self->m_toolBox.canToggleTwistTool(); },
+      [self]() { return self->m_toolBox.twistToolActive(); },
+      [self]() { self->m_toolBox.toggleTwistTool(); });
+    addGeometryTool(
+      tr("Bend"),
+      "BendTool.svg",
+      m_toolBox.canToggleBendTool() || clickedIsBrush,
+      m_toolBox.bendToolActive(),
+      [self]() { return self->m_toolBox.canToggleBendTool(); },
+      [self]() { return self->m_toolBox.bendToolActive(); },
+      [self]() { self->m_toolBox.toggleBendTool(); });
+    addGeometryTool(
+      tr("Inset"),
+      "InsetTool.svg",
+      m_toolBox.canToggleInsetTool() || clickedIsBrush,
+      m_toolBox.insetToolActive(),
+      [self]() { return self->m_toolBox.canToggleInsetTool(); },
+      [self]() { return self->m_toolBox.insetToolActive(); },
+      [self]() { self->m_toolBox.toggleInsetTool(); });
+    addGeometryTool(
+      tr("Clip"),
+      "ClipTool.svg",
+      m_toolBox.canToggleClipTool() || clickedIsGeometry,
+      m_toolBox.clipToolActive(),
+      [self]() { return self->m_toolBox.canToggleClipTool(); },
+      [self]() { return self->m_toolBox.clipToolActive(); },
+      [self]() { self->m_toolBox.toggleClipTool(); });
+    addGeometryTool(
+      tr("Rotate"),
+      "RotateTool.svg",
+      m_toolBox.canToggleRotateTool() || clickedIsGeometry,
+      m_toolBox.rotateToolActive(),
+      [self]() { return self->m_toolBox.canToggleRotateTool(); },
+      [self]() { return self->m_toolBox.rotateToolActive(); },
+      [self]() { self->m_toolBox.toggleRotateTool(); });
+    addGeometryTool(
+      tr("Scale"),
+      "ScaleTool.svg",
+      m_toolBox.canToggleScaleTool() || clickedIsGeometry,
+      m_toolBox.scaleToolActive(),
+      [self]() { return self->m_toolBox.canToggleScaleTool(); },
+      [self]() { return self->m_toolBox.scaleToolActive(); },
+      [self]() { self->m_toolBox.toggleScaleTool(); });
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    addGeometryTool(
+      tr("Vertex"),
+      "VertexTool.svg",
+      m_toolBox.canToggleAnyVertexTool() || clickedIsBrush,
+      m_toolBox.vertexToolActive(),
+      [self]() { return self->m_toolBox.canToggleAnyVertexTool(); },
+      [self]() { return self->m_toolBox.vertexToolActive(); },
+      [self]() { self->m_toolBox.toggleVertexTool(); });
+    addGeometryTool(
+      tr("Edge"),
+      "EdgeTool.svg",
+      m_toolBox.canToggleAnyVertexTool() || clickedIsBrush,
+      m_toolBox.edgeToolActive(),
+      [self]() { return self->m_toolBox.canToggleAnyVertexTool(); },
+      [self]() { return self->m_toolBox.edgeToolActive(); },
+      [self]() { self->m_toolBox.toggleEdgeTool(); });
+    addGeometryTool(
+      tr("Face"),
+      "FaceTool.svg",
+      m_toolBox.canToggleAnyVertexTool() || clickedIsBrush,
+      m_toolBox.faceToolActive(),
+      [self]() { return self->m_toolBox.canToggleAnyVertexTool(); },
+      [self]() { return self->m_toolBox.faceToolActive(); },
+      [self]() { self->m_toolBox.toggleFaceTool(); });
+    addGeometryTool(
+      tr("Control Points"),
+      "ControlPointTool.svg",
+      m_toolBox.canToggleControlPointTool() || clickedIsPatch,
+      m_toolBox.controlPointToolActive(),
+      [self]() { return self->m_toolBox.canToggleControlPointTool(); },
+      [self]() { return self->m_toolBox.controlPointToolActive(); },
+      [self]() { self->m_toolBox.toggleControlPointTool(); });
+
+    sectors.push_back(std::move(sector));
+  }
+
+  // Sector 2: Brush / Shape Tools
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Brush / Shape");
+    sector.icon = loadSVGIcon("BrushTool.svg");
+
+    const auto activateBrushShape =
+      [&](const std::optional<DrawShapeToolExtensionKind> kind) {
+        if (!self)
+        {
+          return;
+        }
+        if (clickedIsGeometry)
+        {
+          ensureClickedNodeSelected();
+        }
+        self->m_toolBox.assembleBrushTool().setShapeKind(kind);
+        if (
+          !self->m_toolBox.assembleBrushToolActive()
+          && self->m_toolBox.canToggleAssembleBrushTool())
+        {
+          self->m_toolBox.toggleAssembleBrushTool();
+        }
+      };
+
+    const bool canAssembleBrush = m_toolBox.canToggleAssembleBrushTool();
+    const bool brushActive = m_toolBox.assembleBrushToolActive();
+    const auto activeShapeKind = m_toolBox.assembleBrushTool().shapeKind();
+
+    {
+      auto freeform = RadialMenuAction{};
+      freeform.label = tr("Freeform Brush");
+      freeform.icon = loadSVGIcon("BrushTool.svg");
+      freeform.enabled = canAssembleBrush;
+      freeform.checked = brushActive && !activeShapeKind.has_value();
+      freeform.callback = [&activateBrushShape]() { activateBrushShape(std::nullopt); };
+      sector.items.push_back(std::move(freeform));
+    }
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    struct ShapeEntry
+    {
+      DrawShapeToolExtensionKind kind;
+      const char* label;
+      const char* iconFile;
+    };
+    constexpr ShapeEntry shapeEntries[] = {
+      {DrawShapeToolExtensionKind::Cuboid, "Cuboid", "ShapeTool_Cuboid.svg"},
+      {DrawShapeToolExtensionKind::Stairs, "Stairs", "ShapeTool_Stairs.svg"},
+      {DrawShapeToolExtensionKind::Arch, "Arch", "ShapeTool_Arch.svg"},
+      {DrawShapeToolExtensionKind::Cylinder, "Cylinder", "ShapeTool_Cylinder.svg"},
+      {DrawShapeToolExtensionKind::Cone, "Cone", "ShapeTool_Cone.svg"},
+      {DrawShapeToolExtensionKind::UvSphere, "UV Sphere", "ShapeTool_UVSphere.svg"},
+      {DrawShapeToolExtensionKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg"},
+      {DrawShapeToolExtensionKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg"},
+    };
+    for (const auto& entry : shapeEntries)
+    {
+      auto item = RadialMenuAction{};
+      item.label = tr(entry.label);
+      item.icon = loadSVGIcon(entry.iconFile);
+      item.enabled = canAssembleBrush;
+      item.checked = brushActive && activeShapeKind == entry.kind;
+      item.callback = [&activateBrushShape, kind = entry.kind]() {
+        activateBrushShape(kind);
+      };
+      sector.items.push_back(std::move(item));
+    }
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    {
+      auto patchItem = RadialMenuAction{};
+      patchItem.label = tr("Bezier Patch");
+      patchItem.icon = loadSVGIcon("PatchTool.svg");
+      patchItem.enabled = m_toolBox.canToggleAssemblePatchTool();
+      patchItem.checked = m_toolBox.assemblePatchToolActive();
+      patchItem.callback = [&, self]() {
+        activateToolWithAutoSelect(
+          [self]() { return self->m_toolBox.canToggleAssemblePatchTool(); },
+          [self]() { return self->m_toolBox.assemblePatchToolActive(); },
+          [self]() { self->m_toolBox.toggleAssemblePatchTool(); });
+      };
+      sector.items.push_back(std::move(patchItem));
+    }
+
+    sectors.push_back(std::move(sector));
+  }
+
+  // Sector 3: Sculpt (direct click)
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Sculpt");
+    sector.icon = loadSVGIcon("SculptPaintTool.svg");
+    sector.enabled = m_toolBox.canToggleSculptPaintTool() || clickedIsGeometry;
+    sector.callback = [&, self]() {
+      activateToolWithAutoSelect(
+        [self]() { return self->m_toolBox.canToggleSculptPaintTool(); },
+        [self]() { return self->m_toolBox.sculptPaintToolActive(); },
+        [self]() { self->m_toolBox.toggleSculptPaintTool(); });
+    };
+    sectors.push_back(std::move(sector));
+  }
+
+  // Sector 4: Create / Entities
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Create");
+    sector.icon = loadSVGIcon("Add.svg");
+
+    const auto* lightDef =
+      findQuickPointEntityDefinition(map.entityDefinitionManager(), true);
+    {
+      auto item = RadialMenuAction{};
+      item.label = tr("Create Light");
+      item.icon = loadSVGIcon("LightEditor.svg");
+      item.enabled = lightDef != nullptr;
+      if (lightDef)
+      {
+        const auto defName = lightDef->name;
+        item.callback = [self, defName]() {
+          if (!self)
+          {
+            return;
+          }
+          if (const auto* def =
+                self->m_document.map().entityDefinitionManager().definition(defName))
+          {
+            self->createPointEntity(*def);
+          }
+        };
+      }
+      sector.items.push_back(std::move(item));
+    }
+
+    const auto* soundDef =
+      findQuickPointEntityDefinition(map.entityDefinitionManager(), false);
+    {
+      auto item = RadialMenuAction{};
+      item.label = tr("Create Sound");
+      item.icon = loadSVGIcon("Add.svg");
+      item.enabled = soundDef != nullptr;
+      if (soundDef)
+      {
+        const auto defName = soundDef->name;
+        item.callback = [self, defName]() {
+          if (!self)
+          {
+            return;
+          }
+          if (const auto* def =
+                self->m_document.map().entityDefinitionManager().definition(defName))
+          {
+            self->createPointEntity(*def);
+          }
+        };
+      }
+      sector.items.push_back(std::move(item));
+    }
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    {
+      auto pointMenu = RadialMenuAction{};
+      pointMenu.label = tr("Create Point Entity");
+      pointMenu.submenu = buildEntityGroupsActions(mdl::EntityDefinitionType::Point, true);
+      pointMenu.enabled = !pointMenu.submenu.empty();
+      sector.items.push_back(std::move(pointMenu));
+    }
+
+    {
+      const bool enableBrushEntity = canCreateBrushEntity() || clickedIsGeometry;
+      auto brushMenu = RadialMenuAction{};
+      brushMenu.label = tr("Designate Brush Entity");
+      brushMenu.submenu =
+        buildEntityGroupsActions(mdl::EntityDefinitionType::Brush, enableBrushEntity);
+      brushMenu.enabled = !brushMenu.submenu.empty() && enableBrushEntity;
+      sector.items.push_back(std::move(brushMenu));
+    }
+
+    auto contextualItems = std::vector<RadialMenuAction>{};
+
+    if (map.selection().hasOnlyGeometryNodes())
+    {
+      auto structuralItem = RadialMenuAction{};
+      structuralItem.label = tr("Make Structural");
+      structuralItem.enabled = canMakeSelectionStructural();
+      structuralItem.callback = [self]() {
+        if (self)
+        {
+          self->makeSelectionStructural();
+        }
+      };
+      contextualItems.push_back(std::move(structuralItem));
+
+      const auto isEntity = newNodeParent.accept(kdl::overload(
+        [](const mdl::WorldNode&) { return false; },
+        [](const mdl::LayerNode&) { return false; },
+        [](const mdl::GroupNode&) { return false; },
+        [](const mdl::EntityNode&) { return true; },
+        [](const mdl::BrushNode&) { return false; },
+        [](const mdl::PatchNode&) { return false; }));
+
+      if (isEntity)
+      {
+        auto moveToEntityItem = RadialMenuAction{};
+        moveToEntityItem.label =
+          tr("Move to Entity %1").arg(QString::fromStdString(newNodeParent.name()));
+        moveToEntityItem.callback = [self, &nodesValid]() {
+          if (self && nodesValid)
+          {
+            self->moveSelectedNodesToEntity();
+          }
+        };
+        contextualItems.push_back(std::move(moveToEntityItem));
       }
     }
 
-    menu.addSeparator();
+    if (hitNode)
+    {
+      // brushes and patches report their containing entity, while a point entity is hit
+      // directly
+      const auto* entityNode = dynamic_cast<const mdl::EntityNodeBase*>(hitNode);
+      if (!entityNode)
+      {
+        entityNode = mdl::findContainingEntity(hitNode);
+      }
+
+      if (entityNode && entityNode != &map.worldNode())
+      {
+        const auto classname = entityNode->entity().classname();
+        auto selectAllItem = RadialMenuAction{};
+        selectAllItem.label =
+          tr("Select All %1").arg(QString::fromStdString(classname));
+        selectAllItem.enabled = canSelectEntitiesWithClassname(map, classname);
+        selectAllItem.callback = [self, classname]() {
+          if (self)
+          {
+            selectEntitiesWithClassname(self->m_document.map(), classname);
+          }
+        };
+        contextualItems.push_back(std::move(selectAllItem));
+      }
+    }
+
+    if (!contextualItems.empty())
+    {
+      sector.items.push_back(RadialMenuAction::separator());
+      for (auto& item : contextualItems)
+      {
+        sector.items.push_back(std::move(item));
+      }
+    }
+
+    sectors.push_back(std::move(sector));
   }
 
-  menu.addMenu(makeEntityGroupsMenu(mdl::EntityDefinitionType::Point));
-  menu.addMenu(makeEntityGroupsMenu(mdl::EntityDefinitionType::Brush));
+  // Sector 5: Groups & Layers
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Groups");
+    sector.icon = loadSVGIcon("DuplicateObjects.svg");
 
-  menu.exec(QCursor::pos());
+    addMainMenuAction(sector.items, "Menu/Edit/Group");
+    addMainMenuAction(sector.items, "Menu/Edit/Ungroup");
+
+    {
+      auto mergeItem = RadialMenuAction{};
+      mergeItem.label =
+        mergeGroup
+          ? tr("Merge Groups into %1").arg(QString::fromStdString(mergeGroup->name()))
+          : tr("Merge Groups");
+      mergeItem.enabled = canMergeGroups();
+      mergeItem.callback = [self, &nodesValid]() {
+        if (self && nodesValid && self->canMergeGroups())
+        {
+          self->mergeSelectedGroups();
+        }
+      };
+      sector.items.push_back(std::move(mergeItem));
+    }
+
+    addMainMenuAction(sector.items, "Menu/Edit/Rename Groups");
+
+    if (newGroup && canReparentNodes(nodes, newGroup))
+    {
+      auto addItem = RadialMenuAction{};
+      addItem.label =
+        tr("Add Objects to Group %1").arg(QString::fromStdString(newGroup->name()));
+      addItem.callback = [self, &nodesValid]() {
+        if (self && nodesValid)
+        {
+          self->addSelectedObjectsToGroup();
+        }
+      };
+      sector.items.push_back(std::move(addItem));
+    }
+    if (currentGroup && map.selection().hasNodes())
+    {
+      auto removeItem = RadialMenuAction{};
+      removeItem.label =
+        tr("Remove Objects from Group %1")
+          .arg(QString::fromStdString(currentGroup->name()));
+      removeItem.callback = [self, &nodesValid]() {
+        if (self && nodesValid)
+        {
+          self->removeSelectedObjectsFromGroup();
+        }
+      };
+      sector.items.push_back(std::move(removeItem));
+    }
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    // Linked group operations
+    addMainMenuAction(sector.items, "Menu/Edit/Create Linked Duplicate");
+    addMainMenuAction(sector.items, "Menu/Edit/Select Linked Groups");
+    addMainMenuAction(sector.items, "Menu/Edit/Separate Linked Groups");
+    addMainMenuAction(sector.items, "Menu/Edit/Extract Linked Groups");
+    addMainMenuAction(sector.items, "Menu/Edit/Save Selection as Prefab...");
+
+    sector.items.push_back(RadialMenuAction::separator());
+
+    // Layer operations
+    const auto selectedObjectLayers = mdl::collectContainingLayersUserSorted(nodes);
+
+    {
+      auto moveToLayerItem = RadialMenuAction{};
+      moveToLayerItem.label = tr("Move to Layer");
+      for (auto* layerNode : map.worldNode().allLayersUserSorted())
+      {
+        auto layerItem = RadialMenuAction{};
+        layerItem.label = QString::fromStdString(layerNode->name());
+        layerItem.enabled = canMoveSelectedNodesToLayer(map, layerNode);
+        layerItem.callback = [self, &nodesValid, layerNode]() {
+          if (self && nodesValid)
+          {
+            moveSelectedNodesToLayer(self->m_document.map(), layerNode);
+          }
+        };
+        moveToLayerItem.submenu.push_back(std::move(layerItem));
+      }
+      moveToLayerItem.enabled = std::ranges::any_of(
+        moveToLayerItem.submenu, [](const auto& action) { return action.enabled; });
+      sector.items.push_back(std::move(moveToLayerItem));
+    }
+
+    if (selectedObjectLayers.size() == 1u)
+    {
+      auto* layerNode = selectedObjectLayers[0];
+      auto activeItem = RadialMenuAction{};
+      activeItem.label =
+        tr("Make Layer %1 Active").arg(QString::fromStdString(layerNode->name()));
+      activeItem.enabled = canSetCurrentLayer(map, layerNode);
+      activeItem.callback = [self, &nodesValid, layerNode]() {
+        if (self && nodesValid)
+        {
+          setCurrentLayer(self->m_document.map(), layerNode);
+        }
+      };
+      sector.items.push_back(std::move(activeItem));
+    }
+    else
+    {
+      auto makeLayerActiveItem = RadialMenuAction{};
+      makeLayerActiveItem.label = tr("Make Layer Active");
+      for (auto* layerNode : selectedObjectLayers)
+      {
+        auto layerItem = RadialMenuAction{};
+        layerItem.label = QString::fromStdString(layerNode->name());
+        layerItem.enabled = canSetCurrentLayer(map, layerNode);
+        layerItem.callback = [self, &nodesValid, layerNode]() {
+          if (self && nodesValid)
+          {
+            setCurrentLayer(self->m_document.map(), layerNode);
+          }
+        };
+        makeLayerActiveItem.submenu.push_back(std::move(layerItem));
+      }
+      makeLayerActiveItem.enabled = !makeLayerActiveItem.submenu.empty();
+      sector.items.push_back(std::move(makeLayerActiveItem));
+    }
+
+    {
+      auto hideItem = RadialMenuAction{};
+      hideItem.label = tr("Hide Layers");
+      hideItem.enabled = canHideLayers(selectedObjectLayers);
+      hideItem.callback = [self, &nodesValid, selectedObjectLayers]() {
+        if (self && nodesValid)
+        {
+          hideLayers(self->m_document.map(), selectedObjectLayers);
+        }
+      };
+      sector.items.push_back(std::move(hideItem));
+    }
+
+    {
+      auto isolateItem = RadialMenuAction{};
+      isolateItem.label = tr("Isolate Layers");
+      isolateItem.enabled = canIsolateLayers(map, selectedObjectLayers);
+      isolateItem.callback = [self, &nodesValid, selectedObjectLayers]() {
+        if (self && nodesValid)
+        {
+          isolateLayers(self->m_document.map(), selectedObjectLayers);
+        }
+      };
+      sector.items.push_back(std::move(isolateItem));
+    }
+
+    {
+      auto selectLayersItem = RadialMenuAction{};
+      selectLayersItem.label = tr("Select All in Layers");
+      selectLayersItem.enabled = canSelectAllInLayers(map, selectedObjectLayers);
+      selectLayersItem.callback = [self, &nodesValid, selectedObjectLayers]() {
+        if (self && nodesValid)
+        {
+          selectAllInLayers(self->m_document.map(), selectedObjectLayers);
+        }
+      };
+      sector.items.push_back(std::move(selectLayersItem));
+    }
+
+    sectors.push_back(std::move(sector));
+  }
+
+  // Sector 6: Surface / Materials & UV
+  {
+    auto sector = RadialMenuSector{};
+    sector.label = tr("Surface");
+    sector.icon = loadSVGIcon("FaceInspector.svg");
+
+    const auto& hit = pickResult().first(
+      type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+    std::optional<std::string> hitMaterialName;
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      hitMaterialName = faceHandle->face().materialName();
+    }
+    else if (hit.type() == mdl::PatchNode::PatchHitType)
+    {
+      hitMaterialName = hit.target<mdl::PatchNode*>()->patch().materialName();
+    }
+
+    if (hitMaterialName)
+    {
+      const auto materialName = *hitMaterialName;
+      auto revealItem = RadialMenuAction{};
+      revealItem.label =
+        tr("Reveal %1 in Material Browser").arg(QString::fromStdString(materialName));
+      revealItem.enabled = mapWindow != nullptr;
+      revealItem.callback = [self, win, materialName]() {
+        if (self && win)
+        {
+          const auto* material =
+            self->m_document.map().materialManager().material(materialName);
+          win->revealMaterial(material);
+        }
+      };
+      sector.items.push_back(std::move(revealItem));
+
+      auto copyItem = RadialMenuAction{};
+      copyItem.label = tr("Copy Material Name");
+      copyItem.callback = [materialName]() {
+        auto* clipboard = QApplication::clipboard();
+        clipboard->setText(QString::fromStdString(materialName));
+      };
+      sector.items.push_back(std::move(copyItem));
+
+      sector.items.push_back(RadialMenuAction::separator());
+    }
+
+    {
+      auto faceInspectorItem = RadialMenuAction{};
+      faceInspectorItem.label = tr("Face Inspector");
+      faceInspectorItem.icon = loadSVGIcon("FaceInspector.svg");
+      faceInspectorItem.enabled = mapWindow != nullptr;
+      faceInspectorItem.callback = [win]() {
+        if (win)
+        {
+          win->showSidebarPanel(QString::fromLatin1(FaceInspector::PanelId));
+        }
+      };
+      sector.items.push_back(std::move(faceInspectorItem));
+    }
+
+    const auto canConvertPatches =
+      mdl::hasPatchSupport(map.worldNode().mapFormat())
+      && !map.selection().allBrushes().empty();
+    const auto canInvertPatches = !map.selection().allPatches().empty();
+    const auto canWrapUv =
+      (mdl::isParallelUvCoordSystem(map.worldNode().mapFormat())
+       && map.selection().hasAnyBrushFaces())
+      || !map.selection().allPatches().empty();
+
+    if (canConvertPatches || canInvertPatches || canWrapUv)
+    {
+      sector.items.push_back(RadialMenuAction::separator());
+      if (canConvertPatches)
+      {
+        addMainMenuAction(
+          sector.items, "Menu/Edit/Convert and Merge Brushes to Patches");
+      }
+      if (canInvertPatches)
+      {
+        addMainMenuAction(sector.items, "Menu/Edit/Invert Patch Facing");
+      }
+      if (canWrapUv)
+      {
+        auto wrapUvItem = RadialMenuAction{};
+        wrapUvItem.label = tr("Wrap UV");
+        for (const auto* path : {
+               "Menu/Edit/Wrap UV/Cylindrical",
+               "Menu/Edit/Wrap UV/Spherical",
+               "Menu/Edit/Wrap UV/Planar",
+               "Menu/Edit/Wrap UV/Box",
+             })
+        {
+          addMainMenuAction(wrapUvItem.submenu, path);
+        }
+        wrapUvItem.enabled = !wrapUvItem.submenu.empty();
+        sector.items.push_back(std::move(wrapUvItem));
+      }
+    }
+
+    sectors.push_back(std::move(sector));
+  }
+
+  auto radialMenu = RadialMenuWidget{std::move(sectors), nullptr};
+  radialMenu.exec(QCursor::pos());
+
+  if (!self)
+  {
+    return;
+  }
 
   // Generate a synthetic mouse move event to update the mouse position after the popup
   // menu closes.
-  const auto screenPos = QCursor::pos();
-  const auto windowPos = window()->mapFromGlobal(screenPos);
-  const auto localPos = mapFromGlobal(screenPos);
-  auto mouseEvent = QMouseEvent(
-    QEvent::MouseMove,
-    localPos,
-    windowPos,
-    screenPos,
-    Qt::NoButton,
-    Qt::NoButton,
-    Qt::NoModifier,
-    Qt::MouseEventSynthesizedByApplication);
-  mouseMoveEvent(&mouseEvent);
+  if (auto* topWin = window())
+  {
+    const auto screenPos = QCursor::pos();
+    const auto windowPos = topWin->mapFromGlobal(screenPos);
+    const auto localPos = mapFromGlobal(screenPos);
+    auto mouseEvent = QMouseEvent(
+      QEvent::MouseMove,
+      localPos,
+      windowPos,
+      screenPos,
+      Qt::NoButton,
+      Qt::NoButton,
+      Qt::NoModifier,
+      Qt::MouseEventSynthesizedByApplication);
+    mouseMoveEvent(&mouseEvent);
+  }
 }
 
 void MapViewBase::beforePopupMenu() {}
@@ -1780,6 +2730,7 @@ void MapViewBase::beforePopupMenu() {}
  */
 void MapViewBase::dragEnterEvent(QDragEnterEvent* dragEnterEvent)
 {
+  m_draggingMaterialImages = false;
   if (dragEnterEvent->mimeData()->hasUrls())
   {
     const auto urls = dragEnterEvent->mimeData()->urls();
@@ -1790,6 +2741,7 @@ void MapViewBase::dragEnterEvent(QDragEnterEvent* dragEnterEvent)
     });
     if (hasImages)
     {
+      m_draggingMaterialImages = true;
       dragEnterEvent->acceptProposedAction();
       return;
     }
@@ -1806,24 +2758,20 @@ void MapViewBase::dragEnterEvent(QDragEnterEvent* dragEnterEvent)
 
 void MapViewBase::dragLeaveEvent(QDragLeaveEvent*)
 {
+  if (m_draggingMaterialImages)
+  {
+    m_draggingMaterialImages = false;
+    return;
+  }
   dragLeave();
 }
 
 void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
 {
-  if (dragMoveEvent->mimeData()->hasUrls())
+  if (m_draggingMaterialImages)
   {
-    const auto urls = dragMoveEvent->mimeData()->urls();
-    const bool hasImages = std::ranges::any_of(urls, [](const auto& url) {
-      return url.isLocalFile()
-             && MaterialAssemblerWidget::isSupportedMaterialImagePath(
-               pathFromQString(url.toLocalFile()));
-    });
-    if (hasImages)
-    {
-      dragMoveEvent->acceptProposedAction();
-      return;
-    }
+    dragMoveEvent->acceptProposedAction();
+    return;
   }
 
   dragMove(
@@ -1835,6 +2783,7 @@ void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
 
 void MapViewBase::dropEvent(QDropEvent* dropEvent)
 {
+  m_draggingMaterialImages = false;
   if (dropEvent->mimeData()->hasUrls())
   {
     auto imagePaths = std::vector<std::filesystem::path>{};
@@ -1854,7 +2803,15 @@ void MapViewBase::dropEvent(QDropEvent* dropEvent)
       dropEvent->acceptProposedAction();
       if (auto* mapWindow = qobject_cast<MapWindow*>(window()))
       {
-        mapWindow->importDroppedMaterialImages(imagePaths);
+        QTimer::singleShot(
+          0,
+          mapWindow,
+          [win = QPointer<MapWindow>{mapWindow}, paths = std::move(imagePaths)]() {
+            if (win)
+            {
+              win->importDroppedMaterialImages(paths);
+            }
+          });
       }
       return;
     }
@@ -1877,7 +2834,7 @@ QMenu* MapViewBase::makeEntityGroupsMenu(const mdl::EntityDefinitionType type)
     menu->setTitle(tr("Create Point Entity"));
     break;
   case mdl::EntityDefinitionType::Brush:
-    menu->setTitle(tr("Create Brush Entity"));
+    menu->setTitle(tr("Designate Brush Entity"));
     break;
   }
 

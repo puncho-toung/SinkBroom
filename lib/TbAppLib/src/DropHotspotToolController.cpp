@@ -23,13 +23,17 @@
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
 #include "mdl/HotspotLibrary.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Hotspots.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
+#include "mdl/Transaction.h"
 #include "render/PrimitiveRenderer.h"
 #include "render/RenderBatch.h"
 #include "ui/DropTracker.h"
@@ -48,33 +52,110 @@ namespace
 
 constexpr auto HotspotPayloadPrefix = std::string_view{"hotspot:"};
 
-std::vector<mdl::BrushFaceHandle> resolveTargetFaces(
-  const mdl::Map& map, const InputState& inputState)
+struct DropTargets
 {
+  std::vector<mdl::BrushFaceHandle> faces;
+  std::vector<mdl::PatchNode*> patches;
+
+  bool empty() const { return faces.empty() && patches.empty(); }
+};
+
+DropTargets resolveDropTargets(const mdl::Map& map, const InputState& inputState)
+{
+  using namespace mdl::HitFilters;
+
+  const auto& editorContext = map.editorContext();
+  const auto isEditableTargetHit = [&](const mdl::Hit& hit) {
+    if (const auto fh = mdl::hitToFaceHandle(hit))
+    {
+      return editorContext.selectable(*fh->node(), fh->face())
+             && editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(fh->node()));
+    }
+    if (hit.hasType(mdl::PatchNode::PatchHitType))
+    {
+      const auto* patchNode = hit.target<mdl::PatchNode*>();
+      return patchNode != nullptr && editorContext.selectablePatchFace(*patchNode)
+             && editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(patchNode));
+    }
+    return false;
+  };
+
   const auto& hit = inputState.pickResult().first(
-    mdl::HitFilters::type(mdl::BrushNode::BrushHitType));
-  const auto faceHandle = mdl::hitToFaceHandle(hit);
-  if (!faceHandle)
+    (type(mdl::BrushNode::BrushHitType) || type(mdl::PatchNode::PatchHitType))
+    && isEditableTargetHit);
+  if (!hit.isMatch())
   {
     return {};
   }
 
-  // If the hovered face is part of the current brush/face selection, target all selected
-  // brush faces; otherwise Shift targets the whole hovered brush, or just the hovered face.
-  const auto selectedFaces = map.selection().allBrushFaces();
-  const bool inSelection = std::ranges::any_of(
-    selectedFaces, [&](const auto& fh) { return fh == *faceHandle; });
-  if (inSelection && !selectedFaces.empty())
+  const auto collectEditableSelection = [&]() -> DropTargets {
+    auto out = DropTargets{};
+    for (const auto& fh : map.selection().allBrushFaces())
+    {
+      if (
+        fh.node() && editorContext.selectable(*fh.node(), fh.face())
+        && editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(fh.node())))
+      {
+        out.faces.push_back(fh);
+      }
+    }
+    for (auto* patchNode : map.selection().allPatches())
+    {
+      if (
+        patchNode && editorContext.selectablePatchFace(*patchNode)
+        && editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(patchNode)))
+      {
+        out.patches.push_back(patchNode);
+      }
+    }
+    return out;
+  };
+
+  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
   {
-    return selectedFaces;
+    const bool inSelection =
+      faceHandle->face().selected() || faceHandle->node()->selected()
+      || faceHandle->node()->parentSelected();
+    if (inSelection)
+    {
+      return collectEditableSelection();
+    }
+
+    auto out = DropTargets{};
+    if (inputState.modifierKeysDown(ModifierKeys::Shift))
+    {
+      for (const auto& fh : mdl::toHandles(faceHandle->node()))
+      {
+        if (editorContext.selectable(*fh.node(), fh.face()))
+        {
+          out.faces.push_back(fh);
+        }
+      }
+    }
+    else
+    {
+      out.faces.push_back(*faceHandle);
+    }
+    return out;
   }
 
-  if (inputState.modifierKeysDown(ModifierKeys::Shift))
+  if (hit.hasType(mdl::PatchNode::PatchHitType))
   {
-    return mdl::toHandles(faceHandle->node());
+    auto* patchNode = hit.target<mdl::PatchNode*>();
+    if (!patchNode)
+    {
+      return {};
+    }
+    const bool inSelection =
+      patchNode->faceSelected() || patchNode->selected() || patchNode->parentSelected();
+    if (inSelection)
+    {
+      return collectEditableSelection();
+    }
+    return DropTargets{{}, {patchNode}};
   }
 
-  return {*faceHandle};
+  return {};
 }
 
 class HotspotDropTracker : public DropTracker
@@ -94,14 +175,16 @@ public:
     , m_controller{controller}
     , m_payload{std::move(payload)}
   {
-    m_controller.setHoverTargetFaces(resolveTargetFaces(m_document.map(), inputState));
+    auto targets = resolveDropTargets(m_document.map(), inputState);
+    m_controller.setHoverTargets(std::move(targets.faces), std::move(targets.patches));
   }
 
-  ~HotspotDropTracker() override { m_controller.setHoverTargetFaces({}); }
+  ~HotspotDropTracker() override { m_controller.setHoverTargets({}, {}); }
 
   bool move(const InputState& inputState) override
   {
-    m_controller.setHoverTargetFaces(resolveTargetFaces(m_document.map(), inputState));
+    auto targets = resolveDropTargets(m_document.map(), inputState);
+    m_controller.setHoverTargets(std::move(targets.faces), std::move(targets.patches));
     return true;
   }
 
@@ -109,24 +192,43 @@ public:
   {
     auto& map = m_document.map();
     const auto* entry = map.hotspotLibrary().fromPayload(m_payload);
-    m_controller.setHoverTargetFaces({});
+    m_controller.setHoverTargets({}, {});
     if (!entry || !entry->isValid())
     {
       return false;
     }
 
-    const auto targets = resolveTargetFaces(map, inputState);
+    const auto targets = resolveDropTargets(map, inputState);
     if (targets.empty())
     {
       return false;
     }
 
     map.setSelectedHotspotSheetKey(entry->pathKey);
-    mdl::fitFacesToHotspotSheet(map, targets, *entry, {}, "Fit to Hotspot Sheet");
-    return true;
+    auto transaction = mdl::Transaction{map, "Fit to Hotspot Sheet"};
+    bool anyApplied = false;
+    if (!targets.faces.empty())
+    {
+      const auto rep = mdl::fitFacesToHotspotSheet(
+        map, targets.faces, *entry, {}, "Fit to Hotspot Sheet");
+      anyApplied = anyApplied || rep.anyApplied();
+    }
+    if (!targets.patches.empty())
+    {
+      const auto rep = mdl::fitPatchesToHotspotSheet(
+        map, targets.patches, *entry, {}, "Fit to Hotspot Sheet");
+      anyApplied = anyApplied || rep.anyApplied();
+    }
+    if (anyApplied)
+    {
+      transaction.commit();
+      return true;
+    }
+    transaction.cancel();
+    return false;
   }
 
-  void leave(const InputState&) override { m_controller.setHoverTargetFaces({}); }
+  void leave(const InputState&) override { m_controller.setHoverTargets({}, {}); }
 };
 
 } // namespace
@@ -138,10 +240,18 @@ DropHotspotToolController::DropHotspotToolController(MapDocument& document)
 
 DropHotspotToolController::~DropHotspotToolController() = default;
 
+void DropHotspotToolController::setHoverTargets(
+  std::vector<mdl::BrushFaceHandle> faces, std::vector<mdl::PatchNode*> patches)
+{
+  m_hoverTargetFaces = std::move(faces);
+  m_hoverTargetPatches = std::move(patches);
+}
+
 void DropHotspotToolController::setHoverTargetFaces(
   std::vector<mdl::BrushFaceHandle> faces)
 {
   m_hoverTargetFaces = std::move(faces);
+  m_hoverTargetPatches.clear();
 }
 
 Tool& DropHotspotToolController::tool()
@@ -178,7 +288,7 @@ std::unique_ptr<DropTracker> DropHotspotToolController::acceptDrop(
 void DropHotspotToolController::render(
   const InputState&, render::RenderContext&, render::RenderBatch& renderBatch)
 {
-  if (m_hoverTargetFaces.empty())
+  if (m_hoverTargetFaces.empty() && m_hoverTargetPatches.empty())
   {
     return;
   }
@@ -211,12 +321,44 @@ void DropHotspotToolController::render(
         verts);
     }
   }
+  auto quad = std::vector<vm::vec3f>(4u);
+  for (const auto* patchNode : m_hoverTargetPatches)
+  {
+    if (!patchNode)
+    {
+      continue;
+    }
+    const auto& grid = patchNode->grid();
+    const auto quadRows = grid.quadRowCount();
+    const auto quadCols = grid.quadColumnCount();
+    for (size_t r = 0u; r < quadRows; ++r)
+    {
+      for (size_t c = 0u; c < quadCols; ++c)
+      {
+        quad[0] = vm::vec3f{grid.point(r, c).position};
+        quad[1] = vm::vec3f{grid.point(r, c + 1u).position};
+        quad[2] = vm::vec3f{grid.point(r + 1u, c + 1u).position};
+        quad[3] = vm::vec3f{grid.point(r + 1u, c).position};
+        prims->renderFilledPolygon(
+          RgbaF{0.20f, 0.82f, 0.45f, 0.28f},
+          render::PrimitiveRendererOcclusionPolicy::Show,
+          render::PrimitiveRendererCullingPolicy::ShowBackfaces,
+          quad);
+        prims->renderPolygon(
+          RgbaF{0.28f, 0.96f, 0.56f, 0.92f},
+          1.5f,
+          render::PrimitiveRendererOcclusionPolicy::Show,
+          quad);
+      }
+    }
+  }
   renderBatch.addOneShot(prims);
 }
 
 bool DropHotspotToolController::cancel()
 {
   m_hoverTargetFaces.clear();
+  m_hoverTargetPatches.clear();
   return false;
 }
 

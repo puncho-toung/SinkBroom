@@ -214,6 +214,13 @@ TEST_CASE("MapViewToolBox")
       CHECK(toolBox.extrudeTool().active());
       CHECK(toolBox.marqueeSelectTool().active());
       CHECK_FALSE(toolBox.drawShapeTool().active());
+
+      toolBox.setDefaultToolMode(DefaultToolMode::DrawShape);
+      REQUIRE(toolBox.drawShapeTool().active());
+      toolBox.toggleTool(lightVolumeTool);
+      CHECK_FALSE(toolBox.drawShapeTool().active());
+      toolBox.toggleTool(lightVolumeTool);
+      CHECK(toolBox.drawShapeTool().active());
     }
 
     SECTION("is deactivated by Esc")
@@ -374,25 +381,34 @@ TEST_CASE("MapViewToolBox")
     toolBox.toggleTool(lightVolumeTool);
     CHECK(toolPageLayout->currentWidget() == selectPage);
 
-    toolBox.toggleAssemblePatchTool();
-    CHECK(toolBox.assemblePatchToolActive());
-    CHECK(toolPageLayout->currentWidget() != selectPage);
+    toolBox.toggleDefaultToolMode();
+    const auto* drawShapePage = toolPageLayout->currentWidget();
+    CHECK(drawShapePage != selectPage);
+
+    toolBox.toggleTool(lightVolumeTool);
+    CHECK(toolPageLayout->currentWidget() != drawShapePage);
+
+    toolBox.toggleTool(lightVolumeTool);
+    CHECK(toolPageLayout->currentWidget() == drawShapePage);
 
     toolBox.toggleAssemblePatchTool();
-    CHECK(toolPageLayout->currentWidget() == selectPage);
+    CHECK(toolBox.assemblePatchToolActive());
+    CHECK(toolPageLayout->currentWidget() != drawShapePage);
+
+    toolBox.toggleAssemblePatchTool();
+    CHECK(toolPageLayout->currentWidget() == drawShapePage);
   }
 
   SECTION("defaultToolMode")
   {
-    // Select is the sole resting default mode; permanent DrawShape mode stays off.
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
     CHECK(toolBox.marqueeSelectTool().active());
     CHECK_FALSE(toolBox.drawShapeTool().active());
 
     toolBox.toggleDefaultToolMode();
-    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
-    CHECK(toolBox.marqueeSelectTool().active());
-    CHECK_FALSE(toolBox.drawShapeTool().active());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.drawShapeTool().active());
 
     toolBox.toggleTool(toolBox.rotateTool());
     CHECK(toolBox.rotateToolActive());
@@ -402,11 +418,19 @@ TEST_CASE("MapViewToolBox")
 
     REQUIRE(toolBox.deactivateCurrentTool());
     CHECK_FALSE(toolBox.hasActiveModalTool());
-    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
-    CHECK(toolBox.marqueeSelectTool().active());
-    CHECK_FALSE(toolBox.drawShapeTool().active());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.drawShapeTool().active());
 
-    // Simulate document load: keeps Select active
+    // AssembleBrushTool keeps Cuboid available inside Brush Tools
+    toolBox.toggleAssembleBrushTool();
+    REQUIRE(toolBox.assembleBrushToolActive());
+    toolBox.assembleBrushTool().setShapeKind(DrawShapeToolExtensionKind::Cuboid);
+    CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::Cuboid);
+    REQUIRE(toolBox.deactivateCurrentTool());
+    CHECK(toolBox.drawShapeTool().active());
+
+    // Simulate document load: resets back to Select default mode
     document.documentWasLoadedNotifier();
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
     CHECK(toolBox.marqueeSelectTool().active());

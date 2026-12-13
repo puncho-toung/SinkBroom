@@ -31,7 +31,6 @@ namespace tb::ui
 {
 class AppController;
 class EntityBrowser;
-class EntityPropertyEditor;
 class MapDocument;
 
 class EntityInspector : public SidebarPanel
@@ -41,8 +40,6 @@ public:
   static constexpr auto PanelId = "EntityInspector";
 
 private:
-  QSplitter* m_splitter = nullptr;
-  EntityPropertyEditor* m_attributeEditor = nullptr;
   EntityBrowser* m_entityBrowser = nullptr;
 
 public:
@@ -57,7 +54,6 @@ public:
 
 private:
   void createGui(AppController& appController, MapDocument& document);
-  QWidget* createEntityPropertyEditor(MapDocument& document, QWidget* parent);
   QWidget* createEntityBrowser(
     AppController& appController, MapDocument& document, QWidget* parent);
 };

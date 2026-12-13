@@ -167,7 +167,9 @@ void ToolBoxConnector::setRenderOptions(render::RenderContext& renderContext)
 {
   contract_pre(m_toolBox != nullptr);
 
-  if (m_pickResultDirty && shouldUpdatePickResultOnRender())
+  if (
+    m_pickResultDirty && shouldUpdatePickResultOnRender()
+    && m_toolBox->draggingNeedsPickResult())
   {
     updatePickResult();
   }
@@ -180,7 +182,9 @@ void ToolBoxConnector::renderTools(
 {
   contract_pre(m_toolBox != nullptr);
 
-  if (m_pickResultDirty && shouldUpdatePickResultOnRender())
+  if (
+    m_pickResultDirty && shouldUpdatePickResultOnRender()
+    && m_toolBox->draggingNeedsPickResult())
   {
     updatePickResult();
   }
@@ -246,7 +250,14 @@ void ToolBoxConnector::updateModifierKeys()
 {
   if (setModifierKeys())
   {
-    updatePickResult();
+    if (m_toolBox->draggingNeedsPickResult())
+    {
+      updatePickResult();
+    }
+    else
+    {
+      invalidatePickResult();
+    }
     m_toolBox->modifierKeyChange(*m_toolChain, m_inputState);
   }
 }
@@ -309,7 +320,7 @@ void ToolBoxConnector::processEvent(const ScrollEvent& event)
   }
   m_toolBox->mouseScroll(*m_toolChain, m_inputState);
 
-  updatePickResult();
+  invalidatePickResult();
 }
 
 void ToolBoxConnector::processEvent(const GestureEvent& event)
@@ -408,7 +419,14 @@ void ToolBoxConnector::processDragStart(const MouseEvent& event)
 void ToolBoxConnector::processDrag(const MouseEvent& event)
 {
   mouseMoved(event.posX, event.posY);
-  updatePickResult();
+  if (m_toolBox->draggingNeedsPickResult())
+  {
+    updatePickResult();
+  }
+  else
+  {
+    invalidatePickResult();
+  }
   if (m_toolBox->dragging() && !m_toolBox->mouseDrag(m_inputState))
   {
     processDragEnd(event);

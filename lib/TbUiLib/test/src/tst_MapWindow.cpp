@@ -486,7 +486,7 @@ TEST_CASE("MapWindow")
     const auto docks = findSidebarDocks(window);
     CHECK(docks.map->windowTitle() == "Map Inspector");
     CHECK(qobject_cast<MapInspector*>(docks.map->widget()) != nullptr);
-    CHECK(docks.entity->windowTitle() == "Entity Inspector");
+    CHECK(docks.entity->windowTitle() == "Entity Palette");
     CHECK(qobject_cast<EntityInspector*>(docks.entity->widget()) != nullptr);
     CHECK(docks.face->windowTitle() == "Face Inspector");
     CHECK(qobject_cast<FaceInspector*>(docks.face->widget()) != nullptr);
@@ -698,7 +698,7 @@ TEST_CASE("MapWindow")
     const auto docks = findSidebarDocks(window);
     const auto showActions = std::vector<std::pair<QString, QDockWidget*>>{
       {"Show Map Inspector", docks.map},
-      {"Show Entity Inspector", docks.entity},
+      {"Show Entity Palette", docks.entity},
       {"Show Face Inspector", docks.face},
     };
 

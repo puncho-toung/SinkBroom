@@ -153,9 +153,14 @@ typename Polyhedron<T, FP, VP>::Vertex* Polyhedron<T, FP, VP>::addThirdPoint(
   auto* v1 = m_vertices.front();
   auto* v2 = v1->next();
 
-  return vm::is_colinear(v1->position(), v2->position(), position)
-           ? addColinearThirdPoint(position)
-           : addNonColinearThirdPoint(position);
+  const auto eps = vm::constants<T>::almost_zero();
+  const bool isColinear =
+    vm::segment<T, 3>(v1->position(), v2->position()).contains(position, eps)
+    || vm::segment<T, 3>(position, v2->position()).contains(v1->position(), eps)
+    || vm::segment<T, 3>(position, v1->position()).contains(v2->position(), eps);
+
+  return isColinear ? addColinearThirdPoint(position)
+                    : addNonColinearThirdPoint(position);
 }
 
 template <typename T, typename FP, typename VP>
@@ -166,25 +171,26 @@ typename Polyhedron<T, FP, VP>::Vertex* Polyhedron<T, FP, VP>::addColinearThirdP
 
   auto* v1 = m_vertices.front();
   auto* v2 = v1->next();
-  contract_assert(vm::is_colinear(v1->position(), v2->position(), position));
 
-  if (vm::segment<T, 3>(v1->position(), v2->position())
-        .contains(position, vm::constants<T>::almost_zero()))
+  const auto eps = vm::constants<T>::almost_zero();
+  if (vm::segment<T, 3>(v1->position(), v2->position()).contains(position, eps))
   {
     return nullptr;
   }
 
-  if (vm::segment<T, 3>(position, v2->position())
-        .contains(v1->position(), vm::constants<T>::almost_zero()))
+  if (vm::segment<T, 3>(position, v2->position()).contains(v1->position(), eps))
   {
     v1->setPosition(position);
     return v1;
   }
 
-  contract_assert((vm::segment<T, 3>(position, v1->position())
-                     .contains(v2->position(), vm::constants<T>::almost_zero())));
-  v2->setPosition(position);
-  return v2;
+  if (vm::segment<T, 3>(position, v1->position()).contains(v2->position(), eps))
+  {
+    v2->setPosition(position);
+    return v2;
+  }
+
+  return nullptr;
 }
 
 template <typename T, typename FP, typename VP>
@@ -195,7 +201,6 @@ typename Polyhedron<T, FP, VP>::Vertex* Polyhedron<T, FP, VP>::addNonColinearThi
 
   auto* v1 = m_vertices.front();
   auto* v2 = v1->next();
-  contract_assert(!vm::is_colinear(v1->position(), v2->position(), position));
 
   auto* h1 = v1->leaving();
   auto* h2 = v2->leaving();

@@ -108,6 +108,7 @@ private:
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
   QWidget* m_selectToolPage = nullptr;
+  QWidget* m_drawShapeToolPage = nullptr;
 
   DefaultToolMode m_defaultToolMode = DefaultToolMode::Select;
   NotifierConnection m_notifierConnection;
@@ -206,6 +207,7 @@ public: // tools
   void toggleAssemblePatchTool();
   bool assemblePatchToolActive() const;
   void performAssemblePatch();
+  void performDrawShape();
 
   bool canToggleClipTool() const;
   void toggleClipTool();
@@ -249,6 +251,7 @@ public: // tools
   bool canToggleBendTool() const;
   void toggleBendTool();
   bool bendToolActive() const;
+  void moveBendHandle(const vm::vec3d& delta);
 
   bool canToggleInsetTool() const;
   void toggleInsetTool();

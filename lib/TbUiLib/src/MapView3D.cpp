@@ -56,6 +56,7 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
+#include "ui/DrawShapeToolController3D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeToolController.h"
@@ -157,6 +158,8 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<SetBrushFaceAttributesTool>(m_document));
   addToolController(
     std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
+  addToolController(
+    std::make_unique<DrawShapeToolController3D>(toolBox.drawShapeTool(), m_document));
   addToolController(std::make_unique<SelectionTool>(m_document));
 }
 
@@ -172,9 +175,9 @@ void MapView3D::connectObservers()
 
 void MapView3D::cameraDidChange(const gl::Camera& /* camera */)
 {
-  if (!m_ignoreCameraChangeEvents)
+  if (!isRendering() && !m_ignoreCameraChangeEvents)
   {
-    // Don't refresh if the camera was changed in preRender!
+    // Don't refresh if the camera was changed during input processing or preRender!
     update();
   }
 }

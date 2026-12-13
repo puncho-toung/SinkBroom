@@ -59,6 +59,7 @@ TEST_CASE("CameraTool3D")
 
     auto tracker = cameraTool.acceptMouseDrag(inputState);
     REQUIRE(tracker != nullptr);
+    CHECK_FALSE(tracker->needsPickResult());
 
     tracker->update(inputState);
     CHECK(camera.direction() == vm::vec3f{1, 0, 0});
@@ -103,6 +104,7 @@ TEST_CASE("CameraTool3D")
 
     auto tracker = cameraTool.acceptMouseDrag(inputState);
     REQUIRE(tracker != nullptr);
+    CHECK_FALSE(tracker->needsPickResult());
 
     tracker->update(inputState);
     CHECK(camera.direction() == vm::approx{vm::vec3f{0.54f, -0.84f, 0.0f}, 0.01f});
@@ -161,6 +163,7 @@ TEST_CASE("CameraTool3D")
 
     auto tracker = cameraTool.acceptMouseDrag(inputState);
     REQUIRE(tracker != nullptr);
+    CHECK_FALSE(tracker->needsPickResult());
 
     tracker->update(inputState);
     CHECK(camera.direction() == vm::approx{vm::vec3f{0.54f, -0.84f, 0.0f}, 0.01f});

@@ -96,6 +96,16 @@ size_t WorldNode::groupCount() const
   return m_groupCount;
 }
 
+size_t WorldNode::entityCount() const
+{
+  return 1u + m_entityCount;
+}
+
+size_t WorldNode::structuralBrushCount() const
+{
+  return m_worldBrushCount;
+}
+
 std::vector<GroupNode*> WorldNode::groupsWithLinkId(const std::string& linkId) const
 {
   if (const auto it = m_groupsByLinkId.find(linkId); it != m_groupsByLinkId.end())
@@ -478,44 +488,57 @@ void WorldNode::doDescendantWasAdded(Node& node, const size_t /* depth */)
       groupNode.visitChildren(thisLambda);
       updatePersistentId(groupNode);
     },
-    [&](EntityNode&) {},
-    [&](BrushNode&) {},
+    [&](auto&& thisLambda, EntityNode& entityNode) {
+      ++m_entityCount;
+      entityNode.visitChildren(thisLambda);
+    },
+    [&](BrushNode& brushNode) {
+      if (brushNode.entity() == this)
+      {
+        ++m_worldBrushCount;
+      }
+    },
     [&](PatchNode&) {}));
 }
 
 void WorldNode::doDescendantWillBeRemoved(Node& node, const size_t /* depth */)
 {
-  if (m_groupCount > 0)
-  {
-    node.accept(kdl::overload(
-      [&](
-        auto&& thisLambda, WorldNode& worldNode) { worldNode.visitChildren(thisLambda); },
-      [&](
-        auto&& thisLambda, LayerNode& layerNode) { layerNode.visitChildren(thisLambda); },
-      [&](auto&& thisLambda, GroupNode& groupNode) {
-        contract_assert(m_groupCount > 0);
-        --m_groupCount;
-        if (const auto it = m_groupsByLinkId.find(groupNode.linkId());
-            it != m_groupsByLinkId.end())
+  node.accept(kdl::overload(
+    [&](auto&& thisLambda, WorldNode& worldNode) { worldNode.visitChildren(thisLambda); },
+    [&](auto&& thisLambda, LayerNode& layerNode) { layerNode.visitChildren(thisLambda); },
+    [&](auto&& thisLambda, GroupNode& groupNode) {
+      contract_assert(m_groupCount > 0);
+      --m_groupCount;
+      if (const auto it = m_groupsByLinkId.find(groupNode.linkId());
+          it != m_groupsByLinkId.end())
+      {
+        auto& bucket = it->second;
+        const auto gIt = std::ranges::find(bucket, &groupNode);
+        if (gIt != bucket.end())
         {
-          auto& bucket = it->second;
-          const auto gIt = std::ranges::find(bucket, &groupNode);
-          if (gIt != bucket.end())
+          *gIt = bucket.back();
+          bucket.pop_back();
+          if (bucket.empty())
           {
-            *gIt = bucket.back();
-            bucket.pop_back();
-            if (bucket.empty())
-            {
-              m_groupsByLinkId.erase(it);
-            }
+            m_groupsByLinkId.erase(it);
           }
         }
-        groupNode.visitChildren(thisLambda);
-      },
-      [&](EntityNode&) {},
-      [&](BrushNode&) {},
-      [&](PatchNode&) {}));
-  }
+      }
+      groupNode.visitChildren(thisLambda);
+    },
+    [&](auto&& thisLambda, EntityNode& entityNode) {
+      contract_assert(m_entityCount > 0);
+      --m_entityCount;
+      entityNode.visitChildren(thisLambda);
+    },
+    [&](BrushNode& brushNode) {
+      if (brushNode.entity() == this)
+      {
+        contract_assert(m_worldBrushCount > 0);
+        --m_worldBrushCount;
+      }
+    },
+    [&](PatchNode&) {}));
 
   if (m_updateNodeTree)
   {

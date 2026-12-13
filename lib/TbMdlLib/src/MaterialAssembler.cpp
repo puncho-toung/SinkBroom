@@ -1068,6 +1068,9 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
 
   int braceDepth = 0;
   bool seenHeader = false;
+  bool seenBaseColorMap = false;
+  bool seenDiffuseMap = false;
+  bool seenRmaoMap = false;
   std::string currentStageBlend;
   std::string currentStageMap;
   std::optional<double> currentStageAlphaTest;
@@ -1080,14 +1083,22 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
               });
   };
 
-  auto flushStage = [&]() {
-    if (kdl::ci::str_is_equal(currentStageBlend, "basecolormap")
-        || kdl::ci::str_is_equal(currentStageBlend, "diffusemap"))
+  auto hasRmaoSuffix = [](const std::string& pathVal, std::string_view suffix) {
+    auto iss = std::istringstream{pathVal};
+    auto firstTok = std::string{};
+    iss >> firstTok;
+    if (firstTok.empty())
     {
-      if (kdl::ci::str_is_equal(currentStageBlend, "diffusemap"))
-      {
-        spec.workflow = MaterialWorkflowMode::LegacySpecular;
-      }
+      return false;
+    }
+    auto stem = std::filesystem::path{firstTok}.replace_extension().generic_string();
+    return kdl::ci::str_is_suffix(stem, suffix);
+  };
+
+  auto flushStage = [&]() {
+    if (kdl::ci::str_is_equal(currentStageBlend, "basecolormap"))
+    {
+      seenBaseColorMap = true;
       if (!currentStageMap.empty())
       {
         baseColorPath = currentStageMap;
@@ -1096,6 +1107,41 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
       {
         spec.keywords.alphaTest = true;
         spec.keywords.alphaTestThreshold = *currentStageAlphaTest;
+      }
+    }
+    else if (kdl::ci::str_is_equal(currentStageBlend, "diffusemap"))
+    {
+      seenDiffuseMap = true;
+      if (!currentStageMap.empty())
+      {
+        baseColorPath = currentStageMap;
+      }
+      if (currentStageAlphaTest.has_value())
+      {
+        spec.keywords.alphaTest = true;
+        spec.keywords.alphaTestThreshold = *currentStageAlphaTest;
+      }
+    }
+    else if (kdl::ci::str_is_equal(currentStageBlend, "bumpmap"))
+    {
+      if (!currentStageMap.empty())
+      {
+        normalPath = currentStageMap;
+      }
+    }
+    else if (kdl::ci::str_is_equal(currentStageBlend, "rmaomap"))
+    {
+      seenRmaoMap = true;
+      if (!currentStageMap.empty())
+      {
+        rmaoPath = currentStageMap;
+      }
+    }
+    else if (kdl::ci::str_is_equal(currentStageBlend, "specularmap"))
+    {
+      if (!currentStageMap.empty())
+      {
+        specularPath = currentStageMap;
       }
     }
     else if (kdl::ci::str_is_equal(currentStageBlend, "add"))
@@ -1110,42 +1156,29 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
     currentStageAlphaTest.reset();
   };
 
-  auto rawLine = std::string{};
-  while (std::getline(in, rawLine))
-  {
-    const auto line = stripComment(rawLine);
-    if (line.empty())
+  auto processSegment = [&](const std::string& segment) {
+    const auto trimmed = trimCopy(segment);
+    if (trimmed.empty())
     {
-      continue;
-    }
-
-    if (line == "{")
-    {
-      ++braceDepth;
-      continue;
-    }
-    if (line == "}")
-    {
-      if (braceDepth == 2)
-      {
-        flushStage();
-      }
-      --braceDepth;
-      if (braceDepth <= 0 && seenHeader)
-      {
-        break; // load first material block
-      }
-      continue;
+      return;
     }
 
     if (braceDepth == 0 && !seenHeader)
     {
-      declPath = line;
-      seenHeader = true;
-      continue;
+      auto header = trimmed;
+      if (kdl::ci::str_is_prefix(header, "material "))
+      {
+        header = trimCopy(header.substr(9));
+      }
+      if (!header.empty())
+      {
+        declPath = header;
+        seenHeader = true;
+      }
+      return;
     }
 
-    auto iss = std::istringstream{line};
+    auto iss = std::istringstream{trimmed};
     auto tok = std::string{};
     iss >> tok;
     auto rest = std::string{};
@@ -1163,12 +1196,12 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
       }
       else if (kdl::ci::str_is_equal(tok, "basecolormap"))
       {
-        spec.workflow = MaterialWorkflowMode::PbrRmao;
+        seenBaseColorMap = true;
         baseColorPath = rest;
       }
       else if (kdl::ci::str_is_equal(tok, "diffusemap"))
       {
-        spec.workflow = MaterialWorkflowMode::LegacySpecular;
+        seenDiffuseMap = true;
         baseColorPath = rest;
       }
       else if (kdl::ci::str_is_equal(tok, "bumpmap"))
@@ -1177,16 +1210,11 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
       }
       else if (kdl::ci::str_is_equal(tok, "rmaomap"))
       {
-        spec.workflow = MaterialWorkflowMode::PbrRmao;
+        seenRmaoMap = true;
         rmaoPath = rest;
-        if (kdl::ci::str_is_suffix(rest, "_rmaod"))
-        {
-          spec.includeDisplacementAlpha = true;
-        }
       }
       else if (kdl::ci::str_is_equal(tok, "specularmap"))
       {
-        spec.workflow = MaterialWorkflowMode::LegacySpecular;
         specularPath = rest;
       }
       else if (kdl::ci::str_is_equal(tok, "twoSided"))
@@ -1221,9 +1249,9 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
       {
         spec.keywords.surfaceType = kdl::str_to_lower(tok);
       }
-      else
+      else if (!kdl::ci::str_is_equal(tok, "stage"))
       {
-        advancedLines.push_back(line);
+        advancedLines.push_back(trimmed);
       }
     }
     else if (braceDepth == 2)
@@ -1248,11 +1276,76 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
         }
       }
     }
+  };
+
+  auto rawLine = std::string{};
+  bool doneMaterial = false;
+  while (!doneMaterial && std::getline(in, rawLine))
+  {
+    const auto line = stripComment(rawLine);
+    if (line.empty())
+    {
+      continue;
+    }
+
+    size_t pos = 0;
+    while (pos < line.size())
+    {
+      const auto bracePos = line.find_first_of("{}", pos);
+      if (bracePos == std::string::npos)
+      {
+        processSegment(line.substr(pos));
+        break;
+      }
+      if (bracePos > pos)
+      {
+        processSegment(line.substr(pos, bracePos - pos));
+      }
+      if (line[bracePos] == '{')
+      {
+        ++braceDepth;
+      }
+      else
+      {
+        if (braceDepth == 2)
+        {
+          flushStage();
+        }
+        --braceDepth;
+        if (braceDepth <= 0 && seenHeader)
+        {
+          doneMaterial = true;
+          break; // load first material block
+        }
+      }
+      pos = bracePos + 1u;
+    }
   }
 
   if (declPath.empty())
   {
     return Error{fmt::format("No material declaration found in '{}'", mtrPath.string())};
+  }
+
+  const bool specIsRmao = !specularPath.empty()
+                          && (hasRmaoSuffix(specularPath, "_rmao")
+                              || hasRmaoSuffix(specularPath, "_rmaod"));
+  const bool isPbr = seenRmaoMap || specIsRmao
+                     || (seenBaseColorMap && specularPath.empty())
+                     || (!seenDiffuseMap && specularPath.empty());
+  if (isPbr)
+  {
+    spec.workflow = MaterialWorkflowMode::PbrRmao;
+    if (rmaoPath.empty() && !specularPath.empty())
+    {
+      rmaoPath = std::move(specularPath);
+      specularPath.clear();
+    }
+    spec.includeDisplacementAlpha = hasRmaoSuffix(rmaoPath, "_rmaod");
+  }
+  else
+  {
+    spec.workflow = MaterialWorkflowMode::LegacySpecular;
   }
 
   // Extract folder & name from declPath ("textures/<folder>/<name>")

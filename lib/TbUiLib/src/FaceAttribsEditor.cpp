@@ -24,6 +24,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QtGlobal>
@@ -66,6 +67,7 @@
 
 #include <ctre.hpp>
 
+#include <chrono>
 #include <string>
 
 namespace tb::ui
@@ -168,11 +170,23 @@ FaceAttribsEditor::FaceAttribsEditor(
   : QWidget{parent}
   , m_document{document}
   , m_updateControlsSignalDelayer{new SignalDelayer{this}}
+  , m_dragUpdateControlsSignalDelayer{
+      new SignalDelayer{std::chrono::milliseconds{33}, this}}
 {
   createGui(appController);
   bindEvents();
   connectObservers();
   updateIncrements();
+}
+
+void FaceAttribsEditor::showEvent(QShowEvent* event)
+{
+  QWidget::showEvent(event);
+  if (m_controlsDirty)
+  {
+    m_controlsDirty = false;
+    updateControls();
+  }
 }
 
 bool FaceAttribsEditor::cancelMouseDrag()
@@ -976,15 +990,20 @@ void FaceAttribsEditor::bindEvents()
     &SignalDelayer::processSignal,
     this,
     &FaceAttribsEditor::updateControls);
+  connect(
+    m_dragUpdateControlsSignalDelayer,
+    &SignalDelayer::processSignal,
+    this,
+    &FaceAttribsEditor::updateControls);
 }
 
 void FaceAttribsEditor::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] { refresh(); });
   m_notifierConnection +=
-    m_document.documentDidChangeNotifier.connect([&] { refresh(); });
+    m_document.documentDidChangeNotifier.connect([&] { refreshThrottled(); });
   m_notifierConnection +=
-    m_document.nodesDidChangeNotifier.connect([&](const auto&) { refresh(); });
+    m_document.nodesDidChangeNotifier.connect([&](const auto&) { refreshThrottled(); });
   m_notifierConnection +=
     m_document.resourcesWereProcessedNotifier.connect([&](const auto&) { refresh(); });
   m_notifierConnection +=
@@ -998,6 +1017,11 @@ void FaceAttribsEditor::connectObservers()
 void FaceAttribsEditor::refresh()
 {
   updateControlsDelayed();
+}
+
+void FaceAttribsEditor::refreshThrottled()
+{
+  m_dragUpdateControlsSignalDelayer->queueSignal();
 }
 
 static void disableAndSetPlaceholder(QDoubleSpinBox* box, const QString& text)
@@ -1023,6 +1047,13 @@ static void setValueOrMulti(QDoubleSpinBox* box, const bool multi, const double 
 
 void FaceAttribsEditor::updateControls()
 {
+  if (const auto* topLevel = window(); topLevel && topLevel->isVisible() && !isVisible())
+  {
+    m_controlsDirty = true;
+    return;
+  }
+  m_controlsDirty = false;
+
   // block signals emitted when updating the editor values
   const auto blockXOffsetEditor = QSignalBlocker{m_xOffsetEditor};
   const auto blockYOffsetEditor = QSignalBlocker{m_yOffsetEditor};
@@ -1036,10 +1067,9 @@ void FaceAttribsEditor::updateControls()
 
   const auto& selection = m_document.map().selection();
   const bool fastPatchOnly =
-    !selection.hasAnyBrushFaces() && selection.groups.empty() && !selection.allPatches().empty();
+    !selection.hasAnyBrushFaces() && !selection.allPatches().empty();
 
   const bool showSurfaceFlags = hasSurfaceFlags();
-  setSurfaceFlagsEditorVisible(showSurfaceFlags && !fastPatchOnly);
   int knownSurfaceFlagsMask = 0;
   if (showSurfaceFlags && !fastPatchOnly)
   {
@@ -1052,7 +1082,6 @@ void FaceAttribsEditor::updateControls()
   }
 
   const bool showContentFlags = hasContentFlags();
-  setContentFlagsEditorVisible(showContentFlags && !fastPatchOnly);
   int knownContentFlagsMask = 0;
   if (showContentFlags && !fastPatchOnly)
   {
@@ -1065,7 +1094,6 @@ void FaceAttribsEditor::updateControls()
   }
 
   const bool showColorAttribs = hasColorAttribs();
-  setColorAttribEditorVisible(showColorAttribs && !fastPatchOnly);
 
   bool hasAnyFaces = false;
   const gl::Material* singleMaterial = nullptr;

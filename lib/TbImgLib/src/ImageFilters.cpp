@@ -105,20 +105,26 @@ bool isIdentityCurve(const std::vector<CurvePoint>& curve)
   {
     return true;
   }
+  if (curve.size() < 2u)
+  {
+    return false;
+  }
+  auto pts = std::vector<CurvePoint>{};
+  pts.reserve(curve.size());
   for (const auto& pt : curve)
   {
     if (!std::isfinite(pt.x) || !std::isfinite(pt.y))
     {
       return false;
     }
+    pts.push_back(CurvePoint{std::clamp(pt.x, 0.0f, 1.0f), std::clamp(pt.y, 0.0f, 1.0f)});
   }
-  if (
-    curve.size() == 2 && std::abs(curve[0].x) < Epsilon && std::abs(curve[0].y) < Epsilon
-    && std::abs(curve[1].x - 1.0f) < Epsilon && std::abs(curve[1].y - 1.0f) < Epsilon)
+  std::ranges::sort(pts, [](const CurvePoint& a, const CurvePoint& b) { return a.x < b.x; });
+  if (pts.front().x > Epsilon || pts.back().x < 1.0f - Epsilon)
   {
-    return true;
+    return false;
   }
-  for (const auto& pt : curve)
+  for (const auto& pt : pts)
   {
     if (std::abs(pt.x - pt.y) >= Epsilon)
     {
@@ -127,6 +133,12 @@ bool isIdentityCurve(const std::vector<CurvePoint>& curve)
   }
   return true;
 }
+
+struct BlurScratch
+{
+  std::vector<float> blurred;
+  std::vector<float> temp;
+};
 
 void boxBlur1DHorizontal(
   const std::vector<float>& src,
@@ -138,7 +150,7 @@ void boxBlur1DHorizontal(
   const int w = static_cast<int>(width);
   if (w <= 1 || halfWidth <= 1e-6)
   {
-    dst = src;
+    std::copy_n(src.data(), width * height, dst.data());
     return;
   }
 
@@ -181,7 +193,7 @@ void boxBlur1DVertical(
   const int h = static_cast<int>(height);
   if (h <= 1 || halfWidth <= 1e-6)
   {
-    dst = src;
+    std::copy_n(src.data(), width * height, dst.data());
     return;
   }
 
@@ -189,34 +201,52 @@ void boxBlur1DVertical(
   const double f = halfWidth - static_cast<double>(k);
   const double invNorm = 1.0 / (2.0 * halfWidth + 1.0);
 
-  for (size_t x = 0; x < width; ++x)
+  // Row-major strip-tiled vertical blur: eliminates power-of-2 column-stride cache-set
+  // conflict thrashing on 4K/8K planes while preserving bit-exact IEEE-754 double sums.
+  constexpr size_t TileW = 512u;
+  auto runningSum = std::array<double, TileW>{};
+  const float* const srcBase = src.data();
+  float* const dstBase = dst.data();
+
+  for (size_t x0 = 0; x0 < width; x0 += TileW)
   {
-    double sum = 0.0;
+    const size_t tileLen = std::min(TileW, width - x0);
+    std::fill_n(runningSum.data(), tileLen, 0.0);
+
     for (int d = -k; d <= k; ++d)
     {
-      const int sy = std::clamp(d, 0, h - 1);
-      sum += static_cast<double>(src[static_cast<size_t>(sy) * width + x]);
+      const float* const sRow =
+        srcBase + static_cast<size_t>(std::clamp(d, 0, h - 1)) * width + x0;
+      for (size_t i = 0; i < tileLen; ++i)
+      {
+        runningSum[i] += static_cast<double>(sRow[i]);
+      }
     }
 
     for (int y = 0; y < h; ++y)
     {
-      const int topOuter = std::clamp(y - k - 1, 0, h - 1);
-      const int botOuter = std::clamp(y + k + 1, 0, h - 1);
-      const double edge =
-        f
-        * (static_cast<double>(src[static_cast<size_t>(topOuter) * width + x])
-           + static_cast<double>(src[static_cast<size_t>(botOuter) * width + x]));
-      dst[static_cast<size_t>(y) * width + x] = static_cast<float>((sum + edge) * invNorm);
+      const float* const topRow =
+        srcBase + static_cast<size_t>(std::clamp(y - k - 1, 0, h - 1)) * width + x0;
+      const float* const botRow =
+        srcBase + static_cast<size_t>(std::clamp(y + k + 1, 0, h - 1)) * width + x0;
+      const float* const leaveRow =
+        srcBase + static_cast<size_t>(std::clamp(y - k, 0, h - 1)) * width + x0;
+      float* const outRow = dstBase + static_cast<size_t>(y) * width + x0;
 
-      const int leaveY = std::clamp(y - k, 0, h - 1);
-      sum += static_cast<double>(src[static_cast<size_t>(botOuter) * width + x])
-             - static_cast<double>(src[static_cast<size_t>(leaveY) * width + x]);
+      for (size_t i = 0; i < tileLen; ++i)
+      {
+        const double botVal = static_cast<double>(botRow[i]);
+        const double edge = f * (static_cast<double>(topRow[i]) + botVal);
+        outRow[i] = static_cast<float>((runningSum[i] + edge) * invNorm);
+        runningSum[i] += botVal - static_cast<double>(leaveRow[i]);
+      }
     }
   }
 }
 
 void blurSingleChannelFloat(
   std::vector<float>& buf,
+  std::vector<float>& temp,
   const size_t width,
   const size_t height,
   const float sigmaRaw)
@@ -229,7 +259,11 @@ void blurSingleChannelFloat(
     return;
   }
 
-  auto temp = std::vector<float>(buf.size(), 0.0f);
+  const size_t count = width * height;
+  if (temp.size() < count)
+  {
+    temp.resize(count);
+  }
   for (int pass = 0; pass < 3; ++pass)
   {
     boxBlur1DHorizontal(buf, temp, width, height, halfWidth);
@@ -239,6 +273,7 @@ void blurSingleChannelFloat(
 
 void applyBlurUnsharpToChannel(
   std::vector<float>& buf,
+  BlurScratch& scratch,
   const size_t width,
   const size_t height,
   const float blurSharpenRaw,
@@ -254,17 +289,21 @@ void applyBlurUnsharpToChannel(
   const float radius = sanitizeClamp(blurRadiusRaw, 0.5f, 16.0f, 2.0f);
   const float effRadius = (amount < -1.0f) ? (radius * (-amount)) : radius;
 
-  auto blurred = buf;
-  blurSingleChannelFloat(blurred, width, height, effRadius);
-
   const size_t count = width * height;
+  if (scratch.blurred.size() < count)
+  {
+    scratch.blurred.resize(count);
+  }
+  std::copy_n(buf.data(), count, scratch.blurred.data());
+  blurSingleChannelFloat(scratch.blurred, scratch.temp, width, height, effRadius);
+
   if (amount < 0.0f)
   {
     const float mix = std::min(-amount, 1.0f);
     const float invMix = 1.0f - mix;
     for (size_t i = 0; i < count; ++i)
     {
-      buf[i] = clamp01(buf[i] * invMix + blurred[i] * mix);
+      buf[i] = clamp01(buf[i] * invMix + scratch.blurred[i] * mix);
     }
   }
   else
@@ -272,7 +311,7 @@ void applyBlurUnsharpToChannel(
     const float signedAmount = invertUnsharpMask ? -amount : amount;
     for (size_t i = 0; i < count; ++i)
     {
-      const float detail = buf[i] - blurred[i];
+      const float detail = buf[i] - scratch.blurred[i];
       buf[i] = clamp01(buf[i] + signedAmount * detail);
     }
   }
@@ -363,12 +402,19 @@ void applyChannelAdjustInPlace(
   if (!params.constant.has_value() && std::abs(blurSharpen) >= Epsilon)
   {
     auto buf = std::vector<float>(pixelCount);
+    auto scratch = BlurScratch{};
     for (size_t i = 0; i < pixelCount; ++i)
     {
       buf[i] = byteToFloat(image.pixels[i * 4u + channel]);
     }
     applyBlurUnsharpToChannel(
-      buf, image.width, image.height, blurSharpen, params.blurRadius, params.invertUnsharpMask);
+      buf,
+      scratch,
+      image.width,
+      image.height,
+      blurSharpen,
+      params.blurRadius,
+      params.invertUnsharpMask);
     for (size_t i = 0; i < pixelCount; ++i)
     {
       image.pixels[i * 4u + channel] = floatToByte(buf[i]);
@@ -571,6 +617,7 @@ Image applyImageFilters(
     if (std::abs(blurSharpen) >= Epsilon)
     {
       std::array<std::vector<float>, 3> ch;
+      auto scratch = BlurScratch{};
       for (size_t c = 0; c < 3u; ++c)
       {
         ch[c].resize(pixelCount);
@@ -579,7 +626,13 @@ Image applyImageFilters(
           ch[c][i] = byteToFloat(result.pixels[i * 4u + c]);
         }
         applyBlurUnsharpToChannel(
-          ch[c], source.width, source.height, blurSharpen, params.blurRadius, params.invertUnsharpMask);
+          ch[c],
+          scratch,
+          source.width,
+          source.height,
+          blurSharpen,
+          params.blurRadius,
+          params.invertUnsharpMask);
       }
       for (size_t i = 0; i < pixelCount; ++i)
       {
@@ -635,49 +688,83 @@ Image applyImageFilters(
     scalarLut[i] = v;
   }
 
-  for (size_t i = 0; i < pixelCount; ++i)
+  if (std::abs(saturation - 1.0f) <= Epsilon)
   {
-    const size_t o = i * 4;
-    float r = scalarLut[source.pixels[o + 0]];
-    float g = scalarLut[source.pixels[o + 1]];
-    float b = scalarLut[source.pixels[o + 2]];
-
-    if (std::abs(saturation - 1.0f) > Epsilon)
+    auto buildChannelByteLut = [&](const float tint) {
+      auto lut = std::array<unsigned char, 256>{};
+      for (size_t i = 0; i < 256; ++i)
+      {
+        float v = clamp01(scalarLut[i] * tint);
+        if (applyCurve)
+        {
+          v = sampleLut(curveLut, v);
+        }
+        if (params.invert)
+        {
+          v = 1.0f - v;
+        }
+        lut[i] = floatToByte(v);
+      }
+      return lut;
+    };
+    const auto lutR = buildChannelByteLut(tintR);
+    const auto lutG = buildChannelByteLut(tintG);
+    const auto lutB = buildChannelByteLut(tintB);
+    const unsigned char* const srcPx = source.pixels.data();
+    unsigned char* const dstPx = result.pixels.data();
+    for (size_t i = 0; i < pixelCount; ++i)
     {
+      const size_t o = i * 4u;
+      dstPx[o + 0] = lutR[srcPx[o + 0]];
+      dstPx[o + 1] = lutG[srcPx[o + 1]];
+      dstPx[o + 2] = lutB[srcPx[o + 2]];
+      dstPx[o + 3] = srcPx[o + 3];
+    }
+  }
+  else
+  {
+    for (size_t i = 0; i < pixelCount; ++i)
+    {
+      const size_t o = i * 4;
+      float r = scalarLut[source.pixels[o + 0]];
+      float g = scalarLut[source.pixels[o + 1]];
+      float b = scalarLut[source.pixels[o + 2]];
+
       const float luma = rec709Luma(r, g, b);
       r = clamp01(luma + (r - luma) * saturation);
       g = clamp01(luma + (g - luma) * saturation);
       b = clamp01(luma + (b - luma) * saturation);
+
+      r = clamp01(r * tintR);
+      g = clamp01(g * tintG);
+      b = clamp01(b * tintB);
+
+      if (applyCurve)
+      {
+        r = sampleLut(curveLut, r);
+        g = sampleLut(curveLut, g);
+        b = sampleLut(curveLut, b);
+      }
+
+      if (params.invert)
+      {
+        r = 1.0f - r;
+        g = 1.0f - g;
+        b = 1.0f - b;
+      }
+
+      result.pixels[o + 0] = floatToByte(r);
+      result.pixels[o + 1] = floatToByte(g);
+      result.pixels[o + 2] = floatToByte(b);
+      result.pixels[o + 3] = source.pixels[o + 3];
     }
-
-    r = clamp01(r * tintR);
-    g = clamp01(g * tintG);
-    b = clamp01(b * tintB);
-
-    if (applyCurve)
-    {
-      r = sampleLut(curveLut, r);
-      g = sampleLut(curveLut, g);
-      b = sampleLut(curveLut, b);
-    }
-
-    if (params.invert)
-    {
-      r = 1.0f - r;
-      g = 1.0f - g;
-      b = 1.0f - b;
-    }
-
-    result.pixels[o + 0] = floatToByte(r);
-    result.pixels[o + 1] = floatToByte(g);
-    result.pixels[o + 2] = floatToByte(b);
-    result.pixels[o + 3] = source.pixels[o + 3];
   }
 
   const float blurSharpen = sanitizeClamp(params.blurSharpen, -2.0f, 2.0f, 0.0f);
   if (std::abs(blurSharpen) >= Epsilon)
   {
     auto buf = std::vector<float>(pixelCount);
+    auto scratch = BlurScratch{};
     for (size_t c = 0; c < 3u; ++c)
     {
       for (size_t i = 0; i < pixelCount; ++i)
@@ -685,7 +772,13 @@ Image applyImageFilters(
         buf[i] = byteToFloat(result.pixels[i * 4u + c]);
       }
       applyBlurUnsharpToChannel(
-        buf, source.width, source.height, blurSharpen, params.blurRadius, params.invertUnsharpMask);
+        buf,
+        scratch,
+        source.width,
+        source.height,
+        blurSharpen,
+        params.blurRadius,
+        params.invertUnsharpMask);
       for (size_t i = 0; i < pixelCount; ++i)
       {
         result.pixels[i * 4u + c] = floatToByte(buf[i]);

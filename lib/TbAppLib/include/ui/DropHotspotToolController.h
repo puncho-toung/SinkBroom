@@ -27,6 +27,11 @@
 #include <string>
 #include <vector>
 
+namespace tb::mdl
+{
+class PatchNode;
+}
+
 namespace tb::ui
 {
 class MapDocument;
@@ -51,11 +56,14 @@ private:
   MapDocument& m_document;
   PassiveTool m_tool;
   std::vector<mdl::BrushFaceHandle> m_hoverTargetFaces;
+  std::vector<mdl::PatchNode*> m_hoverTargetPatches;
 
 public:
   explicit DropHotspotToolController(MapDocument& document);
   ~DropHotspotToolController() override;
 
+  void setHoverTargets(
+    std::vector<mdl::BrushFaceHandle> faces, std::vector<mdl::PatchNode*> patches);
   void setHoverTargetFaces(std::vector<mdl::BrushFaceHandle> faces);
 
 private:

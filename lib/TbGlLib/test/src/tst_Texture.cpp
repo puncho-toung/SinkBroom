@@ -207,6 +207,31 @@ TEST_CASE("Texture")
         == std::vector<TexParam>{
           {GL_TEXTURE_MIN_FILTER, GL_NEAREST}, {GL_TEXTURE_MAG_FILTER, GL_NEAREST}});
     }
+
+    SECTION("caches filter mode across repeated activate calls")
+    {
+      auto texture =
+        Texture{4, 4, RgbaF{}, GL_RGBA, NoEmbeddedDefaults{}, std::move(buffers)};
+
+      texture.upload(gl);
+      filterParams.clear();
+
+      CHECK(texture.activate(gl, GL_LINEAR, GL_LINEAR));
+      CHECK(
+        filterParams
+        == std::vector<TexParam>{
+          {GL_TEXTURE_MIN_FILTER, GL_LINEAR}, {GL_TEXTURE_MAG_FILTER, GL_LINEAR}});
+
+      // Repeated activate with identical filters must not emit redundant glTexParameteri
+      filterParams.clear();
+      CHECK(texture.activate(gl, GL_LINEAR, GL_LINEAR));
+      CHECK(filterParams.empty());
+
+      // Changing a filter re-emits only the changed parameter
+      CHECK(texture.activate(gl, GL_NEAREST, GL_LINEAR));
+      CHECK(
+        filterParams == std::vector<TexParam>{{GL_TEXTURE_MIN_FILTER, GL_NEAREST}});
+    }
   }
 
   SECTION("upload of a compressed texture")

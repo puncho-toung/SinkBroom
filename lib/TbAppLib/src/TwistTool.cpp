@@ -138,7 +138,7 @@ bool TwistTool::doActivate()
   clearPreview();
   resetPivot();
   refreshAnchors();
-  refreshViews();
+  selectDefaultCardinalAnchor(m_axisIdx);
   return true;
 }
 
@@ -190,7 +190,16 @@ void TwistTool::selectAnchor(const TwistAnchor& anchor)
   m_selectedAnchor = anchor;
   m_axisDir = safeNormalize(anchor.axis);
   m_axisIdx = vm::find_abs_max_component(m_axisDir);
-  m_pivot = anchor.position;
+  if (const auto bounds = m_document.map().selectionBounds())
+  {
+    const vm::vec3d boundsCenter = bounds->center();
+    m_pivot =
+      boundsCenter + m_axisDir * vm::dot(anchor.position - boundsCenter, m_axisDir);
+  }
+  else
+  {
+    m_pivot = anchor.position;
+  }
   recomputeWidgetGeometry();
   if (std::abs(m_angle) > 1e-6)
   {
@@ -979,7 +988,7 @@ void TwistTool::selectDefaultCardinalAnchor(const size_t axisIdx)
   vm::vec3d pos{0.0, 0.0, 0.0};
   if (const auto bounds = m_document.map().selectionBounds())
   {
-    pos = m_document.map().grid().snap(bounds->center());
+    pos = bounds->center();
     pos[ax] = bounds->max[ax];
   }
   selectAnchor(TwistAnchor{pos, dir, TwistAnchorKind::CardinalAxis});

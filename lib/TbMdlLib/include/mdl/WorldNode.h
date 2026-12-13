@@ -52,6 +52,8 @@ private:
   bool m_updateNodeTree;
 
   size_t m_groupCount = 0;
+  size_t m_entityCount = 0u;
+  size_t m_worldBrushCount = 0u;
   std::unordered_map<std::string, std::vector<GroupNode*>> m_groupsByLinkId;
   IdType m_nextPersistentId = 1;
 
@@ -71,6 +73,8 @@ public:
 
   const NodeTree& nodeTree() const;
   size_t groupCount() const;
+  size_t entityCount() const;
+  size_t structuralBrushCount() const;
   std::vector<GroupNode*> groupsWithLinkId(const std::string& linkId) const;
   size_t linkedGroupCount(const std::string& linkId) const;
   void updateGroupLinkId(

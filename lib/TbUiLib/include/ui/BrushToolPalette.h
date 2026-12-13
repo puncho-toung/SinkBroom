@@ -84,6 +84,7 @@ private:
 
   QDoubleSpinBox* m_stairStepHeightSpin = nullptr;
   QComboBox* m_stairDirCombo = nullptr;
+  QComboBox* m_stairStyleCombo = nullptr;
 
   QSpinBox* m_icoAccuracySpin = nullptr;
   QSpinBox* m_quadSphereSubdivisionsSpin = nullptr;

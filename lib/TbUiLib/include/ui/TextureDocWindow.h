@@ -63,7 +63,15 @@ private:
 
   QAction* m_undoAction = nullptr;
   QAction* m_redoAction = nullptr;
+  QAction* m_saveAsAction = nullptr;
+  QAction* m_bakeAction = nullptr;
+  QAction* m_duplicateAction = nullptr;
+  QAction* m_deleteAction = nullptr;
+  QAction* m_splitAction = nullptr;
+  QAction* m_zoomFitAction = nullptr;
+  QAction* m_multiSourceAction = nullptr;
   QAction* m_dockPreviewAction = nullptr;
+  bool m_closing = false;
   bool m_initialLayoutApplied = false;
   bool m_previewGeometryPlaced = false;
   bool m_mainGeometryUserOrSaved = false;
@@ -83,8 +91,10 @@ public:
   MaterialAssemblerWidget* materialAssembler() const;
   MaterialAssemblerPreviewWindow* materialAssemblerPreviewWindow() const;
   bool isMaterialAssemblerTabActive() const;
+  bool isClosing() const;
 
-  void openNewSingleSource(const std::string& baseMaterialName);
+  void openNewSingleSource(
+    const std::string& baseMaterialName, std::optional<double> defaultDensity = std::nullopt);
   void openNewMultiSource(mdl::HotspotLayoutPreset preset);
   bool openExistingSheet(const std::filesystem::path& path);
   void openMaterialAssembler(bool startNew = false);
@@ -100,6 +110,8 @@ private:
   void createMenus();
   void updateWindowTitle();
   void updateUndoRedoActions();
+  void updateTabActionStates();
+  bool confirmCloseHotspotEditor();
   void syncPreviewWindowVisibility();
   void applyInitialWindowLayout();
   void positionSideBySide();

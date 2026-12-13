@@ -38,6 +38,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <cmath>
 #include <ctime>
 #include <fstream>
 #include <iomanip>
@@ -205,10 +206,27 @@ HotspotEntry parseEntryFromDisk(
   return entry;
 }
 
+bool sameSerializedDouble(const double a, const double b)
+{
+  if (!std::isfinite(a) || !std::isfinite(b))
+  {
+    return false;
+  }
+  const auto formatVal = [](const double v) {
+    if (std::abs(v) <= 9.0e18 && std::abs(v - std::round(v)) < 1e-9)
+    {
+      return fmt::format("{}", static_cast<long long>(std::llround(v)));
+    }
+    return fmt::format("{:.6g}", v);
+  };
+  return formatVal(a) == formatVal(b);
+}
+
 bool islandsLayoutChanged(const HotspotSheet& a, const HotspotSheet& b)
 {
   if (
     a.imageWidth != b.imageWidth || a.imageHeight != b.imageHeight || a.inset != b.inset
+    || a.looseMode != b.looseMode || !sameSerializedDouble(a.density, b.density)
     || a.islands.size() != b.islands.size())
   {
     return true;
@@ -218,8 +236,11 @@ bool islandsLayoutChanged(const HotspotSheet& a, const HotspotSheet& b)
     const auto& lhs = a.islands[i];
     const auto& rhs = b.islands[i];
     if (
-      lhs.x != rhs.x || lhs.y != rhs.y || lhs.width != rhs.width
-      || lhs.height != rhs.height || lhs.kind != rhs.kind)
+      lhs.id != rhs.id || lhs.x != rhs.x || lhs.y != rhs.y || lhs.width != rhs.width
+      || lhs.height != rhs.height || lhs.kind != rhs.kind
+      || lhs.sourceMaterial != rhs.sourceMaterial || lhs.vertices != rhs.vertices
+      || !sameSerializedDouble(lhs.worldWidth, rhs.worldWidth)
+      || !sameSerializedDouble(lhs.worldHeight, rhs.worldHeight))
     {
       return true;
     }
@@ -723,6 +744,11 @@ bool HotspotLibrary::scanning() const
   return m_scanning || !m_pendingUpdates.empty();
 }
 
+bool HotspotLibrary::scannedOnce() const
+{
+  return m_scannedOnce;
+}
+
 const std::vector<std::unique_ptr<HotspotEntry>>& HotspotLibrary::entries() const
 {
   return m_entries;
@@ -742,6 +768,11 @@ const HotspotEntry* HotspotLibrary::find(
 
 const HotspotEntry* HotspotLibrary::entryForKey(std::string_view key) const
 {
+  if (key.find('\\') == std::string_view::npos)
+  {
+    const auto it = m_entriesByKey.find(key);
+    return it != m_entriesByKey.end() ? it->second : nullptr;
+  }
   const auto lookup = makePathKey(std::string{key});
   const auto it = m_entriesByKey.find(lookup);
   return it != m_entriesByKey.end() ? it->second : nullptr;
@@ -781,8 +812,7 @@ const std::vector<const HotspotEntry*>& HotspotLibrary::sheetsForMaterial(
   std::string_view materialName) const
 {
   static const auto empty = std::vector<const HotspotEntry*>{};
-  const auto key = kdl::str_to_lower(materialName);
-  const auto it = m_entriesByMaterial.find(key);
+  const auto it = m_entriesByMaterial.find(materialName);
   return it != m_entriesByMaterial.end() ? it->second : empty;
 }
 
@@ -801,12 +831,29 @@ const HotspotEntry* HotspotLibrary::defaultSheetForMaterial(
   }
   if (!preferredSheetKey.empty())
   {
-    const auto prefLower = makePathKey(std::string{preferredSheetKey});
-    for (const auto* entry : sheets)
+    if (preferredSheetKey.find('\\') == std::string_view::npos)
     {
-      if (entry->pathKey == prefLower)
+      for (const auto* entry : sheets)
       {
-        return entry;
+#ifdef _WIN32
+        if (CiStringEqual{}(entry->pathKey, preferredSheetKey))
+#else
+        if (entry->pathKey == preferredSheetKey)
+#endif
+        {
+          return entry;
+        }
+      }
+    }
+    else
+    {
+      const auto prefLower = makePathKey(std::string{preferredSheetKey});
+      for (const auto* entry : sheets)
+      {
+        if (entry->pathKey == prefLower)
+        {
+          return entry;
+        }
       }
     }
   }
@@ -910,6 +957,8 @@ Result<std::filesystem::path> saveHotspotSheet(
             existingSheet.value().imageHeight,
             existingSheet.value().inset,
             existingSheet.value().islands,
+            existingSheet.value().looseMode,
+            existingSheet.value().density,
           });
         }
         // Preserve unknown keys from disk if caller doesn't carry them

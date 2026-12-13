@@ -167,6 +167,11 @@ bool ToolBox::dragging() const
   return m_gestureTracker != nullptr;
 }
 
+bool ToolBox::draggingNeedsPickResult() const
+{
+  return !m_gestureTracker || m_gestureTracker->needsPickResult();
+}
+
 void ToolBox::startMouseDrag(ToolChain& chain, const InputState& inputState)
 {
   if (m_enabled)

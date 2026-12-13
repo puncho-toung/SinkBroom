@@ -20,11 +20,14 @@
 #include "ui/HotspotLibraryController.h"
 
 #include <QApplication>
+#include <QDir>
 #include <QFileSystemWatcher>
 #include <QMessageBox>
+#include <QPointer>
 #include <QPushButton>
 #include <QStringList>
 #include <QTimer>
+#include <QWidget>
 
 #include "base/PreferenceManager.h"
 #include "mdl/GameInfo.h"
@@ -119,6 +122,7 @@ void HotspotLibraryController::rescanNow()
 void HotspotLibraryController::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
+    ++m_documentGeneration;
     m_promptedSheetHashes.clear();
     startScanPollIfNeeded();
     syncWatchPaths();
@@ -148,41 +152,94 @@ void HotspotLibraryController::connectObservers()
 
 void HotspotLibraryController::syncWatchPaths()
 {
-  const auto existingDirs = m_watcher->directories();
-  if (!existingDirs.isEmpty())
-  {
-    m_watcher->removePaths(existingDirs);
-  }
+  m_syncedDuringPoll = true;
+
+  const auto normalizePath = [](const QString& p) {
+    return QDir::cleanPath(QDir::fromNativeSeparators(p));
+  };
+
   const auto existingFiles = m_watcher->files();
   if (!existingFiles.isEmpty())
   {
     m_watcher->removePaths(existingFiles);
   }
 
-  auto toWatch = QStringList{};
+  auto desired = QStringList{};
   const auto& lib = m_document.map().hotspotLibrary();
   for (const auto& dir : lib.directories())
   {
     auto ec = std::error_code{};
     if (std::filesystem::exists(dir, ec) && !ec)
     {
-      toWatch.push_back(pathAsQString(dir));
+      desired.push_back(normalizePath(pathAsQString(dir)));
     }
   }
-  if (toWatch.isEmpty())
+  if (desired.isEmpty())
   {
     for (const auto& root : lib.roots())
     {
       auto ec = std::error_code{};
       if (std::filesystem::exists(root, ec) && !ec)
       {
-        toWatch.push_back(pathAsQString(root));
+        desired.push_back(normalizePath(pathAsQString(root)));
       }
     }
   }
-  if (!toWatch.isEmpty())
+  desired.sort();
+  desired.removeDuplicates();
+
+  auto existingDirs = QStringList{};
+  for (const auto& dir : m_watcher->directories())
   {
-    m_watcher->addPaths(toWatch);
+    existingDirs.push_back(normalizePath(dir));
+  }
+  existingDirs.sort();
+  existingDirs.removeDuplicates();
+  if (existingDirs == desired)
+  {
+    return;
+  }
+
+  auto toRemove = QStringList{};
+  auto toAdd = QStringList{};
+  auto itOld = existingDirs.cbegin();
+  auto itNew = desired.cbegin();
+  while (itOld != existingDirs.cend() && itNew != desired.cend())
+  {
+    if (*itOld < *itNew)
+    {
+      toRemove.push_back(*itOld);
+      ++itOld;
+    }
+    else if (*itNew < *itOld)
+    {
+      toAdd.push_back(*itNew);
+      ++itNew;
+    }
+    else
+    {
+      ++itOld;
+      ++itNew;
+    }
+  }
+  while (itOld != existingDirs.cend())
+  {
+    toRemove.push_back(*itOld);
+    ++itOld;
+  }
+  while (itNew != desired.cend())
+  {
+    toAdd.push_back(*itNew);
+    ++itNew;
+  }
+
+  if (!toRemove.isEmpty())
+  {
+    m_watcher->removePaths(toRemove);
+  }
+  if (!toAdd.isEmpty())
+  {
+    m_watcher->addPaths(toAdd);
   }
 }
 
@@ -197,11 +254,15 @@ void HotspotLibraryController::startScanPollIfNeeded()
 void HotspotLibraryController::pollScanResults()
 {
   auto& lib = m_document.map().hotspotLibrary();
+  m_syncedDuringPoll = false;
   lib.processPendingResults();
   if (!lib.scanning())
   {
     m_scanPollTimer->stop();
-    syncWatchPaths();
+    if (!m_syncedDuringPoll)
+    {
+      syncWatchPaths();
+    }
   }
 }
 
@@ -233,10 +294,14 @@ void HotspotLibraryController::handleWatchedChange(const QString& path)
 
 void HotspotLibraryController::checkChangedSheetsForRefit()
 {
-  auto& map = m_document.map();
-  if (m_promptOpen || !map.isCurrentDocumentStateObservable() || map.isTransactionActive())
+  const auto self = QPointer<HotspotLibraryController>{this};
+  const auto startGen = m_documentGeneration;
   {
-    return;
+    auto& map = m_document.map();
+    if (m_promptOpen || !map.isCurrentDocumentStateObservable() || map.isTransactionActive())
+    {
+      return;
+    }
   }
   if (QApplication::activeModalWidget() != nullptr)
   {
@@ -248,7 +313,7 @@ void HotspotLibraryController::checkChangedSheetsForRefit()
   // scan or file-watcher update while QMessageBox::exec() is running could replace
   // HotspotLibrary::m_entries and invalidate raw entry pointers.
   auto candidateKeys = std::vector<std::string>{};
-  for (const auto& entryPtr : map.hotspotLibrary().entries())
+  for (const auto& entryPtr : m_document.map().hotspotLibrary().entries())
   {
     if (!entryPtr || !entryPtr->isValid() || entryPtr->sheet.previousLayouts.empty())
     {
@@ -264,18 +329,28 @@ void HotspotLibraryController::checkChangedSheetsForRefit()
 
   for (const auto& key : candidateKeys)
   {
+    if (!self || self->m_documentGeneration != startGen)
+    {
+      return;
+    }
+    auto& map = self->m_document.map();
+    if (!map.isCurrentDocumentStateObservable() || map.isTransactionActive())
+    {
+      return;
+    }
+
     const auto* entryPtr = map.hotspotLibrary().entryForKey(key);
     if (!entryPtr || !entryPtr->isValid() || entryPtr->sheet.previousLayouts.empty())
     {
       continue;
     }
 
-    const auto prevIt = m_promptedSheetHashes.find(key);
-    if (prevIt != m_promptedSheetHashes.end() && prevIt->second == entryPtr->hash)
+    const auto prevIt = self->m_promptedSheetHashes.find(key);
+    if (prevIt != self->m_promptedSheetHashes.end() && prevIt->second == entryPtr->hash)
     {
       continue;
     }
-    m_promptedSheetHashes[key] = entryPtr->hash;
+    self->m_promptedSheetHashes[key] = entryPtr->hash;
 
     const auto entrySnapshot = *entryPtr;
     const auto matches = mdl::findFacesFittedToPreviousLayouts(map, entrySnapshot);
@@ -284,8 +359,13 @@ void HotspotLibraryController::checkChangedSheetsForRefit()
       continue;
     }
 
-    m_promptOpen = true;
-    const auto resetPromptOpen = kdl::invoke_later{[this]() { m_promptOpen = false; }};
+    self->m_promptOpen = true;
+    const auto resetPromptOpen = kdl::invoke_later{[self]() {
+      if (self)
+      {
+        self->m_promptOpen = false;
+      }
+    }};
 
     auto msgText =
       tr("Hotspot sheet '%1' has changed.\n\n%2 editable face(s) in this map match its "
@@ -298,26 +378,42 @@ void HotspotLibraryController::checkChangedSheetsForRefit()
                    .arg(matches.lockedFaces.size());
     }
 
-    auto box = QMessageBox{QApplication::activeWindow()};
-    box.setWindowTitle(tr("Hotspot Sheet Changed"));
-    box.setIcon(QMessageBox::Question);
-    box.setText(msgText);
-    auto* updateBtn = box.addButton(tr("Update"), QMessageBox::AcceptRole);
+    auto* parentWidget = qobject_cast<QWidget*>(self->parent());
+    auto* box = new QMessageBox{parentWidget};
+    const auto boxGuard = QPointer<QMessageBox>{box};
+    box->setWindowTitle(tr("Hotspot Sheet Changed"));
+    box->setIcon(QMessageBox::Question);
+    box->setText(msgText);
+    auto* updateBtn = box->addButton(tr("Update"), QMessageBox::AcceptRole);
     updateBtn->setEnabled(!matches.editableFaces.empty());
-    box.addButton(tr("Not now"), QMessageBox::RejectRole);
-    box.exec();
+    box->addButton(tr("Not now"), QMessageBox::RejectRole);
+    box->exec();
 
-    if (box.clickedButton() == updateBtn && !matches.editableFaces.empty())
+    const bool clickedUpdate = boxGuard && boxGuard->clickedButton() == updateBtn;
+    if (boxGuard)
     {
-      if (const auto* latestEntry = map.hotspotLibrary().entryForKey(key);
-          latestEntry && latestEntry->isValid())
+      delete boxGuard.data();
+    }
+
+    if (!self || self->m_documentGeneration != startGen)
+    {
+      return;
+    }
+    auto& curMap = self->m_document.map();
+    if (!curMap.isCurrentDocumentStateObservable() || curMap.isTransactionActive())
+    {
+      return;
+    }
+
+    if (clickedUpdate)
+    {
+      const auto* latestEntry = curMap.hotspotLibrary().entryForKey(key);
+      const auto targetEntry =
+        (latestEntry && latestEntry->isValid()) ? *latestEntry : entrySnapshot;
+      const auto freshMatches = mdl::findFacesFittedToPreviousLayouts(curMap, targetEntry);
+      if (!freshMatches.editableFaces.empty())
       {
-        const auto latestCopy = *latestEntry;
-        mdl::refitChangedSheetFaces(map, latestCopy, matches.editableFaces);
-      }
-      else
-      {
-        mdl::refitChangedSheetFaces(map, entrySnapshot, matches.editableFaces);
+        mdl::refitChangedSheetFaces(curMap, targetEntry, freshMatches.editableFaces);
       }
     }
   }

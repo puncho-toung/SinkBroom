@@ -23,6 +23,7 @@
 
 #include "base/NotifierConnection.h"
 
+class QShowEvent;
 class QSpinBox;
 
 namespace tb::ui
@@ -37,11 +38,15 @@ private:
 
   QSpinBox* m_rows = nullptr;
   QSpinBox* m_cols = nullptr;
+  bool m_dirty = false;
 
   NotifierConnection m_notifierConnection;
 
 public:
   explicit ControlPointToolPage(MapDocument& document, QWidget* parent = nullptr);
+
+protected:
+  void showEvent(QShowEvent* event) override;
 
 private:
   void connectObservers();

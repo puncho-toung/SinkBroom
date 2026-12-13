@@ -25,6 +25,7 @@
 #include "vm/util.h"
 #include "vm/vec.h"
 
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -66,7 +67,20 @@ struct ShapeVolumeDraft
   float startMouseY = 0.0f;
   bool heightMoved = false;
   std::optional<vm::axis::type> sheetAxis;
+
+  // Stage-2 left-click confirmation gate (prevents Stage 1's own LMB release or an
+  // immediate bounce from prematurely committing Stage 2).
+  bool stage1Released = false;
+  bool confirmClickArmed = false;
+  std::chrono::steady_clock::time_point createdAt = std::chrono::steady_clock::now();
 };
+
+inline constexpr auto ShapeVolumeConfirmBounceGuard = std::chrono::milliseconds{80};
+
+bool isShapeVolumeConfirmGateOpen(const ShapeVolumeDraft& draft);
+void noteShapeVolumeMouseDown(ShapeVolumeDraft& draft, const InputState& inputState);
+bool consumeShapeVolumeMouseUp(ShapeVolumeDraft& draft, const InputState& inputState);
+bool canCommitShapeVolumeOnClick(ShapeVolumeDraft& draft, const InputState& inputState);
 
 /**
  * Builds an initial non-flat 3D volume bounding box from a 2D planar footprint

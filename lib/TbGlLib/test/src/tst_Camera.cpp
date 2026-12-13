@@ -234,8 +234,11 @@ TEST_CASE("Camera")
       vm::vec3f{10, 0, 0},
       vm::vec3f{-1, 0, 0},
       vm::vec3f{0, 0, 1}};
+    int notifyCount = 0;
+    auto conn = c.cameraDidChangeNotifier.connect([&](const Camera&) { ++notifyCount; });
     c.orbit(vm::vec3f{0, 0, 0}, vm::constants<float>::pi(), 0.0f);
 
+    CHECK(notifyCount == 1);
     CHECK(c.position().x() == Catch::Approx(-10.0f).margin(0.001));
     CHECK(c.position().y() == Catch::Approx(0.0f).margin(0.001));
   }

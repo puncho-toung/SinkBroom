@@ -20,15 +20,21 @@
 #pragma once
 
 #include <QIcon>
+#include <QImage>
 #include <QWidget>
 
 #include "base/NotifierConnection.h"
 #include "mdl/Palette.h"
 
+#include <cstdint>
+#include <deque>
 #include <filesystem>
+#include <list>
+#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 
 class QComboBox;
 class QLabel;
@@ -37,6 +43,8 @@ class QListWidget;
 class QListWidgetItem;
 class QPushButton;
 class QStackedWidget;
+class QThreadPool;
+class QTimer;
 
 namespace tb::mdl
 {
@@ -76,9 +84,26 @@ private:
   {
     std::string hash;
     QIcon icon;
-    QPixmap pixmap;
+    bool hasTexture = false;
+    std::list<std::string>::iterator lruIt;
   };
+  struct CachedMaterialThumb
+  {
+    QImage image;
+    std::list<std::string>::iterator lruIt;
+  };
+  std::list<std::string> m_thumbLru;
   std::unordered_map<std::string, CachedThumb> m_thumbCache;
+  std::list<std::string> m_materialThumbLru;
+  std::unordered_map<std::string, CachedMaterialThumb> m_materialThumbCache;
+  std::unordered_map<std::string, std::string> m_pendingThumbHashes;
+  std::deque<std::pair<std::string, std::string>> m_thumbQueue;
+  size_t m_inFlightThumbJobs = 0u;
+  std::unique_ptr<QThreadPool> m_thumbPool;
+  QTimer* m_thumbDispatchTimer = nullptr;
+  uint64_t m_thumbGeneration = 0;
+  bool m_deferred = false;
+  bool m_stale = false;
   mutable std::optional<mdl::Palette> m_cachedPalette;
   mutable bool m_paletteLoaded = false;
 
@@ -86,10 +111,18 @@ private:
 
 public:
   HotspotBrowser(
-    AppController& appController, MapDocument& document, QWidget* parent = nullptr);
+    AppController& appController,
+    MapDocument& document,
+    QWidget* parent = nullptr,
+    bool startDeferred = false);
+  ~HotspotBrowser() override;
 
   void selectSheetByKey(const std::string& sheetKey);
   void refresh();
+  void setDeferred(bool deferred);
+  bool isDeferred() const { return m_deferred; }
+  void refreshIfStale();
+  size_t thumbCacheSize() const { return m_thumbCache.size(); }
 
 signals:
   void createHotspotRequested();
@@ -99,13 +132,17 @@ private:
   void createGui();
   void connectObservers();
 
+  void invalidateThumbCaches();
   void rebuildCategories();
   void populateList();
   void updateEmptyState(bool hasAnyEntries);
   void syncSelectionFromSession();
 
   const CachedThumb& thumbnailFor(const mdl::HotspotEntry& entry);
-  QPixmap buildThumbnailPixmap(const mdl::HotspotEntry& entry) const;
+  void enqueueAsyncThumbnail(const mdl::HotspotEntry& entry);
+  void pumpThumbnailQueue();
+  void touchMaterialThumbCache(const std::string& lowerMatKey, QImage img);
+  QPixmap buildVectorThumbnailPixmap(const mdl::HotspotEntry& entry) const;
   QString buildTooltip(const mdl::HotspotEntry& entry) const;
 
   void onItemClicked(QListWidgetItem* item);

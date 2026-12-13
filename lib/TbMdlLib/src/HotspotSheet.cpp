@@ -27,9 +27,12 @@
 #include "kd/string_format.h"
 #include "kd/string_utils.h"
 
+#include "vm/from_chars.h"
+
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <limits>
 #include <random>
@@ -70,7 +73,7 @@ std::string escapeQuoted(std::string_view value)
 
 std::string formatDouble(const double v)
 {
-  if (std::abs(v - std::round(v)) < 1e-9)
+  if (std::abs(v) <= 9.0e18 && std::abs(v - std::round(v)) < 1e-9)
   {
     return fmt::format("{}", static_cast<long long>(std::llround(v)));
   }
@@ -232,37 +235,209 @@ std::string serializeIslandValue(const HotspotIsland& island)
   return line;
 }
 
+std::string_view trimAscii(std::string_view sv)
+{
+  while (!sv.empty()
+         && (sv.front() == ' ' || sv.front() == '\t' || sv.front() == '\r'
+             || sv.front() == '\n'))
+  {
+    sv.remove_prefix(1);
+  }
+  while (!sv.empty()
+         && (sv.back() == ' ' || sv.back() == '\t' || sv.back() == '\r'
+             || sv.back() == '\n'))
+  {
+    sv.remove_suffix(1);
+  }
+  return sv;
+}
+
+std::optional<uint32_t> parseStrictUInt32(std::string_view sv, const bool trim = false)
+{
+  if (trim)
+  {
+    sv = trimAscii(sv);
+  }
+  if (sv.empty() || sv.front() < '0' || sv.front() > '9')
+  {
+    return std::nullopt;
+  }
+  uint32_t val = 0;
+  const auto* begin = sv.data();
+  const auto* end = sv.data() + sv.size();
+  const auto res = std::from_chars(begin, end, val, 10);
+  if (res.ec != std::errc{} || res.ptr != end)
+  {
+    return std::nullopt;
+  }
+  return val;
+}
+
+std::optional<int> parseStrictInt(std::string_view sv, const bool trim = true)
+{
+  if (trim)
+  {
+    sv = trimAscii(sv);
+  }
+  if (sv.empty())
+  {
+    return std::nullopt;
+  }
+  int val = 0;
+  const auto* begin = sv.data();
+  const auto* end = sv.data() + sv.size();
+  const auto res = std::from_chars(begin, end, val, 10);
+  if (res.ec != std::errc{} || res.ptr != end)
+  {
+    return std::nullopt;
+  }
+  return val;
+}
+
+std::optional<double> parseStrictFiniteDouble(std::string_view sv, const bool trim = true)
+{
+  if (trim)
+  {
+    sv = trimAscii(sv);
+  }
+  if (sv.empty())
+  {
+    return std::nullopt;
+  }
+  double val = 0.0;
+  const auto* begin = sv.data();
+  const auto* end = sv.data() + sv.size();
+  const auto res = vm::from_chars(begin, end, val);
+  if (res.ec != std::errc{} || res.ptr != end || !std::isfinite(val))
+  {
+    return std::nullopt;
+  }
+  return val;
+}
+
+std::string percentEncodeSnapshotField(std::string_view sv)
+{
+  auto out = std::string{};
+  out.reserve(sv.size());
+  constexpr char Hex[] = "0123456789ABCDEF";
+  for (const unsigned char ch : sv)
+  {
+    if (
+      ch == '%' || ch == ',' || ch == ';' || ch == '|' || ch == ':' || ch == '/'
+      || ch == '\n' || ch == '\r' || ch < 0x20)
+    {
+      out.push_back('%');
+      out.push_back(Hex[(ch >> 4) & 0x0Fu]);
+      out.push_back(Hex[ch & 0x0Fu]);
+    }
+    else
+    {
+      out.push_back(static_cast<char>(ch));
+    }
+  }
+  return out;
+}
+
+std::string percentDecodeSnapshotField(std::string_view sv)
+{
+  auto hexVal = [](const char c) -> int {
+    if (c >= '0' && c <= '9')
+    {
+      return c - '0';
+    }
+    if (c >= 'A' && c <= 'F')
+    {
+      return 10 + (c - 'A');
+    }
+    if (c >= 'a' && c <= 'f')
+    {
+      return 10 + (c - 'a');
+    }
+    return -1;
+  };
+  auto out = std::string{};
+  out.reserve(sv.size());
+  for (size_t i = 0; i < sv.size(); ++i)
+  {
+    if (sv[i] == '%' && i + 2u < sv.size())
+    {
+      const int hi = hexVal(sv[i + 1u]);
+      const int lo = hexVal(sv[i + 2u]);
+      if (hi >= 0 && lo >= 0)
+      {
+        out.push_back(static_cast<char>((hi << 4) | lo));
+        i += 2u;
+        continue;
+      }
+    }
+    out.push_back(sv[i]);
+  }
+  return out;
+}
+
 Result<HotspotIsland> parseIslandValue(const uint32_t id, std::string_view value)
 {
-  auto iss = std::istringstream{std::string{value}};
-  auto island = HotspotIsland{};
-  island.id = id;
+  auto tokens = std::vector<std::string_view>{};
+  tokens.reserve(11u);
+  size_t pos = 0;
+  const auto isSpace = [](const char ch) {
+    return ch == ' ' || ch == '\t' || ch == '\r' || ch == '\n';
+  };
+  while (tokens.size() < 11u)
+  {
+    while (pos < value.size() && isSpace(value[pos]))
+    {
+      ++pos;
+    }
+    if (pos >= value.size())
+    {
+      return Error{fmt::format("Malformed island_{} entry", id)};
+    }
+    const size_t start = pos;
+    while (pos < value.size() && !isSpace(value[pos]))
+    {
+      ++pos;
+    }
+    tokens.push_back(value.substr(start, pos - start));
+  }
 
-  auto kindStr = std::string{};
-  auto turnsInt = 1;
-  auto mirrorInt = 1;
-  auto tagStr = std::string{};
+  const auto x = parseStrictInt(tokens[0], false);
+  const auto y = parseStrictInt(tokens[1], false);
+  const auto w = parseStrictInt(tokens[2], false);
+  const auto h = parseStrictInt(tokens[3], false);
+  const auto parsedKind = parseHotspotIslandKind(tokens[4]);
+  const auto worldW = parseStrictFiniteDouble(tokens[5], false);
+  const auto worldH = parseStrictFiniteDouble(tokens[6], false);
+  const auto turnsInt = parseStrictInt(tokens[7], false);
+  const auto mirrorInt = parseStrictInt(tokens[8], false);
+  const auto weight = parseStrictFiniteDouble(tokens[9], false);
+  const auto tagStr = tokens[10];
 
-  if (!(iss >> island.x >> island.y >> island.width >> island.height >> kindStr
-        >> island.worldWidth >> island.worldHeight >> turnsInt >> mirrorInt
-        >> island.weight >> tagStr))
+  if (
+    !x || !y || !w || !h || !worldW || !worldH || !turnsInt || !mirrorInt || !weight
+    || *worldW < 0.0 || *worldH < 0.0 || *weight < 0.0)
   {
     return Error{fmt::format("Malformed island_{} entry", id)};
   }
-
-  const auto parsedKind = parseHotspotIslandKind(kindStr);
   if (!parsedKind)
   {
-    return Error{fmt::format("Unknown island kind '{}' in island_{}", kindStr, id)};
+    return Error{fmt::format("Unknown island kind '{}' in island_{}", tokens[4], id)};
   }
-  island.kind = *parsedKind;
-  island.allowTurns = turnsInt != 0;
-  island.allowMirror = mirrorInt != 0;
-  island.tag = (tagStr == "-") ? std::string{} : tagStr;
 
-  auto rest = std::string{};
-  std::getline(iss, rest);
-  island.name = kdl::str_trim(rest);
+  auto island = HotspotIsland{};
+  island.id = id;
+  island.x = *x;
+  island.y = *y;
+  island.width = *w;
+  island.height = *h;
+  island.kind = *parsedKind;
+  island.worldWidth = *worldW;
+  island.worldHeight = *worldH;
+  island.allowTurns = *turnsInt != 0;
+  island.allowMirror = *mirrorInt != 0;
+  island.weight = *weight;
+  island.tag = (tagStr == "-") ? std::string{} : std::string{tagStr};
+  island.name = std::string{trimAscii(value.substr(pos))};
   return island;
 }
 
@@ -287,7 +462,7 @@ std::vector<vm::vec2i> parsePolygonVertices(
   auto verts = std::vector<vm::vec2i>{};
   for (const auto& token : kdl::str_split(value, vertSep))
   {
-    const auto trimmed = kdl::str_trim(token);
+    const auto trimmed = trimAscii(token);
     if (trimmed.empty())
     {
       continue;
@@ -297,43 +472,83 @@ std::vector<vm::vec2i> parsePolygonVertices(
     {
       return {};
     }
-    try
-    {
-      const int x = std::stoi(coords[0]);
-      const int y = std::stoi(coords[1]);
-      verts.emplace_back(x, y);
-    }
-    catch (...)
+    const auto x = parseStrictInt(coords[0]);
+    const auto y = parseStrictInt(coords[1]);
+    if (!x || !y)
     {
       return {};
     }
+    verts.emplace_back(*x, *y);
   }
   return verts;
 }
 
 std::string serializeSnapshotValue(const HotspotLayoutSnapshot& snap)
 {
-  auto out = fmt::format(
-    "{}|{}|{}|{}",
-    snap.saved,
-    snap.imageWidth,
-    snap.imageHeight,
-    snap.inset);
+  const auto savedField =
+    snap.saved.empty() ? std::string{"-"} : percentEncodeSnapshotField(snap.saved);
+  auto out = std::string{};
+  if (snap.looseMode.has_value() && snap.density.has_value())
+  {
+    out = fmt::format(
+      "{}|{}|{}|{}|{}|{}",
+      savedField,
+      snap.imageWidth,
+      snap.imageHeight,
+      snap.inset,
+      *snap.looseMode ? 1 : 0,
+      formatDouble(*snap.density));
+  }
+  else if (snap.looseMode.has_value())
+  {
+    out = fmt::format(
+      "{}|{}|{}|{}|{}",
+      savedField,
+      snap.imageWidth,
+      snap.imageHeight,
+      snap.inset,
+      *snap.looseMode ? 1 : 0);
+  }
+  else if (snap.density.has_value())
+  {
+    out = fmt::format(
+      "{}|{}|{}|{}|-|{}",
+      savedField,
+      snap.imageWidth,
+      snap.imageHeight,
+      snap.inset,
+      formatDouble(*snap.density));
+  }
+  else
+  {
+    out = fmt::format(
+      "{}|{}|{}|{}",
+      savedField,
+      snap.imageWidth,
+      snap.imageHeight,
+      snap.inset);
+  }
   for (const auto& island : snap.islands)
   {
+    const auto polyField =
+      island.isPolygon() ? serializePolygonVertices(island.vertices, ':', '/')
+                         : std::string{"-"};
+    const auto sourceMatField =
+      island.sourceMaterial.empty()
+        ? std::string{"-"}
+        : percentEncodeSnapshotField(island.sourceMaterial);
     out += fmt::format(
-      ";{},{},{},{},{},{}",
+      ";{},{},{},{},{},{},{},{},{},{}",
       island.id,
       island.x,
       island.y,
       island.width,
       island.height,
-      hotspotIslandKindToString(island.kind));
-    if (island.isPolygon())
-    {
-      out.push_back(',');
-      out += serializePolygonVertices(island.vertices, ':', '/');
-    }
+      hotspotIslandKindToString(island.kind),
+      polyField,
+      formatDouble(island.worldWidth),
+      formatDouble(island.worldHeight),
+      sourceMatField);
   }
   return out;
 }
@@ -349,16 +564,31 @@ std::optional<HotspotLayoutSnapshot> parseSnapshotValue(std::string_view value)
   }
 
   auto snap = HotspotLayoutSnapshot{};
-  snap.saved = headerParts[0];
-  try
-  {
-    snap.imageWidth = std::stoi(headerParts[1]);
-    snap.imageHeight = std::stoi(headerParts[2]);
-    snap.inset = std::stoi(headerParts[3]);
-  }
-  catch (...)
+  snap.saved =
+    (headerParts[0] == "-") ? std::string{} : percentDecodeSnapshotField(headerParts[0]);
+  const auto imgW = parseStrictInt(headerParts[1]);
+  const auto imgH = parseStrictInt(headerParts[2]);
+  const auto ins = parseStrictInt(headerParts[3]);
+  if (!imgW || !imgH || !ins || *imgW <= 0 || *imgH <= 0 || *ins < 0)
   {
     return std::nullopt;
+  }
+  snap.imageWidth = *imgW;
+  snap.imageHeight = *imgH;
+  snap.inset = *ins;
+  if (headerParts.size() >= 5u && headerParts[4] != "-")
+  {
+    if (const auto lm = parseStrictInt(headerParts[4]))
+    {
+      snap.looseMode = (*lm != 0);
+    }
+  }
+  if (headerParts.size() >= 6u && headerParts[5] != "-")
+  {
+    if (const auto dens = parseStrictFiniteDouble(headerParts[5]); dens && *dens > 0.0)
+    {
+      snap.density = *dens;
+    }
   }
 
   if (semiPos != std::string_view::npos)
@@ -371,33 +601,50 @@ std::optional<HotspotLayoutSnapshot> parseSnapshotValue(std::string_view value)
       {
         continue;
       }
-      try
-      {
-        auto island = HotspotIsland{};
-        island.id = static_cast<uint32_t>(std::stoul(fields[0]));
-        island.x = std::stoi(fields[1]);
-        island.y = std::stoi(fields[2]);
-        island.width = std::stoi(fields[3]);
-        island.height = std::stoi(fields[4]);
-        if (const auto k = parseHotspotIslandKind(fields[5]))
-        {
-          island.kind = *k;
-        }
-        if (fields.size() >= 7u && !fields[6].empty())
-        {
-          auto verts = canonicalizeHotspotPolygon(parsePolygonVertices(fields[6], ":", "/"));
-          if (verts.size() >= 3u)
-          {
-            island.vertices = std::move(verts);
-            island.syncBoundsFromVertices();
-          }
-        }
-        snap.islands.push_back(std::move(island));
-      }
-      catch (...)
+      const auto id = parseStrictUInt32(fields[0], true);
+      const auto x = parseStrictInt(fields[1]);
+      const auto y = parseStrictInt(fields[2]);
+      const auto w = parseStrictInt(fields[3]);
+      const auto h = parseStrictInt(fields[4]);
+      if (!id || !x || !y || !w || !h)
       {
         continue;
       }
+      auto island = HotspotIsland{};
+      island.id = *id;
+      island.x = *x;
+      island.y = *y;
+      island.width = *w;
+      island.height = *h;
+      if (const auto k = parseHotspotIslandKind(fields[5]))
+      {
+        island.kind = *k;
+      }
+      if (fields.size() >= 7u && !fields[6].empty() && fields[6] != "-")
+      {
+        auto verts = canonicalizeHotspotPolygon(parsePolygonVertices(fields[6], ":", "/"));
+        if (verts.size() >= 3u)
+        {
+          island.vertices = std::move(verts);
+          island.syncBoundsFromVertices();
+        }
+      }
+      if (fields.size() >= 10u)
+      {
+        if (const auto ww = parseStrictFiniteDouble(fields[7]); ww && *ww >= 0.0)
+        {
+          island.worldWidth = *ww;
+        }
+        if (const auto wh = parseStrictFiniteDouble(fields[8]); wh && *wh >= 0.0)
+        {
+          island.worldHeight = *wh;
+        }
+        if (fields[9] != "-")
+        {
+          island.sourceMaterial = percentDecodeSnapshotField(fields[9]);
+        }
+      }
+      snap.islands.push_back(std::move(island));
     }
   }
   return snap;
@@ -786,7 +1033,7 @@ uint32_t generateRandomHotspotSeed()
     std::seed_seq seq{rd(), rd(), rd(), rd()};
     return std::mt19937{seq};
   }()};
-  uint32_t s = rng();
+  uint32_t s = rng() & 0x7FFFFFFFu;
   if (s == 0u)
   {
     s = 1u;
@@ -1171,11 +1418,15 @@ vm::vec2d hotspotPolygonVisualCenter(const std::vector<vm::vec2i>& verts)
 
 bool hotspotIslandsOverlap(const HotspotIsland& a, const HotspotIsland& b)
 {
-  const int ax2 = a.x + a.width;
-  const int ay2 = a.y + a.height;
-  const int bx2 = b.x + b.width;
-  const int by2 = b.y + b.height;
-  if (!(a.x < bx2 && ax2 > b.x && a.y < by2 && ay2 > b.y))
+  const int64_t ax1 = static_cast<int64_t>(a.x);
+  const int64_t ay1 = static_cast<int64_t>(a.y);
+  const int64_t ax2 = ax1 + static_cast<int64_t>(a.width);
+  const int64_t ay2 = ay1 + static_cast<int64_t>(a.height);
+  const int64_t bx1 = static_cast<int64_t>(b.x);
+  const int64_t by1 = static_cast<int64_t>(b.y);
+  const int64_t bx2 = bx1 + static_cast<int64_t>(b.width);
+  const int64_t by2 = by1 + static_cast<int64_t>(b.height);
+  if (!(ax1 < bx2 && ax2 > bx1 && ay1 < by2 && ay2 > by1))
   {
     return false;
   }
@@ -1253,6 +1504,7 @@ Result<HotspotSheet> parseHotspotSheet(std::string_view text)
   auto islandMats = std::unordered_map<uint32_t, std::string>{};
   auto islandPolys = std::unordered_map<uint32_t, std::vector<vm::vec2i>>{};
   auto islandSeeds = std::unordered_map<uint32_t, uint32_t>{};
+  auto seenIslandIds = std::unordered_set<uint32_t>{};
   auto previousMap = std::vector<std::pair<uint32_t, HotspotLayoutSnapshot>>{};
   uint32_t maxId = 0;
 
@@ -1260,15 +1512,13 @@ Result<HotspotSheet> parseHotspotSheet(std::string_view text)
   {
     if (key == "_tb_hotspot_version")
     {
-      try
-      {
-        sheet.version = std::stoi(val);
-        hasVersion = true;
-      }
-      catch (...)
+      const auto ver = parseStrictInt(val);
+      if (!ver)
       {
         return Error{fmt::format("Invalid _tb_hotspot_version '{}'", val)};
       }
+      sheet.version = *ver;
+      hasVersion = true;
       if (sheet.version > HotspotFormatVersion)
       {
         return Error{fmt::format(
@@ -1307,148 +1557,147 @@ Result<HotspotSheet> parseHotspotSheet(std::string_view text)
     }
     else if (key == "_image")
     {
-      auto iss = std::istringstream{val};
-      int w = 0;
-      int h = 0;
-      if (!(iss >> w >> h) || w <= 0 || h <= 0)
+      const auto parts = kdl::str_split(val, " \t\r\n");
+      if (parts.size() != 2u)
       {
         return Error{fmt::format("Invalid _image dimensions '{}'", val)};
       }
-      sheet.imageWidth = w;
-      sheet.imageHeight = h;
+      const auto w = parseStrictInt(parts[0], false);
+      const auto h = parseStrictInt(parts[1], false);
+      if (!w || !h || *w <= 0 || *h <= 0)
+      {
+        return Error{fmt::format("Invalid _image dimensions '{}'", val)};
+      }
+      sheet.imageWidth = *w;
+      sheet.imageHeight = *h;
     }
     else if (key == "_density")
     {
-      try
-      {
-        sheet.density = std::stod(val);
-      }
-      catch (...)
+      const auto dens = parseStrictFiniteDouble(val);
+      if (!dens || *dens <= 0.0)
       {
         return Error{fmt::format("Invalid _density '{}'", val)};
       }
+      sheet.density = *dens;
     }
     else if (key == "_tolerance")
     {
-      try
-      {
-        sheet.tolerance = std::stod(val);
-      }
-      catch (...)
+      const auto tol = parseStrictFiniteDouble(val);
+      if (!tol || *tol <= 0.0)
       {
         return Error{fmt::format("Invalid _tolerance '{}'", val)};
       }
+      sheet.tolerance = *tol;
     }
     else if (key == "_snap")
     {
-      try
-      {
-        sheet.snap = std::max(1, std::stoi(val));
-      }
-      catch (...)
+      const auto snap = parseStrictInt(val);
+      if (!snap)
       {
         return Error{fmt::format("Invalid _snap '{}'", val)};
       }
+      sheet.snap = std::max(1, *snap);
     }
     else if (key == "_inset")
     {
-      try
-      {
-        sheet.inset = std::max(0, std::stoi(val));
-      }
-      catch (...)
+      const auto ins = parseStrictInt(val);
+      if (!ins)
       {
         return Error{fmt::format("Invalid _inset '{}'", val)};
       }
+      sheet.inset = std::max(0, *ins);
     }
     else if (key == "_next_island_id")
     {
-      try
-      {
-        sheet.nextIslandId = static_cast<uint32_t>(std::stoul(val));
-      }
-      catch (...)
+      const auto nextId = parseStrictUInt32(val, true);
+      if (!nextId)
       {
         return Error{fmt::format("Invalid _next_island_id '{}'", val)};
       }
+      sheet.nextIslandId = *nextId;
     }
     else if (key.starts_with("island_mat_"))
     {
-      try
+      if (const auto id = parseStrictUInt32(std::string_view{key}.substr(11), false))
       {
-        const auto id = static_cast<uint32_t>(std::stoul(key.substr(11)));
-        islandMats[id] = val;
+        islandMats[*id] = val;
       }
-      catch (...)
+      else
       {
         sheet.unknownKeys.emplace_back(key, val);
       }
     }
     else if (key.starts_with("island_poly_"))
     {
-      try
+      if (const auto id = parseStrictUInt32(std::string_view{key}.substr(12), false))
       {
-        const auto id = static_cast<uint32_t>(std::stoul(key.substr(12)));
         auto verts = canonicalizeHotspotPolygon(parsePolygonVertices(val, ",", " "));
         if (verts.size() >= 3u)
         {
-          islandPolys[id] = std::move(verts);
+          islandPolys[*id] = std::move(verts);
         }
         else
         {
-          return Error{fmt::format("Malformed island_poly_{} entry", id)};
+          return Error{fmt::format("Malformed island_poly_{} entry", *id)};
         }
       }
-      catch (...)
+      else
       {
         sheet.unknownKeys.emplace_back(key, val);
       }
     }
     else if (key.starts_with("island_seed_"))
     {
-      try
+      const auto id = parseStrictUInt32(std::string_view{key}.substr(12), false);
+      const auto seed = parseStrictUInt32(val, true);
+      if (id && seed)
       {
-        const auto id = static_cast<uint32_t>(std::stoul(key.substr(12)));
-        islandSeeds[id] = static_cast<uint32_t>(std::stoul(val));
+        islandSeeds[*id] = *seed;
       }
-      catch (...)
+      else if (id)
+      {
+        return Error{fmt::format("Invalid island_seed_{} '{}'", *id, val)};
+      }
+      else
       {
         sheet.unknownKeys.emplace_back(key, val);
       }
     }
     else if (key.starts_with("island_"))
     {
-      try
+      if (const auto id = parseStrictUInt32(std::string_view{key}.substr(7), false))
       {
-        const auto id = static_cast<uint32_t>(std::stoul(key.substr(7)));
-        auto island = parseIslandValue(id, val);
+        if (!seenIslandIds.insert(*id).second)
+        {
+          return Error{fmt::format("Duplicate island id {}", *id)};
+        }
+        auto island = parseIslandValue(*id, val);
         if (island.is_error())
         {
           return std::get<Error>(island.error());
         }
-        maxId = std::max(maxId, id);
+        maxId = std::max(maxId, *id);
         sheet.islands.push_back(std::move(island.value()));
       }
-      catch (...)
+      else
       {
         sheet.unknownKeys.emplace_back(key, val);
       }
     }
     else if (key.starts_with("_previous_"))
     {
-      try
+      if (const auto idx = parseStrictUInt32(std::string_view{key}.substr(10), false))
       {
-        const auto idx = static_cast<uint32_t>(std::stoul(key.substr(10)));
         if (auto snap = parseSnapshotValue(val))
         {
-          previousMap.emplace_back(idx, std::move(*snap));
+          previousMap.emplace_back(*idx, std::move(*snap));
         }
         else
         {
           sheet.unknownKeys.emplace_back(key, val);
         }
       }
-      catch (...)
+      else
       {
         sheet.unknownKeys.emplace_back(key, val);
       }
@@ -1483,7 +1732,10 @@ Result<HotspotSheet> parseHotspotSheet(std::string_view text)
     }
   }
 
-  sheet.nextIslandId = std::max(sheet.nextIslandId, maxId + 1u);
+  const uint32_t minNextId =
+    (maxId < std::numeric_limits<uint32_t>::max()) ? (maxId + 1u)
+                                                   : std::numeric_limits<uint32_t>::max();
+  sheet.nextIslandId = std::max(sheet.nextIslandId, minNextId);
 
   std::ranges::sort(
     previousMap, [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
@@ -1544,7 +1796,10 @@ std::string serializeHotspotSheet(const HotspotSheet& sheet)
   {
     maxId = std::max(maxId, island.id);
   }
-  const auto nextId = std::max(sheet.nextIslandId, maxId + 1u);
+  const uint32_t minNextId =
+    (maxId < std::numeric_limits<uint32_t>::max()) ? (maxId + 1u)
+                                                   : std::numeric_limits<uint32_t>::max();
+  const auto nextId = std::max(sheet.nextIslandId, minNextId);
   writeKey("_next_island_id", fmt::format("{}", nextId));
 
   for (const auto& island : sortedIslands)
@@ -1599,8 +1854,13 @@ std::vector<std::string> validateHotspotSheet(
   }
 
   bool hasAnyTrim = false;
+  auto seenIds = std::unordered_set<uint32_t>{};
   for (const auto& island : sheet.islands)
   {
+    if (!seenIds.insert(island.id).second)
+    {
+      addUnique("Duplicate island id");
+    }
     if (
       island.kind == HotspotIslandKind::TrimU || island.kind == HotspotIslandKind::TrimV)
     {
@@ -1629,8 +1889,10 @@ std::vector<std::string> validateHotspotSheet(
 
     if (
       island.width <= 0 || island.height <= 0 || island.x < 0 || island.y < 0
-      || island.x + island.width > sheet.imageWidth
-      || island.y + island.height > sheet.imageHeight)
+      || static_cast<int64_t>(island.x) + static_cast<int64_t>(island.width)
+           > static_cast<int64_t>(sheet.imageWidth)
+      || static_cast<int64_t>(island.y) + static_cast<int64_t>(island.height)
+           > static_cast<int64_t>(sheet.imageHeight))
     {
       addUnique("An island leaves the image");
     }
@@ -1784,6 +2046,18 @@ size_t HotspotSessionState::disabledIslandCount(const std::string& sheetKey) con
   return it != m_disabledIslandsBySheetKey.end() ? it->second.size() : 0u;
 }
 
+size_t HotspotSessionState::disabledIslandCount(
+  const std::string& sheetKey, const HotspotSheet& sheet) const
+{
+  const auto it = m_disabledIslandsBySheetKey.find(sheetKey);
+  if (it == m_disabledIslandsBySheetKey.end() || it->second.empty())
+  {
+    return 0u;
+  }
+  return static_cast<size_t>(std::ranges::count_if(
+    sheet.islands, [&](const auto& isl) { return it->second.contains(isl.id); }));
+}
+
 bool HotspotSessionState::isIslandRandomRotation(
   const std::string& sheetKey, const uint32_t islandId) const
 {
@@ -1867,22 +2141,28 @@ void HotspotSessionState::setSelectedSheetKey(std::string sheetKey)
 std::string HotspotSessionState::lastUsedSheetForMaterial(
   std::string_view materialName) const
 {
-  const auto key = kdl::str_to_lower(materialName);
-  const auto it = m_lastUsedSheetByMaterial.find(key);
+  const auto it = m_lastUsedSheetByMaterial.find(materialName);
   return it != m_lastUsedSheetByMaterial.end() ? it->second : std::string{};
 }
 
 void HotspotSessionState::setLastUsedSheetForMaterial(
   std::string_view materialName, const std::string& sheetKey)
 {
-  const auto key = kdl::str_to_lower(materialName);
+  const auto it = m_lastUsedSheetByMaterial.find(materialName);
   if (sheetKey.empty())
   {
-    m_lastUsedSheetByMaterial.erase(key);
+    if (it != m_lastUsedSheetByMaterial.end())
+    {
+      m_lastUsedSheetByMaterial.erase(it);
+    }
+  }
+  else if (it != m_lastUsedSheetByMaterial.end())
+  {
+    it->second = sheetKey;
   }
   else
   {
-    m_lastUsedSheetByMaterial[key] = sheetKey;
+    m_lastUsedSheetByMaterial.emplace(kdl::str_to_lower(materialName), sheetKey);
   }
 }
 

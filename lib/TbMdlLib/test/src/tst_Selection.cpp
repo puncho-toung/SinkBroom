@@ -404,6 +404,20 @@ TEST_CASE("Selection")
 
     selectItems(selectionItems);
     CHECK(map.selection().hasAnyBrushFaces() == expected);
+
+    // Selecting a group containing a brush or a brush entity reports hasAnyBrushFaces() == true
+    deselectAll(map);
+    selectNodes(map, {outerGroupNode});
+    CHECK(map.selection().hasAnyBrushFaces());
+
+    deselectAll(map);
+    selectNodes(map, {brushEntityNode});
+    CHECK(map.selection().hasAnyBrushFaces());
+
+    // Selecting a group containing only a point entity reports hasAnyBrushFaces() == false
+    deselectAll(map);
+    selectNodes(map, {otherGroupNode});
+    CHECK_FALSE(map.selection().hasAnyBrushFaces());
   }
 
   SECTION("allEntities")

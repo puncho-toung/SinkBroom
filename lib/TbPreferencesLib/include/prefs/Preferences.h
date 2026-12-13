@@ -74,6 +74,10 @@ inline auto PortalFileBorderColor =
 inline auto PortalFileFillColor =
   Preference<Color>{"render/Colors/Portal file fill", RgbaF{1.0f, 0.4f, 0.4f, 0.2f}};
 inline auto ShowFPS = Preference<bool>{"render/Show FPS", false};
+inline auto ShowViewportStats = Preference<bool>{"render/Show viewport stats", true};
+inline auto MaxStructuralBrushes = Preference<int>{"render/Max structural brushes", 65536};
+inline auto MaxEntities = Preference<int>{"render/Max entities", 8192};
+inline auto MaxEditorMemoryMB = Preference<int>{"render/Max editor memory MB", 0};
 
 Preference<Color>& axisColor(vm::axis::type axis);
 

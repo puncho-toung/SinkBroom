@@ -39,6 +39,8 @@ private:
   const Tool& tool() const override;
 
   void modifierKeyChange(const InputState& inputState) override;
+  void mouseDown(const InputState& inputState) override;
+  void mouseUp(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
   bool mouseClick(const InputState& inputState) override;
   bool mouseDoubleClick(const InputState& inputState) override;

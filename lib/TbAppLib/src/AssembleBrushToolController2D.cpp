@@ -408,6 +408,16 @@ void AssembleBrushToolController2D::modifierKeyChange(const InputState& inputSta
   }
 }
 
+void AssembleBrushToolController2D::mouseDown(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseDown(inputState);
+}
+
+void AssembleBrushToolController2D::mouseUp(const InputState& inputState)
+{
+  m_tool.handleShapeVolumeMouseUp(inputState);
+}
+
 void AssembleBrushToolController2D::mouseMove(const InputState& inputState)
 {
   if (m_tool.hasPendingShapeVolume())
@@ -418,18 +428,9 @@ void AssembleBrushToolController2D::mouseMove(const InputState& inputState)
 
 bool AssembleBrushToolController2D::mouseClick(const InputState& inputState)
 {
-  if (m_tool.hasPendingShapeVolume())
+  if (m_tool.handleShapeVolumeMouseClick(inputState))
   {
-    if (inputState.mouseButtonsDown(MouseButtons::Left))
-    {
-      m_tool.commitPendingShapeVolume();
-      return true;
-    }
-    if (inputState.mouseButtonsDown(MouseButtons::Right))
-    {
-      m_tool.cancelPendingShapeVolume();
-      return true;
-    }
+    return true;
   }
 
   if (
@@ -455,6 +456,11 @@ bool AssembleBrushToolController2D::mouseClick(const InputState& inputState)
   return false;
 }
 
+bool AssembleBrushToolController2D::mouseDoubleClick(const InputState& inputState)
+{
+  return m_tool.handleShapeVolumeMouseDoubleClick(inputState);
+}
+
 std::unique_ptr<GestureTracker> AssembleBrushToolController2D::acceptMouseDrag(
   const InputState& inputState)
 {
@@ -475,6 +481,10 @@ std::unique_ptr<GestureTracker> AssembleBrushToolController2D::acceptMouseDrag(
 
     if (m_tool.hasPendingShapeVolume())
     {
+      if (!m_tool.canStartShapeVolumeDrag())
+      {
+        return nullptr;
+      }
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },

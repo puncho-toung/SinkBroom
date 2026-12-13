@@ -32,6 +32,7 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
+#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -49,6 +50,7 @@
 #include <cmath>
 #include <condition_variable>
 #include <cstring>
+#include <latch>
 #include <mutex>
 #include <thread>
 
@@ -122,46 +124,72 @@ inline Vec3 normalize3(const Vec3& v)
   return v * (1.0f / len);
 }
 
-inline std::array<float, 4> sampleNearest(
-  const std::optional<img::Image>& image, const float u, const float v,
-  const std::array<float, 4>& fallback)
+inline const std::array<float, 256>& srgbByteToLinearLut()
 {
-  if (
-    !image.has_value() || image->width == 0 || image->height == 0
-    || image->pixels.size() < image->width * image->height * 4)
-  {
-    return fallback;
-  }
+  static const auto lut = []() {
+    auto t = std::array<float, 256>{};
+    for (size_t i = 0; i < 256; ++i)
+    {
+      t[i] = std::pow(static_cast<float>(i) / 255.0f, 2.2f);
+    }
+    return t;
+  }();
+  return lut;
+}
+
+inline const std::array<unsigned char, 4096>& filmicMappedToSrgbByteLut()
+{
+  static const auto lut = []() {
+    auto t = std::array<unsigned char, 4096>{};
+    for (size_t i = 0; i < 4096; ++i)
+    {
+      const float mapped = static_cast<float>(i) / 4095.0f;
+      const float srgb = std::clamp(std::pow(mapped, 1.0f / 2.2f), 0.0f, 1.0f) * 255.0f;
+      t[i] = static_cast<unsigned char>(std::lround(srgb));
+    }
+    return t;
+  }();
+  return lut;
+}
+
+inline std::array<unsigned char, 4> sampleNearestBytes(
+  const img::Image& image, const float u, const float v)
+{
   const float fu = u - std::floor(u);
   const float fv = v - std::floor(v);
   const size_t px = std::min(
-    static_cast<size_t>(fu * static_cast<float>(image->width)), image->width - 1);
+    static_cast<size_t>(fu * static_cast<float>(image.width)), image.width - 1);
   const size_t py = std::min(
-    static_cast<size_t>(fv * static_cast<float>(image->height)), image->height - 1);
-  const size_t off = (py * image->width + px) * 4;
-  constexpr float Inv255 = 1.0f / 255.0f;
+    static_cast<size_t>(fv * static_cast<float>(image.height)), image.height - 1);
+  const size_t off = (py * image.width + px) * 4;
   return {
-    static_cast<float>(image->pixels[off + 0]) * Inv255,
-    static_cast<float>(image->pixels[off + 1]) * Inv255,
-    static_cast<float>(image->pixels[off + 2]) * Inv255,
-    static_cast<float>(image->pixels[off + 3]) * Inv255,
+    image.pixels[off + 0],
+    image.pixels[off + 1],
+    image.pixels[off + 2],
+    image.pixels[off + 3],
   };
 }
 
 inline Vec3 srgbToLinear(const Vec3& c)
 {
+  const auto& lut = srgbByteToLinearLut();
   return {
-    std::pow(std::clamp(c.x, 0.0f, 1.0f), 2.2f),
-    std::pow(std::clamp(c.y, 0.0f, 1.0f), 2.2f),
-    std::pow(std::clamp(c.z, 0.0f, 1.0f), 2.2f),
+    lut[static_cast<size_t>(std::clamp(c.x, 0.0f, 1.0f) * 255.0f + 0.5f)],
+    lut[static_cast<size_t>(std::clamp(c.y, 0.0f, 1.0f) * 255.0f + 0.5f)],
+    lut[static_cast<size_t>(std::clamp(c.z, 0.0f, 1.0f) * 255.0f + 0.5f)],
   };
 }
 
-inline float linearToSrgbByte(const float v)
+inline unsigned char linearToSrgbByteFast(const float v)
 {
-  // ACES-like filmic curve + sRGB encode
+  if (v <= 0.0f)
+  {
+    return 0u;
+  }
   const float mapped = v / (1.0f + v);
-  return std::clamp(std::pow(std::max(mapped, 0.0f), 1.0f / 2.2f), 0.0f, 1.0f) * 255.0f;
+  const size_t idx =
+    std::min<size_t>(4095u, static_cast<size_t>(mapped * 4095.0f + 0.5f));
+  return filmicMappedToSrgbByteLut()[idx];
 }
 
 inline Vec3 ggxLightContribution(
@@ -202,7 +230,9 @@ inline Vec3 ggxLightContribution(
                         0.04f + (albedoLinear.y - 0.04f) * metallic,
                         0.04f + (albedoLinear.z - 0.04f) * metallic,
                       };
-  const float fresnelPow = std::pow(1.0f - vdoth, 5.0f);
+  const float oneMinusVdotH = 1.0f - vdoth;
+  const float om2 = oneMinusVdotH * oneMinusVdotH;
+  const float fresnelPow = om2 * om2 * oneMinusVdotH;
   const Vec3 F = {
     f0.x + (1.0f - f0.x) * fresnelPow,
     f0.y + (1.0f - f0.y) * fresnelPow,
@@ -484,7 +514,9 @@ struct MaterialAssemblerPreviewWidget::EngineLitBackend
   bool hasInitialSnapshot = false;
   bool dirtyGeom = false;
   bool dirtyLights = false;
+  int snapshotRetryCount = 0;
   std::optional<lit::PreviewId> activeGeomNodeId;
+  std::string lastMtrBody;
 
   std::mutex mutex;
   std::condition_variable cv;
@@ -516,7 +548,12 @@ MaterialAssemblerPreviewWidget::MaterialAssemblerPreviewWidget(
 MaterialAssemblerPreviewWidget::~MaterialAssemblerPreviewWidget()
 {
   m_notifierConnection.disconnect();
-  stopEngineLitPreview();
+  stopEngineLitInternal(true, true);
+  if (m_softwareRenderPool)
+  {
+    m_softwareRenderPool->waitForDone();
+    m_softwareRenderPool.reset();
+  }
 }
 
 void MaterialAssemblerPreviewWidget::createGui()
@@ -649,6 +686,59 @@ void MaterialAssemblerPreviewWidget::createGui()
     }
   });
 
+  m_snapshotRetryTimer = new QTimer{this};
+  m_snapshotRetryTimer->setSingleShot(true);
+
+  m_wheelRenderDebounce = new QTimer{this};
+  m_wheelRenderDebounce->setSingleShot(true);
+  m_wheelRenderDebounce->setInterval(16);
+  connect(m_wheelRenderDebounce, &QTimer::timeout, this, [this]() {
+    if (!isEngineLitActive())
+    {
+      renderSoftwarePreview();
+      update();
+    }
+  });
+
+  m_wheelSettleTimer = new QTimer{this};
+  m_wheelSettleTimer->setSingleShot(true);
+  m_wheelSettleTimer->setInterval(120);
+  connect(m_wheelSettleTimer, &QTimer::timeout, this, [this]() {
+    m_wheelZooming = false;
+    if (!isEngineLitActive() && m_lastSoftwareSize < desiredSoftwarePreviewSize())
+    {
+      renderSoftwarePreview();
+      update();
+    }
+  });
+  m_snapshotRetryTimer->setInterval(16);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  connect(m_snapshotRetryTimer, &QTimer::timeout, this, [this]() {
+    if (!m_engineBackend || !m_engineBackend->session)
+    {
+      return;
+    }
+    if (!m_engineBackend->dirtyGeom && !m_engineBackend->dirtyLights)
+    {
+      m_engineBackend->snapshotRetryCount = 0;
+      return;
+    }
+    if (flushPendingStudioSnapshot())
+    {
+      m_engineBackend->snapshotRetryCount = 0;
+      {
+        auto lock = std::scoped_lock{m_engineBackend->mutex};
+        m_engineBackend->dirty = true;
+      }
+      m_engineBackend->cv.notify_one();
+    }
+    else if (++m_engineBackend->snapshotRetryCount < 60)
+    {
+      m_snapshotRetryTimer->start();
+    }
+  });
+#endif
+
   auto* layout = new QVBoxLayout{};
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
@@ -684,8 +774,13 @@ void MaterialAssemblerPreviewWidget::setShape(const MaterialPreviewShape shape)
   {
     pushSceneAndCameraToEngineBackend(true, false);
   }
-#endif
+  else
+  {
+    renderSoftwarePreview();
+  }
+#else
   renderSoftwarePreview();
+#endif
   update();
 }
 
@@ -770,24 +865,70 @@ void MaterialAssemblerPreviewWidget::setGamePath(std::filesystem::path gamePath)
   updateStatusBadge();
 }
 
+void MaterialAssemblerPreviewWidget::setReparenting(const bool reparenting)
+{
+  m_reparenting = reparenting;
+}
+
+bool MaterialAssemblerPreviewWidget::isReparenting() const
+{
+  return m_reparenting;
+}
+
+void MaterialAssemblerPreviewWidget::setInteractiveDrag(const bool dragging)
+{
+  if (m_interactiveDrag == dragging)
+  {
+    return;
+  }
+  m_interactiveDrag = dragging;
+  if (
+    !m_interactiveDrag && !isEngineLitActive()
+    && m_lastSoftwareSize < desiredSoftwarePreviewSize())
+  {
+    renderSoftwarePreview();
+    update();
+  }
+}
+
 void MaterialAssemblerPreviewWidget::updateMaterial(
   const mdl::MaterialAssemblerSpec& spec,
   const mdl::MaterialAssemblerImages& images,
-  const std::optional<img::Image>& precomputedRmao)
+  const std::optional<img::Image>& precomputedRmao,
+  const uint32_t dirtyMask)
 {
   m_spec = spec;
-  m_baseColor = mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::BaseColor);
-  m_normal = mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Normal);
-  m_rmao = precomputedRmao.has_value() ? precomputedRmao : mdl::resolveEffectiveRmaoImage(spec, images);
-  m_emissive = mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Emissive);
-  m_legacySpecular =
-    mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::LegacySpecular);
+  if ((dirtyMask & DirtyBaseColor) != 0u)
+  {
+    m_baseColor =
+      mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::BaseColor);
+  }
+  if ((dirtyMask & DirtyNormal) != 0u)
+  {
+    m_normal =
+      mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Normal);
+  }
+  if ((dirtyMask & DirtyRmao) != 0u)
+  {
+    m_rmao = precomputedRmao.has_value() ? precomputedRmao
+                                         : mdl::resolveEffectiveRmaoImage(spec, images);
+  }
+  if ((dirtyMask & DirtyEmissive) != 0u)
+  {
+    m_emissive =
+      mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Emissive);
+  }
+  if ((dirtyMask & DirtyLegacySpec) != 0u)
+  {
+    m_legacySpecular = mdl::resolveFilteredSlotImage(
+      spec, images, mdl::MaterialComponentSlot::LegacySpecular);
+  }
   m_presence = images.presence(spec);
 
 #ifdef TB_ENABLE_LIT_PREVIEW
   if (m_engineBackend)
   {
-    pushMaterialToEngineBackend();
+    pushMaterialToEngineBackend(dirtyMask);
   }
 #endif
 
@@ -1037,7 +1178,8 @@ void MaterialAssemblerPreviewWidget::stopEngineLitPreview()
   stopEngineLitInternal(true);
 }
 
-void MaterialAssemblerPreviewWidget::stopEngineLitInternal(const bool clearWant)
+void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
+  const bool clearWant, const bool skipSoftwareFallback)
 {
   if (clearWant)
   {
@@ -1047,10 +1189,17 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(const bool clearWant)
   if (!m_engineBackend)
   {
     litSessionGuard().release(this);
-    updateStatusBadge();
+    if (!skipSoftwareFallback)
+    {
+      updateStatusBadge();
+    }
     return;
   }
 
+  if (m_snapshotRetryTimer)
+  {
+    m_snapshotRetryTimer->stop();
+  }
   auto backend = std::move(m_engineBackend);
 
   // Teardown order per FEED.md §8:
@@ -1105,24 +1254,30 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(const bool clearWant)
   }
 
   litSessionGuard().release(this);
-  if (isVisible())
+  if (!skipSoftwareFallback)
   {
-    renderSoftwarePreview();
-    update();
+    if (isVisible())
+    {
+      renderSoftwarePreview();
+      update();
+    }
+    updateStatusBadge();
   }
-  updateStatusBadge();
+#else
+  (void)skipSoftwareFallback;
 #endif
 }
 
 #ifdef TB_ENABLE_LIT_PREVIEW
 
-void MaterialAssemblerPreviewWidget::pushMaterialToEngineBackend()
+void MaterialAssemblerPreviewWidget::pushMaterialToEngineBackend(const uint32_t dirtyMask)
 {
   if (!m_engineBackend || !m_engineBackend->materials)
   {
     return;
   }
   auto* mats = m_engineBackend->materials.get();
+  const uint32_t effectiveMask = m_engineBackend->lastMtrBody.empty() ? DirtyAll : dirtyMask;
 
   auto setOrClear = [&](const std::string& name, const std::optional<img::Image>& img) {
     if (img.has_value() && img->width > 0 && img->height > 0)
@@ -1135,21 +1290,41 @@ void MaterialAssemblerPreviewWidget::pushMaterialToEngineBackend()
     }
   };
 
-  setOrClear(VirtualPreviewDeclName, m_baseColor);
-  setOrClear(std::string{VirtualPreviewDeclName} + "_local", m_normal);
-  const auto rmaoName =
-    std::string{VirtualPreviewDeclName} + std::string{mdl::rmaoSuffix(m_spec.includeDisplacementAlpha)};
-  const auto inactiveRmaoName =
-    std::string{VirtualPreviewDeclName}
-    + std::string{mdl::rmaoSuffix(!m_spec.includeDisplacementAlpha)};
-  mats->clearImageOverride(inactiveRmaoName);
-  setOrClear(rmaoName, m_rmao);
-  setOrClear(std::string{VirtualPreviewDeclName} + "_glow", m_emissive);
-  setOrClear(std::string{VirtualPreviewDeclName} + "_s", m_legacySpecular);
+  if ((effectiveMask & DirtyBaseColor) != 0u)
+  {
+    setOrClear(VirtualPreviewDeclName, m_baseColor);
+  }
+  if ((effectiveMask & DirtyNormal) != 0u)
+  {
+    setOrClear(std::string{VirtualPreviewDeclName} + "_local", m_normal);
+  }
+  if ((effectiveMask & DirtyRmao) != 0u)
+  {
+    const auto rmaoName =
+      std::string{VirtualPreviewDeclName}
+      + std::string{mdl::rmaoSuffix(m_spec.includeDisplacementAlpha)};
+    const auto inactiveRmaoName =
+      std::string{VirtualPreviewDeclName}
+      + std::string{mdl::rmaoSuffix(!m_spec.includeDisplacementAlpha)};
+    mats->clearImageOverride(inactiveRmaoName);
+    setOrClear(rmaoName, m_rmao);
+  }
+  if ((effectiveMask & DirtyEmissive) != 0u)
+  {
+    setOrClear(std::string{VirtualPreviewDeclName} + "_glow", m_emissive);
+  }
+  if ((effectiveMask & DirtyLegacySpec) != 0u)
+  {
+    setOrClear(std::string{VirtualPreviewDeclName} + "_s", m_legacySpecular);
+  }
 
   const auto body =
     mdl::generateMaterialMtrBody(m_spec, m_presence, VirtualPreviewDeclName);
-  static_cast<void>(mats->reparseMaterial(VirtualPreviewDeclName, body));
+  if (body != m_engineBackend->lastMtrBody)
+  {
+    m_engineBackend->lastMtrBody = body;
+    static_cast<void>(mats->reparseMaterial(VirtualPreviewDeclName, body));
+  }
 
   {
     auto lock = std::scoped_lock{m_engineBackend->mutex};
@@ -1221,17 +1396,17 @@ void MaterialAssemblerPreviewWidget::pushSceneAndCameraToEngineBackend(
   }
   if (m_engineBackend->dirtyGeom || m_engineBackend->dirtyLights)
   {
-    const bool initial = !m_engineBackend->hasInitialSnapshot;
-    if (!flushPendingStudioSnapshot() && initial)
+    if (!flushPendingStudioSnapshot())
     {
-      for (int attempt = 0; attempt < 50; ++attempt)
+      m_engineBackend->snapshotRetryCount = 0;
+      if (m_snapshotRetryTimer && !m_snapshotRetryTimer->isActive())
       {
-        std::this_thread::sleep_for(std::chrono::milliseconds{1});
-        if (flushPendingStudioSnapshot())
-        {
-          break;
-        }
+        m_snapshotRetryTimer->start();
       }
+    }
+    else if (m_snapshotRetryTimer)
+    {
+      m_snapshotRetryTimer->stop();
     }
   }
 
@@ -1311,9 +1486,16 @@ void MaterialAssemblerPreviewWidget::renderSoftwarePreview()
   }
 
   const int fullSize = desiredSoftwarePreviewSize();
-  const int size = (m_dragging || m_lightDragging) ? std::min(fullSize, 192) : fullSize;
+  const int size =
+    (m_dragging || m_lightDragging || m_interactiveDrag || m_wheelZooming)
+      ? std::min(fullSize, 192)
+      : fullSize;
   m_lastSoftwareSize = size;
   auto imgOut = QImage{size, size, QImage::Format_RGBA8888};
+
+  // Ensure LUTs are initialized once on the calling thread before spawning workers
+  const auto& srgbLut = srgbByteToLinearLut();
+  (void)filmicMappedToSrgbByteLut();
 
   const float yawRad = m_yawDeg * (Pi / 180.0f);
   const float pitchRad = m_pitchDeg * (Pi / 180.0f);
@@ -1347,148 +1529,236 @@ void MaterialAssemblerPreviewWidget::renderSoftwarePreview()
 
   const bool isLegacy = (m_spec.workflow == mdl::MaterialWorkflowMode::LegacySpecular);
   const float radius = 64.0f;
+  const float sphereC = dot3(eye, eye) - radius * radius;
+  const float invSize = 1.0f / static_cast<float>(size);
+  const float invTwoPi = 1.0f / (2.0f * Pi);
+  const float invPi = 1.0f / Pi;
+  const float invTwoRadius = 1.0f / (2.0f * radius);
+  constexpr float Inv255 = 1.0f / 255.0f;
 
-  for (int py = 0; py < size; ++py)
-  {
-    auto* row = imgOut.scanLine(py);
-    const float ndcY = 1.0f - 2.0f * (static_cast<float>(py) + 0.5f) / static_cast<float>(size);
-    for (int px = 0; px < size; ++px)
+  const bool hasValidBase = m_baseColor.has_value() && m_baseColor->width > 0
+                            && m_baseColor->height > 0
+                            && m_baseColor->pixels.size()
+                                 >= m_baseColor->width * m_baseColor->height * 4;
+  const bool hasValidNormal = m_normal.has_value() && m_normal->width > 0
+                              && m_normal->height > 0
+                              && m_normal->pixels.size()
+                                   >= m_normal->width * m_normal->height * 4;
+  const bool hasValidRmao = !isLegacy && m_rmao.has_value() && m_rmao->width > 0
+                            && m_rmao->height > 0
+                            && m_rmao->pixels.size() >= m_rmao->width * m_rmao->height * 4;
+  const bool hasValidSpec = isLegacy && m_legacySpecular.has_value()
+                            && m_legacySpecular->width > 0 && m_legacySpecular->height > 0
+                            && m_legacySpecular->pixels.size()
+                                 >= m_legacySpecular->width * m_legacySpecular->height * 4;
+  const bool hasValidEmissive = m_emissive.has_value() && m_emissive->width > 0
+                                && m_emissive->height > 0
+                                && m_emissive->pixels.size()
+                                     >= m_emissive->width * m_emissive->height * 4;
+  const Vec3 fallbackAlbedoLin = srgbToLinear({0.55f, 0.55f, 0.58f});
+  const float alphaThresh = static_cast<float>(m_spec.keywords.alphaTestThreshold);
+
+  auto* const baseBits = imgOut.bits();
+  const qsizetype stride = imgOut.bytesPerLine();
+
+  const auto renderRows = [&](const int yBegin, const int yEnd) {
+    for (int py = yBegin; py < yEnd; ++py)
     {
-      const float ndcX = 2.0f * (static_cast<float>(px) + 0.5f) / static_cast<float>(size) - 1.0f;
-      const Vec3 rayDir = normalize3(fwd + right * (ndcX * tanHalfFov) + up * (ndcY * tanHalfFov));
+      auto* row = baseBits + static_cast<qsizetype>(py) * stride;
+      const float ndcY = 1.0f - 2.0f * (static_cast<float>(py) + 0.5f) * invSize;
+      const Vec3 rowBaseDir = fwd + up * (ndcY * tanHalfFov);
+      const float bgGrad = 0.09f + 0.07f * (1.0f - static_cast<float>(py) * invSize);
+      const Vec3 bgColor = {bgGrad, bgGrad * 1.04f, bgGrad * 1.12f};
 
-      bool hit = false;
-      Vec3 hitPos{};
-      Vec3 geomN{};
-      Vec3 tangent{};
-      Vec3 bitangent{};
-      float u = 0.0f;
-      float v = 0.0f;
-
-      if (m_shape == MaterialPreviewShape::Sphere)
+      for (int px = 0; px < size; ++px)
       {
-        const float b = dot3(eye, rayDir);
-        const float c = dot3(eye, eye) - radius * radius;
-        const float disc = b * b - c;
-        if (disc >= 0.0f)
+        const float ndcX = 2.0f * (static_cast<float>(px) + 0.5f) * invSize - 1.0f;
+        const Vec3 rayDir = normalize3(rowBaseDir + right * (ndcX * tanHalfFov));
+
+        bool hit = false;
+        Vec3 hitPos{};
+        Vec3 geomN{};
+        Vec3 tangent{};
+        Vec3 bitangent{};
+        float u = 0.0f;
+        float v = 0.0f;
+
+        if (m_shape == MaterialPreviewShape::Sphere)
         {
-          const float t = -b - std::sqrt(disc);
-          if (t > 0.0f)
+          const float b = dot3(eye, rayDir);
+          const float disc = b * b - sphereC;
+          if (disc >= 0.0f)
           {
-            hit = true;
-            hitPos = eye + rayDir * t;
-            geomN = normalize3(hitPos);
-            const float phi = std::atan2(geomN.y, geomN.x);
-            const float theta = std::acos(std::clamp(geomN.z, -1.0f, 1.0f));
-            u = (phi / (2.0f * Pi) + 0.5f) * 2.0f;
-            v = theta / Pi;
-            tangent = normalize3({-std::sin(phi), std::cos(phi), 0.0f});
-            bitangent = normalize3(cross3(geomN, tangent));
+            const float t = -b - std::sqrt(disc);
+            if (t > 0.0f)
+            {
+              hit = true;
+              hitPos = eye + rayDir * t;
+              geomN = hitPos * (1.0f / radius);
+              const float phi = std::atan2(geomN.y, geomN.x);
+              const float theta = std::acos(std::clamp(geomN.z, -1.0f, 1.0f));
+              u = (phi * invTwoPi + 0.5f) * 2.0f;
+              v = theta * invPi;
+              const float rxy = std::hypot(geomN.x, geomN.y);
+              tangent = (rxy > 1e-5f) ? Vec3{-geomN.y / rxy, geomN.x / rxy, 0.0f}
+                                      : Vec3{1.0f, 0.0f, 0.0f};
+              bitangent = normalize3(cross3(tangent, geomN));
+            }
           }
         }
-      }
-      else
-      {
-        // Flat Quad in plane y = 0, x in [-64, 64], z in [-64, 64], facing -Y
-        if (std::abs(rayDir.y) > 1e-5f)
+        else
         {
-          const float t = -eye.y / rayDir.y;
-          if (t > 0.0f)
+          // Flat Quad in plane y = 0, x in [-64, 64], z in [-64, 64], facing -Y
+          if (std::abs(rayDir.y) > 1e-5f)
           {
-            const Vec3 p = eye + rayDir * t;
-            if (std::abs(p.x) <= radius && std::abs(p.z) <= radius)
+            const float t = -eye.y / rayDir.y;
+            if (t > 0.0f)
             {
-              if (rayDir.y > 0.0f || m_spec.keywords.twoSided)
+              const Vec3 p = eye + rayDir * t;
+              if (std::abs(p.x) <= radius && std::abs(p.z) <= radius)
               {
-                hit = true;
-                hitPos = p;
-                geomN = (rayDir.y > 0.0f) ? Vec3{0.0f, -1.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
-                tangent = {1.0f, 0.0f, 0.0f};
-                bitangent = {0.0f, 0.0f, -1.0f};
-                u = (p.x + radius) / (2.0f * radius);
-                v = 1.0f - (p.z + radius) / (2.0f * radius);
+                if (rayDir.y > 0.0f || m_spec.keywords.twoSided)
+                {
+                  hit = true;
+                  hitPos = p;
+                  geomN =
+                    (rayDir.y > 0.0f) ? Vec3{0.0f, -1.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
+                  tangent = {1.0f, 0.0f, 0.0f};
+                  bitangent = {0.0f, 0.0f, -1.0f};
+                  u = (p.x + radius) * invTwoRadius;
+                  v = 1.0f - (p.z + radius) * invTwoRadius;
+                }
               }
             }
           }
         }
-      }
 
-      // Studio dark gradient backdrop
-      const float bgGrad = 0.09f + 0.07f * (1.0f - static_cast<float>(py) / static_cast<float>(size));
-      Vec3 finalColor = {bgGrad, bgGrad * 1.04f, bgGrad * 1.12f};
+        Vec3 finalColor = bgColor;
 
-      if (hit)
-      {
-        const auto baseSample = sampleNearest(m_baseColor, u, v, {0.55f, 0.55f, 0.58f, 1.0f});
-        const bool discarded =
-          m_spec.keywords.alphaTest
-          && baseSample[3] < static_cast<float>(m_spec.keywords.alphaTestThreshold);
-        if (!discarded)
+        if (hit)
         {
-          const Vec3 albedoLin = srgbToLinear({baseSample[0], baseSample[1], baseSample[2]});
+          Vec3 albedoLin = fallbackAlbedoLin;
+          float baseAlpha = 1.0f;
+          if (hasValidBase)
+          {
+            const auto b = sampleNearestBytes(*m_baseColor, u, v);
+            albedoLin = {srgbLut[b[0]], srgbLut[b[1]], srgbLut[b[2]]};
+            baseAlpha = static_cast<float>(b[3]) * Inv255;
+          }
+          const bool discarded = m_spec.keywords.alphaTest && baseAlpha < alphaThresh;
+          if (!discarded)
+          {
+            Vec3 N = geomN;
+            if (hasValidNormal)
+            {
+              const auto nb = sampleNearestBytes(*m_normal, u, v);
+              const float nx = static_cast<float>(nb[0]) * (2.0f * Inv255) - 1.0f;
+              const float ny = static_cast<float>(nb[1]) * (2.0f * Inv255) - 1.0f;
+              const float nz =
+                std::max(static_cast<float>(nb[2]) * (2.0f * Inv255) - 1.0f, 0.05f);
+              N = normalize3(tangent * nx + bitangent * ny + geomN * nz);
+            }
 
-          Vec3 N = geomN;
-          if (m_normal.has_value())
-          {
-            const auto ns = sampleNearest(m_normal, u, v, {0.5f, 0.5f, 1.0f, 1.0f});
-            const float nx = ns[0] * 2.0f - 1.0f;
-            const float ny = ns[1] * 2.0f - 1.0f;
-            const float nz = std::max(ns[2] * 2.0f - 1.0f, 0.05f);
-            N = normalize3(tangent * nx + bitangent * ny + geomN * nz);
-          }
+            float roughness = 0.72f;
+            float metallic = 0.0f;
+            float ao = 1.0f;
+            Vec3 f0Override = {0.04f, 0.04f, 0.04f};
+            if (hasValidRmao)
+            {
+              const auto rb = sampleNearestBytes(*m_rmao, u, v);
+              roughness = std::clamp(static_cast<float>(rb[0]) * Inv255, 0.04f, 1.0f);
+              metallic = static_cast<float>(rb[1]) * Inv255;
+              ao = static_cast<float>(rb[2]) * Inv255;
+            }
+            else if (hasValidSpec)
+            {
+              const auto sb = sampleNearestBytes(*m_legacySpecular, u, v);
+              f0Override = {srgbLut[sb[0]], srgbLut[sb[1]], srgbLut[sb[2]]};
+              const float specLum =
+                (0.2126f * static_cast<float>(sb[0]) + 0.7152f * static_cast<float>(sb[1])
+                 + 0.0722f * static_cast<float>(sb[2]))
+                * Inv255;
+              roughness = std::clamp(1.0f - specLum * 0.75f, 0.12f, 0.92f);
+            }
 
-          float roughness = 0.72f;
-          float metallic = 0.0f;
-          float ao = 1.0f;
-          Vec3 f0Override = {0.04f, 0.04f, 0.04f};
-          if (!isLegacy && m_rmao.has_value())
-          {
-            const auto rs = sampleNearest(m_rmao, u, v, {0.8f, 0.0f, 1.0f, 1.0f});
-            roughness = std::clamp(rs[0], 0.04f, 1.0f);
-            metallic = std::clamp(rs[1], 0.0f, 1.0f);
-            ao = std::clamp(rs[2], 0.0f, 1.0f);
-          }
-          else if (isLegacy && m_legacySpecular.has_value())
-          {
-            const auto ss = sampleNearest(m_legacySpecular, u, v, {0.2f, 0.2f, 0.2f, 1.0f});
-            f0Override = srgbToLinear({ss[0], ss[1], ss[2]});
-            const float specLum = 0.2126f * ss[0] + 0.7152f * ss[1] + 0.0722f * ss[2];
-            roughness = std::clamp(1.0f - specLum * 0.75f, 0.12f, 0.92f);
-          }
+            const Vec3 V = normalize3(eye - hitPos);
+            Vec3 lit = albedoLin * (0.08f * intensity * ao);
+            for (const auto& light : lights)
+            {
+              lit = lit
+                    + ggxLightContribution(
+                        N,
+                        V,
+                        light.dir,
+                        light.color,
+                        albedoLin,
+                        roughness,
+                        metallic,
+                        f0Override,
+                        isLegacy)
+                        * ao;
+            }
 
-          const Vec3 V = normalize3(eye - hitPos);
-          Vec3 lit = albedoLin * (0.08f * intensity * ao);
-          for (const auto& light : lights)
-          {
-            lit = lit
-                  + ggxLightContribution(
-                    N, V, light.dir, light.color, albedoLin, roughness, metallic, f0Override, isLegacy)
-                      * ao;
-          }
+            if (hasValidEmissive)
+            {
+              const auto eb = sampleNearestBytes(*m_emissive, u, v);
+              lit = lit + Vec3{srgbLut[eb[0]], srgbLut[eb[1]], srgbLut[eb[2]]} * 1.6f;
+            }
 
-          if (m_emissive.has_value())
-          {
-            const auto es = sampleNearest(m_emissive, u, v, {0.0f, 0.0f, 0.0f, 1.0f});
-            lit = lit + srgbToLinear({es[0], es[1], es[2]}) * 1.6f;
-          }
-
-          if (m_spec.keywords.translucent)
-          {
-            const float alpha = std::clamp(baseSample[3] * 0.65f, 0.15f, 0.85f);
-            finalColor = lit * alpha + finalColor * (1.0f - alpha);
-          }
-          else
-          {
-            finalColor = lit;
+            if (m_spec.keywords.translucent)
+            {
+              const float alpha = std::clamp(baseAlpha * 0.65f, 0.15f, 0.85f);
+              finalColor = lit * alpha + bgColor * (1.0f - alpha);
+            }
+            else
+            {
+              finalColor = lit;
+            }
           }
         }
-      }
 
-      row[px * 4 + 0] = static_cast<unsigned char>(std::lround(linearToSrgbByte(finalColor.x)));
-      row[px * 4 + 1] = static_cast<unsigned char>(std::lround(linearToSrgbByte(finalColor.y)));
-      row[px * 4 + 2] = static_cast<unsigned char>(std::lround(linearToSrgbByte(finalColor.z)));
-      row[px * 4 + 3] = 255;
+        row[px * 4 + 0] = linearToSrgbByteFast(finalColor.x);
+        row[px * 4 + 1] = linearToSrgbByteFast(finalColor.y);
+        row[px * 4 + 2] = linearToSrgbByteFast(finalColor.z);
+        row[px * 4 + 3] = 255;
+      }
     }
+  };
+
+  const int maxThreads = std::clamp(QThread::idealThreadCount(), 1, 8);
+  const int numBands = (size >= 128 && maxThreads > 1) ? std::min(maxThreads, size / 32) : 1;
+  if (numBands <= 1)
+  {
+    renderRows(0, size);
+  }
+  else
+  {
+    if (!m_softwareRenderPool)
+    {
+      m_softwareRenderPool = std::make_unique<QThreadPool>();
+      m_softwareRenderPool->setMaxThreadCount(maxThreads);
+    }
+    auto* pool = m_softwareRenderPool.get();
+    std::latch done{numBands - 1};
+    const int bandH = (size + numBands - 1) / numBands;
+    for (int b = 0; b < numBands - 1; ++b)
+    {
+      const int y0 = b * bandH;
+      const int y1 = std::min(size, y0 + bandH);
+      pool->start([&renderRows, &done, y0, y1]() {
+        if (y0 < y1)
+        {
+          renderRows(y0, y1);
+        }
+        done.count_down();
+      });
+    }
+    const int lastY0 = (numBands - 1) * bandH;
+    if (lastY0 < size)
+    {
+      renderRows(lastY0, size);
+    }
+    done.wait();
   }
 
   m_displayImage = std::move(imgOut);
@@ -1589,28 +1859,36 @@ void MaterialAssemblerPreviewWidget::wheelEvent(QWheelEvent* event)
   if (m_engineBackend)
   {
     pushSceneAndCameraToEngineBackend(false);
+    update();
+    event->accept();
+    return;
   }
-  else
-  {
-    renderSoftwarePreview();
-  }
-#else
-  renderSoftwarePreview();
 #endif
-  update();
+  m_wheelZooming = true;
+  if (m_wheelRenderDebounce && !m_wheelRenderDebounce->isActive())
+  {
+    m_wheelRenderDebounce->start();
+  }
+  if (m_wheelSettleTimer)
+  {
+    m_wheelSettleTimer->start();
+  }
   event->accept();
 }
 
 void MaterialAssemblerPreviewWidget::hideEvent(QHideEvent* event)
 {
-  stopEngineLitInternal(false);
+  if (!m_reparenting)
+  {
+    stopEngineLitInternal(false);
+  }
   QWidget::hideEvent(event);
 }
 
 void MaterialAssemblerPreviewWidget::showEvent(QShowEvent* event)
 {
   QWidget::showEvent(event);
-  if (m_wantEngineLit && !isEngineLitActive())
+  if (!m_reparenting && m_wantEngineLit && !isEngineLitActive())
   {
     startEngineLitPreview(false);
   }

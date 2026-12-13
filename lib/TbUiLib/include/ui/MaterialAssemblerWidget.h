@@ -22,9 +22,11 @@
 #include <QPointer>
 #include <QWidget>
 
+#include "base/NotifierConnection.h"
 #include "mdl/MaterialAssembler.h"
 
 #include <array>
+#include <chrono>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -104,6 +106,7 @@ public:
 
   bool saveMaterial();
   bool loadExistingMaterial();
+  bool confirmDiscardChanges();
 
   // Internal helpers for QUndoCommand subclasses
   void restoreFilterSnapshot(
@@ -114,6 +117,17 @@ public:
     const std::optional<img::Image>& image,
     const std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount>& filters,
     const std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount>& rmaoChannels);
+  void redoBakeSnapshot(
+    mdl::MaterialComponentSlot slot,
+    bool isRmaoChannelBake,
+    mdl::RmaoChannel rmaoChannel,
+    const std::optional<img::Image>& beforeImage,
+    const std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount>& beforeFilters,
+    const std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount>& beforeChannels,
+    const std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount>& afterFilters,
+    const std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount>& afterChannels);
+  void adjustBakeUndoBytes(ptrdiff_t delta);
+  size_t bakeUndoBytes() const { return m_bakeUndoBytes; }
 
 signals:
   void dirtyStateChanged(bool dirty);
@@ -139,7 +153,36 @@ private:
     QPushButton* clearBtn = nullptr;
   };
 
+  enum class FilterControlId
+  {
+    Brightness = 0,
+    Contrast,
+    Saturation,
+    TintR,
+    TintG,
+    TintB,
+    LevelsBlack,
+    LevelsWhite,
+    Gamma,
+    BlurSharpen,
+    BlurRadius,
+    Curve,
+    ChannelValue,
+    ChannelConstant,
+    ChannelMin,
+    ChannelMax,
+    ChannelContrast,
+    ChannelGamma,
+    ChannelLow,
+    ChannelHigh,
+    ChannelBlurSharpen,
+    ChannelBlurRadius,
+    ChannelCurve,
+    DiscreteToggle,
+  };
+
   void createGui();
+  void connectObservers();
   QWidget* createPreviewPane();
   std::filesystem::path resolveModRoot() const;
   std::string registeredNameForDecl(const std::string& declPath) const;
@@ -152,12 +195,20 @@ private:
   void updateChannelControlStates();
   void selectActiveFilterSlot(mdl::MaterialComponentSlot slot);
   void selectActiveRmaoChannel(mdl::RmaoChannel channel);
-  void applyFilterControlsToActiveSlot();
-  void applyChannelControlsToActiveChannel();
+  void applyFilterControlsToActiveSlot(FilterControlId controlId);
+  void applyChannelControlsToActiveChannel(FilterControlId controlId);
+  void bumpFilterMergeEpoch();
+  void markNonUndoableDirty();
+  void updateDirtyState();
   void bakeActiveSlotFilters();
   void bakeActiveRmaoChannel();
   void updateWorkflowVisibility();
-  void schedulePreviewUpdate();
+  void syncSlotProxies(mdl::MaterialComponentSlot slot);
+  void rebuildAllProxies();
+  mdl::MaterialAssemblerSpec makeScaledSpecForImages(
+    const mdl::MaterialAssemblerImages& proxyImages) const;
+  void markPreviewDirty(uint32_t mask);
+  void schedulePreviewUpdate(uint32_t dirtyMask = 0x3Fu);
   void updateMtrTextOnly();
   void updatePreviewAndMtr();
   void syncDockButtons();
@@ -169,13 +220,22 @@ private:
 
   mdl::MaterialAssemblerSpec m_spec;
   mdl::MaterialAssemblerImages m_images;
+  mdl::MaterialAssemblerImages m_previewSourceImages;
+  mdl::MaterialAssemblerImages m_thumbSourceImages;
+  std::optional<img::Image> m_cachedPreviewEffectiveRmao;
+  uint32_t m_pendingPreviewDirtyMask = 0x3Fu;
+  size_t m_bakeUndoBytes = 0;
   mdl::MaterialComponentSlot m_activeFilterSlot = mdl::MaterialComponentSlot::BaseColor;
   mdl::RmaoChannel m_activeRmaoChannel = mdl::RmaoChannel::Roughness;
   bool m_dirty = false;
+  bool m_nonUndoableDirty = false;
   bool m_updatingUi = false;
   bool m_previewDocked = true;
-  bool m_pendingSlotThumbnailRefresh = false;
+  uint32_t m_pendingSlotThumbnailMask = 0u;
+  uint64_t m_mergeEpoch = 1;
+  std::chrono::steady_clock::time_point m_lastFilterPushTime{};
   std::string m_lastSavedRegisteredName;
+  NotifierConnection m_notifierConnection;
 
   QUndoStack* m_undoStack = nullptr;
   QTimer* m_previewDebounce = nullptr;

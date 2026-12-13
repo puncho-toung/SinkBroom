@@ -87,6 +87,8 @@ private:
   EmbeddedDefaults m_embeddedDefaults;
 
   mutable TextureState m_state;
+  mutable int m_lastMinFilter = -1;
+  mutable int m_lastMagFilter = -1;
 
   kdl_reflect_decl(
     Texture,

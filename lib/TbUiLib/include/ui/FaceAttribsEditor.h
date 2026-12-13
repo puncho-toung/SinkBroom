@@ -106,6 +106,8 @@ private:
   QPushButton* m_patchWorldButton = nullptr;
 
   SignalDelayer* m_updateControlsSignalDelayer = nullptr;
+  SignalDelayer* m_dragUpdateControlsSignalDelayer = nullptr;
+  bool m_controlsDirty = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -114,6 +116,9 @@ public:
     AppController& appController, MapDocument& document, QWidget* parent = nullptr);
 
   bool cancelMouseDrag();
+
+protected:
+  void showEvent(QShowEvent* event) override;
 
 private:
   void alignClicked();
@@ -148,6 +153,7 @@ private:
   void connectObservers();
 
   void refresh();
+  void refreshThrottled();
 
   void updateControls();
   void updateControlsDelayed();

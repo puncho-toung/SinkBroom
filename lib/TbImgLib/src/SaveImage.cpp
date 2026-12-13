@@ -27,6 +27,8 @@
 #include <fmt/format.h>
 #include <fmt/std.h>
 
+#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <system_error>
 #include <utility>
@@ -82,35 +84,50 @@ Result<void> savePng(const Image& image, const std::filesystem::path& path)
     }
   }
 
+  if (
+    image.width > static_cast<size_t>(std::numeric_limits<int>::max() / 4)
+    || image.height > static_cast<size_t>(std::numeric_limits<int>::max()))
+  {
+    return Error{fmt::format("Image dimensions too large ({}x{})", image.width, image.height)};
+  }
+
   try
   {
     InitFreeImage::initialize();
 
-    auto buffer = image.pixels;
-    if constexpr (nativeOrderIsBgra())
-    {
-      for (size_t i = 0; i < buffer.size(); i += 4)
-      {
-        std::swap(buffer[i], buffer[i + 2]);
-      }
-    }
-
+    const int w = static_cast<int>(image.width);
+    const int h = static_cast<int>(image.height);
     auto bitmap = kdl::resource{
-      FreeImage_ConvertFromRawBits(
-        buffer.data(),
-        static_cast<int>(image.width),
-        static_cast<int>(image.height),
-        static_cast<int>(image.width * 4u),
-        32,
-        FI_RGBA_RED_MASK,
-        FI_RGBA_GREEN_MASK,
-        FI_RGBA_BLUE_MASK,
-        TRUE),
+      FreeImage_Allocate(w, h, 32, FI_RGBA_RED_MASK, FI_RGBA_GREEN_MASK, FI_RGBA_BLUE_MASK),
       FreeImage_Unload};
 
     if (!bitmap)
     {
       return Error{"FreeImage could not build bitmap for PNG export"};
+    }
+
+    // Stream top-down RGBA8 rows directly into FreeImage's bottom-up scanlines,
+    // eliminating both the full-image RGBA->BGRA copy and FreeImage_FlipVertical.
+    const size_t rowBytes = image.width * 4u;
+    const unsigned char* const srcPixels = image.pixels.data();
+    for (int y = 0; y < h; ++y)
+    {
+      const unsigned char* const srcRow = srcPixels + static_cast<size_t>(y) * rowBytes;
+      unsigned char* const dstRow = FreeImage_GetScanLine(*bitmap, h - 1 - y);
+      if constexpr (nativeOrderIsBgra())
+      {
+        for (size_t x = 0; x < rowBytes; x += 4u)
+        {
+          dstRow[x + 0] = srcRow[x + 2];
+          dstRow[x + 1] = srcRow[x + 1];
+          dstRow[x + 2] = srcRow[x + 0];
+          dstRow[x + 3] = srcRow[x + 3];
+        }
+      }
+      else
+      {
+        std::memcpy(dstRow, srcRow, rowBytes);
+      }
     }
 
 #ifdef _WIN32

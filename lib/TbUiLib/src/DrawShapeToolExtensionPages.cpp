@@ -379,6 +379,10 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   auto* directionComboBox = new QComboBox{};
   directionComboBox->addItems({tr("+X"), tr("-X"), tr("+Y"), tr("-Y")});
 
+  auto* styleLabel = new QLabel{tr("Style: ")};
+  auto* styleComboBox = new QComboBox{};
+  styleComboBox->addItems({tr("Horizontal Layers"), tr("Vertical Columns")});
+
   connect(
     stepHeightBox,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -393,16 +397,32 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
       m_parameters.setStairDirection(indexToStairDirection(size_t(index)));
     });
 
+  connect(
+    styleComboBox,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    [&](const auto index) {
+      m_parameters.setStairStyle(
+        index == 1 ? DrawShapeToolParameters::StairStyle::VerticalColumns
+                   : DrawShapeToolParameters::StairStyle::HorizontalLayers);
+    });
+
   addWidget(stepHeightLabel);
   addWidget(stepHeightBox);
   addWidget(directionLabel);
   addWidget(directionComboBox);
+  addWidget(styleLabel);
+  addWidget(styleComboBox);
   addApplyButton(document);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
     const auto direction = m_parameters.stairDirection();
     stepHeightBox->setValue(std::max(1.0, std::abs(m_parameters.stepHeight())));
     directionComboBox->setCurrentIndex(int(stairDirectionToIndex(direction)));
+    styleComboBox->setCurrentIndex(
+      m_parameters.stairStyle() == DrawShapeToolParameters::StairStyle::VerticalColumns
+        ? 1
+        : 0);
   });
 }
 

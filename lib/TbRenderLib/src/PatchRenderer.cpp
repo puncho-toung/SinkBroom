@@ -33,6 +33,7 @@
 #include "gl/VertexType.h"
 #include "mdl/EditorContext.h"
 #include "mdl/PatchNode.h"
+#include "mdl/TagType.h"
 #include "prefs/Preferences.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
@@ -279,6 +280,15 @@ void PatchRenderer::setTransparencyAlpha(const float alpha)
   m_alpha = alpha;
 }
 
+void PatchRenderer::setForceTransparent(const bool forceTransparent)
+{
+  if (m_forceTransparent != forceTransparent)
+  {
+    m_forceTransparent = forceTransparent;
+    invalidate();
+  }
+}
+
 void PatchRenderer::setShowEdges(const bool showEdges)
 {
   m_showEdges = showEdges;
@@ -339,12 +349,12 @@ void PatchRenderer::renderOpaque(RenderContext& renderContext, RenderBatch& rend
     validate();
   }
 
-  if (renderContext.showFaces())
+  if (renderContext.showFaces() && !m_opaqueMeshRenderer.empty())
   {
     renderBatch.add(&m_opaquePass);
   }
 
-  if (renderContext.showEdges() || m_showEdges)
+  if (!m_patchNodes.empty() && (renderContext.showEdges() || m_showEdges))
   {
     if (m_showOccludedEdges)
     {
@@ -362,10 +372,23 @@ void PatchRenderer::renderTransparent(
     validate();
   }
 
-  if (renderContext.showFaces())
+  if (renderContext.showFaces() && !m_transparentMeshRenderer.empty())
   {
     renderBatch.add(&m_transparentPass);
   }
+}
+
+bool PatchRenderer::shouldDrawInTransparentPass(const mdl::PatchNode& patchNode) const
+{
+  if (isRealBlend(&patchNode))
+  {
+    return true;
+  }
+  if (m_alpha >= 1.0f)
+  {
+    return false;
+  }
+  return m_forceTransparent || patchNode.hasAttribute(mdl::TagAttributes::Transparency);
 }
 
 void PatchRenderer::validate()
@@ -376,9 +399,7 @@ void PatchRenderer::validate()
     auto transparentPatchNodes = std::vector<const mdl::PatchNode*>{};
     for (const auto* patchNode : m_patchNodes)
     {
-      ((isRealBlend(patchNode) || m_alpha < 1.0f)
-         ? transparentPatchNodes
-         : opaquePatchNodes)
+      (shouldDrawInTransparentPass(*patchNode) ? transparentPatchNodes : opaquePatchNodes)
         .push_back(patchNode);
     }
 
@@ -501,7 +522,7 @@ void PatchRenderer::renderMesh(
     m_defaultColor,
     context.minFilterMode(),
     context.magFilterMode(),
-    m_alpha};
+    isTransparent ? m_alpha : 1.0f};
 
   if (isTransparent)
   {

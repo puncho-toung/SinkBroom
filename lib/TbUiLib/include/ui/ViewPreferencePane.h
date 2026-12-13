@@ -47,6 +47,10 @@ private:
   QComboBox* m_materialBrowserIconSizeCombo = nullptr;
   QComboBox* m_rendererFontSizeCombo = nullptr;
   QSpinBox* m_autosaveMaxBackups = nullptr;
+  QCheckBox* m_showViewportStats = nullptr;
+  QSpinBox* m_maxStructuralBrushes = nullptr;
+  QSpinBox* m_maxEntities = nullptr;
+  QSpinBox* m_maxEditorMemoryMB = nullptr;
 
 public:
   explicit ViewPreferencePane(QWidget* parent = nullptr);
@@ -76,6 +80,10 @@ private slots:
   void materialBrowserIconSizeChanged(int index);
   void rendererFontSizeChanged(const QString& text);
   void autosaveMaxBackupsChanged(int value);
+  void showViewportStatsChanged(int state);
+  void maxStructuralBrushesChanged(int value);
+  void maxEntitiesChanged(int value);
+  void maxEditorMemoryMBChanged(int value);
 };
 
 } // namespace tb::ui

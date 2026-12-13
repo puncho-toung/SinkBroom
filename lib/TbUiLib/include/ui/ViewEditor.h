@@ -109,6 +109,7 @@ private:
   QButtonGroup* m_lightVolumesRadioGroup = nullptr;
 
   QCheckBox* m_showSoftBoundsCheckBox = nullptr;
+  QCheckBox* m_showViewportStatsCheckBox = nullptr;
 
   NotifierConnection m_notifierConnection;
 
@@ -158,6 +159,7 @@ private:
   void entityLinkModeChanged(int id);
   void lightVolumesChanged(int id);
   void showSoftMapBoundsChanged(bool checked);
+  void showViewportStatsChanged(bool checked);
   void restoreDefaultsClicked();
 };
 

@@ -263,7 +263,9 @@ void MapDocument::updateMapFromPreferences()
     mdl::HotspotLibrary::normalizeUserRoot(pref(m_map->gameInfo().hotspotPathPreference));
   const bool hotspotRootChanged = m_map->hotspotLibrary().userRoot() != newHotspotRoot;
   m_map->hotspotLibrary().setUserRoot(newHotspotRoot);
-  if (hotspotRootChanged || !m_map->hotspotLibrary().scanning())
+  if (
+    hotspotRootChanged
+    || (!m_map->hotspotLibrary().scannedOnce() && !m_map->hotspotLibrary().scanning()))
   {
     m_map->hotspotLibrary().rescan();
   }
@@ -623,9 +625,69 @@ void MapDocument::documentWasLoaded()
   m_mapRenderer = std::make_unique<render::MapRenderer>(*m_map);
 }
 
-void MapDocument::preferenceDidChange(const std::filesystem::path&)
+void MapDocument::preferenceDidChange(const std::filesystem::path& path)
 {
-  updateMapFromPreferences();
+  if (!m_map)
+  {
+    return;
+  }
+
+  const auto& gameInfo = m_map->gameInfo();
+  if (path == gameInfo.gamePathPreference.path)
+  {
+    m_map->setGamePath(pref(gameInfo.gamePathPreference));
+    m_map->hotspotLibrary().rescan();
+    return;
+  }
+  if (path == gameInfo.prefabPathPreference.path)
+  {
+    m_map->prefabLibrary().setUserRoot(pref(gameInfo.prefabPathPreference));
+    return;
+  }
+  if (path == gameInfo.hotspotPathPreference.path)
+  {
+    const auto newHotspotRoot =
+      mdl::HotspotLibrary::normalizeUserRoot(pref(gameInfo.hotspotPathPreference));
+    if (m_map->hotspotLibrary().userRoot() != newHotspotRoot)
+    {
+      m_map->hotspotLibrary().setUserRoot(newHotspotRoot);
+      m_map->hotspotLibrary().rescan();
+    }
+    return;
+  }
+  if (path == Preferences::AutosaveMaxBackups.path)
+  {
+    if (m_autosaver)
+    {
+      m_autosaver->setMaxBackups(
+        static_cast<size_t>(std::max(1, pref(Preferences::AutosaveMaxBackups))));
+    }
+    return;
+  }
+  if (path == Preferences::ShowPointEntities.path)
+  {
+    m_map->editorContext().setShowPointEntities(pref(Preferences::ShowPointEntities));
+  }
+  else if (path == Preferences::ShowBrushes.path)
+  {
+    m_map->editorContext().setShowBrushes(pref(Preferences::ShowBrushes));
+  }
+  else if (path == Preferences::ShowPatches.path)
+  {
+    m_map->editorContext().setShowPatches(pref(Preferences::ShowPatches));
+  }
+  else if (path == Preferences::AlignmentLock.path)
+  {
+    m_map->editorContext().setAlignmentLock(pref(Preferences::AlignmentLock));
+  }
+  else if (path == Preferences::UvLock.path)
+  {
+    m_map->editorContext().setUvLock(pref(Preferences::UvLock));
+  }
+  else if (path == Preferences::HotspotKeepFitted.path)
+  {
+    m_map->editorContext().setHotspotKeepFitted(pref(Preferences::HotspotKeepFitted));
+  }
 }
 
 void MapDocument::setBusy(const bool busy)

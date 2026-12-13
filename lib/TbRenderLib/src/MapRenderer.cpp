@@ -1128,7 +1128,10 @@ void MapRenderer::editorContextDidChange()
 
 void MapRenderer::preferenceDidChange(const std::filesystem::path& path)
 {
-  setupRenderers();
+  if (!kdl::path_has_prefix(path, "Controls"))
+  {
+    setupRenderers();
+  }
 
   if (path == m_map.gameInfo().gamePathPreference.path)
   {

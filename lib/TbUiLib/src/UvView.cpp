@@ -19,6 +19,8 @@
 
 #include "ui/UvView.h"
 
+#include <QShowEvent>
+
 #include "base/PreferenceManager.h"
 #include "gl/ActiveShader.h"
 #include "gl/Camera.h"
@@ -44,6 +46,7 @@
 #include "render/RenderContext.h"
 #include "render/Renderable.h"
 #include "ui/MapDocument.h"
+#include "ui/SignalDelayer.h"
 #include "ui/UvCameraTool.h"
 #include "ui/UvOffsetTool.h"
 #include "ui/UvOriginTool.h"
@@ -56,6 +59,7 @@
 #include "kd/ranges/to.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <limits>
 #include <memory>
@@ -285,10 +289,13 @@ UvView::UvView(AppController& appController, MapDocument& document)
   : RenderView{appController}
   , m_document{document}
   , m_helper{m_camera}
+  , m_reloadSignalDelayer{new SignalDelayer{std::chrono::milliseconds{33}, this}}
 {
   setToolBox(m_toolBox);
   createTools();
   m_toolBox.disable();
+  connect(
+    m_reloadSignalDelayer, &SignalDelayer::processSignal, this, &UvView::reload);
   connectObservers();
 }
 
@@ -306,6 +313,16 @@ bool UvView::event(QEvent* event)
   }
 
   return RenderView::event(event);
+}
+
+void UvView::showEvent(QShowEvent* event)
+{
+  RenderView::showEvent(event);
+  if (m_reloadDirty)
+  {
+    m_reloadDirty = false;
+    reload();
+  }
 }
 
 void UvView::createTools()
@@ -332,53 +349,110 @@ void UvView::connectObservers()
     m_patchZoomValid = false;
     reload();
   });
-  m_notifierConnection += m_document.documentDidChangeNotifier.connect([&] { reload(); });
+  auto isHiddenInVisibleWindow = [&]() {
+    const auto* topLevel = window();
+    return topLevel != nullptr && topLevel->isVisible() && !isVisible();
+  };
   m_notifierConnection +=
-    m_document.nodesWillBeRemovedNotifier.connect([&](const auto& nodes) {
-      bool cleared = false;
-      for (const auto* node : nodes)
+    m_document.documentDidChangeNotifier.connect([&] { reloadDelayed(); });
+  m_notifierConnection +=
+    m_document.nodesWillBeRemovedNotifier.connect([&, isHiddenInVisibleWindow](const auto& nodes) {
+      const auto isRemoved = [&](const mdl::PatchNode* patch) {
+        return patch != nullptr
+               && (std::ranges::find(nodes, static_cast<const mdl::Node*>(patch))
+                     != nodes.end()
+                   || patch->isDescendantOf(nodes));
+      };
+
+      bool changed = false;
+      if (isRemoved(m_previewPatch))
       {
-        if (node == m_previewPatch)
-        {
-          m_previewPatch = nullptr;
-          cleared = true;
-        }
-        if (node == m_lastFramedPatch)
-        {
-          m_lastFramedPatch = nullptr;
-          m_patchZoomValid = false;
-        }
-        std::erase_if(m_previewPatches, [&](const auto* p) { return p == node; });
+        m_previewPatch = nullptr;
+        changed = true;
       }
-      if (cleared)
+      if (isRemoved(m_lastFramedPatch))
       {
-        if (!m_previewPatches.empty())
+        m_lastFramedPatch = nullptr;
+        m_patchZoomValid = false;
+      }
+      if (std::erase_if(m_previewPatches, isRemoved) > 0u)
+      {
+        changed = true;
+      }
+      if (changed)
+      {
+        if (!m_previewPatch && !m_previewPatches.empty())
         {
           m_previewPatch = m_previewPatches.back();
         }
-        update();
+        if (!m_previewPatch && !m_helper.valid())
+        {
+          cancelDrag();
+        }
+        if (!isHiddenInVisibleWindow())
+        {
+          update();
+        }
+        else
+        {
+          m_reloadDirty = true;
+        }
       }
     });
   m_notifierConnection +=
     m_document.selectionDidChangeNotifier.connect([&](const auto&) { reload(); });
-  m_notifierConnection += m_document.gridDidChangeNotifier.connect([&] { update(); });
+  m_notifierConnection += m_document.gridDidChangeNotifier.connect([&, isHiddenInVisibleWindow] {
+    if (!isHiddenInVisibleWindow())
+    {
+      update();
+    }
+  });
+  m_notifierConnection += m_document.resourcesWereProcessedNotifier.connect(
+    [&](const auto&) { reloadDelayed(); });
   m_notifierConnection +=
-    m_document.resourcesWereProcessedNotifier.connect([&](const auto&) { reload(); });
-  m_notifierConnection +=
-    m_document.materialCollectionsDidChangeNotifier.connect([&] { reload(); });
+    m_document.materialCollectionsDidChangeNotifier.connect([&] { reloadDelayed(); });
 
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
-    prefs.preferenceDidChangeNotifier.connect([&](const auto&) { update(); });
+    prefs.preferenceDidChangeNotifier.connect([&, isHiddenInVisibleWindow](const auto&) {
+      if (!isHiddenInVisibleWindow())
+      {
+        update();
+      }
+    });
 
   m_notifierConnection +=
-    m_camera.cameraDidChangeNotifier.connect([&](const auto&) { update(); });
+    m_camera.cameraDidChangeNotifier.connect([&, isHiddenInVisibleWindow](const auto&) {
+      if (!isHiddenInVisibleWindow())
+      {
+        update();
+      }
+    });
+}
+
+void UvView::reloadDelayed()
+{
+  if (const auto* topLevel = window(); topLevel && topLevel->isVisible() && !isVisible())
+  {
+    m_reloadDirty = true;
+    return;
+  }
+  m_reloadSignalDelayer->queueSignal();
 }
 
 void UvView::reload()
 {
+  if (const auto* topLevel = window(); topLevel && topLevel->isVisible() && !isVisible())
+  {
+    m_reloadDirty = true;
+    return;
+  }
+  m_reloadDirty = false;
+
+  const bool wasActive = m_helper.valid() || m_previewPatch != nullptr;
+
   const auto& selection = m_document.map().selection();
-  const auto faces = selection.brushFaces;
+  const auto& faces = selection.brushFaces;
   m_previewPatch = nullptr;
   m_previewPatches.clear();
 
@@ -412,7 +486,8 @@ void UvView::reload()
     }
   }
 
-  if (m_helper.valid() || m_previewPatch != nullptr)
+  const bool isActive = m_helper.valid() || m_previewPatch != nullptr;
+  if (isActive)
   {
     m_toolBox.enable();
   }
@@ -421,7 +496,10 @@ void UvView::reload()
     m_toolBox.disable();
   }
 
-  update();
+  if (wasActive || isActive)
+  {
+    update();
+  }
 }
 
 void UvView::updateViewport(int x, int y, int width, int height)

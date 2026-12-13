@@ -113,7 +113,7 @@ private:
   double m_angle = 0.0; // signed radians
   int m_slices = 8;
   bool m_centered = true;
-  bool m_snapToGrid = true;
+  bool m_snapToGrid = false;
   bool m_dragging = false;
 
   std::vector<std::pair<mdl::BrushNode*, std::vector<std::unique_ptr<mdl::BrushNode>>>>

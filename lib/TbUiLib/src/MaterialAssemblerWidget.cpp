@@ -127,20 +127,63 @@ std::vector<std::filesystem::path> extractImageUrls(const QMimeData* mime)
   return result;
 }
 
+constexpr size_t MaxPreviewProxyDim = 1024u;
+constexpr size_t MaxThumbProxyDim = 64u;
+constexpr size_t MaxBakeUndoBytes = 256u * 1024u * 1024u;
+
+img::Image downscaleProxyImage(const img::Image& src, const size_t maxDim)
+{
+  if (src.width <= maxDim && src.height <= maxDim)
+  {
+    return src;
+  }
+  const double scale = std::min(
+    static_cast<double>(maxDim) / static_cast<double>(src.width),
+    static_cast<double>(maxDim) / static_cast<double>(src.height));
+  const size_t nw = std::max<size_t>(1u, static_cast<size_t>(std::lround(src.width * scale)));
+  const size_t nh = std::max<size_t>(1u, static_cast<size_t>(std::lround(src.height * scale)));
+  return img::resizeImageBilinear(src, nw, nh);
+}
+
+uint32_t dirtyFlagForSlot(const mdl::MaterialComponentSlot slot)
+{
+  switch (slot)
+  {
+    case mdl::MaterialComponentSlot::BaseColor:
+      return MaterialAssemblerPreviewWidget::DirtyBaseColor;
+    case mdl::MaterialComponentSlot::Normal:
+      return MaterialAssemblerPreviewWidget::DirtyNormal;
+    case mdl::MaterialComponentSlot::RmaoPacked:
+    case mdl::MaterialComponentSlot::Roughness:
+    case mdl::MaterialComponentSlot::Metallic:
+    case mdl::MaterialComponentSlot::AmbientOcclusion:
+    case mdl::MaterialComponentSlot::Displacement:
+      return MaterialAssemblerPreviewWidget::DirtyRmao;
+    case mdl::MaterialComponentSlot::Emissive:
+      return MaterialAssemblerPreviewWidget::DirtyEmissive;
+    case mdl::MaterialComponentSlot::LegacySpecular:
+      return MaterialAssemblerPreviewWidget::DirtyLegacySpec;
+  }
+  return MaterialAssemblerPreviewWidget::DirtyAll;
+}
+
 QPixmap makeThumbPixmap(const img::Image& image)
 {
   if (image.width == 0 || image.height == 0 || image.pixels.size() < image.width * image.height * 4)
   {
     return {};
   }
-  auto qimg = QImage{
+  const auto qimg = QImage{
     image.pixels.data(),
     static_cast<int>(image.width),
     static_cast<int>(image.height),
     static_cast<int>(image.width * 4),
     QImage::Format_RGBA8888};
-  return QPixmap::fromImage(qimg).scaled(
-    26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  const auto scaled =
+    (qimg.width() > 26 || qimg.height() > 26)
+      ? qimg.scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation)
+      : qimg;
+  return QPixmap::fromImage(scaled);
 }
 
 QString channelSemanticHint(const mdl::RmaoChannel ch)
@@ -164,6 +207,7 @@ class FilterParamsUndoCommand : public QUndoCommand
 private:
   MaterialAssemblerWidget* m_widget;
   int m_mergeId;
+  uint64_t m_epoch;
   std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> m_beforeFilters;
   std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount> m_beforeChannels;
   std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> m_afterFilters;
@@ -175,6 +219,7 @@ public:
     MaterialAssemblerWidget* widget,
     const QString& text,
     const int mergeId,
+    const uint64_t epoch,
     std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> beforeFilters,
     std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount> beforeChannels,
     std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> afterFilters,
@@ -182,6 +227,7 @@ public:
     : QUndoCommand{text}
     , m_widget{widget}
     , m_mergeId{mergeId}
+    , m_epoch{epoch}
     , m_beforeFilters{std::move(beforeFilters)}
     , m_beforeChannels{std::move(beforeChannels)}
     , m_afterFilters{std::move(afterFilters)}
@@ -198,6 +244,10 @@ public:
       return false;
     }
     const auto* rhs = static_cast<const FilterParamsUndoCommand*>(other);
+    if (rhs->m_epoch != m_epoch)
+    {
+      return false;
+    }
     m_afterFilters = rhs->m_afterFilters;
     m_afterChannels = rhs->m_afterChannels;
     return true;
@@ -228,10 +278,12 @@ public:
 class BakeSlotUndoCommand : public QUndoCommand
 {
 private:
-  MaterialAssemblerWidget* m_widget;
+  QPointer<MaterialAssemblerWidget> m_widget;
   mdl::MaterialComponentSlot m_slot;
+  bool m_isRmaoChannelBake = false;
+  mdl::RmaoChannel m_rmaoChannel = mdl::RmaoChannel::Roughness;
   std::optional<img::Image> m_beforeImage;
-  std::optional<img::Image> m_afterImage;
+  size_t m_byteSize = 0;
   std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> m_beforeFilters;
   std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount> m_beforeChannels;
   std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> m_afterFilters;
@@ -243,8 +295,9 @@ public:
     MaterialAssemblerWidget* widget,
     const QString& text,
     const mdl::MaterialComponentSlot slot,
+    const bool isRmaoChannelBake,
+    const mdl::RmaoChannel rmaoChannel,
     std::optional<img::Image> beforeImage,
-    std::optional<img::Image> afterImage,
     std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> beforeFilters,
     std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount> beforeChannels,
     std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> afterFilters,
@@ -252,13 +305,27 @@ public:
     : QUndoCommand{text}
     , m_widget{widget}
     , m_slot{slot}
+    , m_isRmaoChannelBake{isRmaoChannelBake}
+    , m_rmaoChannel{rmaoChannel}
     , m_beforeImage{std::move(beforeImage)}
-    , m_afterImage{std::move(afterImage)}
+    , m_byteSize{m_beforeImage.has_value() ? m_beforeImage->pixels.size() : 0u}
     , m_beforeFilters{std::move(beforeFilters)}
     , m_beforeChannels{std::move(beforeChannels)}
     , m_afterFilters{std::move(afterFilters)}
     , m_afterChannels{std::move(afterChannels)}
   {
+    if (m_widget && m_byteSize > 0u)
+    {
+      m_widget->adjustBakeUndoBytes(static_cast<ptrdiff_t>(m_byteSize));
+    }
+  }
+
+  ~BakeSlotUndoCommand() override
+  {
+    if (m_widget && m_byteSize > 0u)
+    {
+      m_widget->adjustBakeUndoBytes(-static_cast<ptrdiff_t>(m_byteSize));
+    }
   }
 
   void undo() override
@@ -279,8 +346,15 @@ public:
     }
     if (m_widget)
     {
-      m_widget->restoreSlotImageSnapshot(
-        m_slot, m_afterImage, m_afterFilters, m_afterChannels);
+      m_widget->redoBakeSnapshot(
+        m_slot,
+        m_isRmaoChannelBake,
+        m_rmaoChannel,
+        m_beforeImage,
+        m_beforeFilters,
+        m_beforeChannels,
+        m_afterFilters,
+        m_afterChannels);
     }
   }
 };
@@ -296,19 +370,43 @@ MaterialAssemblerWidget::MaterialAssemblerWidget(
   , m_previewDebounce{new QTimer{this}}
 {
   setAcceptDrops(true);
+  m_undoStack->setUndoLimit(50);
   m_previewDebounce->setSingleShot(true);
   m_previewDebounce->setInterval(50);
   connect(m_previewDebounce, &QTimer::timeout, this, &MaterialAssemblerWidget::updatePreviewAndMtr);
+  connect(m_undoStack, &QUndoStack::cleanChanged, this, [this](bool) {
+    updateDirtyState();
+  });
 
   createGui();
+  connectObservers();
   refreshFolderList();
   syncUiFromSpec();
   updateWorkflowVisibility();
   updatePreviewAndMtr();
 }
 
+void MaterialAssemblerWidget::connectObservers()
+{
+  m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
+    if (m_previewWidget)
+    {
+      m_previewWidget->setGamePath(m_document.map().gamePath());
+    }
+    refreshFolderList();
+  });
+  m_notifierConnection += m_document.modsDidChangeNotifier.connect([this]() {
+    refreshFolderList();
+  });
+}
+
 MaterialAssemblerWidget::~MaterialAssemblerWidget()
 {
+  if (m_undoStack)
+  {
+    m_undoStack->disconnect(this);
+    m_undoStack->clear();
+  }
   if (m_previewDebounce)
   {
     m_previewDebounce->stop();
@@ -326,14 +424,15 @@ bool MaterialAssemblerWidget::isSupportedMaterialImagePath(
   {
     return false;
   }
-  auto ec = std::error_code{};
-  if (!std::filesystem::is_regular_file(path, ec))
+  const auto ext = kdl::str_to_lower(path.extension().string());
+  if (
+    ext != ".png" && ext != ".tga" && ext != ".jpg" && ext != ".jpeg"
+    && ext != ".dds" && ext != ".bmp" && ext != ".webp")
   {
     return false;
   }
-  const auto ext = kdl::str_to_lower(path.extension().string());
-  return ext == ".png" || ext == ".tga" || ext == ".jpg" || ext == ".jpeg"
-         || ext == ".dds" || ext == ".bmp" || ext == ".webp";
+  auto ec = std::error_code{};
+  return std::filesystem::is_regular_file(path, ec);
 }
 
 const mdl::MaterialAssemblerSpec& MaterialAssemblerWidget::spec() const
@@ -387,6 +486,29 @@ void MaterialAssemblerWidget::setPreviewDocked(const bool docked)
   {
     return;
   }
+
+  // Keep headless Vulkan LitSession alive across the entire dock/undock reparenting
+  // sequence, including previewDockedChanged() which shows/hides Window 2.
+  struct ScopedReparentGuard
+  {
+    QPointer<MaterialAssemblerPreviewWidget> widget;
+    explicit ScopedReparentGuard(MaterialAssemblerPreviewWidget* w)
+      : widget{w}
+    {
+      if (widget)
+      {
+        widget->setReparenting(true);
+      }
+    }
+    ~ScopedReparentGuard()
+    {
+      if (widget)
+      {
+        widget->setReparenting(false);
+      }
+    }
+  };
+  const auto reparentGuard = ScopedReparentGuard{m_previewWidget};
 
   if (docked)
   {
@@ -527,7 +649,7 @@ void MaterialAssemblerWidget::createGui()
       return;
     }
     m_spec.name = text.toStdString();
-    setDirty(true);
+    markNonUndoableDirty();
     updateMtrTextOnly();
     emit materialTitleChanged(text.trimmed().isEmpty() ? tr("Untitled Material") : text);
   });
@@ -548,7 +670,7 @@ void MaterialAssemblerWidget::createGui()
       return;
     }
     m_spec.folder = text.toStdString();
-    setDirty(true);
+    markNonUndoableDirty();
     updateMtrTextOnly();
   });
 
@@ -569,8 +691,9 @@ void MaterialAssemblerWidget::createGui()
       }
       m_spec.workflow =
         static_cast<mdl::MaterialWorkflowMode>(m_workflowCombo->itemData(idx).toInt());
-      setDirty(true);
+      markNonUndoableDirty();
       updateWorkflowVisibility();
+      markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyAll);
       updatePreviewAndMtr();
     });
 
@@ -593,7 +716,7 @@ void MaterialAssemblerWidget::createGui()
         return;
       }
       m_spec.defaultDensity = val;
-      setDirty(true);
+      markNonUndoableDirty();
     });
 
   idForm->addRow(tr("Name:"), m_nameEdit);
@@ -637,9 +760,12 @@ void MaterialAssemblerWidget::createGui()
             return;
           }
           m_spec.includeDisplacementAlpha = checked;
-          setDirty(true);
+          markNonUndoableDirty();
           updateWorkflowVisibility();
           syncChannelControlsFromActiveChannel();
+          markPreviewDirty(
+            MaterialAssemblerPreviewWidget::DirtyRmao
+            | MaterialAssemblerPreviewWidget::DirtySpec);
           updatePreviewAndMtr();
         });
       rowLayout->addWidget(m_displacementAlphaCheck);
@@ -667,6 +793,7 @@ void MaterialAssemblerWidget::createGui()
     auto* loadBtn = new QPushButton{tr("Load..."), rowWidget};
     loadBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
     connect(loadBtn, &QPushButton::clicked, this, [this, slot]() {
+      const auto self = QPointer<MaterialAssemblerWidget>{this};
       const auto file = QFileDialog::getOpenFileName(
         this,
         tr("Load Image for %1")
@@ -675,7 +802,7 @@ void MaterialAssemblerWidget::createGui()
             static_cast<qsizetype>(mdl::materialComponentSlotLabel(slot).size()))),
         QString{},
         tr("Images (*.png *.tga *.jpg *.jpeg *.dds *.bmp *.webp);;All Files (*)"));
-      if (file.isEmpty())
+      if (!self || file.isEmpty())
       {
         return;
       }
@@ -971,45 +1098,60 @@ void MaterialAssemblerWidget::createGui()
   leftLayout->addStretch(1);
 
   // --- Wire Color filter signals ---
-  auto connectColorCtrl = [&](FloatSliderSpinBox* ctrl) {
-    connect(ctrl, &FloatSliderSpinBox::valueChanged, this, [this](double) {
-      if (!m_updatingUi)
+  auto connectColorCtrl = [&](FloatSliderSpinBox* ctrl, const FilterControlId controlId) {
+    connect(ctrl, &FloatSliderSpinBox::sliderPressed, this, [this]() {
+      if (m_previewWidget)
       {
-        applyFilterControlsToActiveSlot();
+        m_previewWidget->setInteractiveDrag(true);
       }
     });
+    connect(ctrl, &FloatSliderSpinBox::valueChanged, this, [this, controlId](double) {
+      if (!m_updatingUi)
+      {
+        applyFilterControlsToActiveSlot(controlId);
+      }
+    });
+    connect(ctrl, &FloatSliderSpinBox::sliderReleased, this, [this]() {
+      if (m_previewWidget)
+      {
+        m_previewWidget->setInteractiveDrag(false);
+      }
+      bumpFilterMergeEpoch();
+    });
+    if (auto* spin = ctrl->spinBox())
+    {
+      connect(spin, &QDoubleSpinBox::editingFinished, this, [this]() {
+        bumpFilterMergeEpoch();
+      });
+    }
   };
-  for (auto* c : {
-         m_brightnessControl,
-         m_contrastControl,
-         m_saturationControl,
-         m_tintRControl,
-         m_tintGControl,
-         m_tintBControl,
-         m_levelsBlackControl,
-         m_levelsWhiteControl,
-         m_gammaControl,
-         m_blurSharpenControl,
-         m_blurRadiusControl})
-  {
-    connectColorCtrl(c);
-  }
+  connectColorCtrl(m_brightnessControl, FilterControlId::Brightness);
+  connectColorCtrl(m_contrastControl, FilterControlId::Contrast);
+  connectColorCtrl(m_saturationControl, FilterControlId::Saturation);
+  connectColorCtrl(m_tintRControl, FilterControlId::TintR);
+  connectColorCtrl(m_tintGControl, FilterControlId::TintG);
+  connectColorCtrl(m_tintBControl, FilterControlId::TintB);
+  connectColorCtrl(m_levelsBlackControl, FilterControlId::LevelsBlack);
+  connectColorCtrl(m_levelsWhiteControl, FilterControlId::LevelsWhite);
+  connectColorCtrl(m_gammaControl, FilterControlId::Gamma);
+  connectColorCtrl(m_blurSharpenControl, FilterControlId::BlurSharpen);
+  connectColorCtrl(m_blurRadiusControl, FilterControlId::BlurRadius);
   connect(m_invertCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyFilterControlsToActiveSlot();
+      applyFilterControlsToActiveSlot(FilterControlId::DiscreteToggle);
     }
   });
   connect(m_invertUnsharpCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyFilterControlsToActiveSlot();
+      applyFilterControlsToActiveSlot(FilterControlId::DiscreteToggle);
     }
   });
   connect(m_invertGreenCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyFilterControlsToActiveSlot();
+      applyFilterControlsToActiveSlot(FilterControlId::DiscreteToggle);
     }
   });
   connect(
@@ -1019,9 +1161,12 @@ void MaterialAssemblerWidget::createGui()
     [this](const std::vector<img::CurvePoint>&) {
       if (!m_updatingUi)
       {
-        applyFilterControlsToActiveSlot();
+        applyFilterControlsToActiveSlot(FilterControlId::Curve);
       }
     });
+  connect(m_curveWidget, &ImageCurveWidget::curveEditFinished, this, [this]() {
+    bumpFilterMergeEpoch();
+  });
   connect(resetFilterBtn, &QPushButton::clicked, this, [this]() {
     if (m_spec.filters[slotIdx(m_activeFilterSlot)].isIdentity())
     {
@@ -1030,61 +1175,79 @@ void MaterialAssemblerWidget::createGui()
     const auto beforeF = m_spec.filters;
     const auto beforeC = m_spec.rmaoChannels;
     m_spec.filters[slotIdx(m_activeFilterSlot)] = img::ImageFilterParams{};
+    bumpFilterMergeEpoch();
     m_undoStack->push(new FilterParamsUndoCommand{
       this,
       tr("Reset Slot Filters"),
       -1,
+      m_mergeEpoch,
       beforeF,
       beforeC,
       m_spec.filters,
       m_spec.rmaoChannels});
     syncFilterControlsFromActiveSlot();
     syncSlotRow(m_activeFilterSlot);
-    setDirty(true);
+    updateDirtyState();
+    markPreviewDirty(dirtyFlagForSlot(m_activeFilterSlot));
     updatePreviewAndMtr();
   });
   connect(
     bakeSlotBtn, &QPushButton::clicked, this, &MaterialAssemblerWidget::bakeActiveSlotFilters);
 
   // --- Wire PBR Channel filter signals ---
-  auto connectChCtrl = [&](FloatSliderSpinBox* ctrl) {
-    connect(ctrl, &FloatSliderSpinBox::valueChanged, this, [this](double) {
-      if (!m_updatingUi)
+  auto connectChCtrl = [&](FloatSliderSpinBox* ctrl, const FilterControlId controlId) {
+    connect(ctrl, &FloatSliderSpinBox::sliderPressed, this, [this]() {
+      if (m_previewWidget)
       {
-        applyChannelControlsToActiveChannel();
+        m_previewWidget->setInteractiveDrag(true);
       }
     });
+    connect(ctrl, &FloatSliderSpinBox::valueChanged, this, [this, controlId](double) {
+      if (!m_updatingUi)
+      {
+        applyChannelControlsToActiveChannel(controlId);
+      }
+    });
+    connect(ctrl, &FloatSliderSpinBox::sliderReleased, this, [this]() {
+      if (m_previewWidget)
+      {
+        m_previewWidget->setInteractiveDrag(false);
+      }
+      bumpFilterMergeEpoch();
+    });
+    if (auto* spin = ctrl->spinBox())
+    {
+      connect(spin, &QDoubleSpinBox::editingFinished, this, [this]() {
+        bumpFilterMergeEpoch();
+      });
+    }
   };
-  for (auto* c : {
-         m_channelValueControl,
-         m_channelConstantControl,
-         m_channelMinControl,
-         m_channelMaxControl,
-         m_channelContrastControl,
-         m_channelGammaControl,
-         m_channelLowControl,
-         m_channelHighControl,
-         m_channelBlurSharpenControl,
-         m_channelBlurRadiusControl})
-  {
-    connectChCtrl(c);
-  }
+  connectChCtrl(m_channelValueControl, FilterControlId::ChannelValue);
+  connectChCtrl(m_channelConstantControl, FilterControlId::ChannelConstant);
+  connectChCtrl(m_channelMinControl, FilterControlId::ChannelMin);
+  connectChCtrl(m_channelMaxControl, FilterControlId::ChannelMax);
+  connectChCtrl(m_channelContrastControl, FilterControlId::ChannelContrast);
+  connectChCtrl(m_channelGammaControl, FilterControlId::ChannelGamma);
+  connectChCtrl(m_channelLowControl, FilterControlId::ChannelLow);
+  connectChCtrl(m_channelHighControl, FilterControlId::ChannelHigh);
+  connectChCtrl(m_channelBlurSharpenControl, FilterControlId::ChannelBlurSharpen);
+  connectChCtrl(m_channelBlurRadiusControl, FilterControlId::ChannelBlurRadius);
   connect(m_channelConstantCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyChannelControlsToActiveChannel();
+      applyChannelControlsToActiveChannel(FilterControlId::DiscreteToggle);
     }
   });
   connect(m_channelInvertCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyChannelControlsToActiveChannel();
+      applyChannelControlsToActiveChannel(FilterControlId::DiscreteToggle);
     }
   });
   connect(m_channelInvertUnsharpCheck, &QCheckBox::toggled, this, [this](bool) {
     if (!m_updatingUi)
     {
-      applyChannelControlsToActiveChannel();
+      applyChannelControlsToActiveChannel(FilterControlId::DiscreteToggle);
     }
   });
   connect(
@@ -1094,9 +1257,12 @@ void MaterialAssemblerWidget::createGui()
     [this](const std::vector<img::CurvePoint>&) {
       if (!m_updatingUi)
       {
-        applyChannelControlsToActiveChannel();
+        applyChannelControlsToActiveChannel(FilterControlId::ChannelCurve);
       }
     });
+  connect(m_channelCurveWidget, &ImageCurveWidget::curveEditFinished, this, [this]() {
+    bumpFilterMergeEpoch();
+  });
   connect(m_resetChannelBtn, &QPushButton::clicked, this, [this]() {
     const auto c = rmaoIdx(m_activeRmaoChannel);
     if (m_spec.rmaoChannels[c].isIdentity())
@@ -1106,17 +1272,20 @@ void MaterialAssemblerWidget::createGui()
     const auto beforeF = m_spec.filters;
     const auto beforeC = m_spec.rmaoChannels;
     m_spec.rmaoChannels[c] = img::ChannelAdjustParams{};
+    bumpFilterMergeEpoch();
     const auto chLabel = mdl::rmaoChannelShortLabel(m_activeRmaoChannel);
     m_undoStack->push(new FilterParamsUndoCommand{
       this,
       tr("Reset %1").arg(QString::fromUtf8(chLabel.data(), static_cast<qsizetype>(chLabel.size()))),
       -1,
+      m_mergeEpoch,
       beforeF,
       beforeC,
       m_spec.filters,
       m_spec.rmaoChannels});
     syncChannelControlsFromActiveChannel();
-    setDirty(true);
+    updateDirtyState();
+    markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyRmao);
     updatePreviewAndMtr();
   });
   connect(
@@ -1291,10 +1460,10 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
     m_spec.keywords.noSelfShadow = m_noSelfShadowCheck->isChecked();
     m_spec.keywords.nonsolid = m_nonsolidCheck->isChecked();
     m_spec.keywords.advancedRawText = m_advancedText->toPlainText().toStdString();
-    setDirty(true);
+    markNonUndoableDirty();
     if (affectsPreview)
     {
-      schedulePreviewUpdate();
+      schedulePreviewUpdate(MaterialAssemblerPreviewWidget::DirtySpec);
     }
     else
     {
@@ -1357,7 +1526,12 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
   m_createHotspotBtn = new QPushButton{tr("Create Hotspot Sheet..."), rightCol};
   m_createHotspotBtn->setEnabled(false);
 
-  connect(newBtn, &QPushButton::clicked, this, &MaterialAssemblerWidget::resetNewMaterial);
+  connect(newBtn, &QPushButton::clicked, this, [this]() {
+    if (confirmDiscardChanges())
+    {
+      resetNewMaterial();
+    }
+  });
   connect(
     loadBtn, &QPushButton::clicked, this, &MaterialAssemblerWidget::loadExistingMaterial);
   connect(saveBtn, &QPushButton::clicked, this, &MaterialAssemblerWidget::saveMaterial);
@@ -1463,16 +1637,26 @@ void MaterialAssemblerWidget::syncUiFromSpec()
 void MaterialAssemblerWidget::syncSlotRow(const mdl::MaterialComponentSlot slot)
 {
   auto& row = m_slotRows[slotIdx(slot)];
-  const auto filtered = mdl::resolveFilteredSlotImage(m_spec, m_images, slot);
-  if (filtered.has_value() && filtered->width > 0 && filtered->height > 0)
+  const auto& nativeOpt = m_images.slotImages[slotIdx(slot)];
+  if (nativeOpt.has_value() && nativeOpt->width > 0 && nativeOpt->height > 0)
   {
-    row.thumbLabel->setPixmap(makeThumbPixmap(*filtered));
+    const auto thumbSpec = makeScaledSpecForImages(m_thumbSourceImages);
+    const auto filteredThumb =
+      mdl::resolveFilteredSlotImage(thumbSpec, m_thumbSourceImages, slot);
+    if (filteredThumb.has_value() && filteredThumb->width > 0 && filteredThumb->height > 0)
+    {
+      row.thumbLabel->setPixmap(makeThumbPixmap(*filteredThumb));
+    }
+    else
+    {
+      row.thumbLabel->clear();
+    }
 
     const auto& srcPath = m_spec.sourcePaths[slotIdx(slot)];
     const auto nameStr =
       srcPath.empty() ? tr("in-memory") : pathAsQString(srcPath.filename());
     row.infoLabel->setText(
-      tr("%1 (%2x%3)").arg(nameStr).arg(filtered->width).arg(filtered->height));
+      tr("%1 (%2x%3)").arg(nameStr).arg(nativeOpt->width).arg(nativeOpt->height));
     row.infoLabel->setFullToolTip(
       srcPath.empty() ? row.infoLabel->text() : pathAsQString(srcPath));
     const bool allowClear =
@@ -1542,6 +1726,7 @@ void MaterialAssemblerWidget::syncRmaoThumbnailsFromEffective(
 
 void MaterialAssemblerWidget::selectActiveFilterSlot(const mdl::MaterialComponentSlot slot)
 {
+  bumpFilterMergeEpoch();
   m_activeFilterSlot = slot;
   for (size_t i = 0; i < mdl::MaterialComponentSlotCount; ++i)
   {
@@ -1593,6 +1778,7 @@ void MaterialAssemblerWidget::selectActiveFilterSlot(const mdl::MaterialComponen
 
 void MaterialAssemblerWidget::selectActiveRmaoChannel(const mdl::RmaoChannel channel)
 {
+  bumpFilterMergeEpoch();
   m_activeRmaoChannel = channel;
   const bool prev = m_updatingUi;
   m_updatingUi = true;
@@ -1758,7 +1944,23 @@ void MaterialAssemblerWidget::updateChannelControlStates()
           .arg(name));
 }
 
-void MaterialAssemblerWidget::applyFilterControlsToActiveSlot()
+void MaterialAssemblerWidget::bumpFilterMergeEpoch()
+{
+  ++m_mergeEpoch;
+}
+
+void MaterialAssemblerWidget::markNonUndoableDirty()
+{
+  m_nonUndoableDirty = true;
+  updateDirtyState();
+}
+
+void MaterialAssemblerWidget::updateDirtyState()
+{
+  setDirty(m_nonUndoableDirty || !m_undoStack->isClean());
+}
+
+void MaterialAssemblerWidget::applyFilterControlsToActiveSlot(const FilterControlId controlId)
 {
   const auto beforeF = m_spec.filters;
   const auto beforeC = m_spec.rmaoChannels;
@@ -1782,22 +1984,37 @@ void MaterialAssemblerWidget::applyFilterControlsToActiveSlot()
 
   if (m_spec.filters != beforeF)
   {
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      m_lastFilterPushTime != std::chrono::steady_clock::time_point{}
+      && (now - m_lastFilterPushTime) > std::chrono::milliseconds{800})
+    {
+      bumpFilterMergeEpoch();
+    }
+    m_lastFilterPushTime = now;
+    const int mergeId =
+      (controlId == FilterControlId::DiscreteToggle)
+        ? -1
+        : (1000 + static_cast<int>(slotIdx(m_activeFilterSlot)) * 32
+           + static_cast<int>(controlId));
     m_undoStack->push(new FilterParamsUndoCommand{
       this,
       tr("Adjust Component Filter"),
-      100 + static_cast<int>(slotIdx(m_activeFilterSlot)),
+      mergeId,
+      m_mergeEpoch,
       beforeF,
       beforeC,
       m_spec.filters,
       m_spec.rmaoChannels});
   }
 
-  setDirty(true);
-  m_pendingSlotThumbnailRefresh = true;
-  schedulePreviewUpdate();
+  updateDirtyState();
+  m_pendingSlotThumbnailMask |= (1u << slotIdx(m_activeFilterSlot));
+  schedulePreviewUpdate(dirtyFlagForSlot(m_activeFilterSlot));
 }
 
-void MaterialAssemblerWidget::applyChannelControlsToActiveChannel()
+void MaterialAssemblerWidget::applyChannelControlsToActiveChannel(
+  const FilterControlId controlId)
 {
   const auto beforeF = m_spec.filters;
   const auto beforeC = m_spec.rmaoChannels;
@@ -1827,11 +2044,24 @@ void MaterialAssemblerWidget::applyChannelControlsToActiveChannel()
 
   if (m_spec.rmaoChannels != beforeC)
   {
+    const auto now = std::chrono::steady_clock::now();
+    if (
+      m_lastFilterPushTime != std::chrono::steady_clock::time_point{}
+      && (now - m_lastFilterPushTime) > std::chrono::milliseconds{800})
+    {
+      bumpFilterMergeEpoch();
+    }
+    m_lastFilterPushTime = now;
+    const int mergeId =
+      (controlId == FilterControlId::DiscreteToggle)
+        ? -1
+        : (2000 + static_cast<int>(c) * 32 + static_cast<int>(controlId));
     const auto sv = mdl::rmaoChannelShortLabel(m_activeRmaoChannel);
     m_undoStack->push(new FilterParamsUndoCommand{
       this,
       tr("Adjust %1").arg(QString::fromUtf8(sv.data(), static_cast<qsizetype>(sv.size()))),
-      200 + static_cast<int>(c),
+      mergeId,
+      m_mergeEpoch,
       beforeF,
       beforeC,
       m_spec.filters,
@@ -1839,8 +2069,8 @@ void MaterialAssemblerWidget::applyChannelControlsToActiveChannel()
   }
 
   updateChannelControlStates();
-  setDirty(true);
-  schedulePreviewUpdate();
+  updateDirtyState();
+  schedulePreviewUpdate(MaterialAssemblerPreviewWidget::DirtyRmao);
 }
 
 void MaterialAssemblerWidget::bakeActiveSlotFilters()
@@ -1876,15 +2106,24 @@ void MaterialAssemblerWidget::bakeActiveSlotFilters()
     const auto beforeF = m_spec.filters;
     const auto beforeC = m_spec.rmaoChannels;
 
+    const size_t cmdBytes = beforeImg.has_value() ? beforeImg->pixels.size() : 0u;
+    if (cmdBytes > 0u && m_bakeUndoBytes + cmdBytes > MaxBakeUndoBytes)
+    {
+      markNonUndoableDirty();
+      m_undoStack->clear();
+    }
+
     m_images.setSlotImage(slot, std::move(*baked));
+    syncSlotProxies(slot);
     m_spec.filters[slotIdx(slot)] = img::ImageFilterParams{};
 
     m_undoStack->push(new BakeSlotUndoCommand{
       this,
       tr("Bake Slot Filters"),
       slot,
+      false,
+      mdl::RmaoChannel::Roughness,
       beforeImg,
-      m_images.slotImages[slotIdx(slot)],
       beforeF,
       beforeC,
       m_spec.filters,
@@ -1892,7 +2131,9 @@ void MaterialAssemblerWidget::bakeActiveSlotFilters()
 
     syncFilterControlsFromActiveSlot();
     syncSlotRow(slot);
-    setDirty(true);
+    bumpFilterMergeEpoch();
+    updateDirtyState();
+    markPreviewDirty(dirtyFlagForSlot(slot));
     updatePreviewAndMtr();
   }
 }
@@ -1931,20 +2172,44 @@ void MaterialAssemblerWidget::bakeActiveRmaoChannel()
 
   if (mdl::bakeRmaoChannel(m_spec, m_images, ch))
   {
+    const size_t cmdBytes = beforeImg.has_value() ? beforeImg->pixels.size() : 0u;
+    if (cmdBytes > 0u && m_bakeUndoBytes + cmdBytes > MaxBakeUndoBytes)
+    {
+      markNonUndoableDirty();
+      m_undoStack->clear();
+    }
+
+    syncSlotProxies(targetSlot);
     m_undoStack->push(new BakeSlotUndoCommand{
       this,
       tr("Bake %1").arg(label),
       targetSlot,
+      true,
+      ch,
       beforeImg,
-      m_images.slotImages[slotIdx(targetSlot)],
       beforeF,
       beforeC,
       m_spec.filters,
       m_spec.rmaoChannels});
 
     syncChannelControlsFromActiveChannel();
-    setDirty(true);
+    bumpFilterMergeEpoch();
+    updateDirtyState();
+    markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyRmao);
     updatePreviewAndMtr();
+  }
+}
+
+void MaterialAssemblerWidget::adjustBakeUndoBytes(const ptrdiff_t delta)
+{
+  if (delta >= 0)
+  {
+    m_bakeUndoBytes += static_cast<size_t>(delta);
+  }
+  else
+  {
+    const auto sub = static_cast<size_t>(-delta);
+    m_bakeUndoBytes = (m_bakeUndoBytes > sub) ? (m_bakeUndoBytes - sub) : 0u;
   }
 }
 
@@ -1964,7 +2229,9 @@ void MaterialAssemblerWidget::restoreFilterSnapshot(
   {
     syncSlotRow(slot);
   }
-  setDirty(true);
+  bumpFilterMergeEpoch();
+  updateDirtyState();
+  markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyAll);
   updatePreviewAndMtr();
 }
 
@@ -1982,7 +2249,50 @@ void MaterialAssemblerWidget::restoreSlotImageSnapshot(
   {
     m_images.clearSlot(slot);
   }
+  syncSlotProxies(slot);
   restoreFilterSnapshot(filters, rmaoChannels);
+}
+
+void MaterialAssemblerWidget::redoBakeSnapshot(
+  const mdl::MaterialComponentSlot slot,
+  const bool isRmaoChannelBake,
+  const mdl::RmaoChannel rmaoChannel,
+  const std::optional<img::Image>& beforeImage,
+  const std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount>& beforeFilters,
+  const std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount>& beforeChannels,
+  const std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount>& afterFilters,
+  const std::array<img::ChannelAdjustParams, mdl::RmaoChannelCount>& afterChannels)
+{
+  if (beforeImage.has_value())
+  {
+    m_images.setSlotImage(slot, *beforeImage);
+  }
+  else
+  {
+    m_images.clearSlot(slot);
+  }
+  m_spec.filters = beforeFilters;
+  m_spec.rmaoChannels = beforeChannels;
+
+  bool bakedOk = false;
+  if (isRmaoChannelBake)
+  {
+    bakedOk = mdl::bakeRmaoChannel(m_spec, m_images, rmaoChannel);
+  }
+  else if (auto baked = mdl::resolveFilteredSlotImage(m_spec, m_images, slot))
+  {
+    m_images.setSlotImage(slot, std::move(*baked));
+    bakedOk = true;
+  }
+  syncSlotProxies(slot);
+  if (bakedOk)
+  {
+    restoreFilterSnapshot(afterFilters, afterChannels);
+  }
+  else
+  {
+    restoreFilterSnapshot(beforeFilters, beforeChannels);
+  }
 }
 
 void MaterialAssemblerWidget::updateWorkflowVisibility()
@@ -2057,8 +2367,76 @@ void MaterialAssemblerWidget::updateWorkflowVisibility()
   }
 }
 
-void MaterialAssemblerWidget::schedulePreviewUpdate()
+void MaterialAssemblerWidget::syncSlotProxies(const mdl::MaterialComponentSlot slot)
 {
+  const auto& nativeOpt = m_images.slotImages[slotIdx(slot)];
+  if (nativeOpt.has_value() && nativeOpt->width > 0 && nativeOpt->height > 0)
+  {
+    m_previewSourceImages.setSlotImage(slot, downscaleProxyImage(*nativeOpt, MaxPreviewProxyDim));
+    m_thumbSourceImages.setSlotImage(slot, downscaleProxyImage(*nativeOpt, MaxThumbProxyDim));
+  }
+  else
+  {
+    m_previewSourceImages.clearSlot(slot);
+    m_thumbSourceImages.clearSlot(slot);
+  }
+}
+
+void MaterialAssemblerWidget::rebuildAllProxies()
+{
+  for (size_t i = 0; i < mdl::MaterialComponentSlotCount; ++i)
+  {
+    syncSlotProxies(static_cast<mdl::MaterialComponentSlot>(i));
+  }
+}
+
+mdl::MaterialAssemblerSpec MaterialAssemblerWidget::makeScaledSpecForImages(
+  const mdl::MaterialAssemblerImages& proxyImages) const
+{
+  auto scaled = m_spec;
+  for (size_t i = 0; i < mdl::MaterialComponentSlotCount; ++i)
+  {
+    const auto& nat = m_images.slotImages[i];
+    const auto& prox = proxyImages.slotImages[i];
+    if (nat.has_value() && prox.has_value() && nat->width > 0 && prox->width < nat->width)
+    {
+      const float ratio =
+        static_cast<float>(prox->width) / static_cast<float>(nat->width);
+      scaled.filters[i].blurRadius = std::max(0.5f, scaled.filters[i].blurRadius * ratio);
+    }
+  }
+  for (size_t c = 0; c < mdl::RmaoChannelCount; ++c)
+  {
+    const auto ch = static_cast<mdl::RmaoChannel>(c);
+    const auto srcKind = mdl::rmaoChannelSource(m_spec, m_images, ch);
+    if (srcKind == mdl::RmaoChannelSource::Default)
+    {
+      continue;
+    }
+    const auto srcSlot = (srcKind == mdl::RmaoChannelSource::IndividualSlot)
+                           ? mdl::slotForRmaoChannel(ch)
+                           : mdl::MaterialComponentSlot::RmaoPacked;
+    const auto& nat = m_images.slotImages[slotIdx(srcSlot)];
+    const auto& prox = proxyImages.slotImages[slotIdx(srcSlot)];
+    if (nat.has_value() && prox.has_value() && nat->width > 0 && prox->width < nat->width)
+    {
+      const float ratio =
+        static_cast<float>(prox->width) / static_cast<float>(nat->width);
+      scaled.rmaoChannels[c].blurRadius =
+        std::max(0.5f, scaled.rmaoChannels[c].blurRadius * ratio);
+    }
+  }
+  return scaled;
+}
+
+void MaterialAssemblerWidget::markPreviewDirty(const uint32_t mask)
+{
+  m_pendingPreviewDirtyMask |= mask;
+}
+
+void MaterialAssemblerWidget::schedulePreviewUpdate(const uint32_t dirtyMask)
+{
+  markPreviewDirty(dirtyMask);
   if (m_previewDebounce)
   {
     m_previewDebounce->start();
@@ -2090,23 +2468,39 @@ void MaterialAssemblerWidget::updatePreviewAndMtr()
 
   updateMtrTextOnly();
 
-  if (m_pendingSlotThumbnailRefresh)
+  if (m_pendingSlotThumbnailMask != 0u)
   {
-    m_pendingSlotThumbnailRefresh = false;
-    syncSlotRow(m_activeFilterSlot);
+    const uint32_t mask = m_pendingSlotThumbnailMask;
+    m_pendingSlotThumbnailMask = 0u;
+    for (size_t i = 0; i < mdl::MaterialComponentSlotCount; ++i)
+    {
+      if ((mask & (1u << i)) != 0u)
+      {
+        syncSlotRow(static_cast<mdl::MaterialComponentSlot>(i));
+      }
+    }
   }
 
-  // Compute effective RMAO once per update and share across thumbnails & preview widget.
-  const auto effectiveRmao =
-    (m_spec.workflow == mdl::MaterialWorkflowMode::PbrRmao)
-      ? mdl::resolveEffectiveRmaoImage(m_spec, m_images)
-      : std::nullopt;
+  const uint32_t dirtyMask =
+    (m_pendingPreviewDirtyMask != 0u) ? m_pendingPreviewDirtyMask
+                                      : MaterialAssemblerPreviewWidget::DirtyAll;
+  m_pendingPreviewDirtyMask = 0u;
 
-  syncRmaoThumbnailsFromEffective(effectiveRmao);
+  const auto previewSpec = makeScaledSpecForImages(m_previewSourceImages);
+
+  if ((dirtyMask & MaterialAssemblerPreviewWidget::DirtyRmao) != 0u)
+  {
+    m_cachedPreviewEffectiveRmao =
+      (m_spec.workflow == mdl::MaterialWorkflowMode::PbrRmao)
+        ? mdl::resolveEffectiveRmaoImage(previewSpec, m_previewSourceImages)
+        : std::nullopt;
+    syncRmaoThumbnailsFromEffective(m_cachedPreviewEffectiveRmao);
+  }
 
   if (m_previewWidget)
   {
-    m_previewWidget->updateMaterial(m_spec, m_images, effectiveRmao);
+    m_previewWidget->updateMaterial(
+      previewSpec, m_previewSourceImages, m_cachedPreviewEffectiveRmao, dirtyMask);
   }
 }
 
@@ -2154,8 +2548,13 @@ void MaterialAssemblerWidget::resetNewMaterial()
   m_spec = mdl::MaterialAssemblerSpec{};
   m_spec.defaultDensity = mdl::HotspotDefaultDensity;
   m_images.clearAll();
+  m_previewSourceImages.clearAll();
+  m_thumbSourceImages.clearAll();
+  m_cachedPreviewEffectiveRmao.reset();
   m_undoStack->clear();
   m_undoStack->setClean();
+  m_nonUndoableDirty = false;
+  bumpFilterMergeEpoch();
   m_lastSavedRegisteredName.clear();
   if (m_createHotspotBtn)
   {
@@ -2166,8 +2565,9 @@ void MaterialAssemblerWidget::resetNewMaterial()
   refreshFolderList();
   syncUiFromSpec();
   updateWorkflowVisibility();
+  markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyAll);
   updatePreviewAndMtr();
-  setDirty(false);
+  updateDirtyState();
   emit materialTitleChanged(tr("Untitled Material"));
 }
 
@@ -2176,8 +2576,10 @@ void MaterialAssemblerWidget::setSlotImage(
   img::Image image,
   const std::filesystem::path& sourcePath)
 {
+  markNonUndoableDirty();
   m_undoStack->clear();
   m_images.setSlotImage(slot, std::move(image));
+  syncSlotProxies(slot);
   m_spec.sourcePaths[slotIdx(slot)] = sourcePath;
 
   if (slot == mdl::MaterialComponentSlot::Displacement && !m_spec.includeDisplacementAlpha)
@@ -2211,14 +2613,16 @@ void MaterialAssemblerWidget::setSlotImage(
 
   syncSlotRow(slot);
   syncChannelControlsFromActiveChannel();
-  setDirty(true);
+  markPreviewDirty(dirtyFlagForSlot(slot) | MaterialAssemblerPreviewWidget::DirtySpec);
   updatePreviewAndMtr();
 }
 
 void MaterialAssemblerWidget::clearSlotImage(const mdl::MaterialComponentSlot slot)
 {
+  markNonUndoableDirty();
   m_undoStack->clear();
   m_images.clearSlot(slot);
+  syncSlotProxies(slot);
   m_spec.sourcePaths[slotIdx(slot)].clear();
   m_spec.filters[slotIdx(slot)] = img::ImageFilterParams{};
   if (const auto ch = mdl::rmaoChannelForSlot(slot))
@@ -2231,15 +2635,20 @@ void MaterialAssemblerWidget::clearSlotImage(const mdl::MaterialComponentSlot sl
     syncFilterControlsFromActiveSlot();
   }
   syncChannelControlsFromActiveChannel();
-  setDirty(true);
+  markPreviewDirty(dirtyFlagForSlot(slot) | MaterialAssemblerPreviewWidget::DirtySpec);
   updatePreviewAndMtr();
 }
 
 void MaterialAssemblerWidget::importImageFiles(
   const std::vector<std::filesystem::path>& paths)
 {
+  const auto self = QPointer<MaterialAssemblerWidget>{this};
   for (const auto& path : paths)
   {
+    if (!self)
+    {
+      return;
+    }
     auto imgRes = mdl::loadImageFromDiskPath(path);
     if (imgRes.is_error())
     {
@@ -2247,12 +2656,20 @@ void MaterialAssemblerWidget::importImageFiles(
         this,
         tr("Image Import Failed"),
         QString::fromStdString(std::get<Error>(imgRes.error()).msg));
+      if (!self)
+      {
+        return;
+      }
       continue;
     }
 
     // D-MA-7: ALWAYS prompt "Which PBR component?" — NEVER guess from filename suffix
     const auto chosen =
       MaterialComponentDialog::chooseComponent(path, &imgRes.value(), this);
+    if (!self)
+    {
+      return;
+    }
     if (!chosen.has_value())
     {
       continue;
@@ -2331,7 +2748,8 @@ bool MaterialAssemblerWidget::saveMaterial()
   }
 
   m_undoStack->setClean();
-  setDirty(false);
+  m_nonUndoableDirty = false;
+  updateDirtyState();
   refreshFolderList();
   emit materialSaved(saved.declPath, m_lastSavedRegisteredName);
 
@@ -2345,8 +2763,37 @@ bool MaterialAssemblerWidget::saveMaterial()
   return true;
 }
 
+bool MaterialAssemblerWidget::confirmDiscardChanges()
+{
+  if (!m_dirty)
+  {
+    return true;
+  }
+  const auto matName = m_spec.name.empty() ? tr("Untitled Material")
+                                           : QString::fromStdString(m_spec.name);
+  const auto choice = QMessageBox::question(
+    this,
+    tr("Unsaved Material"),
+    tr("Save changes to material '%1' before continuing?").arg(matName),
+    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+    QMessageBox::Save);
+  if (choice == QMessageBox::Cancel)
+  {
+    return false;
+  }
+  if (choice == QMessageBox::Save && !saveMaterial())
+  {
+    return false;
+  }
+  return true;
+}
+
 bool MaterialAssemblerWidget::loadExistingMaterial()
 {
+  if (!confirmDiscardChanges())
+  {
+    return false;
+  }
   const auto modRoot = resolveModRoot();
   const auto startDir = modRoot / "materials";
   const auto file = QFileDialog::getOpenFileName(
@@ -2371,8 +2818,12 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
 
   m_spec = std::move(loadedRes.value().spec);
   m_images = std::move(loadedRes.value().images);
+  rebuildAllProxies();
+  m_cachedPreviewEffectiveRmao.reset();
   m_undoStack->clear();
   m_undoStack->setClean();
+  m_nonUndoableDirty = false;
+  bumpFilterMergeEpoch();
   m_activeFilterSlot = mdl::MaterialComponentSlot::BaseColor;
   m_activeRmaoChannel = mdl::RmaoChannel::Roughness;
   const auto decl = mdl::materialDeclPath(m_spec.folder, m_spec.name);
@@ -2385,8 +2836,9 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
   refreshFolderList();
   syncUiFromSpec();
   updateWorkflowVisibility();
+  markPreviewDirty(MaterialAssemblerPreviewWidget::DirtyAll);
   updatePreviewAndMtr();
-  setDirty(false);
+  updateDirtyState();
   emit materialTitleChanged(
     m_spec.name.empty() ? tr("Untitled Material") : QString::fromStdString(m_spec.name));
   return true;
@@ -2404,11 +2856,19 @@ void MaterialAssemblerWidget::dragEnterEvent(QDragEnterEvent* event)
 
 void MaterialAssemblerWidget::dropEvent(QDropEvent* event)
 {
-  const auto paths = extractImageUrls(event->mimeData());
+  auto paths = extractImageUrls(event->mimeData());
   if (!paths.empty())
   {
     event->acceptProposedAction();
-    importImageFiles(paths);
+    QTimer::singleShot(
+      0,
+      this,
+      [self = QPointer<MaterialAssemblerWidget>{this}, paths = std::move(paths)]() {
+        if (self)
+        {
+          self->importImageFiles(paths);
+        }
+      });
     return;
   }
   QWidget::dropEvent(event);

@@ -28,6 +28,7 @@
 
 #include "base/Error.h"
 #include "base/NotifierConnection.h"
+#include "kd/flat_set.h"
 #include "mdl/ExportOptions.h"
 
 #include <atomic>
@@ -84,11 +85,13 @@ struct SelectionChange;
 namespace ui
 {
 enum class AasAreaCommand; // Phase 2C H4
+enum class DefaultToolMode;
 class Action;
 class AppController;
 class BrushToolDockWidget;
 class CompilationDialog;
 class Console;
+class EntityPropertiesDialog;
 class FaceInspector;
 class GeometryToolsDockWidget;
 class HotspotLibraryController;
@@ -199,6 +202,7 @@ private:
 
   QPointer<CompilationDialog> m_compilationDialog;
   QPointer<ObjExportDialog> m_objExportDialog;
+  QPointer<EntityPropertiesDialog> m_entityPropertiesDialog;
 
   std::optional<std::string> m_lastCompilationProfileName;
 
@@ -217,6 +221,7 @@ private:
 private: // shortcuts
   using ActionMap = std::unordered_map<const Action*, QAction*>;
   ActionMap m_actionMap;
+  kdl::flat_set<std::filesystem::path> m_shortcutPrefPaths;
 
 private: // special menu entries
   QMenu* m_recentDocumentsMenu = nullptr;
@@ -226,6 +231,7 @@ private: // special menu entries
   QAction* m_defaultToolAction = nullptr;
   QIcon m_selectToolIcon;
   QIcon m_drawShapeToolIcon;
+  std::optional<DefaultToolMode> m_lastDefaultToolMode;
 
 private:
   SignalDelayer* m_updateTitleSignalDelayer = nullptr;
@@ -297,6 +303,7 @@ private: // title bar contents
 
 private: // menu bar
   void createMenus();
+  void refreshShortcutPrefPaths();
   void updateShortcuts();
   void updateActionState();
   void updateActionStateDelayed();
@@ -602,6 +609,9 @@ public:
 
   void toggleToolSidebar();
   bool toolSidebarVisible() const;
+
+  void openEntityProperties();
+  EntityPropertiesDialog* entityPropertiesDialog() const;
 
   void openTextureDoc();
   void openHotspotSheetInTextureDoc(const std::filesystem::path& path);

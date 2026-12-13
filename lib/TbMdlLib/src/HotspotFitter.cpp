@@ -44,9 +44,11 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <functional>
 #include <limits>
 #include <numeric>
 #include <ranges>
+#include <span>
 
 namespace tb::mdl
 {
@@ -162,9 +164,16 @@ struct HotspotFitMetrics
   double violation = 0.0;
 };
 
+double safeDensity(const HotspotSheet& sheet)
+{
+  return (std::isfinite(sheet.density) && sheet.density > 1e-4) ? sheet.density : 1e-4;
+}
+
 double effectiveMaxStretch(const HotspotSheet& sheet)
 {
-  return std::min(std::max(sheet.tolerance, 1.0001), HotspotMaxStretchRatio);
+  const double tol =
+    std::isfinite(sheet.tolerance) ? sheet.tolerance : HotspotDefaultTolerance;
+  return std::min(std::max(tol, 1.0001), HotspotMaxStretchRatio);
 }
 
 HotspotFitMetrics evaluateRatiosMetrics(
@@ -300,7 +309,7 @@ std::vector<vm::vec2d> resolveIslandTexPolygon(
   return out;
 }
 
-double polySignedArea2d(const std::vector<vm::vec2d>& poly)
+double polySignedArea2d(std::span<const vm::vec2d> poly)
 {
   if (poly.size() < 3u)
   {
@@ -317,7 +326,7 @@ double polySignedArea2d(const std::vector<vm::vec2d>& poly)
   return 0.5 * a;
 }
 
-vm::vec2d polyCentroid2d(const std::vector<vm::vec2d>& poly)
+vm::vec2d polyCentroid2d(std::span<const vm::vec2d> poly)
 {
   if (poly.empty())
   {
@@ -349,7 +358,7 @@ vm::vec2d polyCentroid2d(const std::vector<vm::vec2d>& poly)
   return {sx / static_cast<double>(poly.size()), sy / static_cast<double>(poly.size())};
 }
 
-bool isConvexPoly2d(const std::vector<vm::vec2d>& poly)
+bool isConvexPoly2d(std::span<const vm::vec2d> poly)
 {
   const size_t n = poly.size();
   if (n < 3u || std::abs(polySignedArea2d(poly)) <= 1e-6)
@@ -380,7 +389,7 @@ bool isConvexPoly2d(const std::vector<vm::vec2d>& poly)
   return sign != 0;
 }
 
-bool pointInPoly2d(const vm::vec2d& pt, const std::vector<vm::vec2d>& poly)
+bool pointInPoly2d(const vm::vec2d& pt, std::span<const vm::vec2d> poly)
 {
   const size_t n = poly.size();
   if (n < 3u)
@@ -403,7 +412,7 @@ bool pointInPoly2d(const vm::vec2d& pt, const std::vector<vm::vec2d>& poly)
   return inside;
 }
 
-double pointToPolyEdgeDist2d(const vm::vec2d& pt, const std::vector<vm::vec2d>& poly)
+double pointToPolyEdgeDist2d(const vm::vec2d& pt, std::span<const vm::vec2d> poly)
 {
   double bestSq = std::numeric_limits<double>::max();
   const size_t n = poly.size();
@@ -435,7 +444,7 @@ double pointToPolyEdgeDist2d(const vm::vec2d& pt, const std::vector<vm::vec2d>& 
 }
 
 bool pointInPolyWithMargin2d(
-  const vm::vec2d& pt, const std::vector<vm::vec2d>& poly, const double margin)
+  const vm::vec2d& pt, std::span<const vm::vec2d> poly, const double margin)
 {
   return pointInPoly2d(pt, poly) || pointToPolyEdgeDist2d(pt, poly) <= margin;
 }
@@ -553,8 +562,8 @@ std::pair<double, double> jacobianSingularValues(
 }
 
 Affine2d solveSimilarity2d(
-  const std::vector<vm::vec2d>& src,
-  const std::vector<vm::vec2d>& dst,
+  std::span<const vm::vec2d> src,
+  std::span<const vm::vec2d> dst,
   const bool mirrored)
 {
   const size_t n = src.size();
@@ -600,7 +609,7 @@ Affine2d solveSimilarity2d(
 }
 
 std::optional<Affine2d> solveLeastSquaresAffine2d(
-  const std::vector<vm::vec2d>& src, const std::vector<vm::vec2d>& dst)
+  std::span<const vm::vec2d> src, std::span<const vm::vec2d> dst)
 {
   const size_t n = src.size();
   if (n < 3u)
@@ -694,17 +703,13 @@ std::optional<Affine2d> solveLeastSquaresAffine2d(
 
 Affine2d shrinkAffineIntoConvexPoly(
   const Affine2d& aff,
-  const std::vector<vm::vec2d>& srcPoly,
-  const std::vector<vm::vec2d>& convexPoly)
+  std::span<const vm::vec2d> srcPoly,
+  std::span<const vm::vec2d> convexPoly)
 {
   const auto center = polyCentroid2d(convexPoly);
   const size_t m = convexPoly.size();
-  // Ensure positive signed area (+X right, +Y down) so inward normal is (-dy, dx)
-  auto oriented = convexPoly;
-  if (polySignedArea2d(oriented) < 0.0)
-  {
-    std::ranges::reverse(oriented);
-  }
+  // Positive signed area (+X right, +Y down) has inward normal (-dy, dx); flip sign if reversed.
+  const double orientSign = (polySignedArea2d(convexPoly) < 0.0) ? -1.0 : 1.0;
 
   double alpha = 1.0;
   for (const auto& sp : srcPoly)
@@ -714,10 +719,10 @@ Affine2d shrinkAffineIntoConvexPoly(
     const double vy = q.y() - center.y();
     for (size_t i = 0; i < m; ++i)
     {
-      const auto& a = oriented[i];
-      const auto& b = oriented[(i + 1) % m];
-      const double nx = -(b.y() - a.y());
-      const double ny = (b.x() - a.x());
+      const auto& a = convexPoly[i];
+      const auto& b = convexPoly[(i + 1) % m];
+      const double nx = orientSign * -(b.y() - a.y());
+      const double ny = orientSign * (b.x() - a.x());
       // Half-plane condition: (p - a) . n >= 0
       const double cDist = (center.x() - a.x()) * nx + (center.y() - a.y()) * ny;
       const double vDot = vx * nx + vy * ny;
@@ -748,14 +753,10 @@ Affine2d shrinkAffineIntoConvexPoly(
 }
 
 std::array<vm::vec2d, 4> inscribedRotatedQuadInConvexPoly(
-  const std::vector<vm::vec2d>& poly, const double theta, const double targetAspect)
+  std::span<const vm::vec2d> poly, const double theta, const double targetAspect)
 {
   const auto center = polyCentroid2d(poly);
-  auto oriented = poly;
-  if (polySignedArea2d(oriented) < 0.0)
-  {
-    std::ranges::reverse(oriented);
-  }
+  const double orientSign = (polySignedArea2d(poly) < 0.0) ? -1.0 : 1.0;
   const double aspect = std::clamp(targetAspect, 0.1, 10.0);
   const double hw = std::sqrt(aspect);
   const double hh = 1.0 / hw;
@@ -770,15 +771,15 @@ std::array<vm::vec2d, 4> inscribedRotatedQuadInConvexPoly(
   };
 
   double maxScale = std::numeric_limits<double>::max();
-  const size_t m = oriented.size();
+  const size_t m = poly.size();
   for (const auto& d : dirs)
   {
     for (size_t i = 0; i < m; ++i)
     {
-      const auto& a = oriented[i];
-      const auto& b = oriented[(i + 1) % m];
-      const double nx = -(b.y() - a.y());
-      const double ny = (b.x() - a.x());
+      const auto& a = poly[i];
+      const auto& b = poly[(i + 1) % m];
+      const double nx = orientSign * -(b.y() - a.y());
+      const double ny = orientSign * (b.x() - a.x());
       const double cDist = (center.x() - a.x()) * nx + (center.y() - a.y()) * ny;
       const double dDot = d.x() * nx + d.y() * ny;
       if (cDist > 1e-9 && dDot < -1e-9)
@@ -807,7 +808,7 @@ struct IslandTexRect
   double height = 0.0;
 };
 
-IslandTexRect inscribedAxisRectInPoly(const std::vector<vm::vec2d>& poly)
+IslandTexRect inscribedAxisRectInPoly(std::span<const vm::vec2d> poly)
 {
   if (poly.empty())
   {
@@ -984,16 +985,17 @@ PolygonAffineSolution solveFacePolygonToIsland(
           dst.push_back(orientedIsland[idx]);
         }
 
-        auto candidates = std::vector<Affine2d>{};
-        candidates.push_back(solveSimilarity2d(facePoly, dst, mirrored));
+        auto candidates = std::array<Affine2d, 2>{};
+        size_t candCount = 0u;
+        candidates[candCount++] = solveSimilarity2d(facePoly, dst, mirrored);
         if (auto ls = solveLeastSquaresAffine2d(facePoly, dst))
         {
-          candidates.push_back(*ls);
+          candidates[candCount++] = *ls;
         }
 
-        for (auto aff : candidates)
+        for (size_t ci = 0u; ci < candCount; ++ci)
         {
-          aff = shrinkAffineIntoConvexPoly(aff, facePoly, orientedIsland);
+          auto aff = shrinkAffineIntoConvexPoly(candidates[ci], facePoly, orientedIsland);
           const auto [sMax, sMin] = jacobianSingularValues(aff, idealScaleU, idealScaleV);
           if (!std::isfinite(sMax) || sMin <= 1e-6)
           {
@@ -1055,9 +1057,12 @@ PolygonAffineSolution solveFacePolygonToIsland(
                         : (randomRotation ? static_cast<int>(rotHash % m) : 0);
     const double theta = (2.0 * vm::Cd::pi() * static_cast<double>(shift)) / static_cast<double>(m);
     const auto quad = inscribedRotatedQuadInConvexPoly(islandTexPolyIn, theta, spanU / spanV);
-    const auto srcCorners = std::vector<vm::vec2d>{
-      {fMinU, fMinV}, {fMaxU, fMinV}, {fMaxU, fMaxV}, {fMinU, fMaxV}};
-    const auto dstCorners = std::vector<vm::vec2d>{quad[0], quad[1], quad[2], quad[3]};
+    const auto srcCorners = std::array<vm::vec2d, 4>{
+      vm::vec2d{fMinU, fMinV},
+      vm::vec2d{fMaxU, fMinV},
+      vm::vec2d{fMaxU, fMaxV},
+      vm::vec2d{fMinU, fMaxV}};
+    const auto dstCorners = std::array<vm::vec2d, 4>{quad[0], quad[1], quad[2], quad[3]};
     if (auto ls = solveLeastSquaresAffine2d(srcCorners, dstCorners))
     {
       auto aff = shrinkAffineIntoConvexPoly(*ls, facePoly, islandTexPolyIn);
@@ -1127,21 +1132,23 @@ const gl::Material* resolvePatchMaterialPtr(
 
 std::pair<double, double> resolveIdealTexelScales(
   const HotspotSheet& sheet,
-  const HotspotIsland& island,
+  const HotspotIsland& origIsland,
   const double effW,
-  const double effH)
+  const double effH,
+  const double rectW,
+  const double rectH)
 {
-  const double density = std::max(sheet.density, 1e-4);
-  const auto worldSz = islandWorldSize(island, density);
-  const bool isLooseRegion = sheet.looseMode && !island.sourceMaterial.empty();
+  const double density = safeDensity(sheet);
+  const auto worldSz = islandWorldSize(origIsland, density);
+  const bool isLooseRegion = sheet.looseMode && !origIsland.sourceMaterial.empty();
   const double idealScaleU =
-    (island.worldWidth > 1e-6 || isLooseRegion) && effW > 0.0
+    (origIsland.worldWidth > 1e-6 || isLooseRegion) && effW > 0.0
       ? (worldSz.x() / effW)
-      : (1.0 / density);
+      : (rectW > 0.0 ? (worldSz.x() / rectW) : (1.0 / density));
   const double idealScaleV =
-    (island.worldHeight > 1e-6 || isLooseRegion) && effH > 0.0
+    (origIsland.worldHeight > 1e-6 || isLooseRegion) && effH > 0.0
       ? (worldSz.y() / effH)
-      : (1.0 / density);
+      : (rectH > 0.0 ? (worldSz.y() / rectH) : (1.0 / density));
   return {idealScaleU, idealScaleV};
 }
 
@@ -1158,9 +1165,11 @@ IslandTexRect resolveIslandTexRect(
       0.0, 0.0, static_cast<double>(loadedSize.x()), static_cast<double>(loadedSize.y())};
   }
 
+  const int loadedW = static_cast<int>(std::lround(loadedSize.x()));
+  const int loadedH = static_cast<int>(std::lround(loadedSize.y()));
   if (
-    static_cast<int>(std::lround(loadedSize.x())) == sheet.imageWidth
-    && static_cast<int>(std::lround(loadedSize.y())) == sheet.imageHeight)
+    loadedW <= 0 || loadedH <= 0 || sheet.imageWidth <= 0 || sheet.imageHeight <= 0
+    || (loadedW == sheet.imageWidth && loadedH == sheet.imageHeight))
   {
     return IslandTexRect{
       static_cast<double>(island.x),
@@ -1169,23 +1178,26 @@ IslandTexRect resolveIslandTexRect(
       static_cast<double>(island.height)};
   }
 
-  const auto scaled = scaledIslandsForTextureSize(sheet, loadedSize, logger);
-  for (const auto& s : scaled)
+  if (logger != nullptr)
   {
-    if (s.id == island.id)
-    {
-      return IslandTexRect{
-        static_cast<double>(s.x),
-        static_cast<double>(s.y),
-        static_cast<double>(s.width),
-        static_cast<double>(s.height)};
-    }
+    logger->info() << "Hotspot sheet '" << sheet.name << "' authored at "
+                   << sheet.imageWidth << "x" << sheet.imageHeight
+                   << " scaled to loaded editor image " << loadedW << "x" << loadedH;
   }
+
+  const double sx = static_cast<double>(loadedW) / static_cast<double>(sheet.imageWidth);
+  const double sy = static_cast<double>(loadedH) / static_cast<double>(sheet.imageHeight);
+  const int rx = static_cast<int>(std::llround(static_cast<double>(island.x) * sx));
+  const int ry = static_cast<int>(std::llround(static_cast<double>(island.y) * sy));
+  const int rw = std::max(
+    1, static_cast<int>(std::llround(static_cast<double>(island.width) * sx)));
+  const int rh = std::max(
+    1, static_cast<int>(std::llround(static_cast<double>(island.height) * sy)));
   return IslandTexRect{
-    static_cast<double>(island.x),
-    static_cast<double>(island.y),
-    static_cast<double>(island.width),
-    static_cast<double>(island.height)};
+    static_cast<double>(rx),
+    static_cast<double>(ry),
+    static_cast<double>(rw),
+    static_cast<double>(rh)};
 }
 
 const HotspotIsland* findIslandById(const HotspotSheet& sheet, const uint32_t islandId)
@@ -1418,7 +1430,14 @@ bool checkHotspotMaterialUsable(
   return true;
 }
 
-std::optional<HotspotFitChoice> chooseHotspotIsland(
+struct PolygonChooseContext
+{
+  const std::vector<vm::vec2d>* facePoly2d = nullptr;
+  std::function<std::optional<vm::vec2f>(const HotspotIsland&)> resolveLoadedSize;
+  bool collapsedPolePatch = false;
+};
+
+std::optional<HotspotFitChoice> chooseHotspotIslandInternal(
   const HotspotSheet& sheet,
   const std::string& sheetKey,
   const HotspotSessionState* sessionState,
@@ -1428,7 +1447,8 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
   const vm::vec3d& faceNormal,
   const HotspotFitOptions& options,
   const std::optional<uint32_t>& currentIslandId,
-  bool& allRegionsDisabled)
+  bool& allRegionsDisabled,
+  const PolygonChooseContext* polyCtx)
 {
   allRegionsDisabled = false;
   if (sheet.islands.empty())
@@ -1436,25 +1456,66 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
     return std::nullopt;
   }
 
+  const double density = safeDensity(sheet);
   const auto maxStretch = effectiveMaxStretch(sheet);
+  const double ins = static_cast<double>(std::max(0, sheet.inset));
   const auto hash =
     hashFaceKey(faceCenter, faceNormal, options.mapSeed, options.rerollSalt);
   const uint64_t appSalt = options.applicationSalt.value_or(
     sessionState != nullptr ? sessionState->applicationCounter() : 0ull);
   const uint64_t effectiveHash = fnv1aMix(hash, appSalt);
 
+  struct PickResult
+  {
+    int bestTurn = 0;
+    HotspotFitMetrics metrics;
+    int polyShift = 0;
+    bool polyMirrored = false;
+    bool hasPolySol = false;
+  };
+
   const auto pickTurnForIsland = [&](const HotspotIsland& island,
-                                     const bool useRandomRot)
-    -> std::tuple<int, HotspotFitMetrics, int> {
+                                     const bool useRandomRot) -> PickResult {
     const bool turnsAllowed = options.allowTurns && island.allowTurns;
-    const auto m0 = evaluateIslandMetrics(island, sheet.density, faceW, faceH, 0, maxStretch);
+    if (
+      island.isPolygon() && polyCtx != nullptr && polyCtx->facePoly2d != nullptr
+      && polyCtx->facePoly2d->size() >= 3u && polyCtx->resolveLoadedSize)
+    {
+      if (const auto loadedSize = polyCtx->resolveLoadedSize(island);
+          loadedSize && loadedSize->x() > 1.0f && loadedSize->y() > 1.0f)
+      {
+        const auto texPoly = resolveIslandTexPolygon(sheet, island, *loadedSize);
+        const auto texPolyIn = insetConvexPolygon2d(texPoly, ins);
+        const auto rect = resolveIslandTexRect(sheet, island, *loadedSize, nullptr);
+        const auto [idealScaleU, idealScaleV] =
+          resolveIdealTexelScales(sheet, island, rect.width, rect.height, rect.width, rect.height);
+        const auto rotHash = fnv1aMix(
+          effectiveHash, 0x524F54415445ull ^ effectiveHotspotIslandSeed(island));
+        const auto sol = solveFacePolygonToIsland(
+          *polyCtx->facePoly2d,
+          texPolyIn,
+          idealScaleU,
+          idealScaleV,
+          maxStretch,
+          island.allowMirror,
+          std::nullopt,
+          useRandomRot,
+          rotHash);
+        if (sol.valid)
+        {
+          return PickResult{0, sol.metrics, sol.shift, sol.mirrored, true};
+        }
+      }
+    }
+
+    const auto m0 = evaluateIslandMetrics(island, density, faceW, faceH, 0, maxStretch);
     int bestTurn = 0;
     auto bestM = m0;
 
     if (turnsAllowed && !island.isPolygon())
     {
       const auto m1 =
-        evaluateIslandMetrics(island, sheet.density, faceW, faceH, 1, maxStretch);
+        evaluateIslandMetrics(island, density, faceW, faceH, 1, maxStretch);
       if (isBetterMetrics(m1, bestM))
       {
         bestM = m1;
@@ -1466,18 +1527,19 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
         const auto rotHash = fnv1aMix(
           effectiveHash,
           0x524F54415445ull ^ effectiveHotspotIslandSeed(island));
-        auto validTurns = std::vector<int>{};
+        auto validTurns = std::array<int, 4>{};
+        size_t validCount = 0u;
         for (int t = 0; t < 4; ++t)
         {
           const auto& mt = (t % 2 == 0) ? m0 : m1;
           if (bestM.feasible ? mt.feasible : (std::abs(mt.violation - bestM.violation) <= 1e-6 && std::abs(mt.quality - bestM.quality) <= 1e-6))
           {
-            validTurns.push_back(t);
+            validTurns[validCount++] = t;
           }
         }
-        if (!validTurns.empty())
+        if (validCount > 0u)
         {
-          bestTurn = validTurns[static_cast<size_t>(rotHash % validTurns.size())];
+          bestTurn = validTurns[static_cast<size_t>(rotHash % validCount)];
           bestM = (bestTurn % 2 == 0) ? m0 : m1;
         }
       }
@@ -1491,7 +1553,7 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
         0x524F54415445ull ^ effectiveHotspotIslandSeed(island));
       polyShift = static_cast<int>(rotHash % island.vertices.size());
     }
-    return {bestTurn, bestM, polyShift};
+    return PickResult{bestTurn, bestM, polyShift, false, false};
   };
 
   // Direct island assignment (e.g. double-click in UV editor, HS D12)
@@ -1505,9 +1567,9 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
 
     const bool useRandomRot =
       sessionState != nullptr && sessionState->isIslandRandomRotation(sheetKey, forced->id);
-    const auto [bestTurn, bestM, polyShift] = pickTurnForIsland(*forced, useRandomRot);
+    const auto pr = pickTurnForIsland(*forced, useRandomRot);
     return HotspotFitChoice{
-      forced->id, bestTurn, false, false, bestM.feasible, bestM.quality, polyShift};
+      forced->id, pr.bestTurn, pr.polyMirrored, false, pr.metrics.feasible, pr.metrics.quality, pr.polyShift};
   }
 
   // Filter enabled islands according to session state
@@ -1584,10 +1646,10 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
     const auto* picked = enabledIslands[static_cast<size_t>(nextIdx)];
     const bool useRandomRot =
       sessionState != nullptr && sessionState->isIslandRandomRotation(sheetKey, picked->id);
-    const auto [bestTurn, bestM, polyShift] = pickTurnForIsland(*picked, useRandomRot);
+    const auto pr = pickTurnForIsland(*picked, useRandomRot);
 
     return HotspotFitChoice{
-      picked->id, bestTurn, false, false, bestM.feasible, bestM.quality, polyShift};
+      picked->id, pr.bestTurn, pr.polyMirrored, false, pr.metrics.feasible, pr.metrics.quality, pr.polyShift};
   }
 
   struct Candidate
@@ -1595,6 +1657,8 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
     const HotspotIsland* island = nullptr;
     int bestTurn = 0;
     int polyShift = 0;
+    bool polyMirrored = false;
+    bool hasPolySol = false;
     HotspotFitMetrics metrics;
     double weight = 1.0;
   };
@@ -1610,22 +1674,77 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
   {
     const bool useRandomRot =
       sessionState != nullptr && sessionState->isIslandRandomRotation(sheetKey, island->id);
-    const auto [bestTurn, bestM, polyShift] = pickTurnForIsland(*island, useRandomRot);
+    const auto pr = pickTurnForIsland(*island, useRandomRot);
+    const double safeWeight =
+      (std::isfinite(island->weight) && island->weight > 0.001) ? island->weight : 0.001;
 
-    const auto candidate =
-      Candidate{island, bestTurn, polyShift, bestM, std::max(island->weight, 0.001)};
-    if (bestM.feasible)
+    const auto candidate = Candidate{
+      island,
+      pr.bestTurn,
+      pr.polyShift,
+      pr.polyMirrored,
+      pr.hasPolySol,
+      pr.metrics,
+      safeWeight};
+    if (pr.metrics.feasible)
     {
       feasibleCandidates.push_back(candidate);
     }
     if (
-      bestFallback.island == nullptr || isBetterMetrics(bestM, bestFallback.metrics)
-      || (bestM.feasible == bestFallback.metrics.feasible
-          && std::abs(bestM.violation - bestFallback.metrics.violation) <= 1e-9
-          && std::abs(bestM.quality - bestFallback.metrics.quality) <= 1e-9
+      bestFallback.island == nullptr || isBetterMetrics(pr.metrics, bestFallback.metrics)
+      || (pr.metrics.feasible == bestFallback.metrics.feasible
+          && std::abs(pr.metrics.violation - bestFallback.metrics.violation) <= 1e-9
+          && std::abs(pr.metrics.quality - bestFallback.metrics.quality) <= 1e-9
           && island->id < bestFallback.island->id))
     {
       bestFallback = candidate;
+    }
+  }
+
+  // On a collapsed-pole triangular patch (dome gore / fan), when feasible 3-vertex
+  // triangle islands exist whose quality is competitive with the best feasible candidate,
+  // filter the feasible pool to those 3-vertex triangles so rectangular AABBs don't drown
+  // them out while still applying full quality/directional/sliding-weight selection.
+  if (polyCtx != nullptr && polyCtx->collapsedPolePatch && !feasibleCandidates.empty())
+  {
+    double bestOverallQ = std::numeric_limits<double>::max();
+    double bestTriQ = std::numeric_limits<double>::max();
+    auto triCandidates = std::vector<Candidate>{};
+    for (const auto& c : feasibleCandidates)
+    {
+      bestOverallQ = std::min(bestOverallQ, c.metrics.quality);
+      if (c.island->isPolygon() && c.island->vertices.size() == 3u)
+      {
+        bestTriQ = std::min(bestTriQ, c.metrics.quality);
+        triCandidates.push_back(c);
+      }
+    }
+    if (!triCandidates.empty() && bestTriQ <= bestOverallQ + 0.15)
+    {
+      feasibleCandidates = std::move(triCandidates);
+    }
+  }
+  else if (
+    polyCtx != nullptr && !polyCtx->collapsedPolePatch && polyCtx->facePoly2d != nullptr
+    && polyCtx->facePoly2d->size() >= 3u && !feasibleCandidates.empty())
+  {
+    double bestOverallQ = std::numeric_limits<double>::max();
+    double bestPolyQ = std::numeric_limits<double>::max();
+    auto polyCandidates = std::vector<Candidate>{};
+    for (const auto& c : feasibleCandidates)
+    {
+      bestOverallQ = std::min(bestOverallQ, c.metrics.quality);
+      if (
+        c.hasPolySol && c.island->isPolygon()
+        && c.island->vertices.size() == polyCtx->facePoly2d->size())
+      {
+        bestPolyQ = std::min(bestPolyQ, c.metrics.quality);
+        polyCandidates.push_back(c);
+      }
+    }
+    if (!polyCandidates.empty() && bestPolyQ <= bestOverallQ + 0.15)
+    {
+      feasibleCandidates = std::move(polyCandidates);
     }
   }
 
@@ -1636,11 +1755,20 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
     withinTolerance = true;
 
     const auto worldSpan = [&](const HotspotIsland& isl) {
-      return islandWorldSize(isl, sheet.density);
+      return islandWorldSize(isl, density);
     };
     const auto worldArea = [&](const HotspotIsland& isl) {
       const auto s = worldSpan(isl);
-      return s.x() * s.y();
+      const double aabb = s.x() * s.y();
+      if (!isl.isPolygon() || isl.width <= 0 || isl.height <= 0)
+      {
+        return aabb;
+      }
+      const double polyPxArea =
+        0.5 * static_cast<double>(std::abs(hotspotPolygonSignedArea2(isl.vertices)));
+      const double boxPxArea =
+        static_cast<double>(isl.width) * static_cast<double>(isl.height);
+      return aabb * (polyPxArea / std::max(1.0, boxPxArea));
     };
 
     // Find best feasible candidate (lowest quality; tie-break by larger area then lower ID)
@@ -1662,18 +1790,37 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
 
     const double qMin = bestCand->metrics.quality;
     const auto bestSpan = worldSpan(*bestCand->island);
-    const double bestArea = bestSpan.x() * bestSpan.y();
+    const double bestArea = worldArea(*bestCand->island);
+
+    // Canonical face-aligned footprint (uExt along faceW, vExt along faceH) accounting for
+    // each candidate's own bestTurn so mixed TrimU/TrimV/Island comparisons use matching axes.
+    const auto faceFootprint = [&](const Candidate& c) -> std::pair<double, double> {
+      const double fw = (c.bestTurn % 2 == 0) ? faceW : faceH;
+      const double fh = (c.bestTurn % 2 == 0) ? faceH : faceW;
+      const auto s = worldSpan(*c.island);
+      double uExt = s.x();
+      double vExt = s.y();
+      if (c.island->kind == HotspotIslandKind::TrimU)
+      {
+        uExt = fw;
+      }
+      else if (c.island->kind == HotspotIslandKind::TrimV)
+      {
+        vExt = fh;
+      }
+      return (c.bestTurn % 2 == 0) ? std::pair{uExt, vExt} : std::pair{vExt, uExt};
+    };
+    const auto [bestFaceW, bestFaceH] = faceFootprint(*bestCand);
 
     // Directional rule: bigger regions may sometimes supercede smaller/exact regions via
     // sliding application weights, but smaller regions NEVER supercede bigger regions.
     const auto isStrictlySmallerThanBest = [&](const Candidate& c) -> bool {
       const auto cSpan = worldSpan(*c.island);
-      const double cArea = cSpan.x() * cSpan.y();
       const auto ck = c.island->kind;
       const auto bk = bestCand->island->kind;
       if (ck == HotspotIslandKind::Island && bk == HotspotIslandKind::Island)
       {
-        return cArea < bestArea * 0.999;
+        return worldArea(*c.island) < bestArea * 0.999;
       }
       if (ck == HotspotIslandKind::TrimU && bk == HotspotIslandKind::TrimU)
       {
@@ -1683,23 +1830,8 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
       {
         return cSpan.x() < bestSpan.x() * 0.999;
       }
-      if (ck == HotspotIslandKind::TrimU)
-      {
-        const double fh = (c.bestTurn % 2 == 0) ? faceH : faceW;
-        return cSpan.y() < std::min(fh, bestSpan.y()) * 0.999;
-      }
-      if (ck == HotspotIslandKind::TrimV)
-      {
-        const double fw = (c.bestTurn % 2 == 0) ? faceW : faceH;
-        return cSpan.x() < std::min(fw, bestSpan.x()) * 0.999;
-      }
-      if (bk == HotspotIslandKind::TrimU)
-      {
-        const double fw = (c.bestTurn % 2 == 0) ? faceW : faceH;
-        return cSpan.y() < bestSpan.y() * 0.999 || cSpan.x() < fw * 0.999;
-      }
-      const double fh = (c.bestTurn % 2 == 0) ? faceH : faceW;
-      return cSpan.x() < bestSpan.x() * 0.999 || cSpan.y() < fh * 0.999;
+      const auto [cfw, cfh] = faceFootprint(c);
+      return cfw < bestFaceW * 0.999 || cfh < bestFaceH * 0.999;
     };
 
     struct WeightedCandidate
@@ -1779,7 +1911,12 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
 
   bool mirrorU = false;
   bool mirrorV = false;
-  if (chosen.island->allowMirror)
+  if (chosen.hasPolySol)
+  {
+    mirrorU = chosen.polyMirrored;
+    mirrorV = false;
+  }
+  else if (chosen.island->allowMirror)
   {
     mirrorU = ((effectiveHash >> 5) & 1u) != 0u;
     if (turnsAllowed)
@@ -1796,6 +1933,32 @@ std::optional<HotspotFitChoice> chooseHotspotIsland(
     withinTolerance,
     chosen.metrics.quality,
     chosen.polyShift};
+}
+
+std::optional<HotspotFitChoice> chooseHotspotIsland(
+  const HotspotSheet& sheet,
+  const std::string& sheetKey,
+  const HotspotSessionState* sessionState,
+  const double faceW,
+  const double faceH,
+  const vm::vec3d& faceCenter,
+  const vm::vec3d& faceNormal,
+  const HotspotFitOptions& options,
+  const std::optional<uint32_t>& currentIslandId,
+  bool& allRegionsDisabled)
+{
+  return chooseHotspotIslandInternal(
+    sheet,
+    sheetKey,
+    sessionState,
+    faceW,
+    faceH,
+    faceCenter,
+    faceNormal,
+    options,
+    currentIslandId,
+    allRegionsDisabled,
+    nullptr);
 }
 
 Result<void> applyHotspotIslandToFace(
@@ -1857,7 +2020,7 @@ Result<void> applyHotspotIslandToFace(
 
     const auto rect = resolveIslandTexRect(sheet, island, loadedSize, logger);
     const auto [idealScaleU, idealScaleV] =
-      resolveIdealTexelScales(sheet, island, rect.width, rect.height);
+      resolveIdealTexelScales(sheet, island, rect.width, rect.height, rect.width, rect.height);
 
     const auto sol = solveFacePolygonToIsland(
       facePoly,
@@ -1869,7 +2032,7 @@ Result<void> applyHotspotIslandToFace(
       polygonShift,
       false,
       0u,
-      std::optional<bool>{island.allowMirror && (mirrorU || mirrorV)});
+      std::optional<bool>{island.allowMirror && (mirrorU != mirrorV)});
     if (!sol.valid)
     {
       return Error{"Could not solve polygonal hotspot UV mapping"};
@@ -1943,9 +2106,10 @@ Result<void> applyHotspotIslandToFace(
   const auto texV1 = rect.y + rect.height - effInsetV;
   const auto effH = std::max(1.0, texV1 - texV0);
 
-  const auto density = std::max(sheet.density, 1e-4);
+  const auto density = safeDensity(sheet);
+  const auto worldSz = islandWorldSize(island, density);
   const auto [idealScaleU, idealScaleV] =
-    resolveIdealTexelScales(sheet, island, effW, effH);
+    resolveIdealTexelScales(sheet, island, effW, effH, rect.width, rect.height);
 
   double scaleU = 1.0;
   double offsetU = 0.0;
@@ -1958,9 +2122,7 @@ Result<void> applyHotspotIslandToFace(
     const double rV = std::clamp(rawRV, HotspotMinCompressRatio, HotspotMaxStretchRatio);
     const double absScaleV = idealScaleV * rV;
     const auto baseScaleU =
-      (island.worldWidth > 1e-6 && rect.width > 0.0)
-        ? (island.worldWidth / rect.width)
-        : (1.0 / density);
+      (rect.width > 0.0) ? (worldSz.x() / rect.width) : (1.0 / density);
     // Match V's compression/stretch ratio so TrimU keeps a clean 1.00 aspect ratio.
     const double absScaleU = baseScaleU * rV;
     scaleU = mirrorU ? -absScaleU : absScaleU;
@@ -1974,9 +2136,7 @@ Result<void> applyHotspotIslandToFace(
     const double rU = std::clamp(rawRU, HotspotMinCompressRatio, HotspotMaxStretchRatio);
     const double absScaleU = idealScaleU * rU;
     const auto baseScaleV =
-      (island.worldHeight > 1e-6 && rect.height > 0.0)
-        ? (island.worldHeight / rect.height)
-        : (1.0 / density);
+      (rect.height > 0.0) ? (worldSz.y() / rect.height) : (1.0 / density);
     const double absScaleV = baseScaleV * rU;
     scaleU = mirrorU ? -absScaleU : absScaleU;
     offsetU = (mirrorU ? texU1 : texU0) - tb.pUMin / scaleU;
@@ -2079,7 +2239,31 @@ HotspotFitResult fitBrushFaceToHotspotSheet(
   }
 
   const auto hashCenter = overrideHashCenter ? *overrideHashCenter : face.boundsCenter();
-  auto choice = chooseHotspotIsland(
+  const bool hasAnyPolygon =
+    std::ranges::any_of(sheet.islands, [](const auto& isl) { return isl.isPolygon(); });
+  auto facePoly2d = std::vector<vm::vec2d>{};
+  auto polyCtx = PolygonChooseContext{};
+  const PolygonChooseContext* polyCtxPtr = nullptr;
+  if (hasAnyPolygon && !overrideFrame)
+  {
+    facePoly2d = extractFacePolygon2d(face, frame);
+    if (facePoly2d.size() >= 3u)
+    {
+      polyCtx.facePoly2d = &facePoly2d;
+      polyCtx.resolveLoadedSize = [&](const HotspotIsland& island) -> std::optional<vm::vec2f> {
+        const auto matName = resolveIslandMaterialName(sheet, island, face.materialName());
+        const auto* mat = resolveMaterialPtr(face, matName, materialManager);
+        if (!mat || !mat->texture())
+        {
+          return std::nullopt;
+        }
+        return mat->texture()->sizef();
+      };
+      polyCtxPtr = &polyCtx;
+    }
+  }
+
+  auto choice = chooseHotspotIslandInternal(
     sheet,
     sheetKey,
     sessionState,
@@ -2089,102 +2273,8 @@ HotspotFitResult fitBrushFaceToHotspotSheet(
     face.boundary().normal,
     options,
     currentIslandId,
-    result.allRegionsDisabled);
-
-  // If the sheet contains polygonal islands and we're not forcing/cycling, evaluate exact
-  // vertex-count-matching polygonal islands against the face polygon so triangles/hexagons
-  // prefer matching polygonal islands and get accurate discrete symmetry random shifts.
-  const bool hasAnyPolygon =
-    std::ranges::any_of(sheet.islands, [](const auto& isl) { return isl.isPolygon(); });
-  if (
-    hasAnyPolygon && !overrideFrame && !options.forceIslandId.has_value()
-    && options.islandCycleDelta == 0 && !result.allRegionsDisabled)
-  {
-    const auto facePoly = extractFacePolygon2d(face, frame);
-    if (facePoly.size() >= 3u)
-    {
-      const auto maxStretch = effectiveMaxStretch(sheet);
-      const auto ins = static_cast<double>(std::max(0, sheet.inset));
-      const auto hash =
-        hashFaceKey(hashCenter, face.boundary().normal, options.mapSeed, options.rerollSalt);
-      const uint64_t appSalt = options.applicationSalt.value_or(
-        sessionState != nullptr ? sessionState->applicationCounter() : 0ull);
-      const uint64_t effectiveHash = fnv1aMix(hash, appSalt);
-
-      std::optional<HotspotFitChoice> bestPolyChoice;
-      HotspotFitMetrics bestPolyMetrics{};
-      bestPolyMetrics.violation = std::numeric_limits<double>::max();
-      bestPolyMetrics.quality = std::numeric_limits<double>::max();
-
-      for (const auto& island : sheet.islands)
-      {
-        if (!island.isPolygon())
-        {
-          continue;
-        }
-        if (sessionState && !sessionState->isIslandEnabled(sheetKey, island.id))
-        {
-          continue;
-        }
-        if (!options.restrictToMaterialName.empty())
-        {
-          const auto matName = resolveIslandMaterialName(sheet, island, {});
-          if (!kdl::ci::str_is_equal(matName, options.restrictToMaterialName))
-          {
-            continue;
-          }
-        }
-        if (island.vertices.size() != facePoly.size())
-        {
-          continue;
-        }
-        const auto targetMatName =
-          resolveIslandMaterialName(sheet, island, face.materialName());
-        const auto* mat = resolveMaterialPtr(face, targetMatName, materialManager);
-        if (!mat || !mat->texture())
-        {
-          continue;
-        }
-        const auto loadedSize = mat->texture()->sizef();
-        if (loadedSize.x() <= 1.0f || loadedSize.y() <= 1.0f)
-        {
-          continue;
-        }
-        const auto texPoly = resolveIslandTexPolygon(sheet, island, loadedSize);
-        const auto texPolyIn = insetConvexPolygon2d(texPoly, ins);
-        const auto rect = resolveIslandTexRect(sheet, island, loadedSize, nullptr);
-        const auto [idealScaleU, idealScaleV] =
-          resolveIdealTexelScales(sheet, island, rect.width, rect.height);
-
-        const bool useRandomRot =
-          sessionState != nullptr && sessionState->isIslandRandomRotation(sheetKey, island.id);
-        const auto rotHash = fnv1aMix(
-          effectiveHash, 0x524F54415445ull ^ effectiveHotspotIslandSeed(island));
-        const auto sol = solveFacePolygonToIsland(
-          facePoly,
-          texPolyIn,
-          idealScaleU,
-          idealScaleV,
-          maxStretch,
-          island.allowMirror,
-          std::nullopt,
-          useRandomRot,
-          rotHash);
-        if (sol.valid && sol.metrics.feasible
-            && (!bestPolyChoice.has_value() || isBetterMetrics(sol.metrics, bestPolyMetrics)))
-        {
-          bestPolyMetrics = sol.metrics;
-          bestPolyChoice = HotspotFitChoice{
-            island.id, 0, sol.mirrored, false, true, sol.metrics.quality, sol.shift};
-        }
-      }
-
-      if (bestPolyChoice.has_value())
-      {
-        choice = bestPolyChoice;
-      }
-    }
-  }
+    result.allRegionsDisabled,
+    polyCtxPtr);
 
   if (!choice)
   {
@@ -2272,18 +2362,28 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
   const auto texW = static_cast<double>(loadedSize.x());
   const auto texH = static_cast<double>(loadedSize.y());
 
+  const bool hasAnyPolygon = std::ranges::any_of(
+    sheet.islands, [](const auto& is) { return is.isPolygon(); });
+
   double minU = std::numeric_limits<double>::max();
   double maxU = std::numeric_limits<double>::lowest();
   double minV = std::numeric_limits<double>::max();
   double maxV = std::numeric_limits<double>::lowest();
   auto faceTexVerts = std::vector<vm::vec2d>{};
+  if (hasAnyPolygon)
+  {
+    faceTexVerts.reserve(face.vertexCount());
+  }
 
   for (const auto* vertex : face.vertices())
   {
     const auto uv = face.uvCoords(vertex->position());
     const auto tu = static_cast<double>(uv.x()) * texW;
     const auto tv = static_cast<double>(uv.y()) * texH;
-    faceTexVerts.emplace_back(tu, tv);
+    if (hasAnyPolygon)
+    {
+      faceTexVerts.emplace_back(tu, tv);
+    }
     minU = std::min(minU, tu);
     maxU = std::max(maxU, tu);
     minV = std::min(minV, tv);
@@ -2305,13 +2405,6 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
   const auto relMinV = minV - shiftV;
   const auto relMaxV = maxV - shiftV;
 
-  auto relFaceTexVerts = std::vector<vm::vec2d>{};
-  relFaceTexVerts.reserve(faceTexVerts.size());
-  for (const auto& pt : faceTexVerts)
-  {
-    relFaceTexVerts.emplace_back(pt.x() - shiftU, pt.y() - shiftV);
-  }
-
   const auto ins = static_cast<double>(std::max(0, sheet.inset));
   const auto scale = face.uvAttributes().scale;
   const bool mirrorU = scale.x() < 0.0f;
@@ -2325,7 +2418,6 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
   const auto scaledIslandsStorage =
     needsScale ? scaledIslandsForTextureSize(sheet, loadedSize, nullptr)
                : std::vector<HotspotIsland>{};
-  const auto& detectIslands = needsScale ? scaledIslandsStorage : sheet.islands;
 
   const auto wrappedTexelDiff = [](const double a, const double b, const double period) {
     if (period <= 1e-6)
@@ -2352,6 +2444,45 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
   const auto absFaceScaleU = std::abs(static_cast<double>(scale.x()));
   const auto absFaceScaleV = std::abs(static_cast<double>(scale.y()));
 
+  // Lazily compute faceFrame (and polygon vertex buffers only when sheet contains polygons).
+  std::optional<HotspotFaceFrame> cachedFaceFrame;
+  const auto getFaceFrame = [&]() -> const HotspotFaceFrame& {
+    if (!cachedFaceFrame)
+    {
+      cachedFaceFrame = computeHotspotFaceFrame(face);
+    }
+    return *cachedFaceFrame;
+  };
+
+  auto canonicalFacePoly2d = std::vector<vm::vec2d>{};
+  auto relPolyVerts = std::vector<vm::vec2d>{};
+  if (hasAnyPolygon)
+  {
+    const auto& faceFrame = getFaceFrame();
+    canonicalFacePoly2d.reserve(faceTexVerts.size());
+    for (const auto* vertex : face.vertices())
+    {
+      const auto p = vertex->position();
+      canonicalFacePoly2d.emplace_back(
+        vm::dot(p, faceFrame.uAxis), vm::dot(p, faceFrame.vAxis));
+    }
+    const bool reverseFaceOrder =
+      canonicalFacePoly2d.size() >= 3u && polySignedArea2d(canonicalFacePoly2d) < 0.0;
+    if (reverseFaceOrder)
+    {
+      std::ranges::reverse(canonicalFacePoly2d);
+    }
+    relPolyVerts.reserve(faceTexVerts.size());
+    for (const auto& pt : faceTexVerts)
+    {
+      relPolyVerts.emplace_back(pt.x() - shiftU, pt.y() - shiftV);
+    }
+    if (reverseFaceOrder)
+    {
+      std::ranges::reverse(relPolyVerts);
+    }
+  }
+
   // Pass 0: exact Island / Polygon match; Pass 1: exact TrimU/TrimV match;
   // Pass 2: clamped-stretch / compressed / aspect-clamped match.
   // Within each pass, pick the match whose idealScale best matches the face's scale so
@@ -2361,60 +2492,113 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
     std::optional<HotspotDetectedFit> bestPassMatch;
     double bestScaleErr = std::numeric_limits<double>::max();
 
-    for (const auto& island : detectIslands)
+    for (size_t idx = 0u; idx < sheet.islands.size(); ++idx)
     {
-      const bool isTrim = island.kind != HotspotIslandKind::Island;
+      const auto& origIsland = sheet.islands[idx];
+      const auto& scaledIsland =
+        (needsScale && idx < scaledIslandsStorage.size()) ? scaledIslandsStorage[idx]
+                                                          : origIsland;
+      const bool isTrim = origIsland.kind != HotspotIslandKind::Island;
       if ((pass == 0 && isTrim) || (pass == 1 && !isTrim))
       {
         continue;
       }
 
-      if (sheet.looseMode && !island.sourceMaterial.empty()
-          && !kdl::ci::str_is_equal(face.materialName(), island.sourceMaterial))
+      if (sheet.looseMode && !origIsland.sourceMaterial.empty()
+          && !kdl::ci::str_is_equal(face.materialName(), origIsland.sourceMaterial))
       {
         continue;
       }
 
-      if (island.isPolygon())
+      if (origIsland.isPolygon())
       {
         if (pass != 0)
         {
           continue;
         }
-        const auto texPoly = resolveIslandTexPolygon(sheet, island, loadedSize);
+        const auto texPoly = resolveIslandTexPolygon(sheet, origIsland, loadedSize);
         const auto texPolyIn = insetConvexPolygon2d(texPoly, ins);
-        const bool allInside = std::ranges::all_of(relFaceTexVerts, [&](const auto& pt) {
+        const bool allInside = std::ranges::all_of(relPolyVerts, [&](const auto& pt) {
           return pointInPolyWithMargin2d(pt, texPoly, 0.5);
         });
-        if (allInside && relFaceTexVerts.size() >= 3u)
+        if (allInside && relPolyVerts.size() >= 3u)
         {
-          const double faceArea = std::abs(polySignedArea2d(relFaceTexVerts));
+          const double faceArea = std::abs(polySignedArea2d(relPolyVerts));
           const double polyArea = std::max(1.0, std::abs(polySignedArea2d(texPolyIn)));
           if (faceArea >= 0.15 * polyArea)
           {
-            int detectedShift = 0;
-            double bestDistSq = std::numeric_limits<double>::max();
-            for (size_t vi = 0; vi < texPolyIn.size(); ++vi)
+            auto orientedIsland = texPolyIn;
+            if (polySignedArea2d(orientedIsland) < 0.0)
             {
-              const double dx = relFaceTexVerts[0].x() - texPolyIn[vi].x();
-              const double dy = relFaceTexVerts[0].y() - texPolyIn[vi].y();
-              const double d2 = dx * dx + dy * dy;
-              if (d2 < bestDistSq)
-              {
-                bestDistSq = d2;
-                detectedShift = static_cast<int>(vi);
-              }
+              std::ranges::reverse(orientedIsland);
             }
+            const bool detectedMirror = polySignedArea2d(relPolyVerts) < 0.0;
+
             const auto rectP =
-              (sheet.looseMode && !island.sourceMaterial.empty())
+              (sheet.looseMode && !origIsland.sourceMaterial.empty())
                 ? IslandTexRect{0.0, 0.0, texW, texH}
                 : IslandTexRect{
-                    static_cast<double>(island.x),
-                    static_cast<double>(island.y),
-                    static_cast<double>(island.width),
-                    static_cast<double>(island.height)};
-            const auto [iScaleU, iScaleV] =
-              resolveIdealTexelScales(sheet, island, rectP.width, rectP.height);
+                    static_cast<double>(scaledIsland.x),
+                    static_cast<double>(scaledIsland.y),
+                    static_cast<double>(scaledIsland.width),
+                    static_cast<double>(scaledIsland.height)};
+            const auto [iScaleU, iScaleV] = resolveIdealTexelScales(
+              sheet, origIsland, rectP.width, rectP.height, rectP.width, rectP.height);
+
+            int detectedShift = 0;
+            if (relPolyVerts.size() == orientedIsland.size())
+            {
+              double bestDistSq = std::numeric_limits<double>::max();
+              for (size_t vi = 0; vi < orientedIsland.size(); ++vi)
+              {
+                const double dx = relPolyVerts[0].x() - orientedIsland[vi].x();
+                const double dy = relPolyVerts[0].y() - orientedIsland[vi].y();
+                const double d2 = dx * dx + dy * dy;
+                if (d2 < bestDistSq)
+                {
+                  bestDistSq = d2;
+                  detectedShift = static_cast<int>(vi);
+                }
+              }
+            }
+            else if (
+              canonicalFacePoly2d.size() == relPolyVerts.size()
+              && isConvexPoly2d(orientedIsland))
+            {
+              double bestErr = std::numeric_limits<double>::max();
+              for (size_t s = 0; s < orientedIsland.size(); ++s)
+              {
+                const auto sol = solveFacePolygonToIsland(
+                  canonicalFacePoly2d,
+                  orientedIsland,
+                  iScaleU,
+                  iScaleV,
+                  effectiveMaxStretch(sheet),
+                  origIsland.allowMirror,
+                  static_cast<int>(s),
+                  false,
+                  0u,
+                  std::optional<bool>{detectedMirror});
+                if (!sol.valid)
+                {
+                  continue;
+                }
+                double err = 0.0;
+                for (size_t i = 0; i < canonicalFacePoly2d.size(); ++i)
+                {
+                  const auto mapped = sol.affine.apply(canonicalFacePoly2d[i]);
+                  const double dx = mapped.x() - relPolyVerts[i].x();
+                  const double dy = mapped.y() - relPolyVerts[i].y();
+                  err += dx * dx + dy * dy;
+                }
+                if (err < bestErr)
+                {
+                  bestErr = err;
+                  detectedShift = static_cast<int>(s);
+                }
+              }
+            }
+
             const double scaleErr =
               std::abs(std::log(std::max(absFaceScaleU, 1e-6) / std::max(iScaleU, 1e-6)))
               + std::abs(std::log(std::max(absFaceScaleV, 1e-6) / std::max(iScaleV, 1e-6)));
@@ -2422,7 +2606,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
             {
               bestScaleErr = scaleErr;
               bestPassMatch = HotspotDetectedFit{
-                island.id, 0, mirrorU, mirrorV, false, detectedShift};
+                origIsland.id, 0, detectedMirror, false, false, detectedShift};
             }
           }
         }
@@ -2430,14 +2614,14 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
       }
 
       const auto rect =
-        (sheet.looseMode && !island.sourceMaterial.empty())
+        (sheet.looseMode && !origIsland.sourceMaterial.empty())
           ? IslandTexRect{
               0.0, 0.0, static_cast<double>(loadedSize.x()), static_cast<double>(loadedSize.y())}
           : IslandTexRect{
-              static_cast<double>(island.x),
-              static_cast<double>(island.y),
-              static_cast<double>(island.width),
-              static_cast<double>(island.height)};
+              static_cast<double>(scaledIsland.x),
+              static_cast<double>(scaledIsland.y),
+              static_cast<double>(scaledIsland.width),
+              static_cast<double>(scaledIsland.height)};
       const auto effInsU = (rect.width > 2.0 * ins + 1.0) ? ins : 0.0;
       const auto effInsV = (rect.height > 2.0 * ins + 1.0) ? ins : 0.0;
 
@@ -2448,7 +2632,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
       const auto effW = std::max(1.0, u1 - u0);
       const auto effH = std::max(1.0, v1 - v0);
       const auto [idealScaleU, idealScaleV] =
-        resolveIdealTexelScales(sheet, island, effW, effH);
+        resolveIdealTexelScales(sheet, origIsland, effW, effH, rect.width, rect.height);
 
       const auto matchU = std::abs(relMinU - u0) <= DetectTexelTolerance
                           && std::abs(relMaxU - u1) <= DetectTexelTolerance;
@@ -2458,7 +2642,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
       bool matched = false;
       if (pass < 2)
       {
-        switch (island.kind)
+        switch (origIsland.kind)
         {
         case HotspotIslandKind::Island:
           matched = matchU && matchV;
@@ -2498,7 +2682,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
         const auto clampedMatchV =
           matchV || (scaleMatchesClamp(absFaceScaleV, idealScaleV) && startAnchorV);
 
-        switch (island.kind)
+        switch (origIsland.kind)
         {
         case HotspotIslandKind::Island:
           matched =
@@ -2523,18 +2707,18 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
         const double errSwap =
           std::abs(std::log(std::max(absFaceScaleU, 1e-6) / std::max(idealScaleV, 1e-6)))
           + std::abs(std::log(std::max(absFaceScaleV, 1e-6) / std::max(idealScaleU, 1e-6)));
-        const double scaleErr = island.allowTurns ? std::min(errDirect, errSwap) : errDirect;
+        const double scaleErr = origIsland.allowTurns ? std::min(errDirect, errSwap) : errDirect;
         if (!bestPassMatch.has_value() || scaleErr < bestScaleErr - 1e-6)
         {
           // Determine turn relative to the canonical face frame only after an island matches.
-          const auto frame = computeHotspotFaceFrame(face);
+          const auto& faceFrame = getFaceFrame();
           const auto fU = vm::normalize(face.uAxis());
           const auto fV = vm::normalize(face.vAxis());
           int detectedTurn = 0;
           double bestTurnDot = -2.0;
           for (int t = 0; t < 4; ++t)
           {
-            const auto [tU, tV] = turnedAxes(frame.uAxis, frame.vAxis, t);
+            const auto [tU, tV] = turnedAxes(faceFrame.uAxis, faceFrame.vAxis, t);
             const auto score = vm::dot(fU, tU) + vm::dot(fV, tV);
             if (score > bestTurnDot)
             {
@@ -2543,7 +2727,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
             }
           }
           bestScaleErr = scaleErr;
-          bestPassMatch = HotspotDetectedFit{island.id, detectedTurn, mirrorU, mirrorV, isTrim, 0};
+          bestPassMatch = HotspotDetectedFit{origIsland.id, detectedTurn, mirrorU, mirrorV, isTrim, 0};
         }
       }
     }
@@ -2576,6 +2760,29 @@ bool flipHotspotFittedFace(
     return false;
   }
 
+  const auto frame = computeHotspotFaceFrame(face);
+  if (island->isPolygon())
+  {
+    if (!island->allowMirror)
+    {
+      return false;
+    }
+    const bool newMirrorU = !detected->mirrorU;
+    return applyHotspotIslandToFace(
+             face,
+             sheet,
+             *island,
+             frame,
+             0,
+             newMirrorU,
+             false,
+             materialManager,
+             nullptr,
+             logger,
+             detected->polygonShift)
+      .is_success();
+  }
+
   bool newMirrorU = detected->mirrorU;
   bool newMirrorV = detected->mirrorV;
   // Flip along face's horizontal or vertical axis (taking quarter-turn into account)
@@ -2590,7 +2797,6 @@ bool flipHotspotFittedFace(
     newMirrorV = !newMirrorV;
   }
 
-  const auto frame = computeHotspotFaceFrame(face);
   return applyHotspotIslandToFace(
            face,
            sheet,
@@ -2601,7 +2807,8 @@ bool flipHotspotFittedFace(
            newMirrorV,
            materialManager,
            nullptr,
-           logger)
+           logger,
+           detected->polygonShift)
     .is_success();
 }
 
@@ -2624,8 +2831,28 @@ bool rotateHotspotFittedFace(
     return false;
   }
 
-  const int newTurn = (detected->turn + (clockwise ? 1 : 3)) % 4;
   const auto frame = computeHotspotFaceFrame(face);
+  if (island->isPolygon())
+  {
+    const int m = std::max<int>(1, static_cast<int>(island->vertices.size()));
+    const int delta = (clockwise != detected->mirrorU) ? (m - 1) : 1;
+    const int newShift = ((detected->polygonShift + delta) % m + m) % m;
+    return applyHotspotIslandToFace(
+             face,
+             sheet,
+             *island,
+             frame,
+             0,
+             detected->mirrorU,
+             false,
+             materialManager,
+             nullptr,
+             logger,
+             newShift)
+      .is_success();
+  }
+
+  const int newTurn = (detected->turn + (clockwise ? 1 : 3)) % 4;
   return applyHotspotIslandToFace(
            face,
            sheet,
@@ -2636,7 +2863,8 @@ bool rotateHotspotFittedFace(
            detected->mirrorV,
            materialManager,
            nullptr,
-           logger)
+           logger,
+           detected->polygonShift)
     .is_success();
 }
 
@@ -2912,7 +3140,7 @@ void refitBrushHotspotFits(
       {
         const auto metrics = evaluateIslandMetrics(
           *prevIsland,
-          sheet.density,
+          safeDensity(sheet),
           frame.width(),
           frame.height(),
           rec->fit.turn,
@@ -3489,9 +3717,10 @@ Result<void> applyHotspotIslandToPatch(
   const double texV1 = rect.y + rect.height - effInsV;
   const double effH = std::max(1.0, texV1 - texV0);
 
-  const double density = std::max(sheet.density, 1e-4);
+  const double density = safeDensity(sheet);
+  const auto worldSz = islandWorldSize(island, density);
   const auto [idealScaleU, idealScaleV] =
-    resolveIdealTexelScales(sheet, island, effW, effH);
+    resolveIdealTexelScales(sheet, island, effW, effH, rect.width, rect.height);
 
   const double spanU = std::max(1e-4, (turn % 2 == 0) ? frame.width : frame.height);
   const double spanV = std::max(1e-4, (turn % 2 == 0) ? frame.height : frame.width);
@@ -3511,9 +3740,7 @@ Result<void> applyHotspotIslandToPatch(
     const double rawRV = (spanV / effH) / idealScaleV;
     const double rV = std::clamp(rawRV, HotspotMinCompressRatio, HotspotMaxStretchRatio);
     const double baseScaleU =
-      (island.worldWidth > 1e-6 && rect.width > 0.0)
-        ? (island.worldWidth / rect.width)
-        : (1.0 / density);
+      (rect.width > 0.0) ? (worldSz.x() / rect.width) : (1.0 / density);
     const double rawRepeats = spanU / std::max(1e-6, baseScaleU * rV * rect.width);
     const double repeats =
       orientedClosedU ? std::max(1.0, std::round(rawRepeats)) : rawRepeats;
@@ -3527,9 +3754,7 @@ Result<void> applyHotspotIslandToPatch(
     const double rawRU = (spanU / effW) / idealScaleU;
     const double rU = std::clamp(rawRU, HotspotMinCompressRatio, HotspotMaxStretchRatio);
     const double baseScaleV =
-      (island.worldHeight > 1e-6 && rect.height > 0.0)
-        ? (island.worldHeight / rect.height)
-        : (1.0 / density);
+      (rect.height > 0.0) ? (worldSz.y() / rect.height) : (1.0 / density);
     const double rawRepeats = spanV / std::max(1e-6, baseScaleV * rU * rect.height);
     const double repeats =
       orientedClosedV ? std::max(1.0, std::round(rawRepeats)) : rawRepeats;
@@ -3540,18 +3765,64 @@ Result<void> applyHotspotIslandToPatch(
   }
   else
   {
-    double rU = (spanU / effW) / idealScaleU;
-    double rV = (spanV / effH) / idealScaleV;
-    clampCoupledRatios(rU, rV, HotspotMaxStretchRatio);
-    const double rawUsedU = spanU / std::max(1e-6, idealScaleU * rU);
-    const double rawUsedV = spanV / std::max(1e-6, idealScaleV * rV);
-    // On packed atlases, strictly clamp inside [tex0, tex1] so convex hull never bleeds
-    // into adjacent islands; on loose standalone materials, allow seamless wrap if oversized.
     const bool isLooseStandalone = sheet.looseMode && !island.sourceMaterial.empty();
-    mappedSpanU = isLooseStandalone ? rawUsedU : std::min(effW, rawUsedU);
-    mappedSpanV = isLooseStandalone ? rawUsedV : std::min(effH, rawUsedV);
-    mappedU0 = texU0;
-    mappedV0 = texV0;
+    const bool closeU = isLooseStandalone && orientedClosedU;
+    const bool closeV = isLooseStandalone && orientedClosedV;
+    if (closeU && !closeV)
+    {
+      const double rawRV = (spanV / effH) / idealScaleV;
+      const double rV = std::clamp(rawRV, HotspotMinCompressRatio, HotspotMaxStretchRatio);
+      const double baseScaleU =
+        (rect.width > 0.0) ? (worldSz.x() / rect.width) : (1.0 / density);
+      const double repeats =
+        std::max(1.0, std::round(spanU / std::max(1e-6, baseScaleU * rV * rect.width)));
+      mappedU0 = rect.x;
+      mappedSpanU = repeats * rect.width;
+      mappedV0 = texV0;
+      mappedSpanV = std::min(effH, spanV / std::max(1e-6, idealScaleV * rV));
+    }
+    else if (!closeU && closeV)
+    {
+      const double rawRU = (spanU / effW) / idealScaleU;
+      const double rU = std::clamp(rawRU, HotspotMinCompressRatio, HotspotMaxStretchRatio);
+      const double baseScaleV =
+        (rect.height > 0.0) ? (worldSz.y() / rect.height) : (1.0 / density);
+      const double repeats =
+        std::max(1.0, std::round(spanV / std::max(1e-6, baseScaleV * rU * rect.height)));
+      mappedU0 = texU0;
+      mappedSpanU = std::min(effW, spanU / std::max(1e-6, idealScaleU * rU));
+      mappedV0 = rect.y;
+      mappedSpanV = repeats * rect.height;
+    }
+    else if (closeU && closeV)
+    {
+      const double baseScaleU =
+        (rect.width > 0.0) ? (worldSz.x() / rect.width) : (1.0 / density);
+      const double baseScaleV =
+        (rect.height > 0.0) ? (worldSz.y() / rect.height) : (1.0 / density);
+      const double repU =
+        std::max(1.0, std::round(spanU / std::max(1e-6, baseScaleU * rect.width)));
+      const double repV =
+        std::max(1.0, std::round(spanV / std::max(1e-6, baseScaleV * rect.height)));
+      mappedU0 = rect.x;
+      mappedSpanU = repU * rect.width;
+      mappedV0 = rect.y;
+      mappedSpanV = repV * rect.height;
+    }
+    else
+    {
+      double rU = (spanU / effW) / idealScaleU;
+      double rV = (spanV / effH) / idealScaleV;
+      clampCoupledRatios(rU, rV, HotspotMaxStretchRatio);
+      const double rawUsedU = spanU / std::max(1e-6, idealScaleU * rU);
+      const double rawUsedV = spanV / std::max(1e-6, idealScaleV * rV);
+      // On packed atlases, strictly clamp inside [tex0, tex1] so convex hull never bleeds
+      // into adjacent islands; on loose standalone materials, allow seamless wrap if oversized.
+      mappedSpanU = isLooseStandalone ? rawUsedU : std::min(effW, rawUsedU);
+      mappedSpanV = isLooseStandalone ? rawUsedV : std::min(effH, rawUsedV);
+      mappedU0 = texU0;
+      mappedV0 = texV0;
+    }
   }
 
   for (size_t r = 0u; r < rows; ++r)
@@ -3611,7 +3882,9 @@ HotspotFitResult fitPatchToHotspotSheet(
     }
   }
 
-  auto choice = chooseHotspotIsland(
+  auto patchPolyCtx = PolygonChooseContext{};
+  patchPolyCtx.collapsedPolePatch = frame.collapsedEdge >= 0;
+  auto choice = chooseHotspotIslandInternal(
     sheet,
     sheetKey,
     sessionState,
@@ -3621,47 +3894,8 @@ HotspotFitResult fitPatchToHotspotSheet(
     frame.normal,
     options,
     currentIslandId,
-    result.allRegionsDisabled);
-
-  // If this is a collapsed-pole triangular patch (dome gore / fan) and we're auto-picking,
-  // prefer a feasible enabled 3-vertex triangle island if one exists.
-  if (
-    frame.collapsedEdge >= 0 && !options.forceIslandId.has_value()
-    && options.islandCycleDelta == 0 && !result.allRegionsDisabled)
-  {
-    const auto maxStretch = effectiveMaxStretch(sheet);
-    const auto hash =
-      hashFaceKey(frame.center, frame.normal, options.mapSeed, options.rerollSalt);
-    const uint64_t appSalt = options.applicationSalt.value_or(
-      sessionState != nullptr ? sessionState->applicationCounter() : 0ull);
-    const uint64_t effectiveHash = fnv1aMix(hash, appSalt);
-    for (const auto& island : sheet.islands)
-    {
-      if (!island.isPolygon() || island.vertices.size() != 3u)
-      {
-        continue;
-      }
-      if (sessionState && !sessionState->isIslandEnabled(sheetKey, island.id))
-      {
-        continue;
-      }
-      const auto m =
-        evaluateIslandMetrics(island, sheet.density, frame.width, frame.height, 0, maxStretch);
-      if (m.feasible)
-      {
-        const bool useRandomRot =
-          sessionState != nullptr && sessionState->isIslandRandomRotation(sheetKey, island.id);
-        const int shift =
-          useRandomRot
-            ? static_cast<int>(
-                fnv1aMix(effectiveHash, 0x524F54415445ull ^ effectiveHotspotIslandSeed(island))
-                % 3u)
-            : 0;
-        choice = HotspotFitChoice{island.id, 0, false, false, true, m.quality, shift};
-        break;
-      }
-    }
-  }
+    result.allRegionsDisabled,
+    &patchPolyCtx);
 
   if (!choice)
   {
@@ -3774,47 +4008,50 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
   const auto scaledStorage =
     needsScale ? scaledIslandsForTextureSize(sheet, loadedSize, nullptr)
                : std::vector<HotspotIsland>{};
-  const auto& detectIslands = needsScale ? scaledStorage : sheet.islands;
 
   const auto patchFrame = computePatchHotspotFrame(patch);
   const double patchW = std::max(1e-4, patchFrame.width);
   const double patchH = std::max(1e-4, patchFrame.height);
-  const double density = std::max(sheet.density, 1e-4);
+  const double density = safeDensity(sheet);
+  const bool patchHasClosedAxis = patchFrame.closedU || patchFrame.closedV;
 
   for (int pass = 0; pass < 3; ++pass)
   {
     std::optional<HotspotDetectedFit> bestPassMatch;
     double bestSizeErr = std::numeric_limits<double>::max();
 
-    for (const auto& island : detectIslands)
+    for (size_t idx = 0u; idx < sheet.islands.size(); ++idx)
     {
-      const bool isTrim = island.kind != HotspotIslandKind::Island;
+      const auto& origIsland = sheet.islands[idx];
+      const auto& scaledIsland =
+        (needsScale && idx < scaledStorage.size()) ? scaledStorage[idx] : origIsland;
+      const bool isTrim = origIsland.kind != HotspotIslandKind::Island;
       if ((pass == 0 && isTrim) || (pass == 1 && !isTrim))
       {
         continue;
       }
-      if (sheet.looseMode && !island.sourceMaterial.empty()
-          && !kdl::ci::str_is_equal(patch.materialName(), island.sourceMaterial))
+      if (sheet.looseMode && !origIsland.sourceMaterial.empty()
+          && !kdl::ci::str_is_equal(patch.materialName(), origIsland.sourceMaterial))
       {
         continue;
       }
 
-      const auto worldSz = islandWorldSize(island, density);
+      const auto worldSz = islandWorldSize(origIsland, density);
       const double errDirect =
         std::abs(std::log(patchW / std::max(worldSz.x(), 1e-4)))
         + std::abs(std::log(patchH / std::max(worldSz.y(), 1e-4)));
       const double errSwap =
         std::abs(std::log(patchW / std::max(worldSz.y(), 1e-4)))
         + std::abs(std::log(patchH / std::max(worldSz.x(), 1e-4)));
-      const double sizeErr = island.allowTurns ? std::min(errDirect, errSwap) : errDirect;
+      const double sizeErr = origIsland.allowTurns ? std::min(errDirect, errSwap) : errDirect;
 
-      if (island.isPolygon())
+      if (origIsland.isPolygon())
       {
         if (pass != 0)
         {
           continue;
         }
-        const auto texPoly = resolveIslandTexPolygon(sheet, island, loadedSize);
+        const auto texPoly = resolveIslandTexPolygon(sheet, origIsland, loadedSize);
         bool allIn = true;
         for (const auto& cp : cps)
         {
@@ -3830,20 +4067,21 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
           if (!bestPassMatch.has_value() || sizeErr < bestSizeErr - 1e-6)
           {
             bestSizeErr = sizeErr;
-            bestPassMatch = HotspotDetectedFit{island.id, 0, false, false, false, 0};
+            bestPassMatch = HotspotDetectedFit{origIsland.id, 0, false, false, false, 0};
           }
         }
         continue;
       }
 
+      const bool isLooseStandalone = sheet.looseMode && !origIsland.sourceMaterial.empty();
       const auto rect =
-        (sheet.looseMode && !island.sourceMaterial.empty())
+        isLooseStandalone
           ? IslandTexRect{0.0, 0.0, texW, texH}
           : IslandTexRect{
-              static_cast<double>(island.x),
-              static_cast<double>(island.y),
-              static_cast<double>(island.width),
-              static_cast<double>(island.height)};
+              static_cast<double>(scaledIsland.x),
+              static_cast<double>(scaledIsland.y),
+              static_cast<double>(scaledIsland.width),
+              static_cast<double>(scaledIsland.height)};
       const double effInsU = (rect.width > 2.0 * ins + 1.0) ? ins : 0.0;
       const double effInsV = (rect.height > 2.0 * ins + 1.0) ? ins : 0.0;
       const double u0 = rect.x + effInsU;
@@ -3869,19 +4107,35 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
       }
       else if (pass == 1)
       {
-        matched = (island.kind == HotspotIslandKind::TrimU) ? matchV : matchU;
+        matched = (origIsland.kind == HotspotIslandKind::TrimU) ? matchV : matchU;
       }
       else
       {
-        // Pass 2: aspect-clamped or oversized-loose fits
-        if (island.kind == HotspotIslandKind::Island)
+        // Pass 2: aspect-clamped, oversized-loose, or seamless closed-loop loose fits
+        if (origIsland.kind == HotspotIslandKind::Island)
         {
+          const double spanTexU = maxU - minU;
+          const double spanTexV = maxV - minV;
+          const bool closedLooseU =
+            isLooseStandalone && patchHasClosedAxis && rect.width > 1.0
+            && std::abs(minU - rect.x) <= DetectTexelTolerance
+            && std::round(spanTexU / rect.width) >= 1.0
+            && std::abs(spanTexU - std::round(spanTexU / rect.width) * rect.width)
+                 <= DetectTexelTolerance;
+          const bool closedLooseV =
+            isLooseStandalone && patchHasClosedAxis && rect.height > 1.0
+            && std::abs(minV - rect.y) <= DetectTexelTolerance
+            && std::round(spanTexV / rect.height) >= 1.0
+            && std::abs(spanTexV - std::round(spanTexV / rect.height) * rect.height)
+                 <= DetectTexelTolerance;
           matched = (startU && startV && insideU && insideV && (matchU || matchV))
-                    || (sheet.looseMode && !island.sourceMaterial.empty()
+                    || (isLooseStandalone
                         && std::abs(minU - u0) <= DetectTexelTolerance
-                        && std::abs(minV - v0) <= DetectTexelTolerance);
+                        && std::abs(minV - v0) <= DetectTexelTolerance)
+                    || (closedLooseU && (matchV || (startV && insideV) || closedLooseV))
+                    || (closedLooseV && (matchU || (startU && insideU) || closedLooseU));
         }
-        else if (island.kind == HotspotIslandKind::TrimU)
+        else if (origIsland.kind == HotspotIslandKind::TrimU)
         {
           matched = startV && insideV;
         }
@@ -3896,7 +4150,7 @@ std::optional<HotspotDetectedFit> detectHotspotFit(
         if (!bestPassMatch.has_value() || sizeErr < bestSizeErr - 1e-6)
         {
           bestSizeErr = sizeErr;
-          bestPassMatch = HotspotDetectedFit{island.id, 0, false, false, isTrim, 0};
+          bestPassMatch = HotspotDetectedFit{origIsland.id, 0, false, false, isTrim, 0};
         }
       }
     }

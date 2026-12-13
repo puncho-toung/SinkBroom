@@ -81,7 +81,7 @@ void HotspotEditorRegistry::unregisterOpenSheet(
   }
 }
 
-void HotspotEditorRegistry::unregisterWindow(const QWidget* window)
+void HotspotEditorRegistry::unregisterSheetsForWindow(const QWidget* window)
 {
   for (auto it = m_openSheets.begin(); it != m_openSheets.end();)
   {
@@ -94,6 +94,11 @@ void HotspotEditorRegistry::unregisterWindow(const QWidget* window)
       ++it;
     }
   }
+}
+
+void HotspotEditorRegistry::unregisterWindow(const QWidget* window)
+{
+  unregisterSheetsForWindow(window);
   std::erase_if(m_textureDocWindows, [window](const QPointer<TextureDocWindow>& ptr) {
     return !ptr || static_cast<const QWidget*>(ptr.data()) == window;
   });
@@ -118,11 +123,14 @@ void HotspotEditorRegistry::unregisterTextureDocWindow(const TextureDocWindow* w
   });
 }
 
-TextureDocWindow* HotspotEditorRegistry::activeMaterialAssemblerWindow() const
+TextureDocWindow* HotspotEditorRegistry::activeMaterialAssemblerWindow(
+  const MapDocument* document) const
 {
   for (auto it = m_textureDocWindows.rbegin(); it != m_textureDocWindows.rend(); ++it)
   {
-    if (*it && (*it)->isMaterialAssemblerTabActive())
+    if (
+      *it && !(*it)->isClosing() && (*it)->isMaterialAssemblerTabActive()
+      && (!document || &(*it)->document() == document))
     {
       return it->data();
     }

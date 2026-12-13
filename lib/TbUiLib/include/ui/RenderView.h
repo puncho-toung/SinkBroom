@@ -24,6 +24,7 @@
 
 #include "base/Color.h"
 #include "base/NotifierConnection.h"
+#include "gl/VertexArray.h"
 #include "ui/InputEvent.h"
 
 #include <string>
@@ -53,6 +54,14 @@ private:
   InputEventRecorder m_eventRecorder;
 
   NotifierConnection m_notifierConnection;
+
+  bool m_inRender = false;
+  bool m_processingInput = false;
+
+  gl::VertexArray m_focusIndicatorArray;
+  float m_focusIndicatorWidth = 0.0f;
+  float m_focusIndicatorHeight = 0.0f;
+  Color m_focusIndicatorColor;
 
 private: // FPS counter
   // stats since the last counter update
@@ -88,6 +97,8 @@ protected:
 
   int depthBits() const;
   bool multisample() const;
+  bool isRendering() const { return m_inRender; }
+  bool isProcessingInput() const { return m_processingInput; }
 
 protected: // QOpenGLWidget overrides
   void initializeGL() override;
