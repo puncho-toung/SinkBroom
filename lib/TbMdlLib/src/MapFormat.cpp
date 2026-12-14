@@ -215,4 +215,10 @@ bool hasPatchSupport(const MapFormat format)
   }
 }
 
+bool hasPatchSubdivisionSupport(const MapFormat format)
+{
+  // only Doom3ValveFileSerializer (MapFileSerializer.cpp) writes patchDef3
+  return format == MapFormat::Doom3_Valve;
+}
+
 } // namespace tb::mdl

@@ -88,6 +88,65 @@ bool applyToSelectedPatches(Map& map, const std::string& commandName, Fn&& fn)
     map, commandName, map.selection().allPatches(), std::forward<Fn>(fn));
 }
 
+size_t clampPatchSubdivisions(const size_t value)
+{
+  return std::clamp(value, size_t{1}, MaxPatchSubdivisions);
+}
+
+PatchSubdivisions clampPatchSubdivisions(const PatchSubdivisions& subdivisions)
+{
+  return PatchSubdivisions{
+    clampPatchSubdivisions(subdivisions.horizontal),
+    clampPatchSubdivisions(subdivisions.vertical)};
+}
+
+PatchSubdivisions explicitOrAutomaticSubdivisions(
+  const BezierPatch& patch, const AutomaticPatchSubdivisions& automatic)
+{
+  if (const auto& subdivisions = patch.explicitSubdivisions())
+  {
+    return *subdivisions;
+  }
+  return automatic ? clampPatchSubdivisions(automatic(patch))
+                   : defaultAutomaticPatchSubdivisions(patch);
+}
+
+/**
+ * Sets the explicit subdivisions of every selected patch to newSubdivisions(patch) as one
+ * undo step. Only the patches that change are swapped; false when none would change.
+ */
+template <typename Fn>
+bool setSelectedPatchSubdivisions(
+  Map& map, const std::string& commandName, const Fn& newSubdivisions)
+{
+  // each patch's target, worked out once
+  auto changedPatchNodes = std::vector<PatchNode*>{};
+  auto targets = std::vector<std::optional<PatchSubdivisions>>{};
+  for (auto* patchNode : map.selection().allPatches())
+  {
+    const auto& patch = patchNode->patch();
+    auto target = newSubdivisions(patch);
+    if (target != patch.explicitSubdivisions())
+    {
+      changedPatchNodes.push_back(patchNode);
+      targets.push_back(std::move(target));
+    }
+  }
+
+  if (changedPatchNodes.empty())
+  {
+    return false;
+  }
+
+  // applyToNodeContents (ApplyAndSwap.h) calls the lambda once per node, in the order of
+  // the nodes, on a copy of each node's patch
+  auto nextTarget = std::size_t{0};
+  return applyToPatches(map, commandName, changedPatchNodes, [&](BezierPatch& patch) {
+    contract_assert(nextTarget < targets.size());
+    patch.setExplicitSubdivisions(targets[nextTarget++]);
+  });
+}
+
 std::string wrapCommandName(const UvWrapMode mode)
 {
   switch (mode)
@@ -380,6 +439,118 @@ bool resamplePatches(Map& map, const size_t pointRowCount, const size_t pointCol
   setHasPendingChanges(changedLinkedGroups, true);
 
   return transaction.commit();
+}
+
+bool setPatchSubdivisions(
+  Map& map, const std::optional<PatchSubdivisions> subdivisions)
+{
+  const auto clamped = subdivisions ? std::optional{clampPatchSubdivisions(*subdivisions)}
+                                    : std::nullopt;
+  return setSelectedPatchSubdivisions(
+    map, "Set Patch Subdivisions", [&](const BezierPatch&) { return clamped; });
+}
+
+bool setPatchSubdivisionAxis(
+  Map& map,
+  const PatchSubdivisionAxis axis,
+  const size_t value,
+  const AutomaticPatchSubdivisions& automatic)
+{
+  // 0 clamps to 1 like any other value; "Auto" is setPatchSubdivisions(map, nullopt)
+  const auto clampedValue = clampPatchSubdivisions(value);
+  return setSelectedPatchSubdivisions(
+    map,
+    "Set Patch Subdivisions",
+    [&](const BezierPatch& patch) -> std::optional<PatchSubdivisions> {
+      auto subdivisions = explicitOrAutomaticSubdivisions(patch, automatic);
+      if (axis == PatchSubdivisionAxis::Horizontal)
+      {
+        subdivisions.horizontal = clampedValue;
+      }
+      else
+      {
+        subdivisions.vertical = clampedValue;
+      }
+      return subdivisions;
+    });
+}
+
+bool adjustPatchSubdivisions(
+  Map& map, const int delta, const AutomaticPatchSubdivisions& automatic)
+{
+  if (delta == 0)
+  {
+    return false;
+  }
+
+  const auto adjust = [&](const size_t value) {
+    const auto adjusted = static_cast<long long>(value) + static_cast<long long>(delta);
+    return static_cast<size_t>(std::clamp(
+      adjusted, 1LL, static_cast<long long>(MaxPatchSubdivisions)));
+  };
+
+  return setSelectedPatchSubdivisions(
+    map,
+    delta > 0 ? "Increase Patch Subdivisions" : "Decrease Patch Subdivisions",
+    [&](const BezierPatch& patch) -> std::optional<PatchSubdivisions> {
+      // a straight direction keeps its count: stepping it only adds drawn triangles
+      const auto straightH = patchIsStraightAlong(patch, PatchSubdivisionAxis::Horizontal);
+      const auto straightV = patchIsStraightAlong(patch, PatchSubdivisionAxis::Vertical);
+      if (straightH && straightV)
+      {
+        return patch.explicitSubdivisions();
+      }
+      const auto subdivisions = explicitOrAutomaticSubdivisions(patch, automatic);
+      return PatchSubdivisions{
+        straightH ? subdivisions.horizontal : adjust(subdivisions.horizontal),
+        straightV ? subdivisions.vertical : adjust(subdivisions.vertical)};
+    });
+}
+
+PatchSubdivisions defaultAutomaticPatchSubdivisions(const BezierPatch& patch)
+{
+  return PatchSubdivisions{
+    patchIsStraightAlong(patch, PatchSubdivisionAxis::Horizontal)
+      ? size_t{1}
+      : DefaultPatchSubdivisions.horizontal,
+    patchIsStraightAlong(patch, PatchSubdivisionAxis::Vertical)
+      ? size_t{1}
+      : DefaultPatchSubdivisions.vertical};
+}
+
+bool patchIsStraightAlong(const BezierPatch& patch, const PatchSubdivisionAxis axis)
+{
+  // idSurface_Patch::RemoveLinearColumnsRows and ProjectPointOntoVector
+  // (Surface_Patch.cpp:92-171) on the control points, in doubles: the middle point of
+  // each span within 0.2 units (squared length below Square( 0.2f )) of the line through
+  // its neighbours, or of the neighbour when the two coincide
+  const auto horizontal = axis == PatchSubdivisionAxis::Horizontal;
+  const auto spanCount = horizontal ? patch.pointRowCount() : patch.pointColumnCount();
+  const auto lineCount = horizontal ? patch.pointColumnCount() : patch.pointRowCount();
+  const auto pointAt = [&](const size_t span, const size_t line) {
+    return horizontal ? patch.controlPoint(span, line).xyz()
+                      : patch.controlPoint(line, span).xyz();
+  };
+
+  for (size_t line = 0; line < lineCount; ++line)
+  {
+    for (size_t span = 0; span + 2 < spanCount; span += 2)
+    {
+      const auto start = pointAt(span, line);
+      const auto point = pointAt(span + 1, line);
+      const auto end = pointAt(span + 2, line);
+
+      const auto vec = end - start;
+      const auto vecLength = vm::length(vec);
+      const auto direction = vecLength > 0.0 ? vec / vecLength : vm::vec3d{0, 0, 0};
+      const auto projected = start + vm::dot(point - start, direction) * direction;
+      if (vm::squared_length(point - projected) >= 0.2 * 0.2)
+      {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 bool transformControlPoints(

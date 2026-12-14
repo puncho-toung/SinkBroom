@@ -43,6 +43,7 @@
 #include "prefs/Preferences.h"
 #include "ui/BorderPanel.h"
 #include "ui/MapDocument.h"
+#include "ui/PatchCollision.h"
 #include "ui/PopupButton.h"
 #include "ui/QStyleUtils.h"
 #include "ui/QWidgetUtils.h"
@@ -298,6 +299,7 @@ void ViewEditor::createGui()
 
   // these widgets are only created conditionally, see below
   m_showPatchesCheckBox = nullptr;
+  m_showPatchCollisionCheckBox = nullptr;
   m_lightVolumesRadioGroup = nullptr;
 
   auto* gridLayout = new QGridLayout{};
@@ -427,6 +429,7 @@ QWidget* ViewEditor::createPatchesPanel(QWidget* parent)
   if (!mdl::hasPatchSupport(map.worldNode().mapFormat()))
   {
     m_showPatchesCheckBox = nullptr;
+    m_showPatchCollisionCheckBox = nullptr;
     return nullptr;
   }
 
@@ -440,10 +443,34 @@ QWidget* ViewEditor::createPatchesPanel(QWidget* parent)
     this,
     &ViewEditor::showPatchesChanged);
 
+  m_showPatchCollisionCheckBox = new QCheckBox{tr("Show patch collision")};
+  if (!patchCollisionAvailable())
+  {
+    m_showPatchCollisionCheckBox->setEnabled(false);
+    m_showPatchCollisionCheckBox->setToolTip(tr("Needs the lit preview build"));
+  }
+  else if (!mdl::hasPatchSubdivisionSupport(map.worldNode().mapFormat()))
+  {
+    m_showPatchCollisionCheckBox->setEnabled(false);
+    m_showPatchCollisionCheckBox->setToolTip(tr("Only for Doom 3 maps"));
+  }
+  else
+  {
+    m_showPatchCollisionCheckBox->setToolTip(tr(
+      "Draws the in-game collision polygons of selected patches in the 3D view, before "
+      "the game trims what brushes bury"));
+  }
+  connect(
+    m_showPatchCollisionCheckBox,
+    &QAbstractButton::clicked,
+    this,
+    &ViewEditor::showPatchCollisionChanged);
+
   auto* innerLayout = new QVBoxLayout{};
   innerLayout->setContentsMargins(0, 0, 0, 0);
   innerLayout->setSpacing(0);
   innerLayout->addWidget(m_showPatchesCheckBox);
+  innerLayout->addWidget(m_showPatchCollisionCheckBox);
   inner->setLayout(innerLayout);
 
   return panel;
@@ -701,6 +728,7 @@ void ViewEditor::refreshPatchesPanel()
   if (mdl::hasPatchSupport(map.worldNode().mapFormat()))
   {
     m_showPatchesCheckBox->setChecked(pref(Preferences::ShowPatches));
+    m_showPatchCollisionCheckBox->setChecked(pref(Preferences::ShowPatchCollision));
   }
 }
 
@@ -786,6 +814,11 @@ void ViewEditor::showTagChanged(const bool checked, const mdl::TagType::Type tag
 void ViewEditor::showPatchesChanged(const bool checked)
 {
   setPref(Preferences::ShowPatches, checked);
+}
+
+void ViewEditor::showPatchCollisionChanged(const bool checked)
+{
+  setPref(Preferences::ShowPatchCollision, checked);
 }
 
 void ViewEditor::faceRenderModeChanged(const int id)
@@ -880,6 +913,7 @@ void ViewEditor::restoreDefaultsClicked()
   prefs.resetToDefault(Preferences::ShowViewportStats);
   prefs.resetToDefault(Preferences::ShowPointEntities);
   prefs.resetToDefault(Preferences::ShowBrushes);
+  prefs.resetToDefault(Preferences::ShowPatchCollision);
   prefs.resetToDefault(Preferences::EntityLinkMode);
   prefs.resetToDefault(Preferences::ShowLightVolumes);
   prefs.resetToDefault(Preferences::LightVolumeHandleThreshold);

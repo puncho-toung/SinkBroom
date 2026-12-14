@@ -107,5 +107,7 @@ std::vector<MapFormat> compatibleFormats(MapFormat format);
 bool isParallelUvCoordSystem(MapFormat format);
 
 bool hasPatchSupport(MapFormat format);
+// whether the format keeps a patch's explicit subdivisions (writes patchDef3)
+bool hasPatchSubdivisionSupport(MapFormat format);
 
 } // namespace tb::mdl

@@ -37,6 +37,7 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace tb::lit
@@ -89,6 +90,10 @@ inline constexpr int MaxPatchSide = 99;
 inline constexpr int MaxPatchSubdivisions = 64;
 // what a subdivided patch may have: its triangles are indexed with 16 bits
 inline constexpr int MaxPatchVertices = 65535;
+// what an explicitly subdivided patch's collision polygons may come from: no indexes are
+// generated for them, so the 16-bit limit does not apply (31 x 31 control points at
+// 64 x 64 subdivisions, the editor's largest, make 961 x 961 = 923,521 vertices)
+inline constexpr int MaxCollisionPatchVertices = 1048576;
 // R1.3: the stack an adaptive subdivision's GenerateEdgeIndexes may take for its two
 // _alloca16 blocks, 4 bytes per vertex and per index (Surface.cpp:964-972), bounded
 // before Subdivide runs: 2 MB of the pool thread's 8 MB, about 74,000 vertices
@@ -315,10 +320,56 @@ std::optional<EngineSurface> engineSubdividePatch(
  * RemoveLinearColumnsRows and Collapse, which only remove columns and rows: its two
  * passes (Surface_Patch.cpp:683-804) on the positions alone, in the copy's float
  * arithmetic, so an upper bound on what GenerateEdgeIndexes gets. It stops once width ×
- * height exceeds maxVertices, and returns the size it reached. Pure; any thread.
+ * height exceeds maxVertices, and returns the size it reached. maxErrorSqr is the span
+ * test's squared error: 16 (the default) for the draw's Subdivide(4, 4, -1, true), 576
+ * for the collision model's Subdivide(24, 24, -1, false). Pure; any thread.
  */
 std::array<std::int64_t, 2> patchSubdivisionBound(
-  const EnginePatch& patch, std::int64_t maxVertices);
+  const EnginePatch& patch, std::int64_t maxVertices, float maxErrorSqr = 16.0f);
+
+// the collision polygons the game makes of a patch
+struct EngineCollisionPolygons
+{
+  int width = 0; // the subdivided grid, after RemoveLinearColumnsRows
+  int height = 0;
+  std::vector<EngineVec3> points;         // every polygon's corners, polygon after polygon
+  std::vector<std::uint8_t> polygonSizes; // 3 or 4
+  // each corner's vertex number in the subdivided grid (row · width + column), parallel
+  // to points, so that a shared edge can be told by its two vertex numbers
+  std::vector<int> vertexNumbers;
+};
+
+/**
+ * cm/CollisionModel_load.cpp ConvertPatch (:3104-3132) and CreatePatchPolygons
+ * (:2981-3047), in the copy's float arithmetic: SubdivideExplicit(h, v, false, true) for
+ * patchDef3 (removeLinear: a flat explicit patch collapses to 2 × 2), else
+ * Subdivide(24, 24, -1, false), its stack bound worked out for error 24; then per grid
+ * cell (v1, v2 = v1 + 1,
+ * v3 = v1 + width + 1, v4 = v1 + width) the quad v1 v2 v3 v4 when the plane of v1 v2 v3
+ * normalises and v4 lies within 0.1 of it, else the triangle v1 v2 v3 when that plane
+ * normalises, then the triangle v1 v3 v4 when its plane does. No material test, no
+ * clipping against the world, no back sides. Null, with why in error, under the bounds
+ * of engineSubdividePatch, except that an explicit patch generates no indexes and may
+ * have up to MaxCollisionPatchVertices vertices. The adaptive path's stack bound (2 MB)
+ * assumes an 8 MB stack: the lit pool threads' and the app's main thread's.
+ */
+std::optional<EngineCollisionPolygons> enginePatchCollisionPolygons(
+  const EnginePatch& patch, std::string* error = nullptr);
+
+/**
+ * The explicit counts that match the automatic draw subdivision, Subdivide(4, 4, -1,
+ * true): per axis the most steps any one 3-point span gets in its span passes, before
+ * RemoveLinearColumnsRows (2 for a span that needs no halving, doubling with each
+ * halving), (horizontal, vertical) = (along the engine's width, along its height), each
+ * clamped to 1 to engineBounds::MaxPatchSubdivisions. A direction ALL of whose control
+ * point spans are linear by RemoveLinearColumnsRows' test (the middle point within 0.2
+ * of the line through the other two, in the copy's float arithmetic) gets 1 instead:
+ * more steps there only add drawn triangles. The patch's explicit subdivisions
+ * are ignored. Null, with why in error, under the bounds of engineSubdividePatch for an
+ * automatic patch.
+ */
+std::optional<std::pair<int, int>> enginePatchAutomaticSubdivisions(
+  const EnginePatch& patch, std::string* error = nullptr);
 
 // ----- triangle surfaces (pure) -----
 

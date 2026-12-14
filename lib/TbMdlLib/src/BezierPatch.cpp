@@ -213,6 +213,12 @@ const std::optional<PatchSubdivisions>& BezierPatch::explicitSubdivisions() cons
   return m_explicitSubdivisions;
 }
 
+void BezierPatch::setExplicitSubdivisions(
+  std::optional<PatchSubdivisions> explicitSubdivisions)
+{
+  m_explicitSubdivisions = std::move(explicitSubdivisions);
+}
+
 void BezierPatch::transform(const vm::mat4x4d& transformation)
 {
   for (auto& controlPoint : m_controlPoints)

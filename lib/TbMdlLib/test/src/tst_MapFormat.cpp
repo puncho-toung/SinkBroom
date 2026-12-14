@@ -222,6 +222,8 @@ TEST_CASE("MapFormat")
     CAPTURE(format);
 
     CHECK(hasPatchSupport(format) == expectedResult);
+    // only Doom 3 (Valve) writes patchDef3
+    CHECK(hasPatchSubdivisionSupport(format) == (format == MapFormat::Doom3_Valve));
   }
 }
 

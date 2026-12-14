@@ -97,6 +97,7 @@ private:
   std::vector<std::pair<mdl::TagType::Type, QCheckBox*>> m_tagCheckBoxes;
 
   QCheckBox* m_showPatchesCheckBox = nullptr;
+  QCheckBox* m_showPatchCollisionCheckBox = nullptr;
 
   QButtonGroup* m_renderModeRadioGroup = nullptr;
   QCheckBox* m_shadeFacesCheckBox = nullptr;
@@ -152,6 +153,7 @@ private:
   void showBrushesChanged(bool checked);
   void showTagChanged(bool checked, mdl::TagType::Type tagType);
   void showPatchesChanged(bool checked);
+  void showPatchCollisionChanged(bool checked);
   void faceRenderModeChanged(int id);
   void shadeFacesChanged(bool checked);
   void showFogChanged(bool checked);

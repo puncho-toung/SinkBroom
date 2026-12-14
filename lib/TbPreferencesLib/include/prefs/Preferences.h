@@ -121,6 +121,8 @@ inline auto OccludedSelectedEdgeAlpha =
   Preference<float>{"render/Colors/Occluded selected edge alpha", 0.4f};
 inline auto LockedEdgeColor =
   Preference<Color>{"render/Colors/Locked edges", RgbF{0.13f, 0.3f, 1.0f}};
+inline auto PatchCollisionColor =
+  Preference<Color>{"render/Colors/Patch collision", RgbF{0.0f, 0.9f, 1.0f}};
 inline auto UndefinedEntityColor =
   Preference<Color>{"render/Colors/Undefined entity", RgbF{0.5f, 0.5f, 0.5f}};
 
@@ -317,6 +319,9 @@ inline auto ShowSoftMapBounds = Preference<bool>{"Map view/Show soft map bounds"
 inline auto ShowPointEntities = Preference<bool>{"Map view/Show point entities", true};
 inline auto ShowBrushes = Preference<bool>{"Map view/Show brushes", true};
 inline auto ShowPatches = Preference<bool>{"Map view/Show patches", true};
+// not under "Map view/", whose paths make the map renderer invalidate all of its caches:
+// the collision edges are drawn by the map view itself, from its own cache
+inline auto ShowPatchCollision = Preference<bool>{"render/Show patch collision", false};
 
 inline constexpr auto EntityLinkModeAll = "all";
 inline constexpr auto EntityLinkModeTransitive = "transitive";

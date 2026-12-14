@@ -38,6 +38,8 @@ private:
 
   QSpinBox* m_rows = nullptr;
   QSpinBox* m_cols = nullptr;
+  QSpinBox* m_subdivHorz = nullptr;
+  QSpinBox* m_subdivVert = nullptr;
   bool m_dirty = false;
 
   NotifierConnection m_notifierConnection;
@@ -52,6 +54,8 @@ private:
   void connectObservers();
   void updateControls();
   void updateControlPoints();
+  void updateHorizontalSubdivisions(int value);
+  void updateVerticalSubdivisions(int value);
 };
 
 } // namespace tb::ui

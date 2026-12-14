@@ -19,7 +19,8 @@
 
 // ---- engine notice ----
 // Parts of this file transcribe, altered for SinkBroom, code of the Doom 3 BFG Edition
-// GPL Source Code and RBDOOM-3-BFG (neo/framework/File.cpp, renderer/Model.cpp,
+// GPL Source Code and RBDOOM-3-BFG (neo/cm/CollisionModel_load.cpp,
+// neo/framework/File.cpp, renderer/Model.cpp,
 // renderer/tr_trisurf.cpp, idlib/Lib.cpp, idlib/MapFile.cpp,
 // idlib/geometry/Surface_Patch.cpp,
 // tools/compilers/dmap/map.cpp, dmap/output.cpp, dmap/tritools.cpp and
@@ -46,6 +47,10 @@
 
 // the copied ranges (renderer/tr_trisurf.cpp is HEADER_FILE_ONLY in the build)
 #include "renderer/tr_trisurf.cpp"
+
+#include <algorithm>
+#include <initializer_list>
+#include <utility>
 
 // RenderCommon.h's tr, reduced to its tangent counter (constant-initialised)
 idRenderSystemLocal tr;
@@ -555,8 +560,10 @@ PatchLine lerpLine(const PatchLine& a, const PatchLine& b)
 }
 
 // Surface_Patch.cpp:690-693, :705-706 (and :754-756, :767-768): the midpoint of a span
-// of three points off far enough to subdivide, Square( 4.0f ) for both directions
-bool spanTooCurved(const PatchLine& a, const PatchLine& b, const PatchLine& c)
+// of three points off far enough to subdivide, Square( maxError ) for both directions
+// (16 for the draw's 4.0f, 576 for the collision model's DEFAULT_CURVE_MAX_ERROR_CD 24)
+bool spanTooCurved(
+  const PatchLine& a, const PatchLine& b, const PatchLine& c, const float maxErrorSqr)
 {
   for (auto i = std::size_t{0}; i < a.size(); ++i)
   {
@@ -566,7 +573,7 @@ bool spanTooCurved(const PatchLine& a, const PatchLine& b, const PatchLine& c)
       const auto mid = (a[i][l] + b[i][l] * 2.0f + c[i][l]) * 0.25f;
       delta[l] = b[i][l] - mid;
     }
-    if (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] > 16.0f)
+    if (delta[0] * delta[0] + delta[1] * delta[1] + delta[2] * delta[2] > maxErrorSqr)
     {
       return true;
     }
@@ -593,9 +600,10 @@ void subdivideSpan(
   std::vector<PatchLine>* out,
   std::int64_t& count,
   const std::int64_t limit,
+  const float maxErrorSqr,
   const int depth)
 {
-  if (count > limit || !spanTooCurved(a, b, c))
+  if (count > limit || !spanTooCurved(a, b, c, maxErrorSqr))
   {
     if (out)
     {
@@ -613,8 +621,8 @@ void subdivideSpan(
   const auto prev = lerpLine(a, b);
   const auto next = lerpLine(b, c);
   const auto mid = lerpLine(prev, next);
-  subdivideSpan(a, prev, mid, out, count, limit, depth + 1);
-  subdivideSpan(mid, next, c, out, count, limit, depth + 1);
+  subdivideSpan(a, prev, mid, out, count, limit, maxErrorSqr, depth + 1);
+  subdivideSpan(mid, next, c, out, count, limit, maxErrorSqr, depth + 1);
 }
 
 } // namespace
@@ -690,12 +698,15 @@ public:
   {
   }
 
-  // Surface_Patch.cpp:586-655
+  // Surface_Patch.cpp:586-655; genIndexes false (the collision polygons, which read
+  // neither indexes nor edges) skips the closing GenerateIndexes and so
+  // GenerateEdgeIndexes' two _alloca16 blocks
   void SubdivideExplicit(
     const int horzSubdivisions,
     const int vertSubdivisions,
     const bool genNormals,
-    const bool removeLinear = false)
+    const bool removeLinear = false,
+    const bool genIndexes = true)
   {
     idDrawVert sample[3][3];
     const int outWidth = ((width - 1) / 2 * horzSubdivisions) + 1;
@@ -758,7 +769,10 @@ public:
       }
     }
 
-    (this->*get(GenerateIndexesTag{}))();
+    if (genIndexes)
+    {
+      (this->*get(GenerateIndexesTag{}))();
+    }
   }
 
 private:
@@ -856,9 +870,25 @@ private:
 
 } // namespace
 
-std::array<std::int64_t, 2> patchSubdivisionBound(
-  const EnginePatch& patch, const std::int64_t maxVertices)
+namespace
 {
+
+/**
+ * Subdivide's two passes on the positions alone (patchSubdivisionBound), with the span
+ * test's squared error as a parameter. When largestSpanSteps is given, it receives per
+ * pass the most lines any one 3-point span of that pass became (2 for a span that needs
+ * no halving, doubling with each halving): [0] along the width, [1] along the height.
+ */
+std::array<std::int64_t, 2> subdivisionPasses(
+  const EnginePatch& patch,
+  const std::int64_t maxVertices,
+  const float maxErrorSqr,
+  std::array<std::int64_t, 2>* largestSpanSteps)
+{
+  if (largestSpanSteps)
+  {
+    *largestSpanSteps = {0, 0};
+  }
   const auto width = patch.width;
   const auto height = patch.height;
   if (
@@ -886,6 +916,7 @@ std::array<std::int64_t, 2> patchSubdivisionBound(
   auto j = 0;
   for (; j + 2 < width; j += 2)
   {
+    const auto before = outWidth;
     subdivideSpan(
       columns[std::size_t(j)],
       columns[std::size_t(j + 1)],
@@ -893,7 +924,12 @@ std::array<std::int64_t, 2> patchSubdivisionBound(
       &expanded,
       outWidth,
       columnLimit,
+      maxErrorSqr,
       0);
+    if (largestSpanSteps)
+    {
+      (*largestSpanSteps)[0] = std::max((*largestSpanSteps)[0], outWidth - before);
+    }
     if (outWidth > columnLimit)
     {
       return {outWidth, height};
@@ -920,6 +956,7 @@ std::array<std::int64_t, 2> patchSubdivisionBound(
   auto r = 0;
   for (; r + 2 < height; r += 2)
   {
+    const auto before = outHeight;
     subdivideSpan(
       rows[std::size_t(r)],
       rows[std::size_t(r + 1)],
@@ -927,7 +964,12 @@ std::array<std::int64_t, 2> patchSubdivisionBound(
       nullptr,
       outHeight,
       rowLimit,
+      maxErrorSqr,
       0);
+    if (largestSpanSteps)
+    {
+      (*largestSpanSteps)[1] = std::max((*largestSpanSteps)[1], outHeight - before);
+    }
     if (outHeight > rowLimit)
     {
       return {outWidth, outHeight};
@@ -936,6 +978,144 @@ std::array<std::int64_t, 2> patchSubdivisionBound(
   outHeight += height - 1 - r;
   return {outWidth, outHeight};
 }
+
+} // namespace
+
+std::array<std::int64_t, 2> patchSubdivisionBound(
+  const EnginePatch& patch, const std::int64_t maxVertices, const float maxErrorSqr)
+{
+  return subdivisionPasses(patch, maxVertices, maxErrorSqr, nullptr);
+}
+
+namespace
+{
+
+/**
+ * The bounds engineSubdividePatch, enginePatchCollisionPolygons and
+ * enginePatchAutomaticSubdivisions check before the copy runs; null when the patch is
+ * inside them, else why not. maxErrorSqr is the squared error of the adaptive
+ * subdivision the caller runs (16 for the draw's Subdivide(4, 4, -1, ...), 576 for the
+ * collision model's Subdivide(24, 24, -1, false)), so that the stack bound is worked out
+ * for that subdivision. maxExplicitVertices caps an explicit subdivision's grid: the
+ * draw's 16-bit index limit MaxPatchVertices, or MaxCollisionPatchVertices for the
+ * collision polygons, which generate no indexes. When largestSpanSteps is given, the
+ * adaptive bound's span passes also fill it (subdivisionPasses), so a caller that needs
+ * both runs the passes once.
+ *
+ * The adaptive stack bound (MaxPatchStackBytes, 2 MB) assumes the 8 MB stacks the lit
+ * pool threads and the app's main thread have (app/TrenchBroom/CMakeLists.txt sets the
+ * Windows main-thread stack to 8 MB); the collision view runs on the main thread.
+ */
+const char* patchRefusal(
+  const EnginePatch& patch,
+  const float maxErrorSqr,
+  const std::int64_t maxExplicitVertices,
+  std::array<std::int64_t, 2>* largestSpanSteps = nullptr)
+{
+  // K19 and C24 (2): SetSize's FatalErrors need 1 <= width, height <= the allocation,
+  // which the constructor below makes; the rest bounds the heap and the 16-bit indexes
+  if (
+    patch.width < 1 || patch.height < 1 || patch.width > engineBounds::MaxPatchSide
+    || patch.height > engineBounds::MaxPatchSide)
+  {
+    return "the patch has more than 99 control points per side, or none";
+  }
+  if (patch.controlPoints.size() != std::size_t(patch.width * patch.height))
+  {
+    return "the patch's control points do not match its size";
+  }
+  if (
+    patch.explicitSubdivisions
+    && (patch.horizontalSubdivisions < 1 || patch.verticalSubdivisions < 1
+        || patch.horizontalSubdivisions > engineBounds::MaxPatchSubdivisions
+        || patch.verticalSubdivisions > engineBounds::MaxPatchSubdivisions))
+  {
+    return "the patch's subdivisions are outside 1 to 64";
+  }
+  if (patch.explicitSubdivisions)
+  {
+    const auto columns =
+      std::int64_t((patch.width - 1) / 2) * patch.horizontalSubdivisions + 1;
+    const auto rows =
+      std::int64_t((patch.height - 1) / 2) * patch.verticalSubdivisions + 1;
+    if (columns * rows > maxExplicitVertices)
+    {
+      return maxExplicitVertices == engineBounds::MaxPatchVertices
+               ? "the subdivided patch would have more than 65535 vertices"
+               : "the subdivided patch would have more than 1048576 vertices";
+    }
+  }
+  else
+  {
+    // R1.3: Subdivide ends in GenerateEdgeIndexes, whose two blocks are _alloca16 of 4
+    // bytes per vertex and per index (Surface.cpp:964-972), so the size is bounded
+    // before it runs, not after
+    const auto [columns, rows] = subdivisionPasses(
+      patch, engineBounds::MaxPatchStackBytes / 4, maxErrorSqr, largestSpanSteps);
+    const auto stackBytes =
+      4 * columns * rows + 4 * 6 * (columns - 1) * (rows - 1) + 2 * 16;
+    if (stackBytes > engineBounds::MaxPatchStackBytes)
+    {
+      return "the patch's subdivision could never end or take more than 2 MB of the "
+             "thread's stack (about 74,000 vertices)";
+    }
+  }
+  return nullptr;
+}
+
+// MapFile.h:55-56: Square( DEFAULT_CURVE_MAX_ERROR ) and Square( DEFAULT_CURVE_MAX_ERROR_CD )
+constexpr auto DrawCurveMaxErrorSqr = 4.0f * 4.0f;
+constexpr auto CollisionCurveMaxErrorSqr = 24.0f * 24.0f;
+
+// dmap/map.cpp:443-469 ParsePatch and the engine's idMapFile (MapFile.cpp:330-352):
+// idMapPatch( info[0], info[1] ), SetSize, the control points; the copy of a patch
+// inside patchRefusal's bounds
+void loadPatch(GatheredPatch& cp, const EnginePatch& patch)
+{
+  cp.SetSize(patch.width, patch.height);
+  for (auto i = 0; i < patch.width * patch.height; ++i)
+  {
+    cp[i] = toId(patch.controlPoints[std::size_t(i)]);
+  }
+}
+
+/**
+ * Surface_Patch.cpp:92-171, RemoveLinearColumnsRows' test with ProjectPointOntoVector
+ * (private in the copy, so transcribed), in the copy's float arithmetic, on the control
+ * points: whether every 3-point span along the width (alongWidth) or along the height
+ * has its middle point within Square( 0.2f ) of the line through the other two.
+ */
+bool linearAlong(const EnginePatch& patch, const bool alongWidth)
+{
+  const auto spanCount = alongWidth ? patch.width : patch.height;
+  const auto lineCount = alongWidth ? patch.height : patch.width;
+  const auto xyzAt = [&](const int span, const int line) {
+    const auto index = alongWidth ? line * patch.width + span : span * patch.width + line;
+    return toId(patch.controlPoints[std::size_t(index)].xyz);
+  };
+  for (auto line = 0; line < lineCount; ++line)
+  {
+    for (auto span = 0; span + 2 < spanCount; span += 2)
+    {
+      const auto vStart = xyzAt(span, line);
+      const auto point = xyzAt(span + 1, line);
+      const auto vEnd = xyzAt(span + 2, line);
+      idVec3 pVec, vec;
+      pVec = point - vStart;
+      vec = vEnd - vStart;
+      vec.Normalize();
+      const idVec3 vProj = vStart + (pVec * vec) * vec;
+      const idVec3 dir = point - vProj;
+      if (!(dir.LengthSqr() < Square(0.2f)))
+      {
+        return false;
+      }
+    }
+  }
+  return true;
+}
+
+} // namespace
 
 std::optional<EngineSurface> engineSubdividePatch(
   const EnginePatch& patch, std::string* error)
@@ -948,63 +1128,17 @@ std::optional<EngineSurface> engineSubdividePatch(
     return std::nullopt;
   };
 
-  // K19 and C24 (2): SetSize's FatalErrors need 1 <= width, height <= the allocation,
-  // which the constructor below makes; the rest bounds the heap and the 16-bit indexes
-  if (
-    patch.width < 1 || patch.height < 1 || patch.width > engineBounds::MaxPatchSide
-    || patch.height > engineBounds::MaxPatchSide)
+  if (const auto* why =
+        patchRefusal(patch, DrawCurveMaxErrorSqr, engineBounds::MaxPatchVertices))
   {
-    return refuse("the patch has more than 99 control points per side, or none");
-  }
-  if (patch.controlPoints.size() != std::size_t(patch.width * patch.height))
-  {
-    return refuse("the patch's control points do not match its size");
-  }
-  if (
-    patch.explicitSubdivisions
-    && (patch.horizontalSubdivisions < 1 || patch.verticalSubdivisions < 1
-        || patch.horizontalSubdivisions > engineBounds::MaxPatchSubdivisions
-        || patch.verticalSubdivisions > engineBounds::MaxPatchSubdivisions))
-  {
-    return refuse("the patch's subdivisions are outside 1 to 64");
-  }
-  if (patch.explicitSubdivisions)
-  {
-    const auto columns =
-      std::int64_t((patch.width - 1) / 2) * patch.horizontalSubdivisions + 1;
-    const auto rows =
-      std::int64_t((patch.height - 1) / 2) * patch.verticalSubdivisions + 1;
-    if (columns * rows > engineBounds::MaxPatchVertices)
-    {
-      return refuse("the subdivided patch would have more than 65535 vertices");
-    }
-  }
-  else
-  {
-    // R1.3: Subdivide ends in GenerateEdgeIndexes, whose two blocks are _alloca16 of 4
-    // bytes per vertex and per index (Surface.cpp:964-972), so the size is bounded
-    // before it runs, not after
-    const auto [columns, rows] =
-      patchSubdivisionBound(patch, engineBounds::MaxPatchStackBytes / 4);
-    const auto stackBytes =
-      4 * columns * rows + 4 * 6 * (columns - 1) * (rows - 1) + 2 * 16;
-    if (stackBytes > engineBounds::MaxPatchStackBytes)
-    {
-      return refuse(
-        "the patch's subdivision could never end or take more than 2 MB of the thread's "
-        "stack (about 74,000 vertices)");
-    }
+    return refuse(why);
   }
 
   // dmap/map.cpp:443-469 ParsePatch: idMapPatch( info[0], info[1] ), SetSize, the
   // control points (MapFile.cpp:330-352), then the copy of the patch subdivided
   // M-GEO-DEFECT-01: the patchDef3 path through the transcription that gathers the normal
   auto cp = GatheredPatch{patch.width, patch.height};
-  cp.SetSize(patch.width, patch.height);
-  for (auto i = 0; i < patch.width * patch.height; ++i)
-  {
-    cp[i] = toId(patch.controlPoints[std::size_t(i)]);
-  }
+  loadPatch(cp, patch);
   if (patch.explicitSubdivisions)
   {
     cp.SubdivideExplicit(patch.horizontalSubdivisions, patch.verticalSubdivisions, true);
@@ -1035,6 +1169,155 @@ std::optional<EngineSurface> engineSubdividePatch(
     surface.indexes.push_back(indexes[i + 0]);
   }
   return surface;
+}
+
+std::optional<EngineCollisionPolygons> enginePatchCollisionPolygons(
+  const EnginePatch& patch, std::string* error)
+{
+  const auto refuse = [&](const char* why) -> std::optional<EngineCollisionPolygons> {
+    if (error)
+    {
+      *error = why;
+    }
+    return std::nullopt;
+  };
+
+  // the stack bound of the adaptive path is worked out for the error it runs with (and
+  // assumes an 8 MB stack, see patchRefusal); the explicit path generates no indexes, so
+  // the 16-bit draw limit does not apply to it, only MaxCollisionPatchVertices
+  if (
+    const auto* why = patchRefusal(
+      patch, CollisionCurveMaxErrorSqr, engineBounds::MaxCollisionPatchVertices))
+  {
+    return refuse(why);
+  }
+
+  // cm/CollisionModel_load.cpp:3104-3132 ConvertPatch, after its material test: the copy
+  // of the map patch, subdivided explicitly with genNormals false and removeLinear true,
+  // else adaptively with DEFAULT_CURVE_MAX_ERROR_CD 24 and DEFAULT_CURVE_MAX_LENGTH_CD -1
+  // (MapFile.h:56-58), genNormals false. The explicit path goes through the
+  // transcription (M-GEO-DEFECT-01), whose positions are the copy's own arithmetic, and
+  // skips its GenerateIndexes: CreatePatchPolygons reads neither indexes nor edges.
+  auto cp = GatheredPatch{patch.width, patch.height};
+  loadPatch(cp, patch);
+  if (patch.explicitSubdivisions)
+  {
+    cp.SubdivideExplicit(
+      patch.horizontalSubdivisions, patch.verticalSubdivisions, false, true, false);
+  }
+  else
+  {
+    // MapFile.h:56-58 DEFAULT_CURVE_MAX_ERROR_CD, DEFAULT_CURVE_MAX_LENGTH_CD
+    cp.Subdivide(24.0f, 24.0f, -1.0f, false);
+  }
+  if (cp.GetNumVertices() > engineBounds::MaxCollisionPatchVertices)
+  {
+    return refuse("the subdivided patch has more than 1048576 vertices");
+  }
+
+  // cm/CollisionModel_load.cpp:2981-3047 CreatePatchPolygons, the windings it hands to
+  // PolygonFromWinding (whose clipping and merging are not done here)
+  auto result = EngineCollisionPolygons{};
+  result.width = cp.GetWidth();
+  result.height = cp.GetHeight();
+
+  const auto addPolygon = [&](std::initializer_list<int> corners) {
+    for (const auto corner : corners)
+    {
+      result.points.push_back(fromId(cp[corner].xyz));
+      result.vertexNumbers.push_back(corner);
+    }
+    result.polygonSizes.push_back(std::uint8_t(corners.size()));
+  };
+
+  float dot;
+  int v1, v2, v3, v4;
+  idPlane plane;
+  idVec3 d1, d2;
+
+  for (auto i = 0; i < cp.GetWidth() - 1; i++)
+  {
+    for (auto j = 0; j < cp.GetHeight() - 1; j++)
+    {
+      v1 = j * cp.GetWidth() + i;
+      v2 = v1 + 1;
+      v3 = v1 + cp.GetWidth() + 1;
+      v4 = v1 + cp.GetWidth();
+
+      d1 = cp[v2].xyz - cp[v1].xyz;
+      d2 = cp[v3].xyz - cp[v1].xyz;
+      plane.SetNormal(d1.Cross(d2));
+      if (plane.Normalize() != 0.0f)
+      {
+        plane.FitThroughPoint(cp[v1].xyz);
+        dot = plane.Distance(cp[v4].xyz);
+        // if we can turn it into a quad
+        if (idMath::Fabs(dot) < 0.1f)
+        {
+          addPolygon({v1, v2, v3, v4});
+          continue;
+        }
+        else
+        {
+          // create one of the triangles
+          addPolygon({v1, v2, v3});
+        }
+      }
+      // create the other triangle
+      d1 = cp[v3].xyz - cp[v1].xyz;
+      d2 = cp[v4].xyz - cp[v1].xyz;
+      plane.SetNormal(d1.Cross(d2));
+      if (plane.Normalize() != 0.0f)
+      {
+        plane.FitThroughPoint(cp[v1].xyz);
+        addPolygon({v1, v3, v4});
+      }
+    }
+  }
+  return result;
+}
+
+std::optional<std::pair<int, int>> enginePatchAutomaticSubdivisions(
+  const EnginePatch& patch, std::string* error)
+{
+  const auto refuse = [&](const char* why) -> std::optional<std::pair<int, int>> {
+    if (error)
+    {
+      *error = why;
+    }
+    return std::nullopt;
+  };
+
+  // the automatic patch's own subdivision: the explicit counts are not looked at
+  auto automaticPatch = EnginePatch{};
+  automaticPatch.width = patch.width;
+  automaticPatch.height = patch.height;
+  automaticPatch.controlPoints = patch.controlPoints;
+  // the span passes of the draw's Subdivide(4, 4, -1, true) (dmap/map.cpp:485-512,
+  // engineSubdividePatch), before PutOnCurve and RemoveLinearColumnsRows, run once by
+  // the bound check: per axis the most steps any one 3-point span gets (2 unhalved,
+  // doubling with each halving), so that the explicit counts are nowhere coarser than
+  // the finest surface the game drew
+  auto largestSpanSteps = std::array<std::int64_t, 2>{0, 0};
+  if (
+    const auto* why = patchRefusal(
+      automaticPatch,
+      DrawCurveMaxErrorSqr,
+      engineBounds::MaxPatchVertices,
+      &largestSpanSteps))
+  {
+    return refuse(why);
+  }
+
+  const auto clamped = [](const std::int64_t steps) {
+    return int(std::clamp(
+      steps, std::int64_t{1}, std::int64_t{engineBounds::MaxPatchSubdivisions}));
+  };
+  // a direction all of whose control point spans are linear by RemoveLinearColumnsRows'
+  // test gets 1: more steps there only add drawn triangles
+  return std::pair{
+    linearAlong(automaticPatch, true) ? 1 : clamped(largestSpanSteps[0]),
+    linearAlong(automaticPatch, false) ? 1 : clamped(largestSpanSteps[1])};
 }
 
 std::optional<EngineTriangles> engineCleanupTriangles(

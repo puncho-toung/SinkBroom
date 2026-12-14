@@ -100,6 +100,7 @@
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
 #include "ui/MaterialAssemblerWidget.h"
+#include "ui/PatchCollision.h"
 #include "ui/QPathUtils.h"
 #include "ui/QKeySequenceUtils.h"
 #include "ui/RadialMenuWidget.h"
@@ -503,6 +504,7 @@ void MapViewBase::documentWasLoaded()
 {
   // the old map is gone, and the light volumes forget its nodes
   m_lightVolumeRenderer->invalidate();
+  m_patchCollisionCache.clear();
   createActionsAndUpdatePicking();
   update();
 }
@@ -1409,6 +1411,11 @@ void MapViewBase::toggleShowEdges()
   togglePref(Preferences::ShowEdges);
 }
 
+void MapViewBase::toggleShowPatchCollision()
+{
+  togglePref(Preferences::ShowPatchCollision);
+}
+
 void MapViewBase::showAllEntityLinks()
 {
   setPref(Preferences::FaceRenderMode, Preferences::EntityLinkModeAll);
@@ -1594,6 +1601,8 @@ void MapViewBase::renderContents(gl::Gl& gl)
 
   renderGrid(renderContext, renderBatch);
   renderMap(m_document.mapRenderer(), renderContext, renderBatch);
+  // before the tools, so that the control point handles stay on top of the collision edges
+  renderPatchCollision(renderContext, renderBatch);
   renderTools(m_toolBox, renderContext, renderBatch);
 
   renderCoordinateSystem(renderContext, renderBatch);
@@ -1686,6 +1695,99 @@ void MapViewBase::renderAasOverlay(
   if (auto* renderer = m_document.aasOverlayRenderer())
   {
     renderer->render(renderContext, renderBatch);
+  }
+}
+
+void MapViewBase::renderPatchCollision(
+  render::RenderContext& renderContext, render::RenderBatch& renderBatch)
+{
+  // the 3D view only: the 2D views would each compute and keep every patch again, and a
+  // wireframe of the collision over their own wireframe says little. Only for a map format
+  // that keeps a patch's subdivisions, whose game this collision is
+  const auto& map = m_document.map();
+  if (
+    !renderContext.render3D() || !pref(Preferences::ShowPatchCollision)
+    || !patchCollisionAvailable()
+    || !mdl::hasPatchSubdivisionSupport(map.worldNode().mapFormat()))
+  {
+    m_patchCollisionCache.clear();
+    return;
+  }
+
+  const auto& patches = map.selection().allPatches();
+  m_patchCollisionCache.keepOnly(patches);
+  if (patches.empty())
+  {
+    return;
+  }
+
+  // a frame computes at most this many patches anew. Past that a patch draws the edges it
+  // had (a drag of very many patches lags instead of losing its edges), and the next
+  // frame starts with the first patch this one skipped, so that every patch gets its turn
+  constexpr size_t MaxComputesPerFrame = 256u;
+  const auto patchCount = patches.size();
+  const auto start = m_patchCollisionCursor < patchCount ? m_patchCollisionCursor : 0u;
+  auto computed = size_t(0);
+  auto firstSkipped = patchCount;
+
+  // one batch of lines a frame, whatever the number of selected patches
+  auto allEdges = std::vector<vm::vec3f>{};
+  allEdges.reserve(m_patchCollisionPointCount);
+  for (auto n = size_t(0); n < patchCount; ++n)
+  {
+    const auto index = (start + n) % patchCount;
+    const auto& patchNode = *patches[index];
+    const auto* patchEdges = m_patchCollisionCache.findEdges(patchNode);
+    if (!patchEdges)
+    {
+      if (computed < MaxComputesPerFrame)
+      {
+        ++computed;
+        patchEdges = &m_patchCollisionCache.edges(patchNode);
+      }
+      else
+      {
+        if (firstSkipped == patchCount)
+        {
+          firstSkipped = index;
+        }
+        patchEdges = m_patchCollisionCache.findStaleEdges(patchNode);
+      }
+    }
+
+    if (patchEdges)
+    {
+      allEdges.insert(allEdges.end(), patchEdges->begin(), patchEdges->end());
+    }
+  }
+  m_patchCollisionCursor = firstSkipped < patchCount ? firstSkipped : 0u;
+  m_patchCollisionPointCount = allEdges.size();
+
+  if (!allEdges.empty())
+  {
+    // a picture-only drag of a large selection moves no node until the release: the edges
+    // follow the preview as the selection's picture does
+    if (const auto& preview = map.dragPreviewTransform())
+    {
+      const auto transform = vm::mat4x4f{*preview};
+      for (auto& point : allEdges)
+      {
+        point = transform * point;
+      }
+    }
+
+    // the collision surface is coarser than the drawn one, so on the outside of a curve its
+    // edges lie behind the drawn patch: occluded parts are shown dimmed, not hidden
+    auto renderService = render::RenderService{renderContext, renderBatch};
+    renderService.setShowOccludedObjectsTransparent();
+    renderService.setForegroundColor(pref(Preferences::PatchCollisionColor));
+    renderService.setLineWidth(2.0f);
+    renderService.renderLines(allEdges);
+  }
+
+  if (firstSkipped < patchCount)
+  {
+    update();
   }
 }
 

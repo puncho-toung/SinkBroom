@@ -50,6 +50,7 @@
 #include "ui/MapViewToolBox.h" // IWYU pragma: keep
 #include "ui/MapWindow.h"
 #include "ui/MarqueeSelectTool.h"
+#include "ui/PatchCollision.h"
 #include "ui/SculptPaintTool.h"
 #include "ui/StandardShortcut.h"
 #include "ui/VisportalCurtainsDialog.h"
@@ -936,6 +937,14 @@ void ActionManager::createViewActions()
     [](const auto& context) { return context.hasDocument(); },
   });
   addAction(Action{
+    std::filesystem::path{"Controls/Map view/View Filter > Show patch collision"},
+    "Toggle Show Patch Collision",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapView().toggleShowPatchCollision(); },
+    [](const auto& context) { return context.hasDocument() && patchCollisionAvailable(); },
+  });
+  addAction(Action{
     std::filesystem::path{"Controls/Map view/View Filter > Show all entity links"},
     "Show All Entity Links",
     ActionContext::Any,
@@ -1460,6 +1469,26 @@ void ActionManager::createEditMenu()
     [](auto& context) { context.mapWindow().invertPatches(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().canInvertPatches();
+    },
+  }));
+  patchEditingMenu.addItem(addAction(Action{
+    "Menu/Edit/Increase Patch Subdivisions",
+    "Increase Patch Subdivisions",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().increasePatchSubdivisions(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canAdjustPatchSubdivisions();
+    },
+  }));
+  patchEditingMenu.addItem(addAction(Action{
+    "Menu/Edit/Decrease Patch Subdivisions",
+    "Decrease Patch Subdivisions",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().decreasePatchSubdivisions(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().canAdjustPatchSubdivisions();
     },
   }));
 

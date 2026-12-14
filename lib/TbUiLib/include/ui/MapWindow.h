@@ -544,6 +544,10 @@ public:
   void invertPatches();
   bool canInvertPatches() const;
 
+  void increasePatchSubdivisions();
+  void decreasePatchSubdivisions();
+  bool canAdjustPatchSubdivisions() const;
+
   void replaceMaterial();
 
   void wrapUv(mdl::UvWrapMode mode, bool seamlessFit = true);

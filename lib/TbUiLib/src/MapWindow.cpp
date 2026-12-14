@@ -141,6 +141,7 @@
 #include "ui/MapWindowManager.h"
 #include "ui/MarqueeSelectTool.h"
 #include "ui/ObjExportDialog.h"
+#include "ui/PatchCollision.h"
 #include "ui/PatchToolPalette.h"
 #include "ui/PrefabPanel.h"
 #include "ui/QPathUtils.h"
@@ -3997,6 +3998,31 @@ bool MapWindow::canInvertPatches() const
 {
   const auto& map = m_document->map();
   return !map.selection().allPatches().empty();
+}
+
+void MapWindow::increasePatchSubdivisions()
+{
+  if (canAdjustPatchSubdivisions())
+  {
+    auto& map = m_document->map();
+    mdl::adjustPatchSubdivisions(map, +1, ui::automaticPatchSubdivisions);
+  }
+}
+
+void MapWindow::decreasePatchSubdivisions()
+{
+  if (canAdjustPatchSubdivisions())
+  {
+    auto& map = m_document->map();
+    mdl::adjustPatchSubdivisions(map, -1, ui::automaticPatchSubdivisions);
+  }
+}
+
+bool MapWindow::canAdjustPatchSubdivisions() const
+{
+  const auto& map = m_document->map();
+  return !map.selection().allPatches().empty()
+         && mdl::hasPatchSubdivisionSupport(map.worldNode().mapFormat());
 }
 
 void MapWindow::wrapUv(const mdl::UvWrapMode mode, const bool seamlessFit)

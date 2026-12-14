@@ -137,6 +137,11 @@ public: // control points:
   bool setMaterial(gl::Material* material);
 
   const std::optional<PatchSubdivisions>& explicitSubdivisions() const;
+  /**
+   * Sets or clears (nullopt: patchDef2, automatic) the explicit subdivisions. The counts
+   * are stored as given; callers clamp them.
+   */
+  void setExplicitSubdivisions(std::optional<PatchSubdivisions> explicitSubdivisions);
 
   void transform(const vm::mat4x4d& transformation);
   void transformControlPoints(

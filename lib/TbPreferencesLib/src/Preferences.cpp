@@ -64,6 +64,7 @@ std::vector<Preference<Color>*> colorPreferences()
     &EdgeColor,
     &SelectedEdgeColor,
     &LockedEdgeColor,
+    &PatchCollisionColor,
     &UndefinedEntityColor,
     &SelectionBoundsColor,
     &InfoOverlayTextColor,

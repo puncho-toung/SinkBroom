@@ -319,6 +319,443 @@ TEST_CASE("EngineGeometry: patches")
   }
 }
 
+namespace
+{
+
+// a 3 × 3 patch, [i·width + j] with i the column and j the row (along the engine's
+// width), its points from position(j, i)
+template <typename Position>
+EnginePatch patch3x3(const Position& position)
+{
+  auto patch = EnginePatch{};
+  patch.width = 3;
+  patch.height = 3;
+  for (auto i = 0; i < 3; ++i)
+  {
+    for (auto j = 0; j < 3; ++j)
+    {
+      const auto p = position(j, i);
+      patch.controlPoints.push_back(
+        vertAt(p[0], p[1], p[2], float(j) * 0.5f, float(i) * 0.5f));
+    }
+  }
+  return patch;
+}
+
+bool polygonsConsistent(const EngineCollisionPolygons& polygons)
+{
+  auto count = std::size_t{0};
+  for (const auto size : polygons.polygonSizes)
+  {
+    if (size != 3 && size != 4)
+    {
+      return false;
+    }
+    count += size;
+  }
+  return count == polygons.points.size();
+}
+
+} // namespace
+
+TEST_CASE("EngineGeometry: patch collision polygons (CollisionModel_load.cpp)")
+{
+  SECTION("explicit subdivisions give the explicit grid")
+  {
+    // curved along both axes: no row or column is linear, so removeLinear keeps them all
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{
+        float(j) * 32, (j == 1 ? 16.0f : 0.0f) + (i == 1 ? 16.0f : 0.0f), float(i) * 32};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 3;
+    patch.verticalSubdivisions = 2;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 4);
+    CHECK(polygons->height == 3);
+    CHECK(polygonsConsistent(*polygons));
+    // a translation surface: every cell is a parallelogram, one quad a cell
+    CHECK(
+      polygons->polygonSizes
+      == std::vector<std::uint8_t>{4, 4, 4, 4, 4, 4});
+
+    // the corners are the explicit subdivision's own points (the draw subdivision of the
+    // same counts), cell (0, 0) first: v1, v2 = v1 + 1, v3 = v1 + width + 1, v4 = v1 + width
+    const auto surface = engineSubdividePatch(patch);
+    REQUIRE(surface);
+    REQUIRE(surface->verts.size() == 12u);
+    CHECK(polygons->points[0] == surface->verts[0].xyz);
+    CHECK(polygons->points[1] == surface->verts[1].xyz);
+    CHECK(polygons->points[2] == surface->verts[5].xyz);
+    CHECK(polygons->points[3] == surface->verts[4].xyz);
+  }
+
+  SECTION("explicit subdivisions of a linear axis are removed (removeLinear)")
+  {
+    // curved along the width only: the height's inner row is linear
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 32, j == 1 ? 16.0f : 0.0f, float(i) * 32};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 3;
+    patch.verticalSubdivisions = 2;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 4);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>{4, 4, 4});
+  }
+
+  SECTION("a flat patch gives quads")
+  {
+    // flat in z = 0, but curved within the plane, so no column is removed
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 32, float(i) * 32 + (j == 1 ? 16.0f : 0.0f), 0.0f};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 4;
+    patch.verticalSubdivisions = 1;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 5);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>{4, 4, 4, 4});
+    CHECK(polygonsConsistent(*polygons));
+    CHECK(std::all_of(polygons->points.begin(), polygons->points.end(), [](const auto& p) {
+      return p[2] == 0.0f;
+    }));
+  }
+
+  SECTION("a twisted cell gives two triangles")
+  {
+    // the bilinear surface (64u, 64v, 32uv): one cell whose fourth corner is 28 units off
+    // the plane of the other three
+    auto patch = patch3x3([](const int j, const int i) {
+      const auto u = float(j) * 0.5f;
+      const auto v = float(i) * 0.5f;
+      return EngineVec3{64 * u, 64 * v, 32 * u * v};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 1;
+    patch.verticalSubdivisions = 1;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 2);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>{3, 3});
+    // (v1 v2 v3) then (v1 v3 v4)
+    CHECK(
+      polygons->points
+      == std::vector<EngineVec3>{
+        {0, 0, 0}, {64, 0, 0}, {64, 64, 32}, {0, 0, 0}, {64, 64, 32}, {0, 64, 0}});
+  }
+
+  SECTION("a pinched cell (v1 == v2) gives only the (v1 v3 v4) triangle")
+  {
+    // the first row of control points collapsed to the origin, a cone's apex
+    auto patch = patch3x3([](const int j, const int i) {
+      return i == 0 ? EngineVec3{0, 0, 0} : EngineVec3{float(j) * 32, float(i) * 32, 0};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 1;
+    patch.verticalSubdivisions = 1;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 2);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>{3});
+    CHECK(polygons->vertexNumbers == std::vector<int>{0, 3, 2});
+    CHECK(
+      polygons->points
+      == std::vector<EngineVec3>{{0, 0, 0}, {64, 64, 0}, {0, 64, 0}});
+  }
+
+  SECTION("explicit collision is not held to the draw's 16-bit vertex limit")
+  {
+    // 9 × 9 control points at 64 × 64: 257 × 257 = 66,049 vertices before the linear
+    // rows and columns go; the game collides with it, the draw path refuses it
+    auto patch = EnginePatch{};
+    patch.width = 9;
+    patch.height = 9;
+    for (auto i = 0; i < 9; ++i)
+    {
+      for (auto j = 0; j < 9; ++j)
+      {
+        patch.controlPoints.push_back(vertAt(
+          float(j) * 32,
+          float(i) * 32,
+          (j % 2 == 1 ? 32.0f : 0.0f) + (i % 2 == 1 ? 32.0f : 0.0f),
+          0,
+          0));
+      }
+    }
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 64;
+    patch.verticalSubdivisions = 64;
+
+    auto error = std::string{};
+    CHECK_FALSE(engineSubdividePatch(patch, &error));
+    CHECK(error.find("65535") != std::string::npos);
+
+    error.clear();
+    const auto polygons = enginePatchCollisionPolygons(patch, &error);
+    REQUIRE(polygons);
+    CHECK(error.empty());
+    CHECK(polygons->width >= 2);
+    CHECK(polygons->height >= 2);
+    CHECK_FALSE(polygons->polygonSizes.empty());
+    CHECK(polygonsConsistent(*polygons));
+
+    // beyond the collision cap (99 × 99 at 64 × 64: 3,137 × 3,137) it is refused
+    auto huge = EnginePatch{};
+    huge.width = 99;
+    huge.height = 99;
+    huge.controlPoints.resize(99 * 99);
+    huge.explicitSubdivisions = true;
+    huge.horizontalSubdivisions = 64;
+    huge.verticalSubdivisions = 64;
+    error.clear();
+    CHECK_FALSE(enginePatchCollisionPolygons(huge, &error));
+    CHECK(error.find("1048576") != std::string::npos);
+  }
+
+  SECTION("a degenerate cell gives nothing")
+  {
+    // all nine points on one line
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j + i) * 16, 0, 0};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 1;
+    patch.verticalSubdivisions = 1;
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->polygonSizes.empty());
+    CHECK(polygons->points.empty());
+  }
+
+  SECTION("the automatic path subdivides by 24 units, not the draw's 4")
+  {
+    // a large arc along the width: the middle column is 128 units off its span's
+    // midpoint, a quarter of that after each halving (32, 8, 2): 24 units stops after two
+    // levels of halving (4 spans, 9 columns), 4 units after three (8 spans, 17 columns);
+    // the height is linear (2 rows once RemoveLinearColumnsRows has run)
+    const auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 256, j == 1 ? 256.0f : 0.0f, float(i) * 64};
+    });
+
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 9);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>(8, 4));
+
+    const auto surface = engineSubdividePatch(patch);
+    REQUIRE(surface);
+    CHECK(surface->verts.size() == 17u * 2u);
+
+    // the automatic equivalent: the span along the width halved three times, 16 steps;
+    // the height's only span is linear on the control points, so 1, not 2
+    CHECK(enginePatchAutomaticSubdivisions(patch) == std::pair{16, 1});
+
+    // its explicit subdivisions are ignored
+    auto explicitPatch = patch;
+    explicitPatch.explicitSubdivisions = true;
+    explicitPatch.horizontalSubdivisions = 2;
+    explicitPatch.verticalSubdivisions = 2;
+    CHECK(enginePatchAutomaticSubdivisions(explicitPatch) == std::pair{16, 1});
+
+    // the collision of the explicit patch follows its counts
+    const auto explicitPolygons = enginePatchCollisionPolygons(explicitPatch);
+    REQUIRE(explicitPolygons);
+    CHECK(explicitPolygons->width == 3);
+    CHECK(explicitPolygons->height == 2);
+  }
+
+  SECTION("the automatic equivalent takes the most curved span, not an average")
+  {
+    // 5 × 3: along the width a strongly curved span (the arc above: 16 steps) and a
+    // straight one (2 steps); RemoveLinearColumnsRows leaves 17 + 1 columns, whose
+    // average over the two surfaces would be 9
+    auto patch = EnginePatch{};
+    patch.width = 5;
+    patch.height = 3;
+    for (auto i = 0; i < 3; ++i)
+    {
+      for (auto j = 0; j < 5; ++j)
+      {
+        patch.controlPoints.push_back(vertAt(
+          float(j) * 128,
+          j == 1 ? 256.0f : 0.0f,
+          float(i) * 64,
+          float(j) * 0.25f,
+          float(i) * 0.5f));
+      }
+    }
+    CHECK(enginePatchAutomaticSubdivisions(patch) == std::pair{16, 1});
+
+    // along the height of a 3 × 5: one span bent by 1 unit (not linear, not halved: 2)
+    // and one straight; a direction with any span that is not linear keeps the rule
+    auto bent = EnginePatch{};
+    bent.width = 3;
+    bent.height = 5;
+    for (auto i = 0; i < 5; ++i)
+    {
+      for (auto j = 0; j < 3; ++j)
+      {
+        bent.controlPoints.push_back(vertAt(
+          float(j) * 32,
+          i == 1 ? 2.0f : 0.0f,
+          float(i) * 32,
+          float(j) * 0.5f,
+          float(i) * 0.25f));
+      }
+    }
+    CHECK(enginePatchAutomaticSubdivisions(bent) == std::pair{1, 2});
+
+    const auto surface = engineSubdividePatch(patch);
+    REQUIRE(surface);
+    CHECK(surface->verts.size() == 18u * 2u);
+  }
+
+  SECTION("the automatic equivalent of a flat patch is 1 both ways")
+  {
+    const auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 32, float(i) * 32, 0};
+    });
+    CHECK(enginePatchAutomaticSubdivisions(patch) == std::pair{1, 1});
+
+    // its collision is one quad of the corners
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    CHECK(polygons->width == 2);
+    CHECK(polygons->height == 2);
+    CHECK(polygons->polygonSizes == std::vector<std::uint8_t>{4});
+  }
+
+  SECTION("the bounds of engineSubdividePatch refuse a patch")
+  {
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 32, j == 1 ? 16.0f : 0.0f, float(i) * 32};
+    });
+
+    auto error = std::string{};
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 65;
+    patch.verticalSubdivisions = 1;
+    CHECK_FALSE(enginePatchCollisionPolygons(patch, &error));
+    CHECK(error.find("1 to 64") != std::string::npos);
+    // the automatic equivalent ignores the explicit counts
+    CHECK(enginePatchAutomaticSubdivisions(patch));
+
+    patch.horizontalSubdivisions = 0;
+    error.clear();
+    CHECK_FALSE(enginePatchCollisionPolygons(patch, &error));
+    CHECK_FALSE(error.empty());
+
+    auto huge = EnginePatch{};
+    huge.width = 101;
+    huge.height = 3;
+    huge.controlPoints.resize(303);
+    error.clear();
+    CHECK_FALSE(enginePatchCollisionPolygons(huge, &error));
+    CHECK_FALSE(error.empty());
+    error.clear();
+    CHECK_FALSE(enginePatchAutomaticSubdivisions(huge, &error));
+    CHECK_FALSE(error.empty());
+
+    auto mismatched = patch;
+    mismatched.controlPoints.pop_back();
+    CHECK_FALSE(enginePatchCollisionPolygons(mismatched));
+    CHECK_FALSE(enginePatchAutomaticSubdivisions(mismatched));
+
+    // V.3: the patch whose adaptive draw subdivision would never end (its midpoint stays
+    // 8 units off at z = 1e8); scale times 8, it stays 64 units off, beyond error 24 too
+    const auto endlessPatch = [](const float scale) {
+      auto endless = EnginePatch{};
+      endless.width = 3;
+      endless.height = 3;
+      for (auto i = 0; i < 3; ++i)
+      {
+        for (auto j = 0; j < 3; ++j)
+        {
+          endless.controlPoints.push_back(vertAt(
+            scale * float(j) * 16,
+            scale * float(i) * 16,
+            scale * (1.0e8f + (j == 1 ? 16.0f : 0.0f)),
+            0,
+            0));
+        }
+      }
+      return endless;
+    };
+    const auto endless = endlessPatch(1.0f);
+    error.clear();
+    CHECK_FALSE(enginePatchAutomaticSubdivisions(endless, &error));
+    CHECK(error.find("never end") != std::string::npos);
+    // error 24 does not split it at all: the collision bound is worked out for 24
+    const auto [width24, height24] = patchSubdivisionBound(endless, 1000000, 576.0f);
+    CHECK(width24 == 3);
+    CHECK(height24 == 3);
+    CHECK(enginePatchCollisionPolygons(endless));
+
+    const auto endless8 = endlessPatch(8.0f);
+    const auto [width8, height8] = patchSubdivisionBound(endless8, 1000000, 576.0f);
+    CHECK(width8 * height8 > 1000000);
+    error.clear();
+    CHECK_FALSE(enginePatchCollisionPolygons(endless8, &error));
+    CHECK(error.find("never end") != std::string::npos);
+    static_cast<void>(drainEngineMessagesForThread(std::this_thread::get_id()));
+  }
+
+  SECTION("the draw path's bound is unchanged by the error parameter's default")
+  {
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{float(j) * 256, j == 1 ? 256.0f : 0.0f, float(i) * 64};
+    });
+    CHECK(patchSubdivisionBound(patch, 1000000) == patchSubdivisionBound(patch, 1000000, 16.0f));
+    CHECK(patchSubdivisionBound(patch, 1000000) == std::array<std::int64_t, 2>{17, 3});
+    CHECK(patchSubdivisionBound(patch, 1000000, 576.0f) == std::array<std::int64_t, 2>{9, 3});
+  }
+
+  SECTION("vertex numbers are parallel to the points")
+  {
+    auto patch = patch3x3([](const int j, const int i) {
+      return EngineVec3{
+        float(j) * 32, (j == 1 ? 16.0f : 0.0f) + (i == 1 ? 16.0f : 0.0f), float(i) * 32};
+    });
+    patch.explicitSubdivisions = true;
+    patch.horizontalSubdivisions = 3;
+    patch.verticalSubdivisions = 2;
+    const auto polygons = enginePatchCollisionPolygons(patch);
+    REQUIRE(polygons);
+    REQUIRE(polygons->vertexNumbers.size() == polygons->points.size());
+    // cell (0, 0): v1 0, v2 1, v3 width + 1, v4 width
+    CHECK(
+      std::vector<int>(
+        polygons->vertexNumbers.begin(), polygons->vertexNumbers.begin() + 4)
+      == std::vector<int>{0, 1, 5, 4});
+    // equal numbers, equal points
+    for (auto a = std::size_t{0}; a < polygons->points.size(); ++a)
+    {
+      for (auto b = std::size_t{0}; b < polygons->points.size(); ++b)
+      {
+        if (polygons->vertexNumbers[a] == polygons->vertexNumbers[b])
+        {
+          CHECK(polygons->points[a] == polygons->points[b]);
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("EngineGeometry: triangle cleanup and tangents")
 {
   // two triangles of a quad, and a degenerate one

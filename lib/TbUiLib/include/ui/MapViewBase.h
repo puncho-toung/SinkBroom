@@ -24,6 +24,7 @@
 #include "ui/CameraLinkHelper.h"
 #include "ui/MapDocumentActionCache.h"
 #include "ui/MapView.h"
+#include "ui/PatchCollisionCache.h"
 #include "ui/RenderView.h"
 #include "ui/ToolBoxConnector.h"
 
@@ -102,6 +103,11 @@ private:
   std::unique_ptr<render::Compass> m_compass;
   std::unique_ptr<render::PrimitiveRenderer> m_portalFileRenderer;
   std::unique_ptr<render::LightVolumeRenderer> m_lightVolumeRenderer;
+  PatchCollisionCache m_patchCollisionCache;
+  // where the next frame starts when a frame's budget of new collision computations ran out
+  size_t m_patchCollisionCursor = 0;
+  // the last frame's number of edge points, to size the next frame's buffer at once
+  size_t m_patchCollisionPointCount = 0;
 
   /**
    * Tracks whether this map view has most recently gotten the focus. This is tracked and
@@ -322,6 +328,7 @@ public: // view filters
   void toggleShadeFaces();
   void toggleShowFog();
   void toggleShowEdges();
+  void toggleShowPatchCollision();
   void showAllEntityLinks();
   void showTransitivelySelectedEntityLinks();
   void showDirectlySelectedEntityLinks();
@@ -384,6 +391,8 @@ private: // implement RenderView interface
   void validatePortalFileRenderer(render::RenderContext& renderContext);
 
   void renderAasOverlay(
+    render::RenderContext& renderContext, render::RenderBatch& renderBatch);
+  void renderPatchCollision(
     render::RenderContext& renderContext, render::RenderBatch& renderBatch);
   /**
    * Shows a place the AAS panel asked for (Phase 2C K5): centres it; the 3D view

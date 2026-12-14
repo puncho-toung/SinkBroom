@@ -154,6 +154,25 @@ TEST_CASE("BezierPatch")
       patch.transform(vm::mirror_matrix<double>(vm::axis::x));
       CHECK(patch.explicitSubdivisions() == PatchSubdivisions{4, 2});
     }
+
+    SECTION("setExplicitSubdivisions sets and clears them")
+    {
+      const auto controlPoints = patch.controlPoints();
+      const auto bounds = patch.bounds();
+
+      patch.setExplicitSubdivisions(PatchSubdivisions{7, 3});
+      CHECK(patch.explicitSubdivisions() == PatchSubdivisions{7, 3});
+      CHECK(
+        patch == BezierPatch{3, 3, controlPoints, "", PatchSubdivisions{7, 3}});
+
+      patch.setExplicitSubdivisions(std::nullopt);
+      CHECK(patch.explicitSubdivisions() == std::nullopt);
+      CHECK(patch == BezierPatch{3, 3, controlPoints, ""});
+
+      // the control points and bounds are untouched
+      CHECK(patch.controlPoints() == controlPoints);
+      CHECK(patch.bounds() == bounds);
+    }
   }
 
   SECTION("evaluate")
