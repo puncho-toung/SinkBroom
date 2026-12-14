@@ -252,6 +252,84 @@ TEST_CASE("BrushNode")
     }
   }
 
+  SECTION("a patch's shape is the game's surface: its display grid")
+  {
+    const auto worldBounds = vm::bbox3d{8192.0};
+    auto builder = BrushBuilder{MapFormat::Quake3, worldBounds};
+    const auto cuboid = [&](const vm::vec3d& min, const vm::vec3d& max) {
+      return BrushNode{
+        builder.createCuboid(vm::bbox3d{min, max}, "some_material") | kdl::value()};
+    };
+
+    // an arch bulging up to z = 32 across its rows, drawn by the game at {1, 1}: one flat
+    // cell through its four corners at z = 0
+    // clang-format off
+    const auto patchNode = PatchNode{BezierPatch{3, 3, {
+      {0, 0, 0},   {32, 0, 0},   {64, 0, 0},
+      {0, 32, 64}, {32, 32, 64}, {64, 32, 64},
+      {0, 64, 0},  {32, 64, 0},  {64, 64, 0} }, "some_material", PatchSubdivisions{1, 1}}};
+    // clang-format on
+    REQUIRE(patchNode.grid().pointRowCount == 2u);
+    REQUIRE(patchNode.grid().pointColumnCount == 2u);
+
+    SECTION("a slab around the four corners contains it")
+    {
+      CHECK(cuboid({-4, -4, -4}, {68, 68, 4}).contains(patchNode));
+      CHECK(cuboid({-4, -4, -4}, {68, 68, 4}).intersects(patchNode));
+    }
+
+    SECTION("a brush at the bulge's height misses the flat surface")
+    {
+      CHECK(!cuboid({0, 0, 16}, {64, 64, 24}).intersects(patchNode));
+      CHECK(!cuboid({0, 0, 16}, {64, 64, 24}).contains(patchNode));
+    }
+
+    SECTION("a small brush through the middle of the cell")
+    {
+      // no grid point inside, no row, column or diagonal crossing it: only its edges
+      // cross the cell's triangles
+      const auto small = cuboid({30, 10, -2}, {34, 14, 2});
+      for (const auto& point : patchNode.grid().points)
+      {
+        REQUIRE_FALSE(small.brush().containsPoint(point.position));
+      }
+      CHECK(small.intersects(patchNode));
+      CHECK(!small.contains(patchNode));
+
+      // above the flat surface it misses
+      CHECK(!cuboid({30, 10, 2}, {34, 14, 6}).intersects(patchNode));
+    }
+
+    SECTION("a brush across the cell's diagonal")
+    {
+      // the diagonal from (row 0, col 0) to (row 1, col 1) is the line x = y
+      const auto onDiagonal = cuboid({30, 30, -2}, {34, 34, 2});
+      for (const auto& point : patchNode.grid().points)
+      {
+        REQUIRE_FALSE(onDiagonal.brush().containsPoint(point.position));
+      }
+      CHECK(onDiagonal.intersects(patchNode));
+    }
+
+    SECTION("a twisted cell: the triangles, not the quad's corners, decide")
+    {
+      // the cell folded along its diagonal into a ridge at z = 32 (corners (0, 0) and
+      // (64, 64)); the other two corners at z = 0
+      // clang-format off
+      const auto ridge = PatchNode{BezierPatch{3, 3, {
+        {0, 0, 32},  {32, 0, 16},  {64, 0, 0},
+        {0, 32, 16}, {32, 32, 16}, {64, 32, 16},
+        {0, 64, 0},  {32, 64, 16}, {64, 64, 32} }, "some_material", PatchSubdivisions{1, 1}}};
+      // clang-format on
+      REQUIRE(ridge.grid().points.size() == 4u);
+      // a small brush just under the ridge's middle (z 29..31, the ridge at 32): inside
+      // the folded surface's tent, crossing neither triangle
+      CHECK(!cuboid({31, 31, 29}, {33, 33, 30}).intersects(ridge));
+      // a small brush on the ridge's middle crosses it
+      CHECK(cuboid({31, 31, 31}, {33, 33, 33}).intersects(ridge));
+    }
+  }
+
   SECTION("pick")
   {
     const auto worldBounds = vm::bbox3d{4096.0};

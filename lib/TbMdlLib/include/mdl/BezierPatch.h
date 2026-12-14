@@ -46,8 +46,10 @@ namespace mdl
  * The explicit subdivisions of a Doom 3 patchDef3, in the order of the patch header.
  * RBDOOM-3-BFG applies the horizontal subdivisions along its patch width, which is the
  * first header number and our point row count, and the vertical subdivisions along its
- * height, our point column count. TrenchBroom only keeps them so that they can be written
- * back; it does not use them for rendering.
+ * height, our point column count. They are written back as patchDef3, and PatchNode draws
+ * an explicit patch at them as the game does (makeGamePatchGrid: horizontal steps a
+ * surface across the rows, vertical across the columns, up to MaxGameCutPatchGridPoints
+ * grid points).
  */
 struct PatchSubdivisions
 {

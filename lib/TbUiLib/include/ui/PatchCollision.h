@@ -20,9 +20,11 @@
 #pragma once
 
 #include "mdl/BezierPatch.h"
+#include "mdl/PatchNode.h"
 
 #include "vm/vec.h"
 
+#include <optional>
 #include <vector>
 
 namespace tb::ui
@@ -51,5 +53,22 @@ std::vector<vm::vec3f> patchCollisionEdges(const mdl::BezierPatch& patch);
  * refuses the patch.
  */
 mdl::PatchSubdivisions automaticPatchSubdivisions(const mdl::BezierPatch& patch);
+
+/**
+ * Where the game cuts an automatic patch (lit::enginePatchAutomaticParameters): the
+ * engine's width parameters are the rows', its height parameters the columns'. Nullopt
+ * when the engine code is not in the build or refuses the patch. Any thread.
+ */
+std::optional<mdl::PatchGridParams> gamePatchGridParams(const mdl::BezierPatch& patch);
+
+/**
+ * Installs gamePatchGridParams as the model's automatic patch grid provider
+ * (mdl::setAutomaticPatchGridProvider), so that every PatchNode built afterwards is drawn
+ * at the game's cut; a no-op without the lit preview build. Called by AppController's
+ * constructor, before any document exists; uninstallGamePatchGridProvider by its
+ * destructor.
+ */
+void installGamePatchGridProvider();
+void uninstallGamePatchGridProvider();
 
 } // namespace tb::ui

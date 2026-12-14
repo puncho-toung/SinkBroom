@@ -29,6 +29,11 @@
 #include "vm/bbox.h"
 #include "vm/vec.h"
 
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
 namespace tb
 {
 namespace gl
@@ -55,14 +60,67 @@ struct PatchGrid
   size_t pointColumnCount;
   std::vector<Point> points;
   vm::bbox3d bounds;
+  // the parameters the grid was evaluated at, in BezierPatch::evaluateAt's sense over the
+  // whole patch: one per grid row (v, the row parameter) and one per grid column (u, the
+  // column parameter), ascending from 0 to 1. They need not be evenly spaced: an
+  // automatic patch is cut where the game cuts it.
+  std::vector<double> rowParams;
+  std::vector<double> columnParams;
 
   const Point& point(size_t row, size_t col) const;
 
   size_t quadRowCount() const;
   size_t quadColumnCount() const;
 
-  kdl_reflect_decl(PatchGrid, pointRowCount, pointColumnCount, points, bounds);
+  kdl_reflect_decl(
+    PatchGrid, pointRowCount, pointColumnCount, points, bounds, rowParams, columnParams);
 };
+
+/**
+ * Where a patch's display grid cuts the surface: rowParams and columnParams as in
+ * PatchGrid.
+ */
+struct PatchGridParams
+{
+  std::vector<double> rowParams;
+  std::vector<double> columnParams;
+
+  kdl_reflect_decl(PatchGridParams, rowParams, columnParams);
+};
+
+/**
+ * The game's cut of an automatic patch (patchDef2), or nullopt when the provider cannot
+ * give it. The editor installs one at start-up when the engine's patch code is in the
+ * build (the lit preview build); TbMdlLib cannot see that code.
+ */
+using AutomaticPatchGridProvider =
+  std::function<std::optional<PatchGridParams>(const BezierPatch&)>;
+
+/**
+ * Installs the provider every PatchNode built afterwards asks for an automatic patch's
+ * grid; an empty function removes it. The slot is guarded (a shared mutex: readers copy
+ * the pointer under a shared lock and call the provider outside it), so it may be
+ * swapped at any time, also while loader threads build PatchNodes; a call in flight
+ * finishes with the provider it took. The provider itself must be callable from any
+ * thread.
+ */
+void setAutomaticPatchGridProvider(AutomaticPatchGridProvider provider);
+// the installed provider, null when there is none
+std::shared_ptr<const AutomaticPatchGridProvider> automaticPatchGridProvider();
+
+/**
+ * The most points a display grid made at the game's cut may have: the engine draw path's
+ * own bound (lit::engineBounds::MaxPatchVertices, 16-bit indexes). The lit preview does
+ * not draw a patch beyond it either; such a patch gets the default grid.
+ */
+inline constexpr size_t MaxGameCutPatchGridPoints = 65535;
+
+/**
+ * The default grid's subdivisions: 2^3 = 8 cells a patch surface each way, used for an
+ * automatic patch without a provider, a refused patch and a grid beyond
+ * MaxGameCutPatchGridPoints.
+ */
+inline constexpr size_t DefaultPatchGridSubdivisionsPerSurface = 3u;
 
 // public for testing
 std::vector<vm::vec3d> computeGridNormals(
@@ -70,8 +128,33 @@ std::vector<vm::vec3d> computeGridNormals(
   size_t pointRowCount,
   size_t pointColumnCount);
 
-// public for testing
+// public for testing; 2^subdivisionsPerSurface cells a surface each way
 PatchGrid makePatchGrid(const BezierPatch& patch, size_t subdivisionsPerSurface);
+
+/**
+ * The patch evaluated at the given parameters (ascending, 0 first and 1 last), normals
+ * by computeGridNormals. A grid point on a boundary between two 3 x 3 surfaces is taken
+ * from the earlier surface, as BezierPatch::evaluate does.
+ */
+PatchGrid makePatchGrid(
+  const BezierPatch& patch,
+  std::vector<double> rowParams,
+  std::vector<double> columnParams);
+
+/**
+ * Even parameters: rowStepsPerSurface steps across each surface along the rows
+ * direction, columnStepsPerSurface along the columns direction.
+ */
+PatchGridParams evenPatchGridParams(
+  const BezierPatch& patch, size_t rowStepsPerSurface, size_t columnStepsPerSurface);
+
+/**
+ * The display grid a PatchNode gets: an explicit patch (patchDef3) at the game's even
+ * cut, its horizontal count a surface across the rows and its vertical count across the
+ * columns (SubdivideExplicit's sampling); an automatic patch at the installed provider's
+ * cut; otherwise, or beyond MaxGameCutPatchGridPoints, the default grid.
+ */
+PatchGrid makeGamePatchGrid(const BezierPatch& patch);
 
 class PatchNode : public Node, public Object
 {
@@ -86,6 +169,11 @@ private:
 public:
   explicit PatchNode(BezierPatch patch);
 
+private:
+  // a clone: the patch with the grid already made of it
+  PatchNode(BezierPatch patch, PatchGrid grid);
+
+public:
   EntityNodeBase* entity();
   const EntityNodeBase* entity() const;
 

@@ -663,6 +663,32 @@ struct CollapseTag
   friend type get(CollapseTag);
 };
 
+struct ResizeExpandedTag
+{
+  using type = void (idSurface_Patch::*)(int, int);
+  friend type get(ResizeExpandedTag);
+};
+
+struct PutOnCurveTag
+{
+  using type = void (idSurface_Patch::*)();
+  friend type get(PutOnCurveTag);
+};
+
+struct LerpVertTag
+{
+  using type =
+    void (idSurface_Patch::*)(const idDrawVert&, const idDrawVert&, idDrawVert&) const;
+  friend type get(LerpVertTag);
+};
+
+struct ProjectPointOntoVectorTag
+{
+  using type = void (idSurface_Patch::*)(
+    const idVec3&, const idVec3&, const idVec3&, idVec3&);
+  friend type get(ProjectPointOntoVectorTag);
+};
+
 template <typename Tag, typename Tag::type Member>
 struct PrivateMember
 {
@@ -676,6 +702,12 @@ template struct PrivateMember<
   RemoveLinearColumnsRowsTag,
   &idSurface_Patch::RemoveLinearColumnsRows>;
 template struct PrivateMember<CollapseTag, &idSurface_Patch::Collapse>;
+template struct PrivateMember<ResizeExpandedTag, &idSurface_Patch::ResizeExpanded>;
+template struct PrivateMember<PutOnCurveTag, &idSurface_Patch::PutOnCurve>;
+template struct PrivateMember<LerpVertTag, &idSurface_Patch::LerpVert>;
+template struct PrivateMember<
+  ProjectPointOntoVectorTag,
+  &idSurface_Patch::ProjectPointOntoVector>;
 
 /**
  * M-GEO-DEFECT-01, M-GEO-FN-17 (39-PATCH-NORMAL-FLAKE.md F1): idSurface_Patch with the
@@ -773,6 +805,267 @@ public:
     {
       (this->*get(GenerateIndexesTag{}))();
     }
+  }
+
+  /**
+   * Surface_Patch.cpp:662-825 Subdivide( maxHorizontalError, maxVerticalError, maxLength,
+   * genNormals = false ) transcribed: Expand, the two halving passes, PutOnCurve,
+   * RemoveLinearColumnsRows (also transcribed, :110-171) and Collapse, with the copy's
+   * own members and arithmetic, the private ones through the tags above. Beside the
+   * vertices it carries one parameter per column (widthParams, along the width) and one
+   * per row (heightParams), over the whole patch from 0 to 1, updated at every insertion
+   * and removal: a span's ends keep theirs, its middle point gets their mean (it is the
+   * control point until PutOnCurve puts it on the curve at that parameter). It does not
+   * call GenerateIndexes (no _alloca16) and makes no normals. Expects odd sides of 3 or
+   * more, as a map patch has.
+   */
+  void SubdivideTracked(
+    const float maxHorizontalError,
+    const float maxVerticalError,
+    const float maxLength,
+    std::vector<double>& widthParams,
+    std::vector<double>& heightParams)
+  {
+    int i, j, k, l;
+    idDrawVert prev, next, mid;
+    idVec3 prevxyz, nextxyz, midxyz;
+    idVec3 delta;
+    float maxHorizontalErrorSqr, maxVerticalErrorSqr, maxLengthSqr;
+
+    const auto lerpVert = [&](const idDrawVert& a, const idDrawVert& b, idDrawVert& out) {
+      (this->*get(LerpVertTag{}))(a, b, out);
+    };
+
+    widthParams.resize(std::size_t(width));
+    for (i = 0; i < width; i++)
+    {
+      widthParams[std::size_t(i)] = double(i) / double(width - 1);
+    }
+    heightParams.resize(std::size_t(height));
+    for (i = 0; i < height; i++)
+    {
+      heightParams[std::size_t(i)] = double(i) / double(height - 1);
+    }
+    // a span split at j: its two new control points between its ends and its middle
+    const auto splitSpan = [](std::vector<double>& params, const int at) {
+      const auto a = params[std::size_t(at)];
+      const auto m = params[std::size_t(at + 1)];
+      const auto c = params[std::size_t(at + 2)];
+      const auto begin = params.begin() + at;
+      params.insert(begin + 1, 0.5 * (a + m));
+      params.insert(params.begin() + at + 3, 0.5 * (m + c));
+    };
+
+    maxHorizontalErrorSqr = Square(maxHorizontalError);
+    maxVerticalErrorSqr = Square(maxVerticalError);
+    maxLengthSqr = Square(maxLength);
+
+    (this->*get(ExpandTag{}))();
+
+    // horizontal subdivisions
+    for (j = 0; j + 2 < width; j += 2)
+    {
+      // check subdivided midpoints against control points
+      for (i = 0; i < height; i++)
+      {
+        for (l = 0; l < 3; l++)
+        {
+          prevxyz[l] = verts[i * maxWidth + j + 1].xyz[l] - verts[i * maxWidth + j].xyz[l];
+          nextxyz[l] =
+            verts[i * maxWidth + j + 2].xyz[l] - verts[i * maxWidth + j + 1].xyz[l];
+          midxyz[l] = (verts[i * maxWidth + j].xyz[l] + verts[i * maxWidth + j + 1].xyz[l] * 2.0f
+                       + verts[i * maxWidth + j + 2].xyz[l])
+                      * 0.25f;
+        }
+
+        if (maxLength > 0.0f)
+        {
+          // if the span length is too long, force a subdivision
+          if (prevxyz.LengthSqr() > maxLengthSqr || nextxyz.LengthSqr() > maxLengthSqr)
+          {
+            break;
+          }
+        }
+        // see if this midpoint is off far enough to subdivide
+        delta = verts[i * maxWidth + j + 1].xyz - midxyz;
+        if (delta.LengthSqr() > maxHorizontalErrorSqr)
+        {
+          break;
+        }
+      }
+
+      if (i == height)
+      {
+        continue; // didn't need subdivision
+      }
+
+      if (width + 2 >= maxWidth)
+      {
+        (this->*get(ResizeExpandedTag{}))(maxHeight, maxWidth + 4);
+      }
+
+      // insert two columns and replace the peak
+      width += 2;
+
+      for (i = 0; i < height; i++)
+      {
+        lerpVert(verts[i * maxWidth + j], verts[i * maxWidth + j + 1], prev);
+        lerpVert(verts[i * maxWidth + j + 1], verts[i * maxWidth + j + 2], next);
+        lerpVert(prev, next, mid);
+
+        for (k = width - 1; k > j + 3; k--)
+        {
+          verts[i * maxWidth + k] = verts[i * maxWidth + k - 2];
+        }
+        verts[i * maxWidth + j + 1] = prev;
+        verts[i * maxWidth + j + 2] = mid;
+        verts[i * maxWidth + j + 3] = next;
+      }
+      splitSpan(widthParams, j);
+
+      // back up and recheck this set again, it may need more subdivision
+      j -= 2;
+    }
+
+    // vertical subdivisions
+    for (j = 0; j + 2 < height; j += 2)
+    {
+      // check subdivided midpoints against control points
+      for (i = 0; i < width; i++)
+      {
+        for (l = 0; l < 3; l++)
+        {
+          prevxyz[l] =
+            verts[(j + 1) * maxWidth + i].xyz[l] - verts[j * maxWidth + i].xyz[l];
+          nextxyz[l] =
+            verts[(j + 2) * maxWidth + i].xyz[l] - verts[(j + 1) * maxWidth + i].xyz[l];
+          midxyz[l] = (verts[j * maxWidth + i].xyz[l]
+                       + verts[(j + 1) * maxWidth + i].xyz[l] * 2.0f
+                       + verts[(j + 2) * maxWidth + i].xyz[l])
+                      * 0.25f;
+        }
+
+        if (maxLength > 0.0f)
+        {
+          // if the span length is too long, force a subdivision
+          if (prevxyz.LengthSqr() > maxLengthSqr || nextxyz.LengthSqr() > maxLengthSqr)
+          {
+            break;
+          }
+        }
+        // see if this midpoint is off far enough to subdivide
+        delta = verts[(j + 1) * maxWidth + i].xyz - midxyz;
+        if (delta.LengthSqr() > maxVerticalErrorSqr)
+        {
+          break;
+        }
+      }
+
+      if (i == width)
+      {
+        continue; // didn't need subdivision
+      }
+
+      if (height + 2 >= maxHeight)
+      {
+        (this->*get(ResizeExpandedTag{}))(maxHeight + 4, maxWidth);
+      }
+
+      // insert two columns and replace the peak
+      height += 2;
+
+      for (i = 0; i < width; i++)
+      {
+        lerpVert(verts[j * maxWidth + i], verts[(j + 1) * maxWidth + i], prev);
+        lerpVert(verts[(j + 1) * maxWidth + i], verts[(j + 2) * maxWidth + i], next);
+        lerpVert(prev, next, mid);
+
+        for (k = height - 1; k > j + 3; k--)
+        {
+          verts[k * maxWidth + i] = verts[(k - 2) * maxWidth + i];
+        }
+        verts[(j + 1) * maxWidth + i] = prev;
+        verts[(j + 2) * maxWidth + i] = mid;
+        verts[(j + 3) * maxWidth + i] = next;
+      }
+      splitSpan(heightParams, j);
+
+      // back up and recheck this set again, it may need more subdivision
+      j -= 2;
+    }
+
+    (this->*get(PutOnCurveTag{}))();
+
+    // RemoveLinearColumnsRows (:110-171), a removed column or row's parameter erased
+    {
+      float len, maxLength2;
+      idVec3 proj, dir;
+
+      for (j = 1; j < width - 1; j++)
+      {
+        maxLength2 = 0;
+        for (i = 0; i < height; i++)
+        {
+          (this->*get(ProjectPointOntoVectorTag{}))(
+            verts[i * maxWidth + j].xyz,
+            verts[i * maxWidth + j - 1].xyz,
+            verts[i * maxWidth + j + 1].xyz,
+            proj);
+          dir = verts[i * maxWidth + j].xyz - proj;
+          len = dir.LengthSqr();
+          if (len > maxLength2)
+          {
+            maxLength2 = len;
+          }
+        }
+        if (maxLength2 < Square(0.2f))
+        {
+          width--;
+          for (i = 0; i < height; i++)
+          {
+            for (k = j; k < width; k++)
+            {
+              verts[i * maxWidth + k] = verts[i * maxWidth + k + 1];
+            }
+          }
+          widthParams.erase(widthParams.begin() + j);
+          j--;
+        }
+      }
+      for (j = 1; j < height - 1; j++)
+      {
+        maxLength2 = 0;
+        for (i = 0; i < width; i++)
+        {
+          (this->*get(ProjectPointOntoVectorTag{}))(
+            verts[j * maxWidth + i].xyz,
+            verts[(j - 1) * maxWidth + i].xyz,
+            verts[(j + 1) * maxWidth + i].xyz,
+            proj);
+          dir = verts[j * maxWidth + i].xyz - proj;
+          len = dir.LengthSqr();
+          if (len > maxLength2)
+          {
+            maxLength2 = len;
+          }
+        }
+        if (maxLength2 < Square(0.2f))
+        {
+          height--;
+          for (i = 0; i < width; i++)
+          {
+            for (k = j; k < height; k++)
+            {
+              verts[k * maxWidth + i] = verts[(k + 1) * maxWidth + i];
+            }
+          }
+          heightParams.erase(heightParams.begin() + j);
+          j--;
+        }
+      }
+    }
+
+    (this->*get(CollapseTag{}))();
   }
 
 private:
@@ -1318,6 +1611,66 @@ std::optional<std::pair<int, int>> enginePatchAutomaticSubdivisions(
   return std::pair{
     linearAlong(automaticPatch, true) ? 1 : clamped(largestSpanSteps[0]),
     linearAlong(automaticPatch, false) ? 1 : clamped(largestSpanSteps[1])};
+}
+
+std::optional<EnginePatchParameters> enginePatchAutomaticParameters(
+  const EnginePatch& patch, std::string* error, std::vector<EngineVec3>* positions)
+{
+  const auto refuse = [&](const char* why) -> std::optional<EnginePatchParameters> {
+    if (error)
+    {
+      *error = why;
+    }
+    return std::nullopt;
+  };
+
+  // the automatic subdivision whatever the patch's explicit counts, under the draw
+  // path's bounds; the tracked transcription expects the odd sides of a map patch
+  if (patch.width < 3 || patch.height < 3 || patch.width % 2 == 0 || patch.height % 2 == 0)
+  {
+    return refuse("the patch's sides are not odd numbers of 3 or more");
+  }
+  // an explicit patch is checked as the automatic patch it would be (a copy only then)
+  auto automaticCopy = std::optional<EnginePatch>{};
+  if (patch.explicitSubdivisions)
+  {
+    automaticCopy = patch;
+    automaticCopy->explicitSubdivisions = false;
+  }
+  const auto& automaticPatch = automaticCopy ? *automaticCopy : patch;
+  if (
+    const auto* why =
+      patchRefusal(automaticPatch, DrawCurveMaxErrorSqr, engineBounds::MaxPatchVertices))
+  {
+    return refuse(why);
+  }
+
+  auto cp = GatheredPatch{patch.width, patch.height};
+  loadPatch(cp, automaticPatch);
+  auto result = EnginePatchParameters{};
+  // MapFile.h:54-57 DEFAULT_CURVE_MAX_ERROR, DEFAULT_CURVE_MAX_LENGTH
+  cp.SubdivideTracked(4.0f, 4.0f, -1.0f, result.widthParams, result.heightParams);
+  if (cp.GetNumVertices() > engineBounds::MaxPatchVertices)
+  {
+    return refuse("the subdivided patch has more than 65535 vertices");
+  }
+  if (
+    result.widthParams.size() != std::size_t(cp.GetWidth())
+    || result.heightParams.size() != std::size_t(cp.GetHeight()))
+  {
+    return refuse("the parameters lost track of the grid");
+  }
+
+  if (positions)
+  {
+    positions->clear();
+    positions->reserve(std::size_t(cp.GetNumVertices()));
+    for (auto i = 0; i < cp.GetNumVertices(); ++i)
+    {
+      positions->push_back(fromId(cp[i].xyz));
+    }
+  }
+  return result;
 }
 
 std::optional<EngineTriangles> engineCleanupTriangles(

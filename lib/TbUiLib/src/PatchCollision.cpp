@@ -158,4 +158,33 @@ mdl::PatchSubdivisions automaticPatchSubdivisions(const mdl::BezierPatch& patch)
   return mdl::defaultAutomaticPatchSubdivisions(patch);
 }
 
+std::optional<mdl::PatchGridParams> gamePatchGridParams(const mdl::BezierPatch& patch)
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (auto params = lit::enginePatchAutomaticParameters(toEnginePatch(patch)))
+  {
+    // the engine's width is the editor's rows direction (MapFile.cpp:330-352)
+    return mdl::PatchGridParams{
+      std::move(params->widthParams), std::move(params->heightParams)};
+  }
+#else
+  static_cast<void>(patch);
+#endif
+  return std::nullopt;
+}
+
+void installGamePatchGridProvider()
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  mdl::setAutomaticPatchGridProvider(gamePatchGridParams);
+#endif
+}
+
+void uninstallGamePatchGridProvider()
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  mdl::setAutomaticPatchGridProvider({});
+#endif
+}
+
 } // namespace tb::ui

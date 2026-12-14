@@ -898,10 +898,14 @@ std::vector<PatchNode*> selectedPatchNodesForPaint(
       return sculptShapeNormalizedDistance(shape, u, vCoord) <= 1.0;
     };
 
+    // a tool internal: dense even samples of the true Bezier curve (8 a surface each
+    // way, what the display grid used to be), not the game's surface, which the display
+    // grid now follows and which may be one quad a surface
     bool matched = false;
-    for (const auto& pt : patchNode->grid().points)
+    for (const auto& pt :
+         patchNode->patch().evaluate(DefaultPatchGridSubdivisionsPerSurface))
     {
-      if (hitsBrush(pt.position))
+      if (hitsBrush(pt.xyz()))
       {
         matched = true;
         break;

@@ -487,9 +487,17 @@ std::optional<PatchSurfaceHit> pickPatchSurfaceClosest(
 std::vector<PatchOuterEdgeInfo> openPatchOuterEdges(const PatchNode& patchNode)
 {
   const auto& patch = patchNode.patch();
-  const auto& grid = patchNode.grid();
-  const size_t gRows = grid.pointRowCount;
-  const size_t gCols = grid.pointColumnCount;
+  // A tool internal: the bend and bevel tools take the polylines' middle point and build
+  // strips from them, so they get dense even samples of the true Bezier curve (8 a
+  // surface each way, what the display grid used to be), not the game's surface, which
+  // the display grid now follows and which may be one quad a surface.
+  const auto stepsPerSurface = size_t(1) << DefaultPatchGridSubdivisionsPerSurface;
+  const size_t gRows = patch.surfaceRowCount() * stepsPerSurface + 1u;
+  const size_t gCols = patch.surfaceColumnCount() * stepsPerSurface + 1u;
+  const auto samples = patch.evaluate(DefaultPatchGridSubdivisionsPerSurface);
+  const auto position = [&](const size_t row, const size_t col) {
+    return samples[row * gCols + col].xyz();
+  };
 
   std::vector<PatchOuterEdgeInfo> result;
   if (gRows < 2u || gCols < 2u)
@@ -520,7 +528,7 @@ std::vector<PatchOuterEdgeInfo> openPatchOuterEdges(const PatchNode& patchNode)
       info.polyline.reserve(gCols);
       for (size_t c = 0u; c < gCols; ++c)
       {
-        info.polyline.push_back(grid.point(rIdx, c).position);
+        info.polyline.push_back(position(rIdx, c));
       }
     }
     else
@@ -529,7 +537,7 @@ std::vector<PatchOuterEdgeInfo> openPatchOuterEdges(const PatchNode& patchNode)
       info.polyline.reserve(gRows);
       for (size_t r = 0u; r < gRows; ++r)
       {
-        info.polyline.push_back(grid.point(r, cIdx).position);
+        info.polyline.push_back(position(r, cIdx));
       }
     }
 

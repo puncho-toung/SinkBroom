@@ -302,6 +302,11 @@ void BrushNode::updateNeededFaceTags(TagManager& tagManager)
   m_needsTagUpdate = false;
 }
 
+/**
+ * A patch's shape in the editor is the surface the game makes of it: the display grid's
+ * triangles (PatchNode::grid, at the game's cut). A convex brush contains those
+ * triangles exactly when it contains their corners, the grid's points.
+ */
 static bool containsPatch(const Brush& brush, const PatchGrid& grid)
 {
   if (!brush.bounds().contains(grid.bounds))
@@ -343,6 +348,32 @@ static bool faceIntersectsEdge(
   return false;
 }
 
+// whether the segment from p0 to p1 crosses the triangle (a, b, c), ends included
+static bool segmentIntersectsTriangle(
+  const vm::vec3d& p0,
+  const vm::vec3d& p1,
+  const vm::vec3d& a,
+  const vm::vec3d& b,
+  const vm::vec3d& c)
+{
+  const auto ray = vm::ray3d{p0, p1 - p0}; // not normalized: the distance is in [0, 1]
+  if (const auto dist = vm::intersect_ray_triangle(ray, a, b, c))
+  {
+    return *dist >= 0.0 && *dist <= 1.0;
+  }
+  return false;
+}
+
+/**
+ * A patch's shape in the editor is the surface the game makes of it: the display grid's
+ * triangles (PatchNode::grid, at the game's cut), each cell cut along its diagonal from
+ * (row, col) to (row + 1, col + 1) as PatchRenderer and the engine's GenerateIndexes cut
+ * it. The brush intersects that surface exactly when (a) it contains a grid point, (b) a
+ * triangle edge (a row or column segment, or a cell's diagonal) crosses one of its
+ * faces, or (c) one of its edges crosses a triangle: a small brush standing in the
+ * middle of a large cell (a flat automatic patch is one cell) touches no grid point and
+ * no grid line.
+ */
 static bool intersectsPatch(const Brush& brush, const PatchGrid& grid)
 {
   if (!brush.bounds().intersects(grid.bounds))
@@ -350,7 +381,7 @@ static bool intersectsPatch(const Brush& brush, const PatchGrid& grid)
     return false;
   }
 
-  // if brush contains any grid point, they intersect (or grid is contained, which we
+  // (a) if brush contains any grid point, they intersect (or grid is contained, which we
   // count as intersection)
   for (const auto& point : grid.points)
   {
@@ -360,7 +391,11 @@ static bool intersectsPatch(const Brush& brush, const PatchGrid& grid)
     }
   }
 
-  // now check if any quad edge of the given grid intersects with any face
+  const auto position = [&](const size_t row, const size_t col) -> const vm::vec3d& {
+    return grid.point(row, col).position;
+  };
+
+  // (b) any triangle edge crossing a face
   for (const auto& face : brush.faces())
   {
     // check row edges
@@ -368,9 +403,7 @@ static bool intersectsPatch(const Brush& brush, const PatchGrid& grid)
     {
       for (size_t col = 0u; col < grid.pointColumnCount - 1u; ++col)
       {
-        const auto& p0 = grid.point(row, col).position;
-        const auto& p1 = grid.point(row, col + 1u).position;
-        if (faceIntersectsEdge(face, p0, p1))
+        if (faceIntersectsEdge(face, position(row, col), position(row, col + 1u)))
         {
           return true;
         }
@@ -381,9 +414,45 @@ static bool intersectsPatch(const Brush& brush, const PatchGrid& grid)
     {
       for (size_t row = 0u; row < grid.pointRowCount - 1u; ++row)
       {
-        const auto& p0 = grid.point(row, col).position;
-        const auto& p1 = grid.point(row + 1u, col).position;
-        if (faceIntersectsEdge(face, p0, p1))
+        if (faceIntersectsEdge(face, position(row, col), position(row + 1u, col)))
+        {
+          return true;
+        }
+      }
+    }
+    // check each cell's diagonal
+    for (size_t row = 0u; row + 1u < grid.pointRowCount; ++row)
+    {
+      for (size_t col = 0u; col + 1u < grid.pointColumnCount; ++col)
+      {
+        if (faceIntersectsEdge(face, position(row, col), position(row + 1u, col + 1u)))
+        {
+          return true;
+        }
+      }
+    }
+  }
+
+  // (c) any brush edge crossing a triangle
+  for (const auto* edge : brush.edges())
+  {
+    const auto& p0 = edge->firstVertex()->position();
+    const auto& p1 = edge->secondVertex()->position();
+    if (!vm::bbox3d{vm::min(p0, p1), vm::max(p0, p1)}.intersects(grid.bounds))
+    {
+      continue;
+    }
+    for (size_t row = 0u; row + 1u < grid.pointRowCount; ++row)
+    {
+      for (size_t col = 0u; col + 1u < grid.pointColumnCount; ++col)
+      {
+        const auto& v0 = position(row, col);
+        const auto& v1 = position(row, col + 1u);
+        const auto& v2 = position(row + 1u, col + 1u);
+        const auto& v3 = position(row + 1u, col);
+        if (
+          segmentIntersectsTriangle(p0, p1, v0, v1, v2)
+          || segmentIntersectsTriangle(p0, p1, v2, v3, v0))
         {
           return true;
         }

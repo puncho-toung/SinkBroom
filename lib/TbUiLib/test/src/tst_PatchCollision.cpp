@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <utility>
 #include <vector>
@@ -199,6 +200,106 @@ TEST_CASE("PatchCollision")
       automaticPatchSubdivisions(archPatch())
       == mdl::PatchSubdivisions{1, mdl::DefaultPatchSubdivisions.vertical});
 #endif
+  }
+}
+
+TEST_CASE("Game patch grid provider")
+{
+  // a test's scope guard, as the model's header asks for
+  struct Uninstall
+  {
+    ~Uninstall() { uninstallGamePatchGridProvider(); }
+  } uninstall;
+
+  installGamePatchGridProvider();
+  const auto arch = mdl::PatchNode{archPatch()};
+  const auto& grid = arch.grid();
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  REQUIRE(mdl::automaticPatchGridProvider());
+  const auto params = gamePatchGridParams(archPatch());
+  REQUIRE(params);
+  // straight across the rows: the game removes every inner row; bent across the columns
+  CHECK(params->rowParams == std::vector<double>{0.0, 1.0});
+  CHECK(params->columnParams.size() > 2u);
+
+  CHECK(grid.pointRowCount == params->rowParams.size());
+  CHECK(grid.pointColumnCount == params->columnParams.size());
+  CHECK(grid.rowParams == params->rowParams);
+  CHECK(grid.columnParams == params->columnParams);
+
+  // an explicit patch keeps its own counts
+  auto explicitArch = archPatch();
+  explicitArch.setExplicitSubdivisions(mdl::PatchSubdivisions{3, 5});
+  const auto explicitNode = mdl::PatchNode{explicitArch};
+  CHECK(explicitNode.grid().pointRowCount == 4u);
+  CHECK(explicitNode.grid().pointColumnCount == 6u);
+
+  uninstallGamePatchGridProvider();
+  CHECK_FALSE(mdl::automaticPatchGridProvider());
+  CHECK(mdl::PatchNode{archPatch()}.grid().pointRowCount == 9u);
+#else
+  CHECK_FALSE(mdl::automaticPatchGridProvider());
+  CHECK_FALSE(gamePatchGridParams(archPatch()));
+  CHECK(grid.pointRowCount == 9u);
+#endif
+}
+
+// hidden: the provider's cost a patch, for the loading cost of maps with many patches
+TEST_CASE("Game patch grid provider timing", "[.timing]")
+{
+  const auto patchOf = [](const size_t side) {
+    auto points = std::vector<mdl::BezierPatch::Point>{};
+    for (size_t r = 0u; r < side; ++r)
+    {
+      for (size_t c = 0u; c < side; ++c)
+      {
+        // curved both ways
+        points.push_back(mdl::BezierPatch::Point{
+          32.0 * double(c),
+          32.0 * double(r),
+          (r % 2u == 1u ? 24.0 : 0.0) + (c % 2u == 1u ? 24.0 : 0.0),
+          0.0,
+          0.0});
+      }
+    }
+    return mdl::BezierPatch{side, side, std::move(points), "material"};
+  };
+
+  for (const auto side : {size_t{3}, size_t{9}})
+  {
+    const auto patch = patchOf(side);
+    constexpr auto Repeats = 2000;
+
+    auto start = std::chrono::steady_clock::now();
+    auto cells = size_t{0};
+    for (auto i = 0; i < Repeats; ++i)
+    {
+      const auto params = gamePatchGridParams(patch);
+      cells += params ? params->rowParams.size() * params->columnParams.size() : 0u;
+    }
+    const auto providerMicros =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
+        .count()
+      / Repeats;
+
+    start = std::chrono::steady_clock::now();
+    for (auto i = 0; i < Repeats; ++i)
+    {
+      cells += mdl::makePatchGrid(patch, 3u).points.size();
+    }
+    const auto defaultGridMicros =
+      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() - start)
+        .count()
+      / Repeats;
+
+    const auto params = gamePatchGridParams(patch);
+    WARN(
+      side << " x " << side << ": provider " << providerMicros
+           << " us a patch (grid "
+           << (params ? params->rowParams.size() : 0u) << " x "
+           << (params ? params->columnParams.size() : 0u)
+           << "); today's 8-a-surface grid " << defaultGridMicros << " us; " << cells);
   }
 }
 

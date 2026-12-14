@@ -17,8 +17,11 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "LitMapFixture.h"
+#include "LitTestUtils.h"
 #include "lit/EngineGeometry.h"
 #include "lit/MaterialDecls.h"
+#include "lit/Snapshot.h"
 
 #include <algorithm>
 #include <clocale>
@@ -945,6 +948,226 @@ TEST_CASE("EngineGeometry: the portal flow's winding and plane helpers (LP4.0, C
     CHECK(enginePlaneFromCrossThroughPoint({0.2f, 0, 0}, {0, 0.2f, 0}, origin));
     // idPlane::Distance
     CHECK(enginePlaneDistance(EnginePlane{0, 0, 1, -2}, {5, 5, 7}) == 5.0f);
+  }
+}
+
+namespace
+{
+
+// a patch of width × height control points, [i·width + j] with i along the height and j
+// along the width, its positions from position(j, i)
+template <typename Position>
+EnginePatch enginePatch(const int width, const int height, const Position& position)
+{
+  auto patch = EnginePatch{};
+  patch.width = width;
+  patch.height = height;
+  for (auto i = 0; i < height; ++i)
+  {
+    for (auto j = 0; j < width; ++j)
+    {
+      const auto p = position(j, i);
+      patch.controlPoints.push_back(vertAt(
+        p[0], p[1], p[2], float(j) / float(width - 1), float(i) / float(height - 1)));
+    }
+  }
+  return patch;
+}
+
+// the quadratic Bezier surface of the patch at parameters over the whole patch, in doubles
+std::array<double, 3> evaluateEnginePatch(
+  const EnginePatch& patch, const double widthParam, const double heightParam)
+{
+  const auto local = [](const double param, const int side) {
+    const auto spans = (side - 1) / 2;
+    const auto scaled = param * double(spans);
+    const auto span = std::min(int(scaled), spans - 1);
+    return std::pair{span, scaled - double(span)};
+  };
+  const auto [spanW, u] = local(widthParam, patch.width);
+  const auto [spanH, v] = local(heightParam, patch.height);
+  const auto bernstein = [](const double t) {
+    return std::array<double, 3>{(1 - t) * (1 - t), 2 * t * (1 - t), t * t};
+  };
+  const auto bu = bernstein(u);
+  const auto bv = bernstein(v);
+  auto result = std::array<double, 3>{0, 0, 0};
+  for (auto a = 0; a < 3; ++a)
+  {
+    for (auto b = 0; b < 3; ++b)
+    {
+      const auto& xyz =
+        patch.controlPoints[std::size_t((2 * spanH + a) * patch.width + 2 * spanW + b)].xyz;
+      for (auto k = 0; k < 3; ++k)
+      {
+        result[std::size_t(k)] += bv[std::size_t(a)] * bu[std::size_t(b)] * double(xyz[std::size_t(k)]);
+      }
+    }
+  }
+  return result;
+}
+
+/**
+ * The transcription against the copy: the same vertex positions, bit for bit, as
+ * engineSubdividePatch's Subdivide(4, 4, -1, true); one parameter per column and row,
+ * ascending from 0 to 1; each vertex the surface at its parameter pair.
+ */
+void checkTracked(const EnginePatch& patch)
+{
+  auto positions = std::vector<EngineVec3>{};
+  auto error = std::string{};
+  const auto params = enginePatchAutomaticParameters(patch, &error, &positions);
+  INFO(error);
+  REQUIRE(params);
+  auto automatic = patch;
+  automatic.explicitSubdivisions = false;
+  const auto surface = engineSubdividePatch(automatic);
+  REQUIRE(surface);
+
+  const auto width = params->widthParams.size();
+  const auto height = params->heightParams.size();
+  CHECK(width >= 2u);
+  CHECK(height >= 2u);
+  REQUIRE(positions.size() == width * height);
+  REQUIRE(surface->verts.size() == positions.size());
+  auto mismatches = 0;
+  for (auto i = std::size_t{0}; i < positions.size(); ++i)
+  {
+    mismatches += positions[i] == surface->verts[i].xyz ? 0 : 1;
+  }
+  CHECK(mismatches == 0);
+
+  for (const auto* list : {&params->widthParams, &params->heightParams})
+  {
+    CHECK(list->front() == 0.0);
+    CHECK(list->back() == 1.0);
+    CHECK(std::is_sorted(list->begin(), list->end()));
+    CHECK(std::adjacent_find(list->begin(), list->end()) == list->end());
+  }
+
+  auto worst = 0.0;
+  for (auto row = std::size_t{0}; row < height; ++row)
+  {
+    for (auto col = std::size_t{0}; col < width; ++col)
+    {
+      const auto expected =
+        evaluateEnginePatch(patch, params->widthParams[col], params->heightParams[row]);
+      const auto& actual = positions[row * width + col];
+      for (auto k = std::size_t{0}; k < 3; ++k)
+      {
+        const auto scale = std::max(1.0, std::abs(expected[k]));
+        worst = std::max(worst, std::abs(double(actual[k]) - expected[k]) / scale);
+      }
+    }
+  }
+  // float lerps of float control points: a few ulps relative to the coordinates
+  CHECK(worst < 1e-5);
+}
+
+} // namespace
+
+TEST_CASE("EngineGeometry: the game's automatic cut, tracked (patch-grid)")
+{
+  SECTION("generated patches")
+  {
+    // flat: every inner column and row removed
+    const auto flat = enginePatch(
+      3, 3, [](const int j, const int i) { return EngineVec3{float(j) * 64, float(i) * 64, 0}; });
+    checkTracked(flat);
+    const auto flatParams = enginePatchAutomaticParameters(flat);
+    REQUIRE(flatParams);
+    CHECK(flatParams->widthParams == std::vector<double>{0.0, 1.0});
+    CHECK(flatParams->heightParams == std::vector<double>{0.0, 1.0});
+
+    // an arch: bent along the width, straight along the height
+    const auto arch = enginePatch(3, 3, [](const int j, const int i) {
+      const auto x = std::array<float, 3>{0, 0, 128}[std::size_t(j)];
+      const auto z = std::array<float, 3>{0, 128, 128}[std::size_t(j)];
+      return EngineVec3{x, float(i) * 64, z};
+    });
+    checkTracked(arch);
+    const auto archParams = enginePatchAutomaticParameters(arch);
+    REQUIRE(archParams);
+    CHECK(archParams->widthParams.size() > 2u);
+    CHECK(archParams->heightParams == std::vector<double>{0.0, 1.0});
+
+    // bumpy 5 × 5
+    checkTracked(enginePatch(5, 5, [](const int j, const int i) {
+      return EngineVec3{
+        float(j) * 48, float(i) * 48, float((j * 7 + i * 13) % 5) * 12.0f - 24.0f};
+    }));
+
+    // mixed: along the width one bent span and one straight one
+    checkTracked(enginePatch(5, 3, [](const int j, const int i) {
+      return EngineVec3{float(j) * 128, j == 1 ? 256.0f : 0.0f, float(i) * 64};
+    }));
+
+    // pinched: the first row collapsed to a point (a cone's apex)
+    checkTracked(enginePatch(5, 5, [](const int j, const int i) {
+      if (i == 0)
+      {
+        return EngineVec3{0, 0, 96};
+      }
+      const auto angle = float(j) * 0.785398f;
+      const auto radius = float(i) * 32;
+      return EngineVec3{radius * std::cos(angle), radius * std::sin(angle), 96 - float(i) * 24};
+    }));
+
+    // the explicit counts are ignored
+    auto explicitArch = arch;
+    explicitArch.explicitSubdivisions = true;
+    explicitArch.horizontalSubdivisions = 2;
+    explicitArch.verticalSubdivisions = 2;
+    const auto explicitParams = enginePatchAutomaticParameters(explicitArch);
+    REQUIRE(explicitParams);
+    CHECK(explicitParams->widthParams == archParams->widthParams);
+  }
+
+  SECTION("the goldens' patches")
+  {
+    const auto snapshot =
+      snapshotOfMapText(readTextFile(litFixtureFolder() / "maps" / "lp1b_geometry.map"));
+    auto count = 0;
+    for (const auto& sp : snapshot.patches)
+    {
+      auto patch = EnginePatch{};
+      patch.width = int(sp.rows);
+      patch.height = int(sp.columns);
+      patch.controlPoints.resize(sp.controlPoints.count);
+      for (auto r = 0u; r < sp.rows; ++r)
+      {
+        for (auto c = 0u; c < sp.columns; ++c)
+        {
+          const auto& p = snapshot.controlPoints[sp.controlPoints.first + r * sp.columns + c];
+          auto vert = engineClearedVert();
+          vert.xyz = {float(p[0]), float(p[1]), float(p[2])};
+          engineSetTexCoord(vert, float(p[3]), float(p[4]));
+          patch.controlPoints[c * sp.rows + r] = vert;
+        }
+      }
+      checkTracked(patch);
+      ++count;
+    }
+    CHECK(count > 0);
+    static_cast<void>(drainEngineMessagesForThread(std::this_thread::get_id()));
+  }
+
+  SECTION("refusals")
+  {
+    auto error = std::string{};
+    const auto even = enginePatch(
+      4, 3, [](const int j, const int i) { return EngineVec3{float(j), float(i), 0}; });
+    CHECK_FALSE(enginePatchAutomaticParameters(even, &error));
+    CHECK(error.find("odd") != std::string::npos);
+
+    // V.3: an adaptive subdivision that would never end
+    const auto endless = enginePatch(3, 3, [](const int j, const int i) {
+      return EngineVec3{float(j) * 16, float(i) * 16, 1.0e8f + (j == 1 ? 16.0f : 0.0f)};
+    });
+    error.clear();
+    CHECK_FALSE(enginePatchAutomaticParameters(endless, &error));
+    CHECK(error.find("never end") != std::string::npos);
+    static_cast<void>(drainEngineMessagesForThread(std::this_thread::get_id()));
   }
 }
 

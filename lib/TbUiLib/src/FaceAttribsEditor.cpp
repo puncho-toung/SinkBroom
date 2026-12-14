@@ -1434,7 +1434,7 @@ void FaceAttribsEditor::updateControls()
         }
         else
         {
-          m_patchSubdivLabel->setText(tr("Subdiv: auto (3/surf)"));
+          m_patchSubdivLabel->setText(tr("Subdiv: auto (patchDef2)"));
         }
       }
       else
@@ -1473,7 +1473,7 @@ void FaceAttribsEditor::updateControls()
         }
         else
         {
-          m_patchSubdivLabel->setText(tr("Subdiv: auto (3/surf)"));
+          m_patchSubdivLabel->setText(tr("Subdiv: auto (patchDef2)"));
         }
       }
     }

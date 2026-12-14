@@ -53,6 +53,7 @@
 #include "ui/MapDocument.h"
 #include "ui/MapWindow.h"
 #include "ui/MapWindowManager.h"
+#include "ui/PatchCollision.h"
 #include "ui/PreferenceDialog.h"
 #include "ui/QPathUtils.h"
 #include "ui/RecentDocuments.h"
@@ -196,6 +197,10 @@ AppController::AppController(
 {
   using namespace std::chrono_literals;
 
+  // before any document exists: patches are drawn at the game's subdivisions (a no-op
+  // without the lit preview build, which carries the engine's patch code)
+  installGamePatchGridProvider();
+
   connectObservers();
 
   m_reloadRecentDocumentsTimer->start(1s);
@@ -219,6 +224,8 @@ Result<std::unique_ptr<AppController>> AppController::create()
 AppController::~AppController()
 {
   processGlResources();
+  // the documents are gone; a later AppController (tests) installs it again
+  uninstallGamePatchGridProvider();
 }
 
 kdl::task_manager& AppController::taskManager()

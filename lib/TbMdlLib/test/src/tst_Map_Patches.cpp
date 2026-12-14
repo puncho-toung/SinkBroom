@@ -428,14 +428,21 @@ TEST_CASE("Map_Patches")
         CHECK(patchNode2->patch().explicitSubdivisions() == std::nullopt);
         CHECK(mapHas(patchDef3Text(5, 7)));
         CHECK(mapHas(patchDef2Text));
+        // the display grid follows: 5 steps across the rows, 7 across the columns
+        CHECK(patchNode1->grid().pointRowCount == 6u);
+        CHECK(patchNode1->grid().pointColumnCount == 8u);
 
         map.undoCommand();
         CHECK(patchNode1->patch().explicitSubdivisions() == std::nullopt);
         CHECK(!mapHas("patchDef3"));
+        // no provider in these tests: the default 8 a surface again
+        CHECK(patchNode1->grid().pointRowCount == 9u);
+        CHECK(patchNode1->grid().pointColumnCount == 9u);
 
         map.redoCommand();
         CHECK(patchNode1->patch().explicitSubdivisions() == PatchSubdivisions{5, 7});
         CHECK(mapHas(patchDef3Text(5, 7)));
+        CHECK(patchNode1->grid().pointRowCount == 6u);
 
         SECTION("setting the same counts again is no change and stores nothing")
         {

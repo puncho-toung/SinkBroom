@@ -39,19 +39,23 @@
 #include "kd/reflection_impl.h"
 
 #include "vm/bbox_io.h" // IWYU pragma: keep
+#include "vm/bezier_surface.h"
 #include "vm/intersection.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <optional>
+#include <memory>
+#include <mutex>
 #include <ranges>
+#include <shared_mutex>
 #include <string>
+#include <utility>
 
 namespace tb::mdl
 {
-
-constexpr static size_t DefaultSubdivisionsPerSurface = 3u;
 
 kdl_reflect_impl(PatchGrid::Point);
 
@@ -469,19 +473,22 @@ std::vector<vm::vec3d> computeGridNormals(
   return normals;
 }
 
-PatchGrid makePatchGrid(const BezierPatch& patch, const size_t subdivisionsPerSurface)
+namespace
 {
-  const size_t gridPointRowCount =
-    patch.surfaceRowCount() * (size_t(1) << subdivisionsPerSurface) + 1u;
-  const size_t gridPointColumnCount =
-    patch.surfaceColumnCount() * (size_t(1) << subdivisionsPerSurface) + 1u;
 
-  const auto patchGrid = patch.evaluate(subdivisionsPerSurface);
+PatchGrid makePatchGridFromPoints(
+  const std::vector<BezierPatch::Point>& patchGrid,
+  const size_t gridPointRowCount,
+  const size_t gridPointColumnCount,
+  std::vector<double> rowParams,
+  std::vector<double> columnParams)
+{
   const auto normals =
     computeGridNormals(patchGrid, gridPointRowCount, gridPointColumnCount);
   contract_assert(patchGrid.size() == normals.size());
 
   auto points = std::vector<PatchGrid::Point>{};
+  points.reserve(patchGrid.size());
   for (const auto [point, normal] : kdl::views::zip(patchGrid, normals))
   {
     const auto position = vm::slice<3>(point, 0);
@@ -493,14 +500,251 @@ PatchGrid makePatchGrid(const BezierPatch& patch, const size_t subdivisionsPerSu
   const auto bounds =
     *vm::bbox3d::build(points | std::views::transform(&PatchGrid::Point::position));
 
-  return {gridPointRowCount, gridPointColumnCount, std::move(points), bounds};
+  return {
+    gridPointRowCount,
+    gridPointColumnCount,
+    std::move(points),
+    bounds,
+    std::move(rowParams),
+    std::move(columnParams)};
+}
+
+// even parameters over surfaceCount surfaces, stepsPerSurface steps each
+std::vector<double> evenParams(const size_t surfaceCount, const size_t stepsPerSurface)
+{
+  auto params = std::vector<double>{};
+  params.reserve(surfaceCount * stepsPerSurface + 1u);
+  params.push_back(0.0);
+  for (size_t surface = 0u; surface < surfaceCount; ++surface)
+  {
+    for (size_t step = 1u; step <= stepsPerSurface; ++step)
+    {
+      params.push_back(
+        step == stepsPerSurface && surface + 1u == surfaceCount
+          ? 1.0
+          : (double(surface) + double(step) / double(stepsPerSurface))
+              / double(surfaceCount));
+    }
+  }
+  return params;
+}
+
+/**
+ * A parameter over the whole patch as a surface index and a parameter within that
+ * surface; a parameter on a boundary between two surfaces (within 1e-13 of it, so that
+ * a rounding of the division does not move it to the next surface, while a parameter of
+ * a deeply halved span, down to 2^-30 and beyond, keeps its place) belongs to the
+ * earlier surface at 1, as in BezierPatch::evaluate.
+ */
+std::pair<size_t, double> surfaceParam(const double param, const size_t surfaceCount)
+{
+  const auto scaled = param * double(surfaceCount);
+  const auto nearest = std::round(scaled);
+  if (std::abs(scaled - nearest) < 1e-13)
+  {
+    const auto boundary = size_t(std::max(nearest, 0.0));
+    return boundary == 0u ? std::pair{size_t{0}, 0.0}
+                          : std::pair{std::min(boundary, surfaceCount) - 1u, 1.0};
+  }
+  const auto surface = std::min(size_t(std::max(scaled, 0.0)), surfaceCount - 1u);
+  return {surface, scaled - double(surface)};
+}
+
+// a parameter list a grid can be made of: 2 or more, all finite (checked first, so that
+// the sort test never compares a NaN), 0 first, 1 last, ascending
+bool validParams(const std::vector<double>& params)
+{
+  return params.size() >= 2u
+         && std::ranges::all_of(params, [](const double p) { return std::isfinite(p); })
+         && params.front() == 0.0 && params.back() == 1.0 && std::ranges::is_sorted(params);
+}
+
+// whether a grid of rows × columns points stays within MaxGameCutPatchGridPoints,
+// compared by division so that no product can wrap
+bool fitsPointBound(const size_t rows, const size_t columns)
+{
+  return rows > 0u && columns > 0u && rows <= MaxGameCutPatchGridPoints / columns;
+}
+
+// surfaces × steps + 1 grid lines, or nullopt when that exceeds the point bound on its
+// own (so that the multiplication cannot wrap)
+std::optional<size_t> gridLineCount(const size_t surfaces, const size_t steps)
+{
+  if (surfaces == 0u || steps == 0u || steps > (MaxGameCutPatchGridPoints - 1u) / surfaces)
+  {
+    return std::nullopt;
+  }
+  return surfaces * steps + 1u;
+}
+
+struct ProviderSlot
+{
+  std::shared_mutex mutex;
+  std::shared_ptr<const AutomaticPatchGridProvider> provider;
+};
+
+ProviderSlot& providerSlot()
+{
+  static auto slot = ProviderSlot{};
+  return slot;
+}
+
+} // namespace
+
+kdl_reflect_impl(PatchGridParams);
+
+void setAutomaticPatchGridProvider(AutomaticPatchGridProvider provider)
+{
+  auto next = provider ? std::make_shared<const AutomaticPatchGridProvider>(std::move(provider))
+                       : std::shared_ptr<const AutomaticPatchGridProvider>{};
+  auto& slot = providerSlot();
+  {
+    const auto lock = std::unique_lock{slot.mutex};
+    std::swap(slot.provider, next);
+  }
+  // the previous provider is released here, outside the lock; a call in flight holds its
+  // own reference
+}
+
+std::shared_ptr<const AutomaticPatchGridProvider> automaticPatchGridProvider()
+{
+  auto& slot = providerSlot();
+  const auto lock = std::shared_lock{slot.mutex};
+  return slot.provider;
+}
+
+PatchGrid makePatchGrid(const BezierPatch& patch, const size_t subdivisionsPerSurface)
+{
+  const auto stepsPerSurface = size_t(1) << subdivisionsPerSurface;
+  const size_t gridPointRowCount = patch.surfaceRowCount() * stepsPerSurface + 1u;
+  const size_t gridPointColumnCount = patch.surfaceColumnCount() * stepsPerSurface + 1u;
+
+  return makePatchGridFromPoints(
+    patch.evaluate(subdivisionsPerSurface),
+    gridPointRowCount,
+    gridPointColumnCount,
+    evenParams(patch.surfaceRowCount(), stepsPerSurface),
+    evenParams(patch.surfaceColumnCount(), stepsPerSurface));
+}
+
+PatchGrid makePatchGrid(
+  const BezierPatch& patch,
+  std::vector<double> rowParams,
+  std::vector<double> columnParams)
+{
+  contract_pre(validParams(rowParams) && validParams(columnParams));
+
+  const auto surfaceRowCount = patch.surfaceRowCount();
+  const auto surfaceColumnCount = patch.surfaceColumnCount();
+
+  // each surface's 3 x 3 control points once, [row][col] as vm's evaluation takes them
+  using SurfaceControlPoints = std::array<std::array<BezierPatch::Point, 3u>, 3u>;
+  auto surfaces = std::vector<SurfaceControlPoints>(surfaceRowCount * surfaceColumnCount);
+  for (size_t surfaceRow = 0u; surfaceRow < surfaceRowCount; ++surfaceRow)
+  {
+    for (size_t surfaceCol = 0u; surfaceCol < surfaceColumnCount; ++surfaceCol)
+    {
+      auto& surface = surfaces[surfaceRow * surfaceColumnCount + surfaceCol];
+      for (size_t row = 0u; row < 3u; ++row)
+      {
+        for (size_t col = 0u; col < 3u; ++col)
+        {
+          surface[row][col] =
+            patch.controlPoint(2u * surfaceRow + row, 2u * surfaceCol + col);
+        }
+      }
+    }
+  }
+
+  auto columns = std::vector<std::pair<size_t, double>>{};
+  columns.reserve(columnParams.size());
+  for (const auto u : columnParams)
+  {
+    columns.push_back(surfaceParam(u, surfaceColumnCount));
+  }
+
+  auto patchGrid = std::vector<BezierPatch::Point>{};
+  patchGrid.reserve(rowParams.size() * columnParams.size());
+  for (const auto v : rowParams)
+  {
+    const auto [surfaceRow, localV] = surfaceParam(v, surfaceRowCount);
+    for (const auto& [surfaceCol, localU] : columns)
+    {
+      patchGrid.push_back(vm::evaluate_quadratic_bezier_surface(
+        surfaces[surfaceRow * surfaceColumnCount + surfaceCol], localU, localV));
+    }
+  }
+
+  const auto gridPointRowCount = rowParams.size();
+  const auto gridPointColumnCount = columnParams.size();
+  return makePatchGridFromPoints(
+    patchGrid,
+    gridPointRowCount,
+    gridPointColumnCount,
+    std::move(rowParams),
+    std::move(columnParams));
+}
+
+PatchGridParams evenPatchGridParams(
+  const BezierPatch& patch,
+  const size_t rowStepsPerSurface,
+  const size_t columnStepsPerSurface)
+{
+  contract_pre(rowStepsPerSurface > 0u && columnStepsPerSurface > 0u);
+  return {
+    evenParams(patch.surfaceRowCount(), rowStepsPerSurface),
+    evenParams(patch.surfaceColumnCount(), columnStepsPerSurface)};
+}
+
+PatchGrid makeGamePatchGrid(const BezierPatch& patch)
+{
+  const auto fitsGameCut = [](const PatchGridParams& params) {
+    return validParams(params.rowParams) && validParams(params.columnParams)
+           && fitsPointBound(params.rowParams.size(), params.columnParams.size());
+  };
+
+  auto params = std::optional<PatchGridParams>{};
+  if (const auto& subdivisions = patch.explicitSubdivisions())
+  {
+    // dmap's SubdivideExplicit(h, v, true): h steps a surface along the engine's width
+    // (the rows direction), v along its height (the columns direction), sampled at k / h
+    // and l / v; no row or column removed. Counts beyond the grid bound are not made: a
+    // map file may carry any positive counts, so every size is checked before it is
+    // multiplied or allocated.
+    const auto rows = gridLineCount(patch.surfaceRowCount(), subdivisions->horizontal);
+    const auto columns =
+      gridLineCount(patch.surfaceColumnCount(), subdivisions->vertical);
+    if (rows && columns && fitsPointBound(*rows, *columns))
+    {
+      params =
+        evenPatchGridParams(patch, subdivisions->horizontal, subdivisions->vertical);
+    }
+  }
+  else if (const auto provider = automaticPatchGridProvider())
+  {
+    // called outside the slot's lock, with the provider this call took
+    params = (*provider)(patch);
+  }
+
+  if (params && fitsGameCut(*params))
+  {
+    return makePatchGrid(
+      patch, std::move(params->rowParams), std::move(params->columnParams));
+  }
+  return makePatchGrid(patch, DefaultPatchGridSubdivisionsPerSurface);
 }
 
 const HitType::Type PatchNode::PatchHitType = HitType::freeType();
 
 PatchNode::PatchNode(BezierPatch patch)
   : m_patch{std::move(patch)}
-  , m_grid{makePatchGrid(m_patch, DefaultSubdivisionsPerSurface)}
+  , m_grid{makeGamePatchGrid(m_patch)}
+{
+}
+
+PatchNode::PatchNode(BezierPatch patch, PatchGrid grid)
+  : m_patch{std::move(patch)}
+  , m_grid{std::move(grid)}
 {
 }
 
@@ -552,7 +796,7 @@ BezierPatch PatchNode::setPatch(BezierPatch patch)
   }
 
   auto previousPatch = std::exchange(m_patch, std::move(patch));
-  m_grid = makePatchGrid(m_patch, DefaultSubdivisionsPerSurface);
+  m_grid = makeGamePatchGrid(m_patch);
   invalidateSerializedCache();
   return previousPatch;
 }
@@ -618,7 +862,8 @@ double PatchNode::doGetProjectedArea(const vm::axis::type axis) const
 
 Node* PatchNode::doClone(const vm::bbox3d&) const
 {
-  auto result = std::make_unique<PatchNode>(m_patch);
+  // the same patch has the same grid: copied, not made again
+  auto result = std::unique_ptr<PatchNode>{new PatchNode{m_patch, m_grid}};
   cloneLinkId(*result);
   return result.release();
 }

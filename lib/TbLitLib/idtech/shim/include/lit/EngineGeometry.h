@@ -371,6 +371,31 @@ std::optional<EngineCollisionPolygons> enginePatchCollisionPolygons(
 std::optional<std::pair<int, int>> enginePatchAutomaticSubdivisions(
   const EnginePatch& patch, std::string* error = nullptr);
 
+// where the game cuts an automatic patch: one parameter per final column along the
+// engine's width and one per final row along its height, ascending from 0 to 1 over the
+// whole patch (a column's parameter is that of its points on the surface)
+struct EnginePatchParameters
+{
+  std::vector<double> widthParams;
+  std::vector<double> heightParams;
+};
+
+/**
+ * The draw path's automatic subdivision, Subdivide(4, 4, -1, ...) (dmap/map.cpp
+ * ParsePatch for a patchDef2), transcribed with the copy's own members and arithmetic
+ * (Surface_Patch.cpp:662-825 and RemoveLinearColumnsRows :110-171), carrying a parameter
+ * per column and row through every insertion and removal; its vertex positions are those
+ * of engineSubdividePatch's for the same patch. No GenerateIndexes (no _alloca16: safe on
+ * small loader-thread stacks), no normals. The patch's explicit subdivisions are
+ * ignored. positions, when given, receives the final vertex positions, [row · width +
+ * column]. Null, with why in error, for sides that are not odd numbers of 3 or more, and
+ * under engineSubdividePatch's bounds for an automatic patch. Pure; any thread.
+ */
+std::optional<EnginePatchParameters> enginePatchAutomaticParameters(
+  const EnginePatch& patch,
+  std::string* error = nullptr,
+  std::vector<EngineVec3>* positions = nullptr);
+
 // ----- triangle surfaces (pure) -----
 
 // the tangent derivation of R_CleanupTriangles (tr_trisurf.cpp:1810-1847, C25)
