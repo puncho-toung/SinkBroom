@@ -1,5 +1,5 @@
 /*
- Copyright (C) 2026 Jackson Palmer
+ Copyright (C) 2026 Kristian Duske
 
  This file is part of TrenchBroom.
 
@@ -19,32 +19,610 @@
 
 #include "ui/SweepToolController.h"
 
+#include "base/PreferenceManager.h"
+#include "gl/AttrString.h"
+#include "gl/Camera.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushNode.h"
+#include "mdl/EdgeSweep.h"
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
+#include "mdl/PickResult.h"
+#include "prefs/Preferences.h"
+#include "render/RenderBatch.h"
 #include "render/RenderContext.h"
+#include "ui/CursorOverlay.h"
+#include "ui/GestureTracker.h"
 #include "ui/InputState.h"
-#include "ui/RotateHandle.h"
-#include "ui/RotateHandleController.h"
 #include "ui/SweepTool.h"
-#include "ui/ToolController.h"
 
-#include <memory>
+#include "vm/bbox.h"
+#include "vm/constants.h"
+#include "vm/distance.h"
+#include "vm/ray.h"
+#include "vm/segment.h"
+#include "vm/vec.h"
+
+#include <fmt/format.h>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
+#include <vector>
 
 namespace tb::ui
 {
 namespace
 {
 
-// one part serves both the 2D and 3D controllers since the handle is a sphere
-std::unique_ptr<ToolController> createScaleHandlePart(SweepTool& tool)
+constexpr double EdgeMatchEps = 0.05;
+constexpr float FaceDisambigPx = 4.0f;
+constexpr double GrazingSin = 0.25881904510252074; // sin(15 deg)
+
+bool segmentsMatch(const vm::segment3d& lhs, const vm::segment3d& rhs)
 {
-  using namespace mdl::HitFilters;
-  return createPointHandlePart(
-    tool, type(SweepTool::ScaleHitType), [](const InputState& inputState) {
-      return inputState.mouseButtons() == MouseButtons::Left
-             && inputState.modifierKeys() == ModifierKeys::None;
-    });
+  return (vm::is_equal(lhs.start(), rhs.start(), EdgeMatchEps)
+          && vm::is_equal(lhs.end(), rhs.end(), EdgeMatchEps))
+         || (vm::is_equal(lhs.start(), rhs.end(), EdgeMatchEps)
+             && vm::is_equal(lhs.end(), rhs.start(), EdgeMatchEps));
 }
+
+bool faceContainsSegment(const mdl::BrushFace& face, const vm::segment3d& seg)
+{
+  const auto verts = face.vertexPositions();
+  const size_t m = verts.size();
+  for (size_t i = 0u; i < m; ++i)
+  {
+    if (segmentsMatch(vm::segment3d{verts[i], verts[(i + 1u) % m]}, seg))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+vm::vec3d computeGrabPoint(const vm::ray3d& pickRay, const vm::segment3d& segment)
+{
+  const vm::vec3d edgeVec = segment.end() - segment.start();
+  const double edgeLen = vm::length(edgeVec);
+  if (edgeLen <= 1e-9)
+  {
+    return segment.start();
+  }
+
+  const auto dist = vm::distance(pickRay, segment);
+  if (dist.parallel)
+  {
+    const double dStart = vm::dot(segment.start() - pickRay.origin, pickRay.direction);
+    const double dEnd = vm::dot(segment.end() - pickRay.origin, pickRay.direction);
+    return dStart <= dEnd ? segment.start() : segment.end();
+  }
+
+  const vm::vec3d dir = edgeVec / edgeLen;
+  const double clamped = std::clamp(dist.position2, 0.0, edgeLen);
+  return segment.start() + dir * clamped;
+}
+
+enum class MeasureMode
+{
+  CrossSection,
+  FacePlane,
+  VerticalPlane,
+};
+
+struct SweepFaceFrame
+{
+  size_t faceIndex = 0u;
+  vm::vec3d e{1.0, 0.0, 0.0};
+  vm::vec3d a{0.0, 1.0, 0.0};
+  vm::vec3d n{0.0, 0.0, 1.0};
+  MeasureMode mode = MeasureMode::CrossSection;
+  double reach = 0.0;
+};
+
+struct CandidateFace
+{
+  size_t faceIndex = 0u;
+  vm::vec3d inward{0.0, 1.0, 0.0};
+};
+
+std::optional<vm::vec3d> computeInwardDirection(
+  const mdl::BrushFace& face, const vm::segment3d& segment)
+{
+  const vm::vec3d edgeVec = segment.end() - segment.start();
+  if (vm::is_zero(edgeVec, 1e-6))
+  {
+    return std::nullopt;
+  }
+
+  const vm::vec3d e = vm::normalize(edgeVec);
+  const vm::vec3d n = vm::normalize(face.normal());
+  const vm::vec3d aRaw = vm::cross(n, e);
+  if (vm::is_zero(aRaw, 1e-6))
+  {
+    return std::nullopt;
+  }
+
+  vm::vec3d a = vm::normalize(aRaw);
+  const auto verts = face.vertexPositions();
+  if (!verts.empty())
+  {
+    vm::vec3d avg{0.0, 0.0, 0.0};
+    for (const auto& p : verts)
+    {
+      avg = avg + p;
+    }
+    avg = avg / static_cast<double>(verts.size());
+    if (vm::dot(a, avg - segment.start()) < 0.0)
+    {
+      a = -a;
+    }
+  }
+  return a;
+}
+
+std::optional<SweepFaceFrame> makeFaceFrame(
+  const SweepTool& tool,
+  const SweepBrushEdge& grabbedEdge,
+  const size_t faceIndex,
+  const vm::vec3d& pressRayDir)
+{
+  if (!grabbedEdge.brushNode || faceIndex >= grabbedEdge.brushNode->brush().faceCount())
+  {
+    return std::nullopt;
+  }
+
+  const auto& face = grabbedEdge.brushNode->brush().face(faceIndex);
+  const auto inward = computeInwardDirection(face, grabbedEdge.segment);
+  if (!inward)
+  {
+    return std::nullopt;
+  }
+
+  SweepFaceFrame frame;
+  frame.faceIndex = faceIndex;
+  frame.e = vm::normalize(grabbedEdge.segment.end() - grabbedEdge.segment.start());
+  frame.n = vm::normalize(face.normal());
+  frame.a = *inward;
+
+  const vm::vec3d d = vm::is_zero(pressRayDir, 1e-9)
+                        ? vm::vec3d{0.0, 0.0, -1.0}
+                        : vm::normalize(pressRayDir);
+
+  if (std::abs(vm::dot(d, frame.e)) >= GrazingSin)
+  {
+    frame.mode = MeasureMode::CrossSection;
+  }
+  else if (std::abs(vm::dot(d, frame.n)) >= 0.1)
+  {
+    // Seen along the across direction, "across the face" and "off the face" are the same
+    // movement on the screen. Across is what makes the sweep at all, so it is measured on
+    // the face plane as long as that plane is not seen edge on.
+    frame.mode = MeasureMode::FacePlane;
+  }
+  else
+  {
+    frame.mode = MeasureMode::VerticalPlane;
+  }
+
+  if (const auto input = tool.buildSweepInput(grabbedEdge.brushNode, faceIndex, grabbedEdge))
+  {
+    frame.reach = mdl::edgeSweepReach(*input);
+  }
+  return frame;
+}
+
+std::vector<CandidateFace> collectSingleEdgeCandidates(
+  const SweepBrushEdge& grabbedEdge, const vm::vec3d& pressRayDir)
+{
+  std::vector<CandidateFace> frontFacing;
+  std::vector<CandidateFace> allIncident;
+  if (!grabbedEdge.brushNode)
+  {
+    return allIncident;
+  }
+
+  const auto& brush = grabbedEdge.brushNode->brush();
+  for (size_t fi = 0u; fi < brush.faceCount(); ++fi)
+  {
+    const auto& face = brush.face(fi);
+    if (!faceContainsSegment(face, grabbedEdge.segment))
+    {
+      continue;
+    }
+    const auto inward = computeInwardDirection(face, grabbedEdge.segment);
+    if (!inward)
+    {
+      continue;
+    }
+
+    const CandidateFace cand{fi, *inward};
+    allIncident.push_back(cand);
+    if (vm::dot(face.normal(), pressRayDir) < -1e-6)
+    {
+      frontFacing.push_back(cand);
+    }
+  }
+
+  return !frontFacing.empty() ? frontFacing : allIncident;
+}
+
+class SweepGestureTracker : public GestureTracker
+{
+private:
+  SweepTool& m_tool;
+  SweepBrushEdge m_grabbedEdge;
+  vm::vec3d m_grabPoint;
+  vm::vec3d m_pressRayDir;
+  const gl::Camera* m_dragCamera = nullptr;
+  float m_pressMouseX = 0.0f;
+  float m_pressMouseY = 0.0f;
+  vm::vec2f m_cursorPos{0.0f, 0.0f};
+
+  std::vector<CandidateFace> m_candidates;
+  std::optional<SweepFaceFrame> m_frame;
+
+  double m_across = 0.0;
+  double m_lift = 0.0;
+  int m_rollNotches = 0;
+  float m_scrollAccumulator = 0.0f;
+
+  bool m_inAltLift = false;
+  double m_altLiftOffset = 0.0;
+  double m_faceAcrossOffset = 0.0;
+
+public:
+  SweepGestureTracker(
+    SweepTool& tool,
+    SweepBrushEdge grabbedEdge,
+    const vm::vec3d& grabPoint,
+    std::optional<SweepFaceFrame> initialFrame,
+    std::vector<CandidateFace> candidates,
+    const InputState& inputState)
+    : m_tool{tool}
+    , m_grabbedEdge{std::move(grabbedEdge)}
+    , m_grabPoint{grabPoint}
+    , m_pressRayDir{inputState.pickRay().direction}
+    , m_dragCamera{&inputState.camera()}
+    , m_pressMouseX{inputState.mouseX()}
+    , m_pressMouseY{inputState.mouseY()}
+    , m_cursorPos{inputState.mouseX(), inputState.mouseY()}
+    , m_candidates{std::move(candidates)}
+    , m_frame{std::move(initialFrame)}
+    , m_inAltLift{inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt)}
+  {
+    const std::optional<size_t> initialFace =
+      m_frame ? std::optional<size_t>{m_frame->faceIndex} : std::nullopt;
+    m_tool.beginDrag(m_grabbedEdge, initialFace);
+  }
+
+  void modifierKeyChange(const InputState& inputState) override
+  {
+    const bool altDown =
+      inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
+    if (altDown == m_inAltLift)
+    {
+      return;
+    }
+    m_inAltLift = altDown;
+
+    if (!m_tool.dragging() || !m_frame || m_frame->mode != MeasureMode::FacePlane)
+    {
+      return;
+    }
+
+    if (altDown)
+    {
+      if (const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin))
+      {
+        m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
+      }
+      else
+      {
+        m_altLiftOffset = 0.0;
+      }
+    }
+    else
+    {
+      if (const auto hit = intersectPlane(inputState, m_frame->n, facePlaneMinDenom()))
+      {
+        m_faceAcrossOffset = m_across - vm::dot(*hit - m_grabPoint, m_frame->a);
+      }
+      else
+      {
+        m_faceAcrossOffset = 0.0;
+      }
+    }
+  }
+
+  bool update(const InputState& inputState) override
+  {
+    if (!m_tool.dragging())
+    {
+      return false;
+    }
+
+    m_cursorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
+
+    if (!m_frame)
+    {
+      if (!tryResolveFaceFromMovement(inputState))
+      {
+        return true;
+      }
+    }
+
+    measureCursor(inputState);
+    m_tool.updateDrag(m_across, m_lift, m_rollNotches);
+    return true;
+  }
+
+  void mouseScroll(const InputState& inputState) override
+  {
+    if (!m_tool.dragging())
+    {
+      return;
+    }
+
+    float rawScroll = inputState.scrollY();
+    if (rawScroll == 0.0f && inputState.modifierKeysDown(ModifierKeys::Alt))
+    {
+      rawScroll = inputState.scrollX();
+    }
+    if (rawScroll == 0.0f)
+    {
+      return;
+    }
+
+    const float linesPerNotch = std::max(1.0f, inputState.scrollLinesPerStep());
+    const float notches = rawScroll / linesPerNotch;
+    if (
+      (m_scrollAccumulator > 0.0f && notches < 0.0f)
+      || (m_scrollAccumulator < 0.0f && notches > 0.0f))
+    {
+      m_scrollAccumulator = 0.0f;
+    }
+    m_scrollAccumulator += notches;
+
+    constexpr float Eps = 1e-4f;
+    int notchDelta = 0;
+    if (m_scrollAccumulator >= 1.0f - Eps)
+    {
+      notchDelta = static_cast<int>(std::floor(m_scrollAccumulator + Eps));
+      m_scrollAccumulator -= static_cast<float>(notchDelta);
+    }
+    else if (m_scrollAccumulator <= -1.0f + Eps)
+    {
+      notchDelta = -static_cast<int>(std::floor(-m_scrollAccumulator + Eps));
+      m_scrollAccumulator -= static_cast<float>(notchDelta);
+    }
+
+    if (notchDelta == 0)
+    {
+      return;
+    }
+
+    if (m_tool.selectedEdgeCount() == 1u)
+    {
+      m_tool.setSteps(m_tool.steps() + notchDelta);
+    }
+    else if (m_frame)
+    {
+      const double quarter = vm::Cd::half_pi();
+      const double stepAngle = quarter / static_cast<double>(std::max(1, m_tool.steps()));
+      const double thetaDrag =
+        m_frame->reach > 1e-9
+          ? std::acos(std::clamp(1.0 - m_across / m_frame->reach, 0.0, 1.0))
+          : 0.0;
+      const int minNotch =
+        -static_cast<int>(std::ceil(std::max(0.0, thetaDrag / stepAngle - 1e-9)));
+      const int maxNotch = static_cast<int>(
+        std::ceil(std::max(0.0, (quarter - thetaDrag) / stepAngle - 1e-9)));
+      m_rollNotches = std::clamp(m_rollNotches + notchDelta, minNotch, maxNotch);
+      m_tool.updateDrag(m_across, m_lift, m_rollNotches);
+    }
+  }
+
+  void end(const InputState&) override
+  {
+    if (m_tool.dragging())
+    {
+      m_tool.endDrag();
+    }
+  }
+
+  void cancel() override
+  {
+    if (m_tool.dragging())
+    {
+      m_tool.cancelDrag();
+    }
+  }
+
+  void render(
+    const InputState&,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch) const override
+  {
+    if (!m_frame)
+    {
+      return;
+    }
+
+    const auto statusLine = m_tool.dragStatusText();
+    if (statusLine.empty())
+    {
+      return;
+    }
+
+    auto label = gl::AttrString{};
+    label.appendLeftJustified(statusLine);
+    label.appendLeftJustified(fmt::format(
+      "Steps: {}{}", m_tool.steps(), m_tool.snapToGrid() ? " [Grid]" : ""));
+
+    renderCursorOverlay(renderContext, renderBatch, m_dragCamera, m_cursorPos, label);
+  }
+
+private:
+  bool tryResolveFaceFromMovement(const InputState& inputState)
+  {
+    if (m_candidates.empty())
+    {
+      return false;
+    }
+
+    const float dx = inputState.mouseX() - m_pressMouseX;
+    const float dy = inputState.mouseY() - m_pressMouseY;
+    if (std::hypot(dx, dy) < FaceDisambigPx)
+    {
+      return false;
+    }
+
+    // Camera::project uses bottom-up Y whereas InputState mouseY is top-down.
+    const vm::vec2d moveDir =
+      vm::normalize(vm::vec2d{static_cast<double>(dx), -static_cast<double>(dy)});
+
+    const auto& cam = inputState.camera();
+    const vm::vec3f gProj = cam.project(vm::vec3f{m_grabPoint});
+
+    size_t bestFace = m_candidates.front().faceIndex;
+    double bestScore = -std::numeric_limits<double>::infinity();
+
+    for (const auto& cand : m_candidates)
+    {
+      const vm::vec3f tipProj = cam.project(vm::vec3f{m_grabPoint + cand.inward});
+      const vm::vec2d screenA{
+        static_cast<double>(tipProj.x() - gProj.x()),
+        static_cast<double>(tipProj.y() - gProj.y()),
+      };
+      const double len = vm::length(screenA);
+      const double score = len > 1e-6 ? vm::dot(screenA / len, moveDir) : -2.0;
+      if (score > bestScore)
+      {
+        bestScore = score;
+        bestFace = cand.faceIndex;
+      }
+    }
+
+    m_frame = makeFaceFrame(m_tool, m_grabbedEdge, bestFace, m_pressRayDir);
+    if (!m_frame)
+    {
+      return false;
+    }
+
+    m_tool.setDragFaceIndex(m_frame->faceIndex);
+    return true;
+  }
+
+  double facePlaneMinDenom() const
+  {
+    if (!m_frame || vm::is_zero(m_pressRayDir, 1e-9))
+    {
+      return GrazingSin;
+    }
+    const double pressDotN = std::abs(vm::dot(vm::normalize(m_pressRayDir), m_frame->n));
+    return pressDotN >= GrazingSin ? GrazingSin : std::max(0.05, pressDotN * 0.5);
+  }
+
+  std::optional<vm::vec3d> intersectPlane(
+    const InputState& inputState,
+    const vm::vec3d& planeNormal,
+    const double minDenom) const
+  {
+    const vm::ray3d& ray = inputState.pickRay();
+    const double denom = vm::dot(ray.direction, planeNormal);
+    if (std::abs(denom) < minDenom)
+    {
+      return std::nullopt;
+    }
+
+    const double s = vm::dot(m_grabPoint - ray.origin, planeNormal) / denom;
+    const bool allowBehindOrigin = inputState.camera().orthographicProjection();
+    if (!std::isfinite(s) || (!allowBehindOrigin && s < -vm::Cd::almost_zero()))
+    {
+      return std::nullopt;
+    }
+
+    return vm::point_at_distance(ray, s);
+  }
+
+  void measureCursor(const InputState& inputState)
+  {
+    if (!m_frame)
+    {
+      return;
+    }
+
+    const double maxDist = vm::length(m_tool.worldBounds().size());
+    const auto clampAndSnap = [&](double value) {
+      value = std::clamp(value, 0.0, maxDist);
+      if (m_tool.snapToGrid())
+      {
+        const double g = m_tool.gridStep();
+        if (g > 0.0)
+        {
+          value = std::round(value / g) * g;
+        }
+      }
+      return std::clamp(value, 0.0, maxDist);
+    };
+
+    switch (m_frame->mode)
+    {
+    case MeasureMode::CrossSection: {
+      const auto hit = intersectPlane(inputState, m_frame->e, GrazingSin);
+      if (!hit)
+      {
+        return;
+      }
+      const vm::vec3d delta = *hit - m_grabPoint;
+      m_across = clampAndSnap(vm::dot(delta, m_frame->a));
+      m_lift = clampAndSnap(vm::dot(delta, m_frame->n));
+      break;
+    }
+    case MeasureMode::FacePlane: {
+      const bool altDown =
+        inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
+      if (altDown)
+      {
+        const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin);
+        if (!hit)
+        {
+          return;
+        }
+        const double rawLift =
+          m_altLiftOffset + vm::dot(*hit - m_grabPoint, m_frame->n);
+        m_lift = clampAndSnap(rawLift);
+      }
+      else
+      {
+        const auto hit = intersectPlane(inputState, m_frame->n, facePlaneMinDenom());
+        if (!hit)
+        {
+          return;
+        }
+        const double rawAcross =
+          m_faceAcrossOffset + vm::dot(*hit - m_grabPoint, m_frame->a);
+        m_across = clampAndSnap(rawAcross);
+      }
+      break;
+    }
+    case MeasureMode::VerticalPlane: {
+      const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin);
+      if (!hit)
+      {
+        return;
+      }
+      m_across = 0.0;
+      m_lift = clampAndSnap(vm::dot(*hit - m_grabPoint, m_frame->n));
+      break;
+    }
+    }
+  }
+};
 
 } // namespace
 
@@ -67,21 +645,125 @@ const Tool& SweepToolController::tool() const
 
 void SweepToolController::pick(const InputState& inputState, mdl::PickResult& pickResult)
 {
-  const auto rotateHit = doPick(inputState);
-  const auto scaleHit = m_tool.pickScaleHandle(inputState.pickRay(), inputState.camera());
-
-  const auto hit = scaleHit.isMatch() ? scaleHit : rotateHit;
-  if (hit.isMatch())
+  if (m_tool.dragging())
   {
-    pickResult.addHit(hit);
+    return;
+  }
+
+  if (
+    const auto hit = m_tool.pickEdge(
+      inputState.pickRay(),
+      inputState.camera(),
+      static_cast<double>(pref(Preferences::HandleRadius))))
+  {
+    pickResult.addHit(*hit);
   }
 }
 
-void SweepToolController::setRenderOptions(
-  const InputState& inputState, render::RenderContext& renderContext) const
+bool SweepToolController::mouseClick(const InputState& inputState)
 {
-  setHandleRenderOptions(
-    inputState, renderContext, RotateHandle::HandleHitType | SweepTool::ScaleHitType);
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  {
+    return false;
+  }
+
+  const bool toggle = inputState.modifierKeysPressed(ModifierKeys::CtrlCmd);
+  if (!toggle && !inputState.modifierKeysPressed(ModifierKeys::None))
+  {
+    return false;
+  }
+
+  using namespace mdl::HitFilters;
+  const auto& hit = inputState.pickResult().first(type(SweepTool::BrushEdgeHitType));
+  if (!hit.isMatch())
+  {
+    if (!toggle)
+    {
+      m_tool.clearSelection();
+      return true;
+    }
+    return false;
+  }
+
+  const auto& edge = hit.target<SweepBrushEdge>();
+  m_tool.selectEdge(edge.brushNode, edge.segment, toggle);
+  return true;
+}
+
+std::unique_ptr<GestureTracker> SweepToolController::acceptMouseDrag(
+  const InputState& inputState)
+{
+  if (
+    !inputState.mouseButtonsPressed(MouseButtons::Left)
+    || (!inputState.modifierKeysPressed(ModifierKeys::None)
+        && !inputState.modifierKeysPressed(ModifierKeys::Alt)))
+  {
+    return nullptr;
+  }
+
+  using namespace mdl::HitFilters;
+  const auto& hit = inputState.pickResult().first(type(SweepTool::BrushEdgeHitType));
+  if (!hit.isMatch())
+  {
+    return nullptr;
+  }
+
+  const auto grabbedEdge = hit.target<SweepBrushEdge>();
+  if (!m_tool.isEdgeSelected(grabbedEdge.brushNode, grabbedEdge.segment))
+  {
+    m_tool.selectEdge(grabbedEdge.brushNode, grabbedEdge.segment, false);
+  }
+
+  if (!m_tool.hasSelectedEdges())
+  {
+    return nullptr;
+  }
+
+  const vm::ray3d& pressRay = inputState.pickRay();
+  const vm::vec3d grabPoint = computeGrabPoint(pressRay, grabbedEdge.segment);
+
+  std::optional<SweepFaceFrame> initialFrame;
+  std::vector<CandidateFace> candidates;
+
+  if (m_tool.selectedEdgeCount() >= 2u)
+  {
+    const auto& shared = m_tool.sharedFace();
+    if (!shared || shared->brushNode != grabbedEdge.brushNode)
+    {
+      return nullptr;
+    }
+    initialFrame = makeFaceFrame(m_tool, grabbedEdge, shared->faceIndex, pressRay.direction);
+    if (!initialFrame)
+    {
+      return nullptr;
+    }
+  }
+  else
+  {
+    candidates = collectSingleEdgeCandidates(grabbedEdge, pressRay.direction);
+    if (candidates.empty())
+    {
+      return nullptr;
+    }
+    if (candidates.size() == 1u)
+    {
+      initialFrame =
+        makeFaceFrame(m_tool, grabbedEdge, candidates.front().faceIndex, pressRay.direction);
+      if (!initialFrame)
+      {
+        return nullptr;
+      }
+      candidates.clear();
+    }
+  }
+
+  return std::make_unique<SweepGestureTracker>(
+    m_tool,
+    grabbedEdge,
+    grabPoint,
+    std::move(initialFrame),
+    std::move(candidates),
+    inputState);
 }
 
 void SweepToolController::render(
@@ -89,54 +771,12 @@ void SweepToolController::render(
   render::RenderContext& renderContext,
   render::RenderBatch& renderBatch)
 {
-  m_tool.renderPreview(renderContext, renderBatch);
-  doRenderHandle(renderContext, renderBatch);
-  m_tool.renderDestinationGhost(renderContext, renderBatch);
-  m_tool.renderScaleHandle(renderContext, renderBatch);
-  ToolControllerGroup::render(inputState, renderContext, renderBatch);
+  m_tool.render(renderContext, renderBatch, inputState.pickResult());
 }
 
 bool SweepToolController::cancel()
 {
   return m_tool.cancel();
-}
-
-SweepToolController2D::SweepToolController2D(SweepTool& tool)
-  : SweepToolController{tool}
-{
-  addController(createCenterHandlePart2D(tool));
-  addController(createScaleHandlePart(tool));
-  addController(createRingHandlePart2D(tool));
-}
-
-mdl::Hit SweepToolController2D::doPick(const InputState& inputState)
-{
-  return m_tool.handle().pick2D(inputState.pickRay(), inputState.camera());
-}
-
-void SweepToolController2D::doRenderHandle(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch)
-{
-  m_tool.handle().renderHandle2D(renderContext, renderBatch);
-}
-
-SweepToolController3D::SweepToolController3D(SweepTool& tool)
-  : SweepToolController{tool}
-{
-  addController(createCenterHandlePart3D(tool));
-  addController(createScaleHandlePart(tool));
-  addController(createRingHandlePart3D(tool));
-}
-
-mdl::Hit SweepToolController3D::doPick(const InputState& inputState)
-{
-  return m_tool.handle().pick3D(inputState.pickRay(), inputState.camera());
-}
-
-void SweepToolController3D::doRenderHandle(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch)
-{
-  m_tool.handle().renderHandle3D(renderContext, renderBatch);
 }
 
 } // namespace tb::ui

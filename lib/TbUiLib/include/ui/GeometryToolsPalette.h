@@ -66,9 +66,8 @@ private:
   QStackedWidget* m_paramStack = nullptr;
 
   // Sweep controls
-  QSpinBox* m_sweepSegmentsSpin = nullptr;
-  QPushButton* m_sweepCommitBtn = nullptr;
-  QPushButton* m_sweepResetBtn = nullptr;
+  QSpinBox* m_sweepStepsSpin = nullptr;
+  QCheckBox* m_sweepSnapCheck = nullptr;
 
   // Bevel controls
   QSpinBox* m_bevelSegmentsSpin = nullptr;
@@ -76,6 +75,8 @@ private:
   QCheckBox* m_bevelSnapCheck = nullptr;
   QPushButton* m_bevelApplyBtn = nullptr;
   QPushButton* m_bevelClearBtn = nullptr;
+  QPushButton* m_bevelAllBtn = nullptr;
+  QLabel* m_bevelStatusLabel = nullptr;
 
   // Twist controls
   std::array<QToolButton*, 3> m_twistAxisButtons{};

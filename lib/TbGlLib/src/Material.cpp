@@ -123,6 +123,7 @@ Material::Material(Material&& other)
   , m_diffuseMapPath{std::move(other.m_diffuseMapPath)}
   , m_bumpMapPath{std::move(other.m_bumpMapPath)}
   , m_specularMapPath{std::move(other.m_specularMapPath)}
+  , m_declFile{std::move(other.m_declFile)}
 {
 }
 
@@ -145,6 +146,7 @@ Material& Material::operator=(Material&& other)
   m_diffuseMapPath = std::move(other.m_diffuseMapPath);
   m_bumpMapPath = std::move(other.m_bumpMapPath);
   m_specularMapPath = std::move(other.m_specularMapPath);
+  m_declFile = std::move(other.m_declFile);
   return *this;
 }
 
@@ -338,6 +340,16 @@ const std::filesystem::path& Material::specularMapPath() const
 void Material::setSpecularMapPath(std::filesystem::path specularMapPath)
 {
   m_specularMapPath = std::move(specularMapPath);
+}
+
+const std::filesystem::path& Material::declFile() const
+{
+  return m_declFile;
+}
+
+void Material::setDeclFile(std::filesystem::path declFile)
+{
+  m_declFile = std::move(declFile);
 }
 
 size_t Material::usageCount() const

@@ -22,6 +22,7 @@
 #include <QObject>
 #include <QtSystemDetection>
 
+#include "base/NotifierConnection.h"
 #include "base/Result.h"
 
 #include <filesystem>
@@ -90,6 +91,7 @@ private:
   std::unique_ptr<ActionManager> m_actionManager;
   std::unique_ptr<WelcomeWindow> m_welcomeWindow;
   std::unique_ptr<AboutDialog> m_aboutDialog;
+  NotifierConnection m_notifierConnection;
 
 public:
   AppController(
@@ -140,6 +142,7 @@ public:
   void debugShowCrashReportDialog();
 
 private:
+  void autoDetectConfiguredGameTools();
   void connectObservers();
 
   void processGlResources();

@@ -201,6 +201,8 @@ bool VertexTool::startMove(const std::vector<mdl::Hit>& hits)
   const auto& hit = hits.front();
   if (hit.hasType(mdl::EdgeHandle::HandleHitType | mdl::FaceHandle::HandleHitType))
   {
+    const auto hadSelectedVertices =
+      map.nodeHandles().anyHandleSelected<mdl::VertexHandle>();
     map.nodeHandles().deselectAllHandles<mdl::VertexHandle>();
     if (hit.hasType(mdl::EdgeHandle::HandleHitType))
     {
@@ -215,6 +217,10 @@ bool VertexTool::startMove(const std::vector<mdl::Hit>& hits)
       m_mode = Mode::SplitFace;
     }
     refreshViews();
+    if (hadSelectedVertices)
+    {
+      notifyToolHandleSelectionChanged();
+    }
   }
   else
   {
@@ -282,6 +288,7 @@ VertexTool::MoveResult VertexTool::move(const vm::vec3d& delta)
       m_dragHandlePosition = transform * m_dragHandlePosition;
       map.nodeHandles().selectHandle<mdl::VertexHandle>(
         mdl::VertexHandle{m_dragHandlePosition});
+      notifyToolHandleSelectionChanged();
     }
     return MoveResult::Continue;
   }

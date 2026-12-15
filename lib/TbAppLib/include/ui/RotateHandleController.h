@@ -60,6 +60,21 @@ public:
   virtual ~RingDragTracker();
 
   virtual void apply(const vm::vec3d& center, const vm::vec3d& axis, double angle) = 0;
+  virtual bool tryApply(const vm::vec3d& center, const vm::vec3d& axis, double angle);
+  virtual void end() = 0;
+  virtual void cancel() = 0;
+};
+
+/**
+ * Per-drag state for a translate arrow drag. Created by
+ * RotateHandleDelegate::beginTranslateDrag() when an arrow drag starts.
+ */
+class TranslateDragTracker
+{
+public:
+  virtual ~TranslateDragTracker();
+
+  virtual DragStatus apply(const vm::vec3d& delta) = 0;
   virtual void end() = 0;
   virtual void cancel() = 0;
 };
@@ -89,6 +104,8 @@ public:
   virtual void setHandleCenter(const vm::vec3d& position) = 0;
 
   virtual std::unique_ptr<RingDragTracker> beginRingDrag() = 0;
+  virtual std::unique_ptr<TranslateDragTracker> beginTranslateDrag(
+    RotateHandle::HitArea area);
 };
 
 /**
@@ -136,6 +153,8 @@ std::unique_ptr<ToolController> createRingHandlePart2D(RotateHandleDelegate& del
 std::unique_ptr<ToolController> createRingHandlePart3D(RotateHandleDelegate& delegate);
 std::unique_ptr<ToolController> createCenterHandlePart2D(RotateHandleDelegate& delegate);
 std::unique_ptr<ToolController> createCenterHandlePart3D(RotateHandleDelegate& delegate);
+std::unique_ptr<ToolController> createTranslateArrowPart2D(RotateHandleDelegate& delegate);
+std::unique_ptr<ToolController> createTranslateArrowPart3D(RotateHandleDelegate& delegate);
 
 std::unique_ptr<ToolController> createPointHandlePart(
   PointHandleDelegate& delegate,

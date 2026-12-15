@@ -34,6 +34,8 @@
 #include "ui/ControlPointToolPage.h"
 #include "ui/CreateEntityTool.h"
 #include "ui/CreatePrefabTool.h"
+#include "ui/CurveShapeTool.h"
+#include "ui/CurveShapeToolPage.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/DrawShapeToolPage.h"
 #include "ui/EdgeTool.h"
@@ -52,7 +54,6 @@
 #include "ui/SelectToolPage.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
-#include "ui/SweepToolPage.h"
 #include "ui/TwistTool.h"
 #include "ui/VertexTool.h"
 
@@ -120,6 +121,16 @@ const AssemblePatchTool& MapViewToolBox::assemblePatchTool() const
 AssemblePatchTool& MapViewToolBox::assemblePatchTool()
 {
   return KDL_CONST_OVERLOAD(assemblePatchTool());
+}
+
+const CurveShapeTool& MapViewToolBox::curveShapeTool() const
+{
+  return *m_curveShapeTool;
+}
+
+CurveShapeTool& MapViewToolBox::curveShapeTool()
+{
+  return KDL_CONST_OVERLOAD(curveShapeTool());
 }
 
 const CreateEntityTool& MapViewToolBox::createEntityTool() const
@@ -422,6 +433,31 @@ void MapViewToolBox::performAssemblePatch()
   m_assemblePatchTool->createFlatPatchesFromPolyhedron();
 }
 
+bool MapViewToolBox::canToggleCurveShapeTool() const
+{
+  return !dragging();
+}
+
+void MapViewToolBox::toggleCurveShapeTool()
+{
+  if (canToggleCurveShapeTool())
+  {
+    toggleTool(curveShapeTool());
+  }
+}
+
+bool MapViewToolBox::curveShapeToolActive() const
+{
+  return m_curveShapeTool->active();
+}
+
+void MapViewToolBox::performCurveShape()
+{
+  contract_pre(curveShapeToolActive());
+
+  m_curveShapeTool->commitBrushes();
+}
+
 void MapViewToolBox::performDrawShape()
 {
   if (m_drawShapeTool->hasPendingShapeVolume())
@@ -514,9 +550,7 @@ void MapViewToolBox::moveRotationCenter(const vm::vec3d& delta)
 bool MapViewToolBox::canToggleSweepTool() const
 {
   const auto& map = m_document.map();
-  return !dragging()
-         && (sweepToolActive() || map.selection().hasBrushFaces()
-             || map.selection().hasPatches());
+  return !dragging() && (sweepToolActive() || map.selection().hasOnlyBrushes());
 }
 
 void MapViewToolBox::toggleSweepTool()
@@ -530,36 +564,6 @@ void MapViewToolBox::toggleSweepTool()
 bool MapViewToolBox::sweepToolActive() const
 {
   return m_sweepTool->active();
-}
-
-void MapViewToolBox::moveSweepCenter(const vm::vec3d& delta)
-{
-  contract_pre(sweepToolActive());
-
-  const auto center = m_sweepTool->destinationCenter();
-  m_sweepTool->setDestinationCenter(center + delta);
-}
-
-void MapViewToolBox::rotateSweepCap(const vm::vec3d& axis, const double angle)
-{
-  contract_pre(sweepToolActive());
-
-  m_sweepTool->rotateDestinationCap(axis, angle);
-}
-
-void MapViewToolBox::scaleSweepCap(const double distance)
-{
-  contract_pre(sweepToolActive());
-
-  m_sweepTool->moveScaleHandle(distance);
-}
-
-void MapViewToolBox::performSweep()
-{
-  contract_pre(sweepToolActive());
-
-  m_sweepTool->commitSweep();
-  deactivateCurrentTool();
 }
 
 bool MapViewToolBox::canToggleScaleTool() const
@@ -717,6 +721,10 @@ bool MapViewToolBox::canUndoTool() const
   {
     return m_assemblePatchTool->canUndo();
   }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->canUndo();
+  }
   if (insetToolActive())
   {
     return m_insetTool->canUndo();
@@ -733,6 +741,10 @@ bool MapViewToolBox::canRedoTool() const
   if (assemblePatchToolActive())
   {
     return m_assemblePatchTool->canRedo();
+  }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->canRedo();
   }
   if (insetToolActive())
   {
@@ -751,6 +763,10 @@ const std::string* MapViewToolBox::toolUndoCommandName() const
   {
     return m_assemblePatchTool->undoName();
   }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->undoName();
+  }
   if (insetToolActive())
   {
     return m_insetTool->undoName();
@@ -767,6 +783,10 @@ const std::string* MapViewToolBox::toolRedoCommandName() const
   if (assemblePatchToolActive())
   {
     return m_assemblePatchTool->redoName();
+  }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->redoName();
   }
   if (insetToolActive())
   {
@@ -785,6 +805,10 @@ bool MapViewToolBox::undoTool()
   {
     return m_assemblePatchTool->undo();
   }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->undo();
+  }
   if (insetToolActive())
   {
     return m_insetTool->undo();
@@ -802,6 +826,10 @@ bool MapViewToolBox::redoTool()
   {
     return m_assemblePatchTool->redo();
   }
+  if (curveShapeToolActive())
+  {
+    return m_curveShapeTool->redo();
+  }
   if (insetToolActive())
   {
     return m_insetTool->redo();
@@ -818,6 +846,10 @@ void MapViewToolBox::clearToolRedoHistory()
   else if (assemblePatchToolActive())
   {
     m_assemblePatchTool->clearRedoHistory();
+  }
+  else if (curveShapeToolActive())
+  {
+    m_curveShapeTool->clearRedoHistory();
   }
   else if (insetToolActive())
   {
@@ -1011,6 +1043,34 @@ void MapViewToolBox::moveNodeHandles(const vm::vec3d& delta)
   }
 }
 
+bool MapViewToolBox::cancel(ToolChain& chain)
+{
+  if (dragging())
+  {
+    cancelMouseDrag();
+    return true;
+  }
+
+  if (rotateToolActive() && anyVertexToolActive())
+  {
+    toggleTool(rotateTool());
+    return true;
+  }
+
+  return ToolBox::cancel(chain);
+}
+
+bool MapViewToolBox::deactivateCurrentTool()
+{
+  if (rotateToolActive() && anyVertexToolActive())
+  {
+    toggleTool(rotateTool());
+    return true;
+  }
+
+  return ToolBox::deactivateCurrentTool();
+}
+
 bool MapViewToolBox::nudgeLightVolumeElement(const vm::vec3d& delta)
 {
   return m_lightVolumeTool->nudgeClickedElement(delta);
@@ -1023,6 +1083,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_clipTool = std::make_unique<ClipTool>(m_document);
   m_assembleBrushTool = std::make_unique<AssembleBrushTool>(m_document);
   m_assemblePatchTool = std::make_unique<AssemblePatchTool>(m_document);
+  m_curveShapeTool = std::make_unique<CurveShapeTool>(m_document);
   m_createEntityTool = std::make_unique<CreateEntityTool>(m_document);
   m_createPrefabTool = std::make_unique<CreatePrefabTool>(m_document);
   m_drawShapeTool = std::make_unique<DrawShapeTool>(m_document);
@@ -1049,6 +1110,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addExclusiveToolGroup(
     assembleBrushTool(),
     assemblePatchTool(),
+    curveShapeTool(),
     rotateTool(),
     sweepTool(),
     scaleTool(),
@@ -1059,8 +1121,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     insetTool(),
     modalExtrudeTool(),
     controlPointTool(),
-    edgeTool(),
-    faceTool(),
     sculptPaintTool(),
     clipTool(),
     lightVolumeTool());
@@ -1068,6 +1128,8 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addExclusiveToolGroup(
     assembleBrushTool(),
     assemblePatchTool(),
+    curveShapeTool(),
+    sweepTool(),
     bevelTool(),
     twistTool(),
     bendTool(),
@@ -1081,12 +1143,16 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     clipTool(),
     lightVolumeTool());
 
+  addExclusiveToolGroup(scaleTool(), shearTool(), edgeTool(), faceTool());
+
   // the light volume handles work whenever the move tool does (D56)
   auto& lightVolumeHandles = lightVolumeTool().handles();
   suppressWhileActive(
     assembleBrushTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
     assemblePatchTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    curveShapeTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(
     rotateTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(sweepTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
@@ -1123,6 +1189,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addTool(extrudeTool());
   addTool(assembleBrushTool());
   addTool(assemblePatchTool());
+  addTool(curveShapeTool());
   addTool(clipTool());
   addTool(vertexTool());
   addTool(edgeTool());
@@ -1140,11 +1207,11 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_emptyToolPage = new QWidget{parent};
   bookCtrl->addWidget(m_emptyToolPage);
 
+  m_curveShapeToolPage = new CurveShapeToolPage{curveShapeTool(), parent};
+  bookCtrl->addWidget(m_curveShapeToolPage);
+
   m_rotateToolPage = new RotateToolPage{m_document, rotateTool(), parent};
   bookCtrl->addWidget(m_rotateToolPage);
-
-  m_sweepToolPage = new SweepToolPage{sweepTool(), parent};
-  bookCtrl->addWidget(m_sweepToolPage);
 
   m_scaleToolPage = new ScaleToolPage{m_document, scaleTool(), parent};
   bookCtrl->addWidget(m_scaleToolPage);
@@ -1181,6 +1248,12 @@ void MapViewToolBox::connectObservers()
     assembleBrushTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
   m_notifierConnection +=
     assemblePatchTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
+  m_notifierConnection += vertexTool().toolHandleSelectionChangedNotifier.connect(
+    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
+  m_notifierConnection += edgeTool().toolHandleSelectionChangedNotifier.connect(
+    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
+  m_notifierConnection += faceTool().toolHandleSelectionChangedNotifier.connect(
+    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
 }
 
 void MapViewToolBox::updateDefaultTools()
@@ -1224,6 +1297,7 @@ void MapViewToolBox::toolActivated(Tool& tool)
   {
     updateDefaultTools();
   }
+  updateRotateToolComponentMode();
   updateEditorContext();
   updateToolPage();
 }
@@ -1234,8 +1308,18 @@ void MapViewToolBox::toolDeactivated(Tool& tool)
   {
     updateDefaultTools();
   }
+  updateRotateToolComponentMode();
   updateEditorContext();
   updateToolPage();
+}
+
+void MapViewToolBox::updateRotateToolComponentMode()
+{
+  const auto mode = vertexToolActive() ? RotateTool::ComponentMode::Vertex
+                    : edgeToolActive() ? RotateTool::ComponentMode::Edge
+                    : faceToolActive() ? RotateTool::ComponentMode::Face
+                                       : RotateTool::ComponentMode::None;
+  m_rotateTool->setComponentMode(mode);
 }
 
 void MapViewToolBox::updateEditorContext()
@@ -1243,6 +1327,7 @@ void MapViewToolBox::updateEditorContext()
   auto& editorContext = m_document.map().editorContext();
   const bool blockSelection =
     insetToolActive()
+    || curveShapeToolActive()
     || (assembleBrushToolActive() && !assembleBrushTool().shapeKind().has_value())
     || (assemblePatchToolActive()
         && assemblePatchTool().shapeKind() == PatchShapeKind::Freeform);
@@ -1287,10 +1372,6 @@ void MapViewToolBox::updateToolPage()
   {
     m_bookCtrl->setCurrentWidget(m_rotateToolPage);
   }
-  else if (sweepToolActive())
-  {
-    m_bookCtrl->setCurrentWidget(m_sweepToolPage);
-  }
   else if (scaleToolActive())
   {
     m_bookCtrl->setCurrentWidget(m_scaleToolPage);
@@ -1299,11 +1380,16 @@ void MapViewToolBox::updateToolPage()
   {
     m_bookCtrl->setCurrentWidget(m_controlPointToolPage);
   }
+  else if (curveShapeToolActive())
+  {
+    m_bookCtrl->setCurrentWidget(m_curveShapeToolPage);
+  }
   else if (
     assembleBrushToolActive() || assemblePatchToolActive() || shearToolActive()
-    || bevelToolActive() || twistToolActive() || bendToolActive() || insetToolActive()
-    || modalExtrudeToolActive() || sculptPaintToolActive() || vertexToolActive()
-    || edgeToolActive() || faceToolActive() || clipToolActive() || lightVolumeToolActive())
+    || sweepToolActive() || bevelToolActive() || twistToolActive() || bendToolActive()
+    || insetToolActive() || modalExtrudeToolActive() || sculptPaintToolActive()
+    || vertexToolActive() || edgeToolActive() || faceToolActive() || clipToolActive()
+    || lightVolumeToolActive())
   {
     m_bookCtrl->setCurrentWidget(m_emptyToolPage);
   }

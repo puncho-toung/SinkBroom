@@ -1,0 +1,1138 @@
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "ui/CurveShapeGeometry.h"
+
+#include "mdl/Grid.h"
+
+#include "vm/constants.h"
+#include "vm/scalar.h"
+#include "vm/util.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+#include <optional>
+#include <vector>
+
+namespace tb::ui
+{
+namespace
+{
+
+constexpr double EpsPoint = 1e-3;
+constexpr double EpsZero = 1e-6;
+constexpr double EpsVertexMatch = 1e-5;
+constexpr double MinPolygonArea = 0.25;
+constexpr double MinPolygonAltitude = 0.25;
+constexpr double SharpAngleCutoff = 2.0 * vm::Cd::pi() / 3.0; // 120 degrees
+
+double cross2D(const vm::vec2d& a, const vm::vec2d& b)
+{
+  return a.x() * b.y() - a.y() * b.x();
+}
+
+double signedArea2D(const std::vector<vm::vec2d>& poly)
+{
+  if (poly.size() < 3u)
+  {
+    return 0.0;
+  }
+
+  double sum = 0.0;
+  for (size_t i = 0u; i < poly.size(); ++i)
+  {
+    const auto& a = poly[i];
+    const auto& b = poly[(i + 1u) % poly.size()];
+    sum += cross2D(a, b);
+  }
+  return 0.5 * sum;
+}
+
+vm::vec2d snap2D(
+  const vm::vec2d& point2d, const CurvePlaneFrame& frame, const double snapStep)
+{
+  if (snapStep <= 0.0)
+  {
+    return point2d;
+  }
+
+  const auto p3 = frame.to3D(point2d, 0.0);
+  auto snapped3 = vm::vec3d{};
+  switch (vm::find_abs_max_component(frame.plane.normal))
+  {
+  case vm::axis::x:
+    snapped3[1] = vm::snap(p3.y(), snapStep);
+    snapped3[2] = vm::snap(p3.z(), snapStep);
+    snapped3[0] = frame.plane.xAt(snapped3.yz());
+    break;
+  case vm::axis::y:
+    snapped3[0] = vm::snap(p3.x(), snapStep);
+    snapped3[2] = vm::snap(p3.z(), snapStep);
+    snapped3[1] = frame.plane.yAt(snapped3.xz());
+    break;
+  case vm::axis::z:
+    snapped3[0] = vm::snap(p3.x(), snapStep);
+    snapped3[1] = vm::snap(p3.y(), snapStep);
+    snapped3[2] = frame.plane.zAt(snapped3.xy());
+    break;
+  }
+  return frame.to2D(snapped3);
+}
+
+void deduplicateCyclic(std::vector<vm::vec2d>& poly, const double eps)
+{
+  const double epsSq = eps * eps;
+  auto dedup = std::vector<vm::vec2d>{};
+  dedup.reserve(poly.size());
+  for (const auto& p : poly)
+  {
+    if (dedup.empty() || vm::squared_distance(dedup.back(), p) >= epsSq)
+    {
+      dedup.push_back(p);
+    }
+  }
+  while (dedup.size() >= 2u && vm::squared_distance(dedup.back(), dedup.front()) < epsSq)
+  {
+    dedup.pop_back();
+  }
+  poly = std::move(dedup);
+}
+
+std::optional<std::vector<vm::vec2d>> finalizePolygon2D(std::vector<vm::vec2d> poly)
+{
+  for (const auto& p : poly)
+  {
+    if (!vm::is_finite(p))
+    {
+      return std::nullopt;
+    }
+  }
+
+  deduplicateCyclic(poly, EpsVertexMatch);
+  if (poly.size() < 3u)
+  {
+    return std::nullopt;
+  }
+
+  if (signedArea2D(poly) < 0.0)
+  {
+    std::reverse(poly.begin(), poly.end());
+  }
+
+  // Remove collinear or reflex vertices (e.g. from coarse-grid snapping on sharp hairpins)
+  bool changed = true;
+  while (changed && poly.size() >= 3u)
+  {
+    changed = false;
+    const size_t n = poly.size();
+    for (size_t i = 0u; i < n; ++i)
+    {
+      const auto& prev = poly[(i + n - 1u) % n];
+      const auto& curr = poly[i];
+      const auto& next = poly[(i + 1u) % n];
+      if (cross2D(curr - prev, next - curr) <= EpsZero)
+      {
+        poly.erase(poly.begin() + static_cast<std::ptrdiff_t>(i));
+        changed = true;
+        break;
+      }
+    }
+  }
+
+  deduplicateCyclic(poly, EpsVertexMatch);
+  if (!isConvexCcwPolygon(poly))
+  {
+    return std::nullopt;
+  }
+
+  return poly;
+}
+
+std::vector<vm::vec2d> clipPolygonHalfPlane(
+  const std::vector<vm::vec2d>& poly,
+  const vm::vec2d& planeOrigin,
+  const vm::vec2d& planeNormal,
+  const bool keepNonNegative)
+{
+  if (poly.empty())
+  {
+    return {};
+  }
+
+  const double sign = keepNonNegative ? 1.0 : -1.0;
+  const auto signedDist = [&](const vm::vec2d& p) {
+    return sign * vm::dot(p - planeOrigin, planeNormal);
+  };
+
+  auto out = std::vector<vm::vec2d>{};
+  out.reserve(poly.size() + 2u);
+
+  const size_t n = poly.size();
+  for (size_t i = 0u; i < n; ++i)
+  {
+    const auto& a = poly[i];
+    const auto& b = poly[(i + 1u) % n];
+    const double da = signedDist(a);
+    const double db = signedDist(b);
+    const bool inA = da >= -1e-9;
+    const bool inB = db >= -1e-9;
+
+    if (inA && inB)
+    {
+      out.push_back(b);
+    }
+    else if (inA && !inB)
+    {
+      const double denom = da - db;
+      if (std::abs(denom) > 1e-12)
+      {
+        out.push_back(a + (da / denom) * (b - a));
+      }
+    }
+    else if (!inA && inB)
+    {
+      const double denom = da - db;
+      if (std::abs(denom) > 1e-12)
+      {
+        out.push_back(a + (da / denom) * (b - a));
+      }
+      out.push_back(b);
+    }
+  }
+
+  return out;
+}
+
+struct SegmentInfo
+{
+  vm::vec2d a;
+  vm::vec2d b;
+  double length = 0.0;
+  vm::vec2d t;
+  vm::vec2d l;
+  double uStart = 0.0;
+  double uEnd = 0.0;
+};
+
+struct VertexPair
+{
+  vm::vec2d raw;
+  vm::vec2d snapped;
+};
+
+struct CornerInfo
+{
+  bool active = false;
+  bool mergedMitre = false;
+  bool clamped = false;
+  size_t inSeg = 0u;
+  size_t outSeg = 0u;
+  vm::vec2d p;
+  double theta = 0.0;
+  double s = 1.0;
+  vm::vec2d nIn0;
+  vm::vec2d nOut0;
+  vm::vec2d nIn1;
+  vm::vec2d nOut1;
+  vm::vec2d bOut;
+  vm::vec2d bSep;
+  double uRaw = 0.0;
+  double uTarget = 0.0;
+  double u = 0.0;
+  double rho = 0.0;
+  double R = 0.0;
+
+  vm::vec2d I_raw;
+  vm::vec2d I_s;
+  vm::vec2d O0_raw;
+  vm::vec2d O0_s;
+  vm::vec2d O1_raw;
+  vm::vec2d O1_s;
+  bool hasMitre = false;
+  vm::vec2d M_raw;
+  vm::vec2d M_s;
+  bool hasInnerMitre = false;
+  vm::vec2d I_inner_raw;
+  vm::vec2d I_inner_s;
+};
+
+void appendSharedVertices(const CornerInfo& corner, std::vector<VertexPair>& pairs)
+{
+  if (!corner.active)
+  {
+    return;
+  }
+  pairs.push_back(VertexPair{corner.I_raw, corner.I_s});
+  pairs.push_back(VertexPair{corner.O0_raw, corner.O0_s});
+  pairs.push_back(VertexPair{corner.O1_raw, corner.O1_s});
+  if (corner.hasMitre)
+  {
+    pairs.push_back(VertexPair{corner.M_raw, corner.M_s});
+  }
+  if (corner.hasInnerMitre)
+  {
+    pairs.push_back(VertexPair{corner.I_inner_raw, corner.I_inner_s});
+  }
+}
+
+vm::vec2d snapSharedOrGrid(
+  const vm::vec2d& rawPoint,
+  const std::vector<VertexPair>& sharedVertices,
+  const CurvePlaneFrame& frame,
+  const double snapStep)
+{
+  if (snapStep <= 0.0)
+  {
+    return rawPoint;
+  }
+
+  const double matchSq = EpsVertexMatch * EpsVertexMatch;
+  for (const auto& pair : sharedVertices)
+  {
+    if (vm::squared_distance(rawPoint, pair.raw) <= matchSq)
+    {
+      return pair.snapped;
+    }
+  }
+  return snap2D(rawPoint, frame, snapStep);
+}
+
+void emitPolygon(
+  std::vector<vm::vec2d> poly, const CurvePlaneFrame& frame, CurveBandGeometry& result)
+{
+  if (auto finalized = finalizePolygon2D(std::move(poly)))
+  {
+    auto poly3D = std::vector<vm::vec3d>{};
+    poly3D.reserve(finalized->size());
+    for (const auto& p2 : *finalized)
+    {
+      poly3D.push_back(frame.to3D(p2, 0.0));
+    }
+    result.polygons2D.push_back(std::move(*finalized));
+    result.polygons3D.push_back(std::move(poly3D));
+  }
+}
+
+} // namespace
+
+vm::vec2d CurvePlaneFrame::to2D(const vm::vec3d& point3d) const
+{
+  const auto delta = point3d - origin;
+  return vm::vec2d{vm::dot(delta, uAxis), vm::dot(delta, vAxis)};
+}
+
+vm::vec3d CurvePlaneFrame::to3D(const vm::vec2d& point2d, const double height) const
+{
+  return origin + point2d.x() * uAxis + point2d.y() * vAxis + height * normal;
+}
+
+CurvePlaneFrame makeCurvePlaneFrame(const vm::plane3d& plane, const vm::vec3d& origin)
+{
+  const auto normalLen = vm::length(plane.normal);
+  const auto n =
+    normalLen > EpsZero ? (plane.normal / normalLen) : vm::vec3d{0.0, 0.0, 1.0};
+  const auto majorAxis = vm::find_abs_max_component(n);
+  const auto u0 =
+    (majorAxis == vm::axis::x) ? vm::vec3d{0.0, 1.0, 0.0} : vm::vec3d{1.0, 0.0, 0.0};
+  const auto u = vm::normalize(u0 - vm::dot(u0, n) * n);
+  const auto v = vm::normalize(vm::cross(n, u));
+  return CurvePlaneFrame{plane, origin, u, v, n};
+}
+
+double effectiveCurveSnapGrid(const mdl::Grid& grid, const double width)
+{
+  if (!grid.snap())
+  {
+    return 0.0;
+  }
+
+  const double g = grid.actualSize();
+  if (g < 4.0)
+  {
+    return 0.0;
+  }
+
+  if (width >= 2.0 * g)
+  {
+    return g;
+  }
+
+  if (width < 2.0)
+  {
+    return 0.0;
+  }
+
+  double step = g;
+  while (step > 1.0 && step > width * 0.5)
+  {
+    step *= 0.5;
+  }
+  return std::max(1.0, step);
+}
+
+bool isConvexCcwPolygon(const std::vector<vm::vec2d>& polygon)
+{
+  const size_t n = polygon.size();
+  if (n < 3u)
+  {
+    return false;
+  }
+
+  for (const auto& p : polygon)
+  {
+    if (!vm::is_finite(p))
+    {
+      return false;
+    }
+  }
+
+  const double area = signedArea2D(polygon);
+  if (area < MinPolygonArea)
+  {
+    return false;
+  }
+
+  double maxEdge = 0.0;
+  double totalTurn = 0.0;
+  for (size_t i = 0u; i < n; ++i)
+  {
+    const auto& prev = polygon[(i + n - 1u) % n];
+    const auto& curr = polygon[i];
+    const auto& next = polygon[(i + 1u) % n];
+
+    const auto ePrev = curr - prev;
+    const auto eNext = next - curr;
+    const double lenNext = vm::length(eNext);
+    if (vm::length(ePrev) <= EpsVertexMatch || lenNext <= EpsVertexMatch)
+    {
+      return false;
+    }
+    maxEdge = std::max(maxEdge, lenNext);
+
+    const double c = cross2D(ePrev, eNext);
+    if (c <= EpsZero)
+    {
+      return false;
+    }
+
+    totalTurn += std::atan2(c, vm::dot(ePrev, eNext));
+  }
+
+  if (maxEdge <= EpsZero || (2.0 * area / maxEdge) < MinPolygonAltitude)
+  {
+    return false;
+  }
+
+  return std::abs(totalTurn - vm::Cd::two_pi()) < 1e-2;
+}
+
+CurveBandGeometry buildCurveBandGeometry(
+  const std::vector<vm::vec3d>& points,
+  const bool closed,
+  const vm::plane3d& plane,
+  const CurveShapeParameters& params,
+  const mdl::Grid& grid)
+{
+  auto result = CurveBandGeometry{};
+  if (points.empty() || params.width <= 0.0)
+  {
+    return result;
+  }
+
+  result.frame = makeCurvePlaneFrame(plane, points.front());
+  const auto& frame = result.frame;
+
+  // Step 1: Project to 2D and remove near-duplicate consecutive vertices
+  auto clean = std::vector<vm::vec2d>{};
+  clean.reserve(points.size());
+  const double epsPtSq = EpsPoint * EpsPoint;
+  for (const auto& p3 : points)
+  {
+    const auto p2 = frame.to2D(p3);
+    if (!vm::is_finite(p2))
+    {
+      continue;
+    }
+    if (clean.empty() || vm::squared_distance(clean.back(), p2) >= epsPtSq)
+    {
+      clean.push_back(p2);
+    }
+  }
+  if (closed)
+  {
+    while (clean.size() >= 2u && vm::squared_distance(clean.back(), clean.front()) < epsPtSq)
+    {
+      clean.pop_back();
+    }
+  }
+
+  if ((closed && clean.size() < 3u) || (!closed && clean.size() < 2u))
+  {
+    return result;
+  }
+
+  // Step 2: Remove collinear forward-continuation vertices
+  bool removedCollinear = true;
+  while (removedCollinear && clean.size() >= 3u)
+  {
+    removedCollinear = false;
+    const size_t n = clean.size();
+    const size_t startIdx = closed ? 0u : 1u;
+    const size_t endIdx = closed ? n : (n - 1u);
+    for (size_t i = startIdx; i < endIdx; ++i)
+    {
+      const auto& prev = clean[(i + n - 1u) % n];
+      const auto& curr = clean[i];
+      const auto& next = clean[(i + 1u) % n];
+      const auto dIn = curr - prev;
+      const auto dOut = next - curr;
+      const double lenIn = vm::length(dIn);
+      const double lenOut = vm::length(dOut);
+      if (lenIn < EpsPoint || lenOut < EpsPoint)
+      {
+        clean.erase(clean.begin() + static_cast<std::ptrdiff_t>(i));
+        removedCollinear = true;
+        break;
+      }
+      const double dotDir = vm::dot(dIn / lenIn, dOut / lenOut);
+      if (dotDir > 1.0 - EpsZero)
+      {
+        clean.erase(clean.begin() + static_cast<std::ptrdiff_t>(i));
+        removedCollinear = true;
+        break;
+      }
+    }
+  }
+
+  const bool effectiveClosed = closed && clean.size() >= 3u;
+  if (clean.size() < 2u)
+  {
+    return result;
+  }
+
+  const double width = params.width;
+  const double r = width * 0.5;
+  const double snapStep = effectiveCurveSnapGrid(grid, width);
+  const double tauMin =
+    (snapStep > 0.0) ? snapStep : std::clamp(0.125 * width, 0.5, 2.0);
+
+  // Single piece case
+  if (clean.size() == 2u && !effectiveClosed)
+  {
+    const auto delta = clean[1] - clean[0];
+    const double len = vm::length(delta);
+    if (len < EpsPoint)
+    {
+      return result;
+    }
+    const auto t = delta / len;
+    const auto l = vm::vec2d{-t.y(), t.x()};
+
+    auto quad = std::vector<vm::vec2d>{
+      snap2D(clean[0] - r * l, frame, snapStep),
+      snap2D(clean[1] - r * l, frame, snapStep),
+      snap2D(clean[1] + r * l, frame, snapStep),
+      snap2D(clean[0] + r * l, frame, snapStep),
+    };
+    emitPolygon(std::move(quad), frame, result);
+    return result;
+  }
+
+  // Multi-segment case
+  const size_t m = clean.size();
+  const size_t segCount = effectiveClosed ? m : (m - 1u);
+
+  auto segs = std::vector<SegmentInfo>(segCount);
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    auto& seg = segs[i];
+    seg.a = clean[i];
+    seg.b = clean[(i + 1u) % m];
+    const auto d = seg.b - seg.a;
+    seg.length = vm::length(d);
+    if (seg.length > EpsZero)
+    {
+      seg.t = d / seg.length;
+      seg.l = vm::vec2d{-seg.t.y(), seg.t.x()};
+    }
+  }
+
+  auto corners = std::vector<CornerInfo>(m);
+  for (size_t k = 0u; k < m; ++k)
+  {
+    if (!effectiveClosed && (k == 0u || k + 1u == m))
+    {
+      continue;
+    }
+
+    auto& corner = corners[k];
+    corner.active = true;
+    corner.inSeg = (k + m - 1u) % m;
+    corner.outSeg = k;
+    corner.p = clean[k];
+
+    const auto& t0 = segs[corner.inSeg].t;
+    const auto& l0 = segs[corner.inSeg].l;
+    const auto& t1 = segs[corner.outSeg].t;
+    const auto& l1 = segs[corner.outSeg].l;
+
+    const double c = cross2D(t0, t1);
+    const double d = std::clamp(vm::dot(t0, t1), -1.0, 1.0);
+    corner.theta = std::atan2(std::abs(c), d);
+    corner.s = (c >= 0.0) ? 1.0 : -1.0;
+
+    corner.nIn0 = corner.s * l0;
+    corner.nOut0 = -corner.s * l0;
+    corner.nIn1 = corner.s * l1;
+    corner.nOut1 = -corner.s * l1;
+
+    const auto diff = t0 - t1;
+    const double diffLen = vm::length(diff);
+    corner.bOut = (diffLen > EpsZero) ? (diff / diffLen) : corner.nOut0;
+
+    const auto sum = t0 + t1;
+    const double sumLen = vm::length(sum);
+    corner.bSep =
+      (corner.theta < vm::Cd::pi() - EpsZero && sumLen > EpsZero) ? (sum / sumLen)
+                                                                  : corner.nIn0;
+
+    corner.uRaw = (corner.theta < vm::Cd::pi() - EpsZero)
+                    ? (r * std::tan(corner.theta * 0.5))
+                    : std::numeric_limits<double>::infinity();
+
+    if (corner.theta <= SharpAngleCutoff)
+    {
+      corner.uTarget = r * std::tan(corner.theta * 0.5);
+    }
+    else
+    {
+      corner.uTarget = r / std::tan(corner.theta * 0.25);
+    }
+
+    corner.u = corner.uTarget;
+  }
+
+  // Initialize per-segment endpoint setbacks
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    const size_t kStart = i;
+    const size_t kEnd = (i + 1u) % m;
+    segs[i].uStart = corners[kStart].active ? corners[kStart].uTarget : 0.0;
+    segs[i].uEnd = corners[kEnd].active ? corners[kEnd].uTarget : 0.0;
+  }
+
+  // Short-segment budget clamping & symmetry enforcement (converges in <= 3 passes)
+  for (int pass = 0; pass < 3; ++pass)
+  {
+    bool changed = false;
+    for (size_t i = 0u; i < segCount; ++i)
+    {
+      auto& seg = segs[i];
+      const double uSum = seg.uStart + seg.uEnd;
+      if (uSum <= EpsZero)
+      {
+        continue;
+      }
+
+      if (uSum > seg.length)
+      {
+        const double scale = seg.length / uSum;
+        seg.uStart *= scale;
+        seg.uEnd *= scale;
+        changed = true;
+      }
+      else
+      {
+        const double rem = seg.length - uSum;
+        if (rem > EpsZero && rem < tauMin && seg.length >= tauMin)
+        {
+          const double targetSum = std::max(0.0, seg.length - tauMin);
+          const double scale = targetSum / uSum;
+          seg.uStart *= scale;
+          seg.uEnd *= scale;
+          changed = true;
+        }
+      }
+    }
+
+    for (size_t k = 0u; k < m; ++k)
+    {
+      if (!corners[k].active)
+      {
+        continue;
+      }
+      auto& corner = corners[k];
+      const double uSym =
+        std::min(segs[corner.inSeg].uEnd, segs[corner.outSeg].uStart);
+      if (std::abs(uSym - corner.u) > 1e-9)
+      {
+        changed = true;
+      }
+      corner.u = uSym;
+      segs[corner.inSeg].uEnd = uSym;
+      segs[corner.outSeg].uStart = uSym;
+    }
+
+    if (!changed)
+    {
+      break;
+    }
+  }
+
+  // Compute corner geometry and snap every shared corner vertex ONCE
+  for (size_t k = 0u; k < m; ++k)
+  {
+    if (!corners[k].active)
+    {
+      continue;
+    }
+
+    auto& corner = corners[k];
+    const auto& inSeg = segs[corner.inSeg];
+    const auto& outSeg = segs[corner.outSeg];
+
+    corner.clamped = (corner.u < corner.uRaw - EpsZero);
+    const double cotHalf = (corner.theta < vm::Cd::pi() - EpsZero)
+                             ? (1.0 / std::tan(corner.theta * 0.5))
+                             : 0.0;
+    corner.rho = std::clamp(corner.u * cotHalf, 0.0, r);
+    corner.R = r + corner.rho;
+
+    corner.I_raw = corner.p - corner.u * inSeg.t + corner.rho * corner.nIn0;
+    corner.O0_raw = corner.p - corner.u * inSeg.t + r * corner.nOut0;
+    corner.O1_raw = corner.p + corner.u * outSeg.t + r * corner.nOut1;
+
+    const double cosHalf = std::cos(corner.theta * 0.5);
+    if (corner.theta <= SharpAngleCutoff && cosHalf > EpsZero)
+    {
+      corner.hasMitre = true;
+      corner.M_raw = corner.p + (r / cosHalf) * corner.bOut;
+      corner.M_s = snap2D(corner.M_raw, frame, snapStep);
+    }
+
+    if (corner.theta < vm::Cd::pi() - EpsZero && cosHalf > EpsZero)
+    {
+      corner.hasInnerMitre = true;
+      corner.I_inner_raw = corner.p - (r / cosHalf) * corner.bOut;
+      corner.I_inner_s = snap2D(corner.I_inner_raw, frame, snapStep);
+    }
+
+    corner.I_s = snap2D(corner.I_raw, frame, snapStep);
+    corner.O0_s = snap2D(corner.O0_raw, frame, snapStep);
+    corner.O1_s = snap2D(corner.O1_raw, frame, snapStep);
+
+    // Shallow-bend / thin-corner merge check (unclamped bends with ample straight pieces)
+    const size_t faces90 = std::max<size_t>(1u, params.facesPer90);
+    const double minCornerAngle =
+      0.5 * (vm::Cd::half_pi() / static_cast<double>(faces90));
+    const double cTotal = 2.0 * corner.R * std::sin(corner.theta * 0.5);
+    const double remIn = inSeg.length - inSeg.uStart - inSeg.uEnd;
+    const double remOut = outSeg.length - outSeg.uStart - outSeg.uEnd;
+
+    bool snappedTooNarrow = false;
+    if (snapStep > 0.0)
+    {
+      const auto v0s = corner.O0_s - corner.I_s;
+      const auto v1s = corner.O1_s - corner.I_s;
+      if (vm::squared_length(v0s) <= 1e-10 || vm::squared_length(v1s) <= 1e-10)
+      {
+        snappedTooNarrow = true;
+      }
+      else
+      {
+        const double snappedAngle =
+          std::atan2(corner.s * cross2D(v0s, v1s), vm::dot(v0s, v1s));
+        snappedTooNarrow = snappedAngle < minCornerAngle;
+      }
+    }
+
+    if (
+      corner.theta <= SharpAngleCutoff && !corner.clamped && corner.hasMitre
+      && (cTotal < tauMin || corner.theta < minCornerAngle || snappedTooNarrow)
+      && remIn >= tauMin - EpsZero && remOut >= tauMin - EpsZero)
+    {
+      corner.mergedMitre = true;
+      // For MergedMitre, I_raw == I_inner_raw = P - (r / cos(theta/2)) * bOut
+      corner.I_raw = corner.p - (r / cosHalf) * corner.bOut;
+      corner.I_s = snap2D(corner.I_raw, frame, snapStep);
+    }
+
+    if (corner.hasInnerMitre && !corner.clamped)
+    {
+      // Unclamped inner mitre coincides with I_k: share exact snapped point
+      corner.I_inner_s = corner.I_s;
+    }
+  }
+
+  // Emit straight segment polygons (with exact bisector clip when corners are clamped)
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    const auto& seg = segs[i];
+    const size_t kStart = i;
+    const size_t kEnd = (i + 1u) % m;
+    const auto& startCorner = corners[kStart];
+    const auto& endCorner = corners[kEnd];
+
+    const double remLen = seg.length - seg.uStart - seg.uEnd;
+    const bool hasMergedEnd =
+      (startCorner.active && startCorner.mergedMitre)
+      || (endCorner.active && endCorner.mergedMitre);
+    if (!hasMergedEnd && remLen <= EpsZero)
+    {
+      continue;
+    }
+
+    // Base endpoints in exact 2D (right = -l, left = +l)
+    vm::vec2d startRight;
+    vm::vec2d startLeft;
+    if (!startCorner.active)
+    {
+      startRight = seg.a - r * seg.l;
+      startLeft = seg.a + r * seg.l;
+    }
+    else if (startCorner.mergedMitre)
+    {
+      if (startCorner.s > 0.0)
+      {
+        startRight = startCorner.M_raw;
+        startLeft = startCorner.I_raw;
+      }
+      else
+      {
+        startRight = startCorner.I_raw;
+        startLeft = startCorner.M_raw;
+      }
+    }
+    else
+    {
+      const auto iFull = seg.a + startCorner.u * seg.t + r * startCorner.nIn1;
+      if (startCorner.s > 0.0)
+      {
+        startRight = startCorner.O1_raw;
+        startLeft = iFull;
+      }
+      else
+      {
+        startRight = iFull;
+        startLeft = startCorner.O1_raw;
+      }
+    }
+
+    vm::vec2d endRight;
+    vm::vec2d endLeft;
+    if (!endCorner.active)
+    {
+      endRight = seg.b - r * seg.l;
+      endLeft = seg.b + r * seg.l;
+    }
+    else if (endCorner.mergedMitre)
+    {
+      if (endCorner.s > 0.0)
+      {
+        endRight = endCorner.M_raw;
+        endLeft = endCorner.I_raw;
+      }
+      else
+      {
+        endRight = endCorner.I_raw;
+        endLeft = endCorner.M_raw;
+      }
+    }
+    else
+    {
+      const auto iFull = seg.b - endCorner.u * seg.t + r * endCorner.nIn0;
+      if (endCorner.s > 0.0)
+      {
+        endRight = endCorner.O0_raw;
+        endLeft = iFull;
+      }
+      else
+      {
+        endRight = iFull;
+        endLeft = endCorner.O0_raw;
+      }
+    }
+
+    auto rawPoly = std::vector<vm::vec2d>{startRight, endRight, endLeft, startLeft};
+
+    // Bisector clip for clamped corners so adjacent straight pieces meet flush
+    if (startCorner.active && !startCorner.mergedMitre && startCorner.clamped)
+    {
+      rawPoly = clipPolygonHalfPlane(rawPoly, startCorner.p, startCorner.bSep, true);
+    }
+    if (endCorner.active && !endCorner.mergedMitre && endCorner.clamped)
+    {
+      rawPoly = clipPolygonHalfPlane(rawPoly, endCorner.p, endCorner.bSep, false);
+    }
+
+    if (rawPoly.size() < 3u)
+    {
+      continue;
+    }
+
+    auto sharedVertices = std::vector<VertexPair>{};
+    sharedVertices.reserve(10u);
+    appendSharedVertices(startCorner, sharedVertices);
+    appendSharedVertices(endCorner, sharedVertices);
+
+    auto snappedPoly = std::vector<vm::vec2d>{};
+    snappedPoly.reserve(rawPoly.size());
+    for (const auto& v : rawPoly)
+    {
+      snappedPoly.push_back(snapSharedOrGrid(v, sharedVertices, frame, snapStep));
+    }
+
+    emitPolygon(std::move(snappedPoly), frame, result);
+  }
+
+  // Emit corner polygons (for non-merged corners)
+  for (size_t k = 0u; k < m; ++k)
+  {
+    const auto& corner = corners[k];
+    if (!corner.active || corner.mergedMitre)
+    {
+      continue;
+    }
+
+    if (params.cornerStyle == CurveCornerStyle::Square)
+    {
+      if (corner.theta <= SharpAngleCutoff && corner.hasMitre)
+      {
+        auto quad = corner.s > 0.0
+                      ? std::vector<vm::vec2d>{corner.I_s, corner.O0_s, corner.M_s, corner.O1_s}
+                      : std::vector<vm::vec2d>{corner.I_s, corner.O1_s, corner.M_s, corner.O0_s};
+        emitPolygon(std::move(quad), frame, result);
+      }
+      else
+      {
+        const auto& t0 = segs[corner.inSeg].t;
+        const auto& t1 = segs[corner.outSeg].t;
+        const double lamCap = r * std::tan(corner.theta * 0.25);
+        const auto m0 = snap2D(corner.p + r * corner.nOut0 + lamCap * t0, frame, snapStep);
+        const auto m1 = snap2D(corner.p + r * corner.nOut1 - lamCap * t1, frame, snapStep);
+
+        auto pent = corner.s > 0.0
+                      ? std::vector<vm::vec2d>{corner.I_s, corner.O0_s, m0, m1, corner.O1_s}
+                      : std::vector<vm::vec2d>{corner.I_s, corner.O1_s, m1, m0, corner.O0_s};
+        emitPolygon(std::move(pent), frame, result);
+      }
+      continue;
+    }
+
+    // CornerStyle::Rounded: fan about inner corner point I_k
+    const size_t faces90 = std::max<size_t>(1u, params.facesPer90);
+    const double rawFaces =
+      static_cast<double>(faces90) * (2.0 * corner.theta / vm::Cd::pi());
+    const size_t minK = (corner.theta > vm::to_radians(165.0)) ? 2u : 1u;
+    size_t kCount = std::max(minK, static_cast<size_t>(std::floor(rawFaces + 0.5)));
+
+    const double chord =
+      2.0 * corner.R * std::sin(corner.theta / (2.0 * static_cast<double>(kCount)));
+    if (chord < tauMin && corner.R > EpsZero)
+    {
+      const double ratio = std::min(1.0, tauMin / (2.0 * corner.R));
+      const double minAngle = 2.0 * std::asin(ratio);
+      if (minAngle > EpsZero)
+      {
+        const size_t maxK = static_cast<size_t>(std::floor(corner.theta / minAngle));
+        kCount = std::max(minK, std::min(kCount, maxK));
+      }
+      else
+      {
+        kCount = minK;
+      }
+    }
+
+    const double phi0 = std::atan2(corner.nOut0.y(), corner.nOut0.x());
+    const double dPhi = corner.s * corner.theta / static_cast<double>(kCount);
+
+    auto snappedArc = std::vector<vm::vec2d>{};
+    snappedArc.reserve(kCount + 1u);
+    snappedArc.push_back(corner.O0_s);
+    for (size_t j = 1u; j < kCount; ++j)
+    {
+      const double phi = phi0 + static_cast<double>(j) * dPhi;
+      const auto aRaw =
+        corner.I_raw + corner.R * vm::vec2d{std::cos(phi), std::sin(phi)};
+      snappedArc.push_back(snap2D(aRaw, frame, snapStep));
+    }
+    snappedArc.push_back(corner.O1_s);
+
+    const auto v0 = corner.O0_s - corner.I_s;
+    const auto vEnd = corner.O1_s - corner.I_s;
+    if (vm::squared_length(v0) <= 1e-10 || vm::squared_length(vEnd) <= 1e-10)
+    {
+      continue;
+    }
+
+    // Step 1: Sector & monotonicity filter (keeping O0_s and O1_s fixed)
+    auto filtered = std::vector<vm::vec2d>{};
+    filtered.reserve(snappedArc.size());
+    filtered.push_back(corner.O0_s);
+    double lastAngle = 0.0;
+    for (size_t j = 1u; j + 1u < snappedArc.size(); ++j)
+    {
+      const auto& pt = snappedArc[j];
+      if (
+        vm::squared_distance(pt, corner.O0_s) < 1e-12
+        || vm::squared_distance(pt, corner.O1_s) < 1e-12
+        || vm::squared_distance(pt, filtered.back()) < 1e-12)
+      {
+        continue;
+      }
+      const auto vj = pt - corner.I_s;
+      if (
+        corner.s * cross2D(v0, vj) <= EpsZero
+        || corner.s * cross2D(vj, vEnd) <= EpsZero)
+      {
+        continue;
+      }
+      const double ang = std::atan2(corner.s * cross2D(v0, vj), vm::dot(v0, vj));
+      if (ang <= lastAngle + EpsZero)
+      {
+        continue;
+      }
+      lastAngle = ang;
+      filtered.push_back(pt);
+    }
+    filtered.push_back(corner.O1_s);
+
+    // Step 2: Outer-chain convexification (Andrew/Graham pop removes dents & collinears)
+    auto hull = std::vector<vm::vec2d>{};
+    hull.reserve(filtered.size());
+    for (const auto& q : filtered)
+    {
+      while (
+        hull.size() >= 2u
+        && corner.s
+             * cross2D(
+               hull[hull.size() - 1u] - hull[hull.size() - 2u],
+               q - hull[hull.size() - 1u])
+             <= EpsZero)
+      {
+        hull.pop_back();
+      }
+      hull.push_back(q);
+    }
+
+    // Step 3: Post-snap thin-wedge cleanup
+    const auto isValidWedge = [&](const vm::vec2d& a, const vm::vec2d& b) {
+      const double area = 0.5 * corner.s * cross2D(a - corner.I_s, b - corner.I_s);
+      if (area < MinPolygonArea)
+      {
+        return false;
+      }
+      const double l0 = vm::distance(corner.I_s, a);
+      const double l1 = vm::distance(a, b);
+      const double l2 = vm::distance(b, corner.I_s);
+      const double lMax = std::max(l0, std::max(l1, l2));
+      return lMax > EpsZero && (2.0 * area / lMax) >= MinPolygonAltitude;
+    };
+
+    bool pruned = true;
+    while (pruned && hull.size() >= 3u)
+    {
+      pruned = false;
+      for (size_t j = 1u; j + 1u < hull.size(); ++j)
+      {
+        if (
+          !isValidWedge(hull[j - 1u], hull[j])
+          || !isValidWedge(hull[j], hull[j + 1u]))
+        {
+          hull.erase(hull.begin() + static_cast<std::ptrdiff_t>(j));
+          pruned = true;
+          break;
+        }
+      }
+    }
+
+    // Emit the entire rounded fan as one convex brush when (I_s, arc) is convex;
+    // otherwise fall back to per-facet triangles.
+    bool emittedSingleFan = false;
+    if (hull.size() >= 2u)
+    {
+      auto fanPoly = std::vector<vm::vec2d>{};
+      fanPoly.reserve(hull.size() + 1u);
+      fanPoly.push_back(corner.I_s);
+      if (corner.s > 0.0)
+      {
+        for (const auto& pt : hull)
+        {
+          fanPoly.push_back(pt);
+        }
+      }
+      else
+      {
+        for (auto it = hull.rbegin(); it != hull.rend(); ++it)
+        {
+          fanPoly.push_back(*it);
+        }
+      }
+
+      if (isConvexCcwPolygon(fanPoly))
+      {
+        emitPolygon(std::move(fanPoly), frame, result);
+        emittedSingleFan = true;
+      }
+      else if (
+        hull.size() >= 3u && std::abs(cross2D(v0, vEnd)) <= EpsZero
+        && vm::dot(v0, vEnd) < 0.0)
+      {
+        auto capPoly = std::vector<vm::vec2d>{};
+        capPoly.reserve(hull.size());
+        if (corner.s > 0.0)
+        {
+          for (const auto& pt : hull)
+          {
+            capPoly.push_back(pt);
+          }
+        }
+        else
+        {
+          for (auto it = hull.rbegin(); it != hull.rend(); ++it)
+          {
+            capPoly.push_back(*it);
+          }
+        }
+        if (isConvexCcwPolygon(capPoly))
+        {
+          emitPolygon(std::move(capPoly), frame, result);
+          emittedSingleFan = true;
+        }
+      }
+    }
+
+    if (!emittedSingleFan)
+    {
+      for (size_t j = 0u; j + 1u < hull.size(); ++j)
+      {
+        auto tri = corner.s > 0.0
+                     ? std::vector<vm::vec2d>{corner.I_s, hull[j], hull[j + 1u]}
+                     : std::vector<vm::vec2d>{corner.I_s, hull[j + 1u], hull[j]};
+        emitPolygon(std::move(tri), frame, result);
+      }
+    }
+  }
+
+  return result;
+}
+
+} // namespace tb::ui

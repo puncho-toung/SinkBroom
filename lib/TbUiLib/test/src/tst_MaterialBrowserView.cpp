@@ -17,21 +17,32 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QLineEdit>
+#include <QListWidget>
+
 #include "SidebarTestUtils.h"
+#include "gl/ResourceId.h"
 #include "gl/FontDescriptor.h"
 #include "gl/Material.h"
+#include "gl/MaterialCollection.h"
+#include "gl/MaterialManager.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
 #include "mdl/GameConfigFixture.h"
+#include "mdl/Map.h"
 #include "mdl/MapFormat.h"
 #include "mdl/UtilityMaterialConfig.h"
 #include "ui/CatchConfig.h"
 #include "ui/MapDocument.h"
+#include "ui/MaterialBrowser.h"
 #include "ui/MaterialBrowserScope.h"
 #include "ui/MaterialBrowserView.h"
+#include "ui/Splitter.h"
 
 #include "vm/bbox.h"
 
+#include <filesystem>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -134,6 +145,223 @@ TEST_CASE("MaterialBrowserView")
     CHECK(
       filterMaterials(withUtility, false, false, "", MaterialBrowserScope::Utility, {})
         .empty());
+
+    // decl file filter: nullopt keeps all, a path keeps only that file (ignoring case),
+    // and an empty path keeps only image-only materials without a decl file
+    auto wallMat =
+      gl::Material{"base/wall", gl::createTextureResource(gl::Texture{4, 4})};
+    wallMat.setDeclFile("materials/base_wall.mtr");
+    wallMat.incUsageCount();
+
+    auto floorMat =
+      gl::Material{"base/floor", gl::createTextureResource(gl::Texture{4, 4})};
+    floorMat.setDeclFile("materials/floors.mtr");
+
+    const auto imageOnly =
+      gl::Material{"loose/img", gl::createTextureResource(gl::Texture{4, 4})};
+
+    const auto byFile =
+      std::vector<const gl::Material*>{&wallMat, &floorMat, &imageOnly};
+
+    CHECK(
+      filterMaterials(
+        byFile, false, false, "", MaterialBrowserScope::All, {}, std::nullopt)
+      == byFile);
+    CHECK(
+      filterMaterials(
+        byFile,
+        false,
+        false,
+        "",
+        MaterialBrowserScope::All,
+        {},
+        std::filesystem::path{"materials/base_wall.mtr"})
+      == std::vector<const gl::Material*>{&wallMat});
+    CHECK(
+      filterMaterials(
+        byFile,
+        false,
+        false,
+        "",
+        MaterialBrowserScope::All,
+        {},
+        std::filesystem::path{"MATERIALS/BASE_WALL.MTR"})
+      == std::vector<const gl::Material*>{&wallMat});
+    CHECK(
+      filterMaterials(
+        byFile,
+        false,
+        false,
+        "",
+        MaterialBrowserScope::All,
+        {},
+        std::filesystem::path{"materials\\base_wall.mtr"})
+      == std::vector<const gl::Material*>{&wallMat});
+    CHECK(
+      filterMaterials(
+        byFile,
+        false,
+        false,
+        "",
+        MaterialBrowserScope::All,
+        {},
+        std::filesystem::path{})
+      == std::vector<const gl::Material*>{&imageOnly});
+    // other filters combine on top of the decl file filter
+    CHECK(
+      filterMaterials(
+        byFile,
+        true,
+        false,
+        "",
+        MaterialBrowserScope::All,
+        {},
+        std::filesystem::path{"materials/floors.mtr"})
+        .empty());
+  }
+
+  SECTION("matchesMaterialFileFilter")
+  {
+    CHECK(matchesMaterialFileFilter("base_wall.mtr", ""));
+    CHECK(matchesMaterialFileFilter("base_wall.mtr", "wall"));
+    CHECK(matchesMaterialFileFilter("walls_old.mtr", "wall"));
+    CHECK(matchesMaterialFileFilter("Base_Wall.MTR", "WALL"));
+    CHECK(matchesMaterialFileFilter("base_wall.mtr", "base wall"));
+    CHECK_FALSE(matchesMaterialFileFilter("walls_old.mtr", "base wall"));
+    CHECK_FALSE(matchesMaterialFileFilter("doors.mtr", "wall"));
+  }
+
+  SECTION("MaterialBrowser file side panel")
+  {
+    auto fixture = SidebarContextFixture{};
+    const auto context = fixture.context();
+
+    // Game without shader files: list has only All materials and panel starts collapsed
+    REQUIRE(context.document.create(
+      context.appController.environmentConfig(),
+      mdl::QuakeGameInfo,
+      mdl::MapFormat::Valve,
+      vm::bbox3d{8192.0}));
+    {
+      auto quakeBrowser = MaterialBrowser{context.appController, context.document};
+      const auto* splitter =
+        quakeBrowser.findChild<Splitter*>("MaterialBrowser_Splitter");
+      const auto* fileList =
+        quakeBrowser.findChild<QListWidget*>("MaterialBrowser_FileList");
+      REQUIRE(splitter != nullptr);
+      REQUIRE(fileList != nullptr);
+      REQUIRE(splitter->sizes().size() == 2);
+      CHECK(splitter->sizes()[0] == 0);
+      REQUIRE(fileList->count() == 1);
+      CHECK(fileList->item(0)->text().startsWith("[-] All materials ("));
+    }
+
+    // Game with shader files: panel opens and lists files sorted ignoring case
+    static const auto doom3GameInfo = [] {
+      auto result = mdl::Doom3BFGGameInfo;
+      result.gameConfig.materialConfig.root = "no_materials";
+      return result;
+    }();
+    REQUIRE(context.document.create(
+      context.appController.environmentConfig(),
+      doom3GameInfo,
+      mdl::MapFormat::Doom3_Valve,
+      vm::bbox3d{8192.0}));
+
+    auto mats = std::vector<gl::Material>{};
+    {
+      auto m1 =
+        gl::Material{"base/wall1", gl::createTextureResource(gl::Texture{4, 4})};
+      m1.setDeclFile("materials/Zebra_Wall.mtr");
+      mats.push_back(std::move(m1));
+
+      auto m2 =
+        gl::Material{"base/wall2", gl::createTextureResource(gl::Texture{4, 4})};
+      m2.setDeclFile("materials/alpha_wall.mtr");
+      mats.push_back(std::move(m2));
+
+      auto m3 =
+        gl::Material{"loose/img", gl::createTextureResource(gl::Texture{4, 4})};
+      mats.push_back(std::move(m3));
+    }
+    auto cols = std::vector<gl::MaterialCollection>{};
+    cols.emplace_back("textures/base", std::move(mats));
+    context.document.map().materialManager().setMaterialCollections(std::move(cols));
+
+    auto doom3Browser = MaterialBrowser{
+      context.appController, context.document, MaterialBrowserScope::Regular};
+    const auto* splitter = doom3Browser.findChild<Splitter*>("MaterialBrowser_Splitter");
+    const auto* fileList =
+      doom3Browser.findChild<QListWidget*>("MaterialBrowser_FileList");
+    auto* fileFilterBox =
+      doom3Browser.findChild<QLineEdit*>("MaterialBrowser_FileFilterBox");
+    REQUIRE(splitter != nullptr);
+    REQUIRE(fileList != nullptr);
+    REQUIRE(fileFilterBox != nullptr);
+    CHECK(fileFilterBox->placeholderText() == "Files...");
+    REQUIRE(splitter->sizes().size() == 2);
+    CHECK(splitter->sizes()[0] > 0);
+
+    REQUIRE(fileList->count() == 4);
+    CHECK(fileList->item(0)->text() == "[-] All materials (3)");
+    CHECK(fileList->item(1)->text() == "[+] alpha_wall.mtr (1)");
+    CHECK(fileList->item(2)->text() == "[+] Zebra_Wall.mtr (1)");
+    CHECK(fileList->item(3)->text() == "[+] (no .mtr file) (1)");
+
+    // Partial middle-of-name search filters only the file list
+    fileFilterBox->setText("wall");
+    REQUIRE(fileList->count() == 3);
+    CHECK(fileList->item(0)->text() == "[-] All materials (3)");
+    CHECK(fileList->item(1)->text() == "[+] alpha_wall.mtr (1)");
+    CHECK(fileList->item(2)->text() == "[+] Zebra_Wall.mtr (1)");
+
+    // Clearing the filter restores all 4 rows
+    fileFilterBox->setText("");
+    REQUIRE(fileList->count() == 4);
+
+    // File list is NOT rebuilt on documentDidChangeNotifier (map edits) or
+    // resourcesWereProcessedNotifier (preview image uploads), but IS rebuilt when
+    // collections change or a document is loaded
+    auto setCollectionsWith = [&](const std::vector<std::filesystem::path>& extraDecls) {
+      auto updatedMats = std::vector<gl::Material>{};
+      auto addMat = [&](const std::string& name, const std::filesystem::path& declFile) {
+        auto m = gl::Material{name, gl::createTextureResource(gl::Texture{4, 4})};
+        if (!declFile.empty())
+        {
+          m.setDeclFile(declFile);
+        }
+        updatedMats.push_back(std::move(m));
+      };
+      addMat("base/wall1", "materials/Zebra_Wall.mtr");
+      addMat("base/wall2", "materials/alpha_wall.mtr");
+      addMat("loose/img", {});
+      for (size_t i = 0; i < extraDecls.size(); ++i)
+      {
+        addMat("base/extra" + std::to_string(i), extraDecls[i]);
+      }
+      auto updatedCols = std::vector<gl::MaterialCollection>{};
+      updatedCols.emplace_back("textures/base", std::move(updatedMats));
+      context.document.map().materialManager().setMaterialCollections(
+        std::move(updatedCols));
+    };
+
+    setCollectionsWith({"materials/beta_wall.mtr"});
+    context.document.documentDidChangeNotifier();
+    CHECK(fileList->count() == 4);
+
+    context.document.materialCollectionsDidChangeNotifier();
+    REQUIRE(fileList->count() == 5);
+    CHECK(fileList->item(2)->text() == "[+] beta_wall.mtr (1)");
+
+    setCollectionsWith({"materials/beta_wall.mtr", "materials/gamma_wall.mtr"});
+    context.document.resourcesWereProcessedNotifier(std::vector<gl::ResourceId>{});
+    CHECK(fileList->count() == 5);
+
+    setCollectionsWith(
+      {"materials/beta_wall.mtr", "materials/gamma_wall.mtr", "materials/delta_wall.mtr"});
+    context.document.documentWasLoadedNotifier();
+    REQUIRE(fileList->count() == 7);
+    CHECK(fileList->item(3)->text() == "[+] delta_wall.mtr (1)");
   }
 
   SECTION("wrapWords")

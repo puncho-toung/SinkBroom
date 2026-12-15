@@ -30,16 +30,63 @@
 #include "vm/vec.h"
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace tb::mdl
 {
+
+struct BevelBrushResult
+{
+  Brush brush;
+  int usedSegments = 1;
+  double usedRadius = 0.0;
+};
+
+Result<BevelBrushResult> bevelBrushEdgesDetailed(
+  const Brush& origBrush,
+  const std::vector<vm::segment3d>& selectedEdges,
+  int segments,
+  double radius,
+  bool snapToGrid,
+  double gridStep,
+  MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  bool uvLock);
 
 Result<Brush> bevelBrushEdges(
   const Brush& origBrush,
   const std::vector<vm::segment3d>& selectedEdges,
   int segments,
   double radius,
+  bool snapToGrid,
+  double gridStep,
+  MapFormat mapFormat,
+  const vm::bbox3d& worldBounds,
+  bool uvLock);
+
+enum class BevelAllBrushStatus
+{
+  Beveled,
+  Clamped,
+  RefusedTooSmall,
+  RefusedSliver,
+};
+
+struct BevelAllBrushResult
+{
+  std::optional<Brush> brush;
+  BevelAllBrushStatus status = BevelAllBrushStatus::RefusedTooSmall;
+  double usedRadius = 0.0;
+  int usedSegments = 1;
+};
+
+double maxSafeBevelRadiusForBrush(const Brush& brush, double minRemainingEdge = 1.0);
+
+BevelAllBrushResult bevelAllBrushEdges(
+  const Brush& origBrush,
+  int segments,
+  double requestedRadius,
   bool snapToGrid,
   double gridStep,
   MapFormat mapFormat,

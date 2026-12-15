@@ -25,7 +25,9 @@
 #include "ui/CellView.h"
 #include "ui/MaterialBrowserScope.h"
 
+#include <filesystem>
 #include <functional>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -58,7 +60,9 @@ enum class MaterialSortOrder
  * unused materials if hideUnused is set, materials without a preview image if hideMissing
  * is set, and, if filterText isn't empty, materials whose names contain none of its
  * space-separated words. By the scope, a regular browser also hides the given utility
- * materials and a utility browser lists nothing else; All ignores them.
+ * materials and a utility browser lists nothing else; All ignores them. When
+ * declFileFilter is set, only materials from that decl file (or with no decl file when
+ * the path is empty) are kept.
  */
 std::vector<const gl::Material*> filterMaterials(
   std::vector<const gl::Material*> materials,
@@ -66,7 +70,8 @@ std::vector<const gl::Material*> filterMaterials(
   bool hideMissing,
   const std::string& filterText,
   MaterialBrowserScope scope = MaterialBrowserScope::All,
-  const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials = {});
+  const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials = {},
+  const std::optional<std::filesystem::path>& declFileFilter = std::nullopt);
 
 /**
  * Breaks text between words so that no line measures wider than maxWidth; a single word
@@ -108,6 +113,7 @@ private:
   bool m_hideMissing = false;
   MaterialSortOrder m_sortOrder = MaterialSortOrder::Name;
   std::string m_filterText;
+  std::optional<std::filesystem::path> m_declFileFilter;
 
   const gl::Material* m_selectedMaterial = nullptr;
   bool m_dndEnabled = false;
@@ -127,6 +133,8 @@ public:
   void setHideUnused(bool hideUnused);
   void setHideMissing(bool hideMissing);
   void setFilterText(const std::string& filterText);
+  const std::optional<std::filesystem::path>& declFileFilter() const;
+  void setDeclFileFilter(std::optional<std::filesystem::path> declFileFilter);
   void setDndEnabled(bool enabled);
 
   const gl::Material* selectedMaterial() const;

@@ -134,6 +134,7 @@ private:
   std::filesystem::path m_diffuseMapPath;
   std::filesystem::path m_bumpMapPath;
   std::filesystem::path m_specularMapPath;
+  std::filesystem::path m_declFile;
 
   kdl_reflect_decl(
     Material,
@@ -147,7 +148,8 @@ private:
     m_culling,
     m_blendFunc,
     m_alphaFunc,
-    m_previewImageMissing);
+    m_previewImageMissing,
+    m_declFile);
 
 public:
   Material(std::string name, std::shared_ptr<TextureResource> textureResource);
@@ -219,6 +221,13 @@ public:
 
   const std::filesystem::path& specularMapPath() const;
   void setSpecularMapPath(std::filesystem::path specularMapPath);
+
+  /**
+   * Relative path of the shader/material decl file (e.g. "materials/base_wall.mtr"), or
+   * empty for image-only materials.
+   */
+  const std::filesystem::path& declFile() const;
+  void setDeclFile(std::filesystem::path declFile);
 
   size_t usageCount() const;
   void incUsageCount() const;

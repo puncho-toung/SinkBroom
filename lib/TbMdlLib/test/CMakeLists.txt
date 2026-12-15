@@ -25,6 +25,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Doom3BFGFixture.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Doom3MaterialParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DuplicateEntityNameValidator.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EdgeSweep.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EditorContext.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Entity.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityColorPropertyValue.cpp
@@ -55,6 +56,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Layer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LayerNode.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Light.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LightPresets.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LightVolume.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LinkSourceValidator.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LinkedGroupUtils.cpp
@@ -141,6 +143,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PrefabLibrary.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PrefabRefresh.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Quake3ShaderParser.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QuickCompileConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Selection.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Tagging.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Transaction.cpp

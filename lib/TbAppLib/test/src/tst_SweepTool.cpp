@@ -1,5 +1,5 @@
 /*
- Copyright (C) 2026 Jackson Palmer
+ Copyright (C) 2026 Kristian Duske
 
  This file is part of TrenchBroom.
 
@@ -17,452 +17,647 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
-#include "TestLogger.h"
+#include "gl/Camera.h"
+#include "gl/OrthographicCamera.h"
+#include "gl/PerspectiveCamera.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
-#include "mdl/Entity.h"
-#include "mdl/EntityNode.h"
+#include "mdl/EdgeSweep.h"
 #include "mdl/Grid.h"
 #include "mdl/GroupNode.h"
+#include "mdl/Hit.h"
+#include "mdl/HitFilter.h"
+#include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Geometry.h"
+#include "mdl/Map_Groups.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
-#include "mdl/TestFactory.h"
+#include "mdl/PatchNode.h"
+#include "mdl/PickResult.h"
 #include "mdl/WorldNode.h"
-#include "ui/HandleDragTracker.h"
+#include "ui/GestureTracker.h"
 #include "ui/InputState.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
-#include "ui/MoveHandleDragTracker.h"
+#include "ui/PickRequest.h"
 #include "ui/SweepTool.h"
+#include "ui/SweepToolController.h"
 
 #include "kd/result.h"
 
 #include "vm/approx.h"
 #include "vm/bbox.h"
 #include "vm/constants.h"
-#include "vm/quat.h"
+#include "vm/ray.h"
+#include "vm/segment.h"
+#include "vm/vec.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cstdint>
+#include <vector>
 
 namespace tb::ui
 {
-
-TEST_CASE("SweepTool")
+namespace
 {
-  // outlives the document, which logs to it
-  auto logger = TestLogger{};
 
+gl::PerspectiveCamera make3DCamera()
+{
+  const vm::vec3f pos{-80.0f, -96.0f, 144.0f};
+  const vm::vec3f dir = vm::normalize(vm::vec3f{112.0f, 128.0f, -96.0f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  return gl::PerspectiveCamera{
+    90.0f, 1.0f, 8000.0f, gl::Camera::Viewport{0, 0, 800, 600}, pos, dir, up};
+}
+
+gl::OrthographicCamera makeTop2DCamera()
+{
+  return gl::OrthographicCamera{
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 800, 600},
+    vm::vec3f{32.0f, 32.0f, 200.0f},
+    vm::vec3f{0.0f, 0.0f, -1.0f},
+    vm::vec3f{0.0f, 1.0f, 0.0f}};
+}
+
+gl::PerspectiveCamera makeFrontAbove3DCamera()
+{
+  const vm::vec3f pos{32.0f, -128.0f, 160.0f};
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 160.0f, -96.0f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  return gl::PerspectiveCamera{
+    90.0f, 1.0f, 8000.0f, gl::Camera::Viewport{0, 0, 800, 600}, pos, dir, up};
+}
+
+InputState makeCamInput(const gl::Camera& cam, const vm::vec3d& worldPt)
+{
+  const auto winPt = cam.project(vm::vec3f{worldPt});
+  const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+  const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+  InputState st{winPt.x(), topDownY};
+  st.setPickRequest(PickRequest{ray, cam});
+  return st;
+}
+
+InputState makePickedInput(
+  SweepToolController& controller,
+  const gl::Camera& cam,
+  const vm::vec3d& worldPt,
+  const MouseButtonState buttons = MouseButtons::Left,
+  const ModifierKeyState mods = ModifierKeys::None)
+{
+  auto st = makeCamInput(cam, worldPt);
+  st.mouseDown(buttons);
+  st.setModifierKeys(mods);
+  auto pr = mdl::PickResult::byDistance();
+  controller.pick(st, pr);
+  st.setPickResult(std::move(pr));
+  return st;
+}
+
+mdl::PatchNode* makePatch()
+{
+  std::vector<mdl::BezierPatch::Point> cps;
+  for (size_t r = 0u; r < 3u; ++r)
+  {
+    for (size_t c = 0u; c < 3u; ++c)
+    {
+      cps.emplace_back(
+        128.0 + static_cast<double>(c) * 32.0,
+        static_cast<double>(r) * 32.0,
+        0.0,
+        static_cast<double>(c) * 0.5,
+        static_cast<double>(r) * 0.5);
+    }
+  }
+  return new mdl::PatchNode{mdl::BezierPatch{3u, 3u, std::move(cps), "patch"}};
+}
+
+} // namespace
+
+TEST_CASE("SweepTool.SelectionAndApplies")
+{
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
-  document.setTargetLogger(&logger);
   auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
-  auto tool = SweepTool{document};
+  auto* brushA = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* brushB = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 64}}, "stone") | kdl::value()};
+  auto* patchNode = makePatch();
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, brushB, patchNode}}});
 
-  const auto parameters =
-    SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Free};
+  SweepTool tool{document};
+  CHECK(tool.steps() == SweepTool::DefaultSteps);
+  CHECK(tool.snapToGrid());
 
-  SECTION("applies")
+  tool.setSteps(0);
+  CHECK(tool.steps() == SweepTool::MinSteps);
+  tool.setSteps(99);
+  CHECK(tool.steps() == SweepTool::MaxSteps);
+  tool.setSteps(SweepTool::DefaultSteps);
+
+  SECTION("applies requires only brushes selected")
   {
-    auto* brushNode = createBrushNode(map);
-    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    CHECK_FALSE(tool.applies());
 
-    CHECK(!tool.applies());
+    mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushA, 0u}});
+    CHECK_FALSE(tool.applies());
 
-    selectBrushFaces(map, {{brushNode, 0}});
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA, patchNode});
+    CHECK_FALSE(tool.applies());
+
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
     CHECK(tool.applies());
   }
 
-  SECTION("activation requires selected brush faces")
+  SECTION("Ctrl+click enforces a single shared face and replaces incompatible edges")
   {
-    CHECK(!tool.activate());
-  }
-
-  SECTION("hasScaleHandle is false before activation")
-  {
-    CHECK(!tool.hasScaleHandle());
-  }
-
-  SECTION("with a selected face")
-  {
-    auto* brushNode = createBrushNode(map);
-    addNodes(map, {{&parentForNodes(map), {brushNode}}});
-
-    const auto faceIndex = *brushNode->brush().findFace(vm::vec3d{1, 0, 0});
-    selectBrushFaces(map, {{brushNode, faceIndex}});
-
+    mdl::selectNodes(map, {brushA, brushB});
     REQUIRE(tool.activate());
-    tool.setParameters(parameters);
 
-    SECTION("activation captures the source face")
+    const vm::segment3d topSouth{{0, 0, 64}, {64, 0, 64}};
+    const vm::segment3d topEast{{64, 0, 64}, {64, 64, 64}};
+    const vm::segment3d topNorth{{0, 64, 64}, {64, 64, 64}};
+    const vm::segment3d bottomNorth{{0, 64, 0}, {64, 64, 0}};
+    const vm::segment3d brushBEdge{{128, 0, 64}, {192, 0, 64}};
+
+    tool.selectEdge(brushA, topSouth, false);
+    CHECK(tool.selectedEdgeCount() == 1u);
+    CHECK_FALSE(tool.sharedFace().has_value());
+
+    tool.selectEdge(brushA, topEast, true);
+    CHECK(tool.selectedEdgeCount() == 2u);
+    REQUIRE(tool.sharedFace().has_value());
+    CHECK(tool.sharedFace()->brushNode == brushA);
+    CHECK(
+      brushA->brush().face(tool.sharedFace()->faceIndex).normal()
+      == vm::approx{vm::vec3d{0, 0, 1}});
+
+    tool.selectEdge(brushA, topNorth, true);
+    CHECK(tool.selectedEdgeCount() == 3u);
+    REQUIRE(tool.sharedFace().has_value());
+
+    // Ctrl+click on an edge sharing no face with the current selection replaces it
+    tool.selectEdge(brushA, bottomNorth, true);
+    CHECK(tool.selectedEdgeCount() == 1u);
+    CHECK(tool.isEdgeSelected(brushA, bottomNorth));
+    CHECK_FALSE(tool.isEdgeSelected(brushA, topSouth));
+    CHECK_FALSE(tool.sharedFace().has_value());
+
+    // Ctrl+click on a different brush also replaces selection
+    tool.selectEdge(brushB, brushBEdge, true);
+    CHECK(tool.selectedEdgeCount() == 1u);
+    CHECK(tool.isEdgeSelected(brushB, brushBEdge));
+
+    // Ctrl+click on the same edge toggles it off
+    tool.selectEdge(brushB, brushBEdge, true);
+    CHECK_FALSE(tool.hasSelectedEdges());
+
+    // Escape clears selection first, then returns false when nothing is selected
+    tool.selectEdge(brushA, topSouth, false);
+    CHECK(tool.cancel());
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK_FALSE(tool.cancel());
+
+    tool.deactivate();
+    CHECK_FALSE(tool.cancel());
+  }
+}
+
+TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+  auto* cube = new mdl::BrushNode{
+    builder.createCuboid(
+      vm::bbox3d{{0, 0, 0}, {64, 64, 64}},
+      "side",
+      "side",
+      "side",
+      "side",
+      "swept_top",
+      "bottom")
+    | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}});
+  mdl::selectNodes(map, {cube});
+
+  SweepTool tool{document};
+  SweepToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  const auto cam = make3DCamera();
+
+  SECTION("1-edge Bend waits 4 px to pick face, previews across+lift, wheel changes Steps, Escape cancels, release commits")
+  {
+    // Click starts on unselected edge -> selects it alone first
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+    CHECK(tool.dragging());
+    CHECK(tool.selectedEdgeCount() == 1u);
+    CHECK_FALSE(tool.hasPreview());
+    CHECK(tool.dragStatusText().empty());
+
+    // Tiny movement (< 4 px) does not lock a face or build preview yet
+    auto tinyMove = press;
+    tinyMove.mouseMove(press.mouseX() + 1.0f, press.mouseY() - 1.0f, 1.0f, -1.0f);
+    REQUIRE(tracker->update(tinyMove));
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.lastResult().has_value());
+
+    // Drag across top face to opposite edge (across = 64, lift = 0)
+    auto acrossMove = makeCamInput(cam, vm::vec3d{32, 64, 64});
+    acrossMove.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(acrossMove));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.previewBrushCount() == 1u);
+    CHECK(tool.dragStatusText() == "Bend 90 deg");
+
+    // Lift off the face by 16 u and extend 32 u past R = 80 (across = 112, lift = 16)
+    auto liftAndRun = makeCamInput(cam, vm::vec3d{32, 112, 80});
+    liftAndRun.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(liftAndRun));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->innerRadius == Catch::Approx(16.0));
+    CHECK(tool.lastResult()->straight == Catch::Approx(32.0));
+    CHECK(tool.previewBrushCount() == 5u); // 4 bend slices + 1 straight piece
+    CHECK(tool.dragStatusText() == "Bend 90 deg r 16 +32");
+
+    // 1 physical wheel notch (3 lines at 3 lines/step) increments Steps from 4 to 5
+    auto wheelUp = liftAndRun;
+    wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(wheelUp);
+    CHECK(tool.steps() == 5);
+    CHECK(tool.previewBrushCount() == 6u); // 5 bend slices + 1 straight piece
+
+    // Map is untouched during preview
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+
+    SECTION("Escape cancels without undo entry")
     {
-      CHECK(tool.transform().isNoOp());
-      CHECK(tool.parameters() == parameters);
-      CHECK(tool.destinationCenter() == vm::vec3d{16, 0, 0});
-      CHECK(tool.hasScaleHandle());
-    }
-
-    SECTION("setTransform round-trips")
-    {
-      const auto transform = SweepTransform{vm::vec3d{32, 0, 0}};
-      tool.setTransform(transform);
-
-      CHECK(tool.transform() == transform);
-    }
-
-    SECTION("ring drags compose onto the rotation at the start of the drag")
-    {
-      tool.setTransform(
-        SweepTransform{{}, vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()}});
-
-      auto tracker = tool.beginRingDrag();
-      tracker->apply(tool.destinationCenter(), vm::vec3d{1, 0, 0}, vm::Cd::half_pi());
-
-      // a quarter turn about z followed by a quarter turn about x maps {1,0,0} to {0,0,1}
-      CHECK(
-        tool.transform().rotation * vm::vec3d{1, 0, 0} == vm::approx{vm::vec3d{0, 0, 1}});
-
+      const bool hadUndo = map.canUndoCommand();
       tracker->cancel();
+      CHECK_FALSE(tool.dragging());
+      CHECK_FALSE(tool.hasPreview());
+      CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+      CHECK(map.canUndoCommand() == hadUndo);
+    }
+
+    SECTION("LMB release commits in one Sweep transaction, adds new brushes to selection, and preserves material")
+    {
+      tracker->end(liftAndRun);
+      CHECK_FALSE(tool.dragging());
+      CHECK_FALSE(tool.hasPreview());
+      CHECK_FALSE(tool.hasSelectedEdges());
+
+      // Original brush + 6 new brushes
+      CHECK(map.worldNode().defaultLayer()->childCount() == 7u);
+      // Original brush stays selected and all 6 new brushes are added to the selection
+      REQUIRE(map.selection().brushes.size() == 7u);
       CHECK(
-        tool.transform().rotation * vm::vec3d{1, 0, 0} == vm::approx{vm::vec3d{0, 1, 0}});
-    }
+        std::ranges::find(map.selection().brushes, cube)
+        != map.selection().brushes.end());
+      CHECK(cube->brush().bounds() == vm::bbox3d{{0, 0, 0}, {64, 64, 64}});
 
-    SECTION("rotateDestinationCap composes onto the rotation like a ring drag")
-    {
-      tool.setTransform(SweepTransform{
-        vm::vec3d{64, 0, 0},
-        vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()},
-        vm::vec3d{2, 2, 2}});
-
-      tool.rotateDestinationCap(vm::vec3d{1, 0, 0}, vm::Cd::half_pi());
-
-      // a quarter turn about z followed by a quarter turn about x maps {1,0,0} to {0,0,1}
-      CHECK(
-        tool.transform().rotation * vm::vec3d{1, 0, 0} == vm::approx{vm::vec3d{0, 0, 1}});
-      CHECK(tool.transform().translation == vm::vec3d{64, 0, 0});
-      CHECK(tool.transform().scale == vm::vec3d{2, 2, 2});
-    }
-
-    SECTION("moveScaleHandle steps the cap by whole grid steps like a snapped drag")
-    {
-      tool.setTransform(SweepTransform{
-        vm::vec3d{64, 0, 0},
-        vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()},
-        vm::vec3d{2, 2, 2}});
-
-      // the arm's largest component is 16 at scale 1, so 16 units are one whole factor
-      tool.moveScaleHandle(16.0);
-      CHECK(tool.transform().scale == vm::approx{vm::vec3d{3, 3, 3}});
-
-      tool.moveScaleHandle(-16.0);
-      CHECK(tool.transform().scale == vm::approx{vm::vec3d{2, 2, 2}});
-      CHECK(tool.transform().translation == vm::vec3d{64, 0, 0});
-      CHECK(
-        tool.transform().rotation == vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()});
-
-      // stepping far past the center clamps instead of inverting the profile
-      tool.moveScaleHandle(-4096.0);
-      CHECK(tool.transform().scale == vm::vec3d::fill(SweepTool::MinScaleFactor));
-    }
-
-    SECTION("dragScaleHandleTo reads a uniform scale off the handle arm")
-    {
-      tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-      const auto arm = tool.scaleHandlePosition() - tool.destinationCenter();
-      tool.dragScaleHandleTo(tool.destinationCenter() + arm * 2.0);
-      CHECK(tool.transform().scale == vm::approx{vm::vec3d{2, 2, 2}});
-
-      // dragging past the center clamps the scale instead of inverting the profile
-      tool.dragScaleHandleTo(tool.destinationCenter() - arm);
-      CHECK(
-        tool.transform().scale == vm::approx{vm::vec3d::fill(SweepTool::MinScaleFactor)});
-    }
-
-    SECTION("scale handle drags snap the destination cap onto the grid")
-    {
-      map.grid().setSize(2); // 2^2, so this sets it to grid 4
-
-      const auto center = tool.destinationCenter();
-      const auto arm = tool.scaleHandlePosition() - center;
-
-      const auto snapper = tool.makeDragHandleSnapper(SnapMode::Relative);
-
-      // off-arm positions are projected onto the arm before snapping
-      const auto proposed = center + arm * 1.3 + vm::vec3d{5, 0, 0};
-      const auto snapped = snapper(InputState{0.0f, 0.0f}, DragState{}, proposed);
-
-      REQUIRE(snapped.has_value());
-      CHECK(*snapped == vm::approx{center + arm * 1.25});
-    }
-
-    SECTION("setDestinationCenter translates towards the given position")
-    {
-      tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-      CHECK(tool.transform().translation == vm::vec3d{64, 0, 0});
-      CHECK(tool.destinationCenter() == vm::vec3d{80, 0, 0});
-    }
-
-    SECTION("setDestinationCenter round-trips exactly and leaves rotation and scale")
-    {
-      tool.setTransform(SweepTransform{
-        vm::vec3d{64, 0, 0},
-        vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()},
-        vm::vec3d{2, 2, 2}});
-
-      const auto center = tool.destinationCenter();
-      const auto delta = vm::vec3d{16, -32, 8};
-
-      tool.setDestinationCenter(center + delta);
-      CHECK(tool.destinationCenter() == center + delta);
-      CHECK(
-        tool.transform().rotation == vm::quatd{vm::vec3d{0, 0, 1}, vm::Cd::half_pi()});
-      CHECK(tool.transform().scale == vm::vec3d{2, 2, 2});
-
-      // nudging repeatedly must not accumulate error
-      tool.setDestinationCenter(tool.destinationCenter() + delta);
-      CHECK(tool.destinationCenter() == center + 2.0 * delta);
-    }
-
-    SECTION("cancel resets the transform")
-    {
-      tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-      CHECK(tool.cancel());
-      CHECK(tool.transform().isNoOp());
-      CHECK(!tool.cancel());
-    }
-
-    SECTION("reactivation resets the transform")
-    {
-      tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-      REQUIRE(tool.deactivate());
-      REQUIRE(tool.activate());
-      CHECK(tool.transform().isNoOp());
-    }
-
-    SECTION("commitSweep")
-    {
-      auto* parent = brushNode->parent();
-      const auto childCountBefore = parent->childCount();
-
-      SECTION("adds the generated brushes in one transaction")
+      // New brushes carry the swept top face's material
+      size_t sweptCount = 0u;
+      for (const auto* child : map.worldNode().defaultLayer()->children())
       {
-        tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-        tool.commitSweep();
-
-        CHECK(parent->childCount() == childCountBefore + 2);
-        CHECK(map.selection().nodes.size() == 2);
-        CHECK(!map.selection().hasBrushFaces());
-
-        REQUIRE(map.undoCommandName());
-        CHECK(*map.undoCommandName() == "Sweep");
-
-        map.undoCommand();
-        CHECK(parent->childCount() == childCountBefore);
+        const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(child);
+        if (brushNode && brushNode != cube)
+        {
+          ++sweptCount;
+          CHECK(brushNode->brush().face(0u).materialName() == "swept_top");
+        }
       }
+      CHECK(sweptCount == 6u);
 
-      SECTION("warns once if a run stopped before the cap became too small")
-      {
-        const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-
-        // the cap at station 2 is a square 0.32 units wide
-        auto transform = SweepTransform{vm::vec3d{64, 0, 0}};
-        transform.scale = vm::vec3d::fill(SweepTool::MinScaleFactor);
-        tool.setTransform(transform);
-        tool.setTransform(transform);
-        CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore);
-
-        tool.commitSweep();
-        CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore + 1);
-        CHECK(parent->childCount() == childCountBefore + 1);
-      }
-
-      SECTION("adds nothing and warns once if the first cap is too small")
-      {
-        tool.setParameters(
-          SweepParameters{1, 1, SweepPathMode::Straight, SweepAlignment::Free});
-
-        // the only segment would end in a square 0.32 units wide
-        auto transform = SweepTransform{vm::vec3d{64, 0, 0}};
-        transform.scale = vm::vec3d::fill(SweepTool::MinScaleFactor);
-        tool.setTransform(transform);
-
-        const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-        tool.commitSweep();
-        CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore + 1);
-        CHECK(parent->childCount() == childCountBefore);
-      }
-
-      SECTION("integer alignment does not warn about an integral source face")
-      {
-        tool.setParameters(
-          SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Integer});
-        tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-        const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-        tool.commitSweep();
-        CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore);
-        CHECK(parent->childCount() == childCountBefore + 2);
-      }
-
-      SECTION("does nothing without a preview")
-      {
-        tool.commitSweep();
-
-        CHECK(parent->childCount() == childCountBefore);
-      }
-
-      SECTION("zero segments produce no preview")
-      {
-        auto zeroSegmentParameters = parameters;
-        zeroSegmentParameters.segments = 0;
-        tool.setParameters(zeroSegmentParameters);
-        tool.setDestinationCenter(vm::vec3d{80, 0, 0});
-
-        tool.commitSweep();
-
-        CHECK(parent->childCount() == childCountBefore);
-      }
+      // Single undo removes all 6 added brushes and restores original selection
+      REQUIRE(map.canUndoCommand());
+      REQUIRE(map.undoCommandName() != nullptr);
+      CHECK(*map.undoCommandName() == "Sweep");
+      map.undoCommand();
+      CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+      REQUIRE(map.selection().brushes.size() == 1u);
+      CHECK(map.selection().brushes.front() == cube);
     }
   }
 
-  SECTION("with a selected face that has non-integer vertices")
+  SECTION("2-edge Fold previews two brushes and wheel rolls back and forth without dead clicks")
   {
-    const auto builder =
-      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
-    auto* brushNode = new mdl::BrushNode{
-      builder.createCuboid(vm::bbox3d{{-16, -16, -16}, {16.5, 16, 16}}, "material")
-      | kdl::value()};
-    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    tool.selectEdge(cube, vm::segment3d{{0, 0, 64}, {64, 0, 64}}, false);
+    tool.selectEdge(cube, vm::segment3d{{0, 64, 64}, {64, 64, 64}}, true);
+    REQUIRE(tool.selectedEdgeCount() == 2u);
+    REQUIRE(tool.sharedFace().has_value());
 
-    const auto faceIndex = *brushNode->brush().findFace(vm::vec3d{1, 0, 0});
-    selectBrushFaces(map, {{brushNode, faceIndex}});
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
 
-    REQUIRE(tool.activate());
+    auto dragMid = makeCamInput(cam, vm::vec3d{32, 32, 80});
+    dragMid.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragMid));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Fold);
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.previewBrushCount() == 2u);
+    CHECK(tool.dragStatusText() == "Fold 90 deg h +16");
 
-    SECTION("integer alignment warns once that the source face stays off the grid")
+    // Wheel down 1 notch rolls back by 1 slice without changing Steps setting
+    auto wheelDown = dragMid;
+    wheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(wheelDown);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == -1);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(
+      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+
+    // Scrolling far down clamps at 0 so the very next scroll up immediately advances
+    for (int i = 0; i < 10; ++i)
     {
-      tool.setParameters(
-        SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Integer});
-      tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{64, 0, 0});
-
-      const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-      tool.commitSweep();
-      CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore + 1);
+      tracker->mouseScroll(wheelDown);
     }
+    CHECK(tool.dragRollNotches() == -4);
 
-    SECTION("free alignment does not warn")
-    {
-      tool.setParameters(parameters);
-      tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{64, 0, 0});
+    auto wheelUp = dragMid;
+    wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(wheelUp);
+    CHECK(tool.dragRollNotches() == -3);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.25).margin(1e-6));
 
-      const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-      tool.commitSweep();
-      CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore);
-    }
+    tracker->end(dragMid);
+    CHECK(map.worldNode().defaultLayer()->childCount() == 3u);
   }
 
-  SECTION("integer alignment warns once per sweep about several off-grid source faces")
+  SECTION("4-edge Dome previews four panels and commits under source brush's parent group")
   {
-    const auto builder =
-      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
-    auto* brushNodeA = new mdl::BrushNode{
-      builder.createCuboid(vm::bbox3d{{-16, -16, -16}, {16.5, 16, 16}}, "material")
-      | kdl::value()};
-    auto* brushNodeB = new mdl::BrushNode{
-      builder.createCuboid(vm::bbox3d{{-16, 32, -16}, {16.5, 64, 16}}, "material")
-      | kdl::value()};
-    addNodes(map, {{&parentForNodes(map), {brushNodeA, brushNodeB}}});
+    auto* groupNode = mdl::groupSelectedNodes(map, "DomeGroup");
+    REQUIRE(groupNode != nullptr);
+    mdl::openGroup(map, *groupNode);
+    mdl::selectNodes(map, {cube});
 
-    const auto faceIndexA = *brushNodeA->brush().findFace(vm::vec3d{1, 0, 0});
-    const auto faceIndexB = *brushNodeB->brush().findFace(vm::vec3d{1, 0, 0});
-    selectBrushFaces(map, {{brushNodeA, faceIndexA}, {brushNodeB, faceIndexB}});
+    tool.selectEdge(cube, vm::segment3d{{0, 0, 64}, {64, 0, 64}}, false);
+    tool.selectEdge(cube, vm::segment3d{{64, 0, 64}, {64, 64, 64}}, true);
+    tool.selectEdge(cube, vm::segment3d{{64, 64, 64}, {0, 64, 64}}, true);
+    tool.selectEdge(cube, vm::segment3d{{0, 64, 64}, {0, 0, 64}}, true);
+    REQUIRE(tool.selectedEdgeCount() == 4u);
 
-    REQUIRE(tool.activate());
-    tool.setParameters(
-      SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Integer});
-    tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{64, 0, 0});
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
 
-    const auto warningsBefore = logger.countMessages(LogLevel::Warn);
-    tool.commitSweep();
-    CHECK(logger.countMessages(LogLevel::Warn) == warningsBefore + 1);
-    CHECK(map.selection().nodes.size() == 4);
+    auto dragCenter = makeCamInput(cam, vm::vec3d{32, 32, 64});
+    dragCenter.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragCenter));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Dome);
+    CHECK(tool.previewBrushCount() == 4u);
+    CHECK(tool.dragStatusText() == "Dome 90 deg h 32");
+
+    tracker->end(dragCenter);
+    CHECK(groupNode->childCount() == 5u);
+    CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+  }
+}
+
+TEST_CASE("SweepTool.2DOrthographicPickAndDrag")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+  auto* cube = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}});
+  mdl::selectNodes(map, {cube});
+
+  SweepTool tool{document};
+  SweepToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  const auto cam2d = makeTop2DCamera();
+
+  // Picking an end-on vertical corner edge succeeds in Top 2D view via fallback
+  auto cornerInput = makePickedInput(controller, cam2d, vm::vec3d{0, 0, 64});
+  using namespace mdl::HitFilters;
+  const auto& cornerHit =
+    cornerInput.pickResult().first(type(SweepTool::BrushEdgeHitType));
+  REQUIRE(cornerHit.isMatch());
+  const auto& cornerEdge = cornerHit.target<SweepBrushEdge>();
+  CHECK(vm::is_equal(cornerEdge.segment, vm::segment3d{{0, 0, 0}, {0, 0, 64}}, 0.05));
+
+  // Dragging a horizontal top edge in Top 2D view locks the top face immediately
+  // (FacePlane mode, lift = 0) and builds a quarter-turn bend.
+  auto press = makePickedInput(controller, cam2d, vm::vec3d{32, 0, 64});
+  auto tracker = controller.acceptMouseDrag(press);
+  REQUIRE(tracker != nullptr);
+
+  auto dragAcross = makeCamInput(cam2d, vm::vec3d{32, 64, 64});
+  dragAcross.mouseDown(MouseButtons::Left);
+  REQUIRE(tracker->update(dragAcross));
+  REQUIRE(tool.lastResult().has_value());
+  CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
+  CHECK(tool.dragAcross() == Catch::Approx(64.0));
+  CHECK(tool.dragLift() == Catch::Approx(0.0));
+  CHECK(tool.previewBrushCount() == 1u);
+
+  tracker->end(dragAcross);
+  CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+}
+
+TEST_CASE("SweepTool.FacePlaneAltLiftGrazingCacheAndNodeChanges")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+  auto* cube = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}});
+  mdl::selectNodes(map, {cube});
+
+  SweepTool tool{document};
+  SweepToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  SECTION("FacePlane mode uses Alt for lift while keeping across, and keeps lift on Alt release")
+  {
+    const auto frontCam = makeFrontAbove3DCamera();
+    auto press = makePickedInput(controller, frontCam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+
+    // Drag across top face in FacePlane mode: across = 64, lift = 0
+    auto acrossMove = makeCamInput(frontCam, vm::vec3d{32, 64, 64});
+    acrossMove.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(acrossMove));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+
+    // Holding Alt at the current cursor position anchors without jumping
+    auto altPress = acrossMove;
+    altPress.setModifierKeys(ModifierKeys::Alt);
+    tracker->modifierKeyChange(altPress);
+    REQUIRE(tracker->update(altPress));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+
+    // Moving up by 16 u on the plane through grabPoint with normal a updates lift only
+    auto liftMove = makeCamInput(frontCam, vm::vec3d{32, 0, 112});
+    liftMove.mouseDown(MouseButtons::Left);
+    liftMove.setModifierKeys(ModifierKeys::Alt);
+    REQUIRE(tracker->update(liftMove));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(16.0));
+
+    // Releasing Alt keeps lift and anchors across without jumping
+    auto altRelease = liftMove;
+    altRelease.setModifierKeys(ModifierKeys::None);
+    tracker->modifierKeyChange(altRelease);
+    REQUIRE(tracker->update(altRelease));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(16.0));
+
+    // Dragging +32 u further across updates across while keeping lift = 16
+    auto acrossAgain = makeCamInput(frontCam, vm::vec3d{32, 160, 64});
+    acrossAgain.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(acrossAgain));
+    CHECK(tool.dragAcross() == Catch::Approx(96.0));
+    CHECK(tool.dragLift() == Catch::Approx(16.0));
+
+    tracker->cancel();
   }
 
-  SECTION("removing the source face's parent while the tool is active")
+  SECTION("Grazing ray preserves previous values and extreme ray clamps to world bounds diagonal")
   {
-    auto* entityNode = new mdl::EntityNode{mdl::Entity{}};
-    addNodes(map, {{&parentForNodes(map), {entityNode}}});
+    const auto cam = make3DCamera();
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
 
-    auto* brushNode = createBrushNode(map);
-    addNodes(map, {{entityNode, {brushNode}}});
+    auto acrossMove = makeCamInput(cam, vm::vec3d{32, 64, 64});
+    acrossMove.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(acrossMove));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
 
-    const auto faceIndex = *brushNode->brush().findFace(vm::vec3d{1, 0, 0});
-    selectBrushFaces(map, {{brushNode, faceIndex}});
+    // Ray nearly parallel to the cross-section plane (|dot(dir, e)| = 0.05 < GrazingSin)
+    auto grazingInput = acrossMove;
+    const vm::ray3d grazingRay{
+      vm::vec3d{22.0, -100.0, 144.0}, vm::normalize(vm::vec3d{0.05, 0.998, -0.05})};
+    grazingInput.setPickRequest(PickRequest{grazingRay, cam});
+    REQUIRE(tracker->update(grazingInput));
+    CHECK(tool.dragAcross() == Catch::Approx(64.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
 
-    REQUIRE(tool.activate());
-    tool.setParameters(parameters);
-    tool.setDestinationCenter(vm::vec3d{80, 0, 0});
+    // Extreme non-grazing ray hitting far outside world bounds clamps to world diagonal
+    const double maxDiag = vm::length(map.worldBounds().size());
+    auto farInput = acrossMove;
+    const vm::vec3d farTarget{32.0, 1.0e6, 1.0e6};
+    const vm::vec3d farDir = vm::normalize(vm::vec3d{1.0, 1.0, 1.0});
+    const vm::ray3d farRay{farTarget - farDir * 1.0e5, farDir};
+    farInput.setPickRequest(PickRequest{farRay, cam});
+    REQUIRE(tracker->update(farInput));
+    CHECK(tool.dragAcross() > 0.0);
+    CHECK(tool.dragAcross() <= maxDiag + 1e-6);
+    CHECK(tool.dragLift() > 0.0);
+    CHECK(tool.dragLift() <= maxDiag + 1e-6);
 
-    removeNodes(map, {entityNode});
-
-    // the generated brushes fall back to the map's default insertion parent
-    auto* defaultParent = &parentForNodes(map);
-    const auto childCountBefore = defaultParent->childCount();
-
-    tool.commitSweep();
-    CHECK(defaultParent->childCount() == childCountBefore + 2);
+    tracker->cancel();
   }
 
-  SECTION(
-    "sweeping faces with cancelling normals falls back to a straight path in S-Bend mode")
+  SECTION("Preview rebuilds only when snapped parameters change and pick skips during drag")
   {
-    auto* entityNode = new mdl::EntityNode{mdl::Entity{}};
-    addNodes(map, {{&parentForNodes(map), {entityNode}}});
+    const auto cam = make3DCamera();
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
 
-    auto* brushNodeA = createBrushNode(map);
-    addNodes(map, {{entityNode, {brushNodeA}}});
-    const auto entityChildCountBefore = entityNode->childCount();
+    auto move1 = makeCamInput(cam, vm::vec3d{32, 64, 64});
+    move1.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(move1));
+    const uint64_t buildsAfterFirst = tool.previewBuildCount();
+    CHECK(buildsAfterFirst >= 1u);
 
-    auto* defaultParent = &parentForNodes(map);
-    auto* brushNodeB = createBrushNode(map);
-    addNodes(map, {{defaultParent, {brushNodeB}}});
-    const auto defaultChildCountBefore = defaultParent->childCount();
+    // Controller pick does not scan edges while a drag is running
+    auto dragPick = mdl::PickResult::byDistance();
+    controller.pick(press, dragPick);
+    CHECK(dragPick.empty());
 
-    const auto faceIndexA = *brushNodeA->brush().findFace(vm::vec3d{1, 0, 0});
-    const auto faceIndexB = *brushNodeB->brush().findFace(vm::vec3d{-1, 0, 0});
-    selectBrushFaces(map, {{brushNodeA, faceIndexA}, {brushNodeB, faceIndexB}});
+    // Small cursor moves inside the same 8-unit grid cell do not rebuild preview
+    auto moveSameCell = makeCamInput(cam, vm::vec3d{32, 66, 64});
+    moveSameCell.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(moveSameCell));
+    CHECK(tool.previewBuildCount() == buildsAfterFirst);
 
-    REQUIRE(tool.activate());
-    tool.setParameters(SweepParameters{2, 1, SweepPathMode::SBend, SweepAlignment::Free});
-    tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{64, 0, 0});
-    tool.commitSweep();
+    // Moving to the next grid cell triggers one rebuild
+    auto moveNextCell = makeCamInput(cam, vm::vec3d{32, 72, 64});
+    moveNextCell.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(moveNextCell));
+    CHECK(tool.previewBuildCount() == buildsAfterFirst + 1u);
 
-    // opposing normals cancel out, so the S-Bend tangent is zero and every station sits
-    // on the straight line between the source and destination caps
-    const auto& entityChildren = entityNode->children();
-    REQUIRE(entityChildren.size() == entityChildCountBefore + 2);
-    CHECK(
-      entityChildren[entityChildCountBefore]->logicalBounds()
-      == vm::bbox3d{{16, -16, -16}, {48, 16, 16}});
-    CHECK(
-      entityChildren[entityChildCountBefore + 1]->logicalBounds()
-      == vm::bbox3d{{48, -16, -16}, {80, 16, 16}});
+    tracker->cancel();
+  }
 
-    const auto& defaultChildren = defaultParent->children();
-    REQUIRE(defaultChildren.size() == defaultChildCountBefore + 2);
-    CHECK(
-      defaultChildren[defaultChildCountBefore]->logicalBounds()
-      == vm::bbox3d{{-16, -16, -16}, {16, 16, 16}});
-    CHECK(
-      defaultChildren[defaultChildCountBefore + 1]->logicalBounds()
-      == vm::bbox3d{{16, -16, -16}, {48, 16, 16}});
+  SECTION("Selected edges follow brush transforms, cancel active drags, and drop when topology destroys them")
+  {
+    const vm::segment3d topSouth{{0, 0, 64}, {64, 0, 64}};
+    tool.selectEdge(cube, topSouth, false);
+    REQUIRE(tool.selectedEdgeCount() == 1u);
+
+    // Translating the brush moves the selected edge with it; undo moves it back
+    REQUIRE(mdl::translateSelection(map, vm::vec3d{16.0, 0.0, 0.0}));
+    REQUIRE(tool.selectedEdgeCount() == 1u);
+    CHECK(tool.isEdgeSelected(cube, vm::segment3d{{16, 0, 64}, {80, 0, 64}}));
+
+    map.undoCommand();
+    REQUIRE(tool.selectedEdgeCount() == 1u);
+    CHECK(tool.isEdgeSelected(cube, topSouth));
+
+    // A node change during an active drag cancels the drag
+    const auto cam = make3DCamera();
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+    REQUIRE(tool.dragging());
+    REQUIRE(mdl::translateSelection(map, vm::vec3d{16.0, 0.0, 0.0}));
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    map.undoCommand();
+    REQUIRE(tool.isEdgeSelected(cube, topSouth));
+
+    // Removing a vertex of the edge destroys it and drops the stale selection
+    REQUIRE(mdl::removeVertices(map, "Remove Vertex", {vm::vec3d{0.0, 0.0, 64.0}}));
+    CHECK_FALSE(tool.hasSelectedEdges());
   }
 }
 

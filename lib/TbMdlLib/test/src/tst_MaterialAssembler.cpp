@@ -27,7 +27,10 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
+#include <optional>
 #include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -464,6 +467,624 @@ TEST_CASE("MaterialAssembler.loadMtrPbrAtlasAndSingleLineBraces")
     CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::BaseColor));
     CHECK(loaded.value().images.hasSlot(MaterialComponentSlot::RmaoPacked));
     CHECK_FALSE(loaded.value().images.hasSlot(MaterialComponentSlot::LegacySpecular));
+    CHECK(loaded.value().spec.mtrFile == "brick_diffuse_rmao.mtr");
+  }
+}
+
+TEST_CASE("MaterialAssembler.mtrDeclTextOperations")
+{
+  const auto header = std::string{
+    "// File header comment with { and }\r\n"
+    "/* Multi-line block comment\r\n"
+    "   with { nested } braces */\r\n"
+    "table flickerTable { { 0, 1, 0 } }\r\n"};
+
+  const auto firstDecl = std::string{
+    "textures/shared/first\r\n"
+    "{\r\n"
+    "  qer_editorimage \"textures/shared/{brace}\"\r\n"
+    "  {\r\n"
+    "    blend basecolormap\r\n"
+    "    map textures/shared/first\r\n"
+    "  }\r\n"
+    "}\r\n"};
+
+  const auto middleDecl = std::string{
+    "material textures/shared/middle\r\n"
+    "{\r\n"
+    "  diffusemap textures/shared/middle\r\n"
+    "}\r\n"};
+
+  const auto thirdDecl = std::string{
+    "textures/shared/third\r\n"
+    "{\r\n"
+    "  diffusemap textures/shared/third\r\n"
+    "}\r\n"};
+
+  const auto fileText =
+    header + "\r\n" + firstDecl + "\r\n" + middleDecl + "\r\n" + thirdDecl;
+
+  SECTION("listMaterialDeclNames returns material decls only, in file order")
+  {
+    CHECK(
+      listMaterialDeclNames(fileText)
+      == std::vector<std::string>{
+        "textures/shared/first",
+        "textures/shared/middle",
+        "textures/shared/third",
+      });
+  }
+
+  SECTION("mtrTextHasNoDecl")
+  {
+    CHECK(mtrTextHasNoDecl(""));
+    CHECK(mtrTextHasNoDecl("  \r\n\t\n"));
+    CHECK(mtrTextHasNoDecl("// only a comment\r\n/* and a\r\nblock comment */\r\n"));
+    CHECK_FALSE(mtrTextHasNoDecl("table t { { 0, 1 } }\r\n"));
+    CHECK_FALSE(mtrTextHasNoDecl(fileText));
+  }
+
+  SECTION("upsertMaterialDecl replaces the middle decl in place with file CRLF")
+  {
+    const auto replacementLf = std::string{
+      "textures/shared/middle\n"
+      "{\n"
+      "  stone\n"
+      "  basecolormap textures/shared/middle\n"
+      "}\n"};
+    const auto replacementCrlf = std::string{
+      "textures/shared/middle\r\n"
+      "{\r\n"
+      "  stone\r\n"
+      "  basecolormap textures/shared/middle\r\n"
+      "}\r\n"};
+
+    const auto updated =
+      upsertMaterialDecl(fileText, "TEXTURES/SHARED/MIDDLE", replacementLf);
+    const auto expected =
+      header + "\r\n" + firstDecl + "\r\n" + replacementCrlf + "\r\n" + thirdDecl;
+    CHECK(updated == expected);
+    CHECK(
+      listMaterialDeclNames(updated)
+      == std::vector<std::string>{
+        "textures/shared/first",
+        "textures/shared/middle",
+        "textures/shared/third",
+      });
+  }
+
+  SECTION("upsertMaterialDecl appends a new decl after one empty line using file CRLF")
+  {
+    const auto fourthLf = std::string{
+      "textures/shared/fourth\n"
+      "{\n"
+      "  basecolormap textures/shared/fourth\n"
+      "}\n"};
+    const auto fourthCrlf = std::string{
+      "textures/shared/fourth\r\n"
+      "{\r\n"
+      "  basecolormap textures/shared/fourth\r\n"
+      "}\r\n"};
+
+    const auto updated = upsertMaterialDecl(fileText, "textures/shared/fourth", fourthLf);
+    CHECK(updated == fileText + "\r\n" + fourthCrlf);
+    CHECK(
+      listMaterialDeclNames(updated)
+      == std::vector<std::string>{
+        "textures/shared/first",
+        "textures/shared/middle",
+        "textures/shared/third",
+        "textures/shared/fourth",
+      });
+  }
+
+  SECTION("removeMaterialDecl removes the first decl with the empty line before it")
+  {
+    const auto removed = removeMaterialDecl(fileText, "textures/shared/first");
+    const auto expected = header + "\r\n" + middleDecl + "\r\n" + thirdDecl;
+    CHECK(removed == expected);
+    CHECK(
+      listMaterialDeclNames(removed)
+      == std::vector<std::string>{
+        "textures/shared/middle",
+        "textures/shared/third",
+      });
+  }
+
+  SECTION("removeMaterialDecl leaves text unchanged when decl is absent")
+  {
+    CHECK(removeMaterialDecl(fileText, "textures/shared/nonexistent") == fileText);
+  }
+
+  SECTION("removeMaterialDecl removes the only decl leaving no decls")
+  {
+    const auto onlyText =
+      std::string{"// single comment\r\n\r\n"} + firstDecl;
+    const auto afterRemove = removeMaterialDecl(onlyText, "textures/shared/first");
+    CHECK(afterRemove == "// single comment\r\n");
+    CHECK(mtrTextHasNoDecl(afterRemove));
+
+    const auto bareRemoved = removeMaterialDecl(firstDecl, "textures/shared/first");
+    CHECK(bareRemoved.empty());
+    CHECK(mtrTextHasNoDecl(bareRemoved));
+  }
+
+  SECTION("materialDeclText returns exact decl text and distinguishes prefix names")
+  {
+    const auto stripTrailingCrlf = [](const std::string& s) {
+      return s.ends_with("\r\n") ? s.substr(0, s.size() - 2u) : s;
+    };
+
+    CHECK(
+      materialDeclText(fileText, "textures/shared/first")
+      == stripTrailingCrlf(firstDecl));
+    CHECK(
+      materialDeclText(fileText, "TEXTURES/SHARED/MIDDLE")
+      == stripTrailingCrlf(middleDecl));
+    CHECK(
+      materialDeclText(fileText, "textures/shared/third")
+      == stripTrailingCrlf(thirdDecl));
+    CHECK_FALSE(materialDeclText(fileText, "flickerTable").has_value());
+    CHECK_FALSE(materialDeclText(fileText, "textures/shared/missing").has_value());
+
+    const auto trimDecl = std::string{
+      "textures/shared/wall_trim\n"
+      "{\n"
+      "  diffusemap textures/shared/wall_trim\n"
+      "}"};
+    const auto shortDecl = std::string{
+      "textures/shared/wall\n"
+      "{\n"
+      "  diffusemap textures/shared/wall\n"
+      "}"};
+    const auto prefixText = trimDecl + "\n\n" + shortDecl + "\n";
+
+    CHECK(materialDeclText(prefixText, "textures/shared/wall") == shortDecl);
+    CHECK(materialDeclText(prefixText, "textures/shared/wall_trim") == trimDecl);
+    CHECK_FALSE(materialDeclText(trimDecl + "\n", "textures/shared/wall").has_value());
+  }
+
+  SECTION("materialDeclLinesLost reports dropped lines ignoring case, whitespace and braces")
+  {
+    const auto existing = std::string{
+      "textures/base_wall/lfwall10_zap\r\n"
+      "{\r\n"
+      "\r\n"
+      "  stone\r\n"
+      "  {\r\n"
+      "    blend   basecolormap\r\n"
+      "    map\ttextures/base_wall/lfwall10_zap\r\n"
+      "  }\r\n"
+      "  {\r\n"
+      "    blend add\r\n"
+      "    map textures/base_wall/lfwall10_zap_fx\r\n"
+      "    rgb mattyzaptable[ time ]\r\n"
+      "  }\r\n"
+      "}\r\n"};
+
+    const auto regenerated = std::string{
+      "TEXTURES/BASE_WALL/LFWALL10_ZAP\n"
+      "{\n"
+      "  STONE\n"
+      "  {\n"
+      "    blend basecolormap\n"
+      "    map textures/base_wall/lfwall10_zap\n"
+      "  }\n"
+      "}\n"};
+
+    CHECK(
+      materialDeclLinesLost(existing, regenerated)
+      == std::vector<std::string>{
+        "blend add",
+        "map textures/base_wall/lfwall10_zap_fx",
+        "rgb mattyzaptable[ time ]",
+      });
+
+    // When every non-brace, non-empty line survives (even with different whitespace/case)
+    const auto losslessExisting = std::string{
+      "  textures/wall/brick  \r\n"
+      "  {  \r\n"
+      "    \tSTONE\t  \r\n"
+      "\r\n"
+      "    basecolormap   textures/wall/brick\r\n"
+      "  }\r\n"};
+    const auto losslessNew = std::string{
+      "textures/wall/brick\n"
+      "{\n"
+      "  stone\n"
+      "  basecolormap textures/wall/brick\n"
+      "}\n"};
+    CHECK(materialDeclLinesLost(losslessExisting, losslessNew).empty());
+  }
+}
+
+TEST_CASE("MaterialAssembler.sanitizeAndListMtrFiles")
+{
+  CHECK(sanitizeMtrFileName("Base_Wall-01.MTR") == "base_wall-01.mtr");
+  CHECK(sanitizeMtrFileName("crypt_stones") == "crypt_stones.mtr");
+  CHECK(sanitizeMtrFileName("  my-file_2.mtr  ") == "my-file_2.mtr");
+  CHECK(sanitizeMtrFileName("sub/walls.mtr").empty());
+  CHECK(sanitizeMtrFileName("sub\\walls.mtr").empty());
+  CHECK(sanitizeMtrFileName("../walls.mtr").empty());
+  CHECK(sanitizeMtrFileName("").empty());
+  CHECK(sanitizeMtrFileName(".mtr").empty());
+
+  auto modDir = TempDirGuard{"list_mtr"};
+  const auto matDir = modDir.path / "materials";
+  std::filesystem::create_directories(matDir / "nested");
+
+  auto writeDummy = [](const std::filesystem::path& p) {
+    auto out = std::ofstream{p};
+    out << "// dummy\n";
+  };
+  writeDummy(matDir / "zeta.mtr");
+  writeDummy(matDir / "Beta.MTR");
+  writeDummy(matDir / "alpha.mtr");
+  writeDummy(matDir / "readme.txt");
+  writeDummy(matDir / "nested" / "ignored.mtr");
+
+  CHECK(
+    listMaterialMtrFiles(modDir.path)
+    == std::vector<std::string>{"alpha.mtr", "Beta.MTR", "zeta.mtr"});
+}
+
+TEST_CASE("MaterialAssembler.sharedMtrFileSaveMoveAndMultiDeclLoad")
+{
+  auto modDir = TempDirGuard{"shared_move"};
+  const auto matDir = modDir.path / "materials";
+  std::filesystem::create_directories(matDir);
+
+  const auto readAll = [](const std::filesystem::path& p) {
+    auto in = std::ifstream{p, std::ios::binary};
+    return std::string{
+      std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  };
+
+  // Seed an existing shared .mtr file with CRLF, a comment, a table, and one material
+  const auto sharedPath = matDir / "shared.mtr";
+  const auto initialSharedText = std::string{
+    "// Shared materials\r\n"
+    "table sharedTbl { { 0, 1 } }\r\n"
+    "\r\n"
+    "textures/existing/floor\r\n"
+    "{\r\n"
+    "  diffusemap textures/existing/floor\r\n"
+    "}\r\n"};
+  {
+    auto out = std::ofstream{sharedPath, std::ios::binary};
+    out << initialSharedText;
+  }
+
+  auto spec = MaterialAssemblerSpec{};
+  spec.name = "stone";
+  spec.folder = "wall";
+  spec.workflow = MaterialWorkflowMode::PbrRmao;
+  spec.keywords.surfaceType = "stone";
+
+  auto images = MaterialAssemblerImages{};
+  images.setSlotImage(MaterialComponentSlot::BaseColor, makeSolid(8, 8, 120, 120, 120));
+
+  // Refuses folder separator in mtrFileName
+  CHECK(saveAssembledMaterial(modDir.path, spec, images, "sub/bad.mtr").is_error());
+
+  // 1. Save into existing shared.mtr (atomic write: byte-equal to upsert, no .tmp left)
+  const auto expectedDeclText = generateMaterialMtrText(spec, images.presence(spec));
+  const auto save1Res = saveAssembledMaterial(modDir.path, spec, images, "shared.mtr");
+  REQUIRE(save1Res.is_success());
+  CHECK(save1Res.value().mtrPath == sharedPath);
+  CHECK_FALSE(save1Res.value().movedFromMtrPath.has_value());
+  CHECK_FALSE(save1Res.value().untouchedSourceMtrPath.has_value());
+  CHECK_FALSE(std::filesystem::exists(matDir / "shared.mtr.tmp"));
+
+  const auto sharedAfterSave1 = readAll(sharedPath);
+  CHECK(
+    sharedAfterSave1
+    == upsertMaterialDecl(initialSharedText, "textures/wall/stone", expectedDeclText));
+  CHECK(
+    listMaterialDeclNames(sharedAfterSave1)
+    == std::vector<std::string>{"textures/existing/floor", "textures/wall/stone"});
+  CHECK(sharedAfterSave1.find("// Shared materials\r\n") == 0u);
+  CHECK(sharedAfterSave1.find("table sharedTbl { { 0, 1 } }\r\n") != std::string::npos);
+
+  // 2. Load the second decl specifically from shared.mtr; spec remembers path and name
+  const auto loadRes =
+    loadAssembledMaterialFromMtr(modDir.path, sharedPath, "textures/wall/stone");
+  REQUIRE(loadRes.is_success());
+  CHECK(loadRes.value().spec.name == "stone");
+  CHECK(loadRes.value().spec.folder == "wall");
+  CHECK(loadRes.value().spec.mtrFile == "shared.mtr");
+  CHECK(loadRes.value().spec.loadedMtrPath == sharedPath);
+  CHECK(loadRes.value().loadedDeclPath == "textures/wall/stone");
+  CHECK(loadRes.value().spec.keywords.surfaceType == "stone");
+  CHECK(loadRes.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+
+  // 3. Move textures/wall/stone from shared.mtr to walls_only.mtr
+  auto loadedSpec = loadRes.value().spec;
+  const auto wallsOnlyPath = matDir / "walls_only.mtr";
+  const auto move1Res =
+    saveAssembledMaterial(modDir.path, loadedSpec, loadRes.value().images, "walls_only.mtr");
+  REQUIRE(move1Res.is_success());
+  CHECK(move1Res.value().mtrPath == wallsOnlyPath);
+  REQUIRE(move1Res.value().movedFromMtrPath.has_value());
+  CHECK(*move1Res.value().movedFromMtrPath == sharedPath);
+  CHECK_FALSE(std::filesystem::exists(matDir / "shared.mtr.tmp"));
+  CHECK_FALSE(std::filesystem::exists(matDir / "walls_only.mtr.tmp"));
+
+  // shared.mtr stays on disk with textures/existing/floor intact, without textures/wall/stone
+  CHECK(std::filesystem::is_regular_file(sharedPath));
+  CHECK(readAll(sharedPath) == removeMaterialDecl(sharedAfterSave1, "textures/wall/stone"));
+  CHECK(
+    listMaterialDeclNames(readAll(sharedPath))
+    == std::vector<std::string>{"textures/existing/floor"});
+  // walls_only.mtr has textures/wall/stone
+  CHECK(std::filesystem::is_regular_file(wallsOnlyPath));
+  CHECK(
+    listMaterialDeclNames(readAll(wallsOnlyPath))
+    == std::vector<std::string>{"textures/wall/stone"});
+
+  // 4. Move the only decl out of walls_only.mtr into final.mtr -> walls_only.mtr is deleted
+  loadedSpec.mtrFile = "walls_only.mtr";
+  loadedSpec.loadedMtrPath = wallsOnlyPath;
+  const auto finalPath = matDir / "final.mtr";
+  const auto move2Res =
+    saveAssembledMaterial(modDir.path, loadedSpec, loadRes.value().images, "final");
+  REQUIRE(move2Res.is_success());
+  CHECK(move2Res.value().mtrPath == finalPath);
+  REQUIRE(move2Res.value().movedFromMtrPath.has_value());
+  CHECK(*move2Res.value().movedFromMtrPath == wallsOnlyPath);
+  CHECK_FALSE(std::filesystem::exists(wallsOnlyPath));
+  CHECK_FALSE(std::filesystem::exists(matDir / "final.mtr.tmp"));
+  CHECK(std::filesystem::is_regular_file(finalPath));
+  CHECK(
+    listMaterialDeclNames(readAll(finalPath))
+    == std::vector<std::string>{"textures/wall/stone"});
+
+  // 5. Atomic replace failure cleans up .tmp and returns an error
+  const auto blockedPath = matDir / "blocked.mtr";
+  std::filesystem::create_directories(blockedPath);
+  const auto blockedRes =
+    saveAssembledMaterial(modDir.path, spec, images, "blocked.mtr");
+  CHECK(blockedRes.is_error());
+  CHECK(std::filesystem::is_directory(blockedPath));
+  CHECK_FALSE(std::filesystem::exists(matDir / "blocked.mtr.tmp"));
+}
+
+TEST_CASE("MaterialAssembler.outsideModMtrAndNonTexturesDecl")
+{
+  auto modDir = TempDirGuard{"outside_mod"};
+  auto otherDir = TempDirGuard{"outside_base"};
+  const auto matDir = modDir.path / "materials";
+  const auto texDir = modDir.path / "textures" / "wall";
+  const auto outsideMatDir = otherDir.path / "materials";
+  std::filesystem::create_directories(matDir);
+  std::filesystem::create_directories(texDir);
+  std::filesystem::create_directories(outsideMatDir);
+
+  REQUIRE(
+    img::savePng(makeSolid(8, 8, 100, 110, 120, 255), texDir / "stone.png").is_success());
+
+  const auto readAll = [](const std::filesystem::path& p) {
+    auto in = std::ifstream{p, std::ios::binary};
+    return std::string{
+      std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+  };
+
+  // Place a .mtr outside <modRoot>/materials/ AND a same-named file inside <modRoot>/materials/
+  const auto outsideMtr = outsideMatDir / "base_wall.mtr";
+  const auto outsideBytes = std::string{
+    "// Base game file\r\n"
+    "textures/wall/stone\r\n"
+    "{\r\n"
+    "  stone\r\n"
+    "  basecolormap textures/wall/stone\r\n"
+    "}\r\n"};
+  {
+    auto out = std::ofstream{outsideMtr, std::ios::binary};
+    out << outsideBytes;
+  }
+
+  const auto insideSameNameMtr = matDir / "base_wall.mtr";
+  const auto insideBytes = std::string{
+    "// Mod's own same-named file\n"
+    "textures/wall/stone\n"
+    "{\n"
+    "  metal\n"
+    "  basecolormap textures/wall/stone\n"
+    "}\n"};
+  {
+    auto out = std::ofstream{insideSameNameMtr, std::ios::binary};
+    out << insideBytes;
+  }
+
+  const auto loadRes = loadAssembledMaterialFromMtr(modDir.path, outsideMtr);
+  REQUIRE(loadRes.is_success());
+  CHECK(loadRes.value().spec.loadedMtrPath == outsideMtr);
+  CHECK(loadRes.value().spec.mtrFile.empty());
+  CHECK(loadRes.value().loadedDeclPath == "textures/wall/stone");
+
+  const auto saveRes = saveAssembledMaterial(
+    modDir.path, loadRes.value().spec, loadRes.value().images, "mod_custom.mtr");
+  REQUIRE(saveRes.is_success());
+  CHECK(saveRes.value().mtrPath == matDir / "mod_custom.mtr");
+  CHECK_FALSE(saveRes.value().movedFromMtrPath.has_value());
+  REQUIRE(saveRes.value().untouchedSourceMtrPath.has_value());
+  CHECK(*saveRes.value().untouchedSourceMtrPath == outsideMtr);
+  CHECK_FALSE(std::filesystem::exists(matDir / "mod_custom.mtr.tmp"));
+
+  // Neither the outside file nor the same-named file in <modRoot>/materials/ is modified
+  CHECK(readAll(outsideMtr) == outsideBytes);
+  CHECK(readAll(insideSameNameMtr) == insideBytes);
+
+  // Loading a decl outside textures/ preserves original loadedDeclPath and leaves it intact on save
+  const auto modelsMtr = matDir / "models.mtr";
+  {
+    auto out = std::ofstream{modelsMtr, std::ios::binary};
+    out << "models/props/crate\n"
+        << "{\n"
+        << "  wood\n"
+        << "  basecolormap textures/wall/stone\n"
+        << "}\n";
+  }
+
+  const auto nonTexLoad = loadAssembledMaterialFromMtr(modDir.path, modelsMtr);
+  REQUIRE(nonTexLoad.is_success());
+  CHECK(nonTexLoad.value().loadedDeclPath == "models/props/crate");
+  CHECK(
+    materialDeclPath(nonTexLoad.value().spec.folder, nonTexLoad.value().spec.name)
+    == "textures/models/props/crate");
+
+  const auto nonTexSave = saveAssembledMaterial(
+    modDir.path, nonTexLoad.value().spec, nonTexLoad.value().images, "models.mtr");
+  REQUIRE(nonTexSave.is_success());
+  CHECK(
+    listMaterialDeclNames(readAll(modelsMtr))
+    == std::vector<std::string>{"models/props/crate", "textures/models/props/crate"});
+}
+
+TEST_CASE("MaterialAssembler.canonicalDeclNamesAndQuotedTokens")
+{
+  SECTION("canonical matching across backslashes and extensions in text functions")
+  {
+    const auto dupMtr = std::string{
+      "Textures\\Crypt\\Stone\n"
+      "{\n"
+      "  stone\n"
+      "  diffusemap textures/crypt/stone\n"
+      "}\n\n"
+      "textures/crypt/stone.tga\n"
+      "{\n"
+      "  metal\n"
+      "  diffusemap textures/crypt/other\n"
+      "}\n"};
+
+    // Engine keeps first definition and ignores canonical duplicates
+    CHECK(
+      listMaterialDeclNames(dupMtr)
+      == std::vector<std::string>{"Textures\\Crypt\\Stone"});
+
+    const auto foundBackslash = materialDeclText(dupMtr, "textures/crypt/stone");
+    REQUIRE(foundBackslash.has_value());
+    CHECK(foundBackslash->starts_with("Textures\\Crypt\\Stone"));
+
+    const auto extOnlyMtr = std::string{
+      "textures/crypt/stone.tga\n"
+      "{\n"
+      "  stone\n"
+      "  diffusemap textures/crypt/stone\n"
+      "}\n"};
+
+    const auto foundExt = materialDeclText(extOnlyMtr, "textures/crypt/stone");
+    REQUIRE(foundExt.has_value());
+    CHECK(foundExt->starts_with("textures/crypt/stone.tga"));
+
+    const auto replacement = std::string{
+      "textures/crypt/stone\n"
+      "{\n"
+      "  basecolormap textures/crypt/stone\n"
+      "}\n"};
+
+    // Upsert replaces canonical match in place instead of appending a shadowed duplicate
+    const auto upsertedExt =
+      upsertMaterialDecl(extOnlyMtr, "textures/crypt/stone", replacement);
+    CHECK(upsertedExt == replacement);
+    CHECK(
+      listMaterialDeclNames(upsertedExt)
+      == std::vector<std::string>{"textures/crypt/stone"});
+
+    const auto removedExt = removeMaterialDecl(extOnlyMtr, "textures/crypt/stone");
+    CHECK(removedExt.empty());
+    CHECK(mtrTextHasNoDecl(removedExt));
+  }
+
+  SECTION("loading backslash/extension names, moving them, and parsing quoted braces/paths")
+  {
+    auto modDir = TempDirGuard{"canonical_quoted"};
+    const auto matDir = modDir.path / "materials";
+    const auto texDir = modDir.path / "textures" / "crypt";
+    std::filesystem::create_directories(matDir);
+    std::filesystem::create_directories(texDir);
+
+    REQUIRE(
+      img::savePng(makeSolid(8, 8, 180, 140, 120, 255), texDir / "stone.png").is_success());
+    REQUIRE(
+      img::savePng(makeSolid(8, 8, 128, 128, 255, 255), texDir / "stone_local.png")
+        .is_success());
+    REQUIRE(
+      img::savePng(makeSolid(8, 8, 160, 20, 240, 255), texDir / "stone_rmao.png")
+        .is_success());
+    REQUIRE(
+      img::savePng(makeSolid(8, 8, 255, 200, 50, 255), texDir / "stone_glow.png")
+        .is_success());
+
+    const auto readAll = [](const std::filesystem::path& p) {
+      auto in = std::ifstream{p, std::ios::binary};
+      return std::string{
+        std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+    };
+
+    // 1. Backslash decl name + quoted brace & "//" in description + quoted texture paths
+    const auto backslashMtr = matDir / "legacy_slash.mtr";
+    {
+      auto out = std::ofstream{backslashMtr, std::ios::binary};
+      out << "Textures\\Crypt\\Stone\n"
+          << "{\n"
+          << "  description \"trim } edge // keep\"\n"
+          << "  stone // trailing comment\n"
+          << "  basecolormap \"textures/crypt/stone\"\n"
+          << "  bumpmap \"textures/crypt/stone_local\"\n"
+          << "  {\n"
+          << "    blend specularmap\n"
+          << "    map \"textures/crypt/stone_rmao\"\n"
+          << "  }\n"
+          << "  {\n"
+          << "    blend add\n"
+          << "    map \"textures/crypt/stone_glow\"\n"
+          << "  }\n"
+          << "}\n";
+    }
+
+    const auto loadBackslash =
+      loadAssembledMaterialFromMtr(modDir.path, backslashMtr, "textures/crypt/stone");
+    REQUIRE(loadBackslash.is_success());
+    CHECK(loadBackslash.value().spec.folder == "crypt");
+    CHECK(loadBackslash.value().spec.name == "stone");
+    CHECK(loadBackslash.value().spec.workflow == MaterialWorkflowMode::PbrRmao);
+    CHECK(loadBackslash.value().spec.keywords.surfaceType == "stone");
+    CHECK(
+      loadBackslash.value().spec.keywords.advancedRawText
+      == "description \"trim } edge // keep\"");
+    CHECK(loadBackslash.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+    CHECK(loadBackslash.value().images.hasSlot(MaterialComponentSlot::Normal));
+    CHECK(loadBackslash.value().images.hasSlot(MaterialComponentSlot::RmaoPacked));
+    CHECK(loadBackslash.value().images.hasSlot(MaterialComponentSlot::Emissive));
+
+    // Moving the loaded backslash decl removes it from legacy_slash.mtr (deleting empty file)
+    const auto movedRes = saveAssembledMaterial(
+      modDir.path, loadBackslash.value().spec, loadBackslash.value().images, "moved.mtr");
+    REQUIRE(movedRes.is_success());
+    REQUIRE(movedRes.value().movedFromMtrPath.has_value());
+    CHECK(*movedRes.value().movedFromMtrPath == backslashMtr);
+    CHECK_FALSE(std::filesystem::exists(backslashMtr));
+    CHECK(
+      listMaterialDeclNames(readAll(matDir / "moved.mtr"))
+      == std::vector<std::string>{"textures/crypt/stone"});
+
+    // 2. Extension decl name (.tga) splits to folder "crypt", name "stone" (not "stonetga")
+    const auto extMtr = matDir / "legacy_ext.mtr";
+    {
+      auto out = std::ofstream{extMtr, std::ios::binary};
+      out << "textures/crypt/stone.tga\n"
+          << "{\n"
+          << "  basecolormap \"textures/crypt/stone\"\n"
+          << "}\n";
+    }
+
+    const auto loadExt =
+      loadAssembledMaterialFromMtr(modDir.path, extMtr, "textures/crypt/stone");
+    REQUIRE(loadExt.is_success());
+    CHECK(loadExt.value().spec.folder == "crypt");
+    CHECK(loadExt.value().spec.name == "stone");
+    CHECK(loadExt.value().images.hasSlot(MaterialComponentSlot::BaseColor));
   }
 }
 

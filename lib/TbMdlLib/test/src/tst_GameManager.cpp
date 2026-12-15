@@ -23,6 +23,10 @@
 #include "fs/TestEnvironment.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/GameManager.h"
+#include "mdl/LightPresets.h"
+#include "mdl/QuickCompileConfig.h"
+
+#include "vm/vec.h"
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_range_equals.hpp>
@@ -438,6 +442,161 @@ TEST_CASE("GameManager")
           REQUIRE(gameManager.updateGameEngineConfig("Quake", gameEngineConfig, logger)
                     .is_success());
           CHECK(gameEngineConfigDidChange.notifications == std::vector<GameInfo>{});
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+  }
+
+  SECTION("updateLightPresetConfig")
+  {
+    auto env = fs::TestEnvironment{};
+
+    env.createDirectory(gamesPath);
+    env.createDirectory(userPath);
+
+    writeGameConfig(env, "Quake", "Quake");
+
+    const auto gameConfigSearchDirs = std::vector{env.dir() / gamesPath};
+    const auto userGameDir = env.dir() / userPath;
+
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](auto gameManager, const auto&) {
+          auto presetConfig = defaultLightPresetConfig();
+          presetConfig.defaultCreateType = LightType::Spot;
+          presetConfig.spot.properties.color = vm::vec3d{2.0, 1.0, 0.5};
+
+          auto lightPresetConfigDidChange =
+            Observer<GameInfo>{gameManager.lightPresetConfigDidChangeNotifier};
+
+          REQUIRE(gameManager.updateLightPresetConfig("Quake", presetConfig, logger)
+                    .is_success());
+
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK(gameInfo->lightPresetConfig == presetConfig);
+          CHECK(env.fileExists(userPath / "Quake/LightPresets.cfg"));
+          CHECK(lightPresetConfigDidChange.notifications == std::vector{*gameInfo});
+
+          // updating with the same config again should not notify
+          lightPresetConfigDidChange.reset();
+          REQUIRE(gameManager.updateLightPresetConfig("Quake", presetConfig, logger)
+                    .is_success());
+          CHECK(lightPresetConfigDidChange.notifications == std::vector<GameInfo>{});
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+
+    // persisted file reloads into a fresh GameManager
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](const auto& gameManager, const auto&) {
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK_FALSE(gameInfo->lightPresetConfigParseFailed);
+          CHECK(gameInfo->lightPresetConfig.defaultCreateType == LightType::Spot);
+          CHECK(
+            gameInfo->lightPresetConfig.spot.properties.color == vm::vec3d{2.0, 1.0, 0.5});
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+  }
+
+  SECTION("skips light preset config with parse errors")
+  {
+    auto env = fs::TestEnvironment{};
+
+    env.createDirectory(gamesPath);
+    env.createDirectory(userPath);
+
+    writeGameConfig(env, "Quake", "Quake");
+    env.createDirectory(userPath / "Quake");
+    env.createFile(userPath / "Quake" / "LightPresets.cfg", "{asdf}");
+
+    const auto gameConfigSearchDirs = std::vector{env.dir() / gamesPath};
+    const auto userGameDir = env.dir() / userPath;
+
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](const auto& gameManager, const auto& warnings) {
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK(gameInfo->lightPresetConfigParseFailed);
+          CHECK(gameInfo->lightPresetConfig == defaultLightPresetConfig());
+          CHECK(warnings.contains(std::filesystem::path{"Quake/LightPresets.cfg"}));
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+  }
+
+  SECTION("updateQuickCompileConfig")
+  {
+    auto env = fs::TestEnvironment{};
+
+    env.createDirectory(gamesPath);
+    env.createDirectory(userPath);
+
+    writeGameConfig(env, "Quake", "Quake");
+
+    const auto gameConfigSearchDirs = std::vector{env.dir() / gamesPath};
+    const auto userGameDir = env.dir() / userPath;
+
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](auto gameManager, const auto&) {
+          auto quickConfig = QuickCompileConfig{};
+          quickConfig.dmap.runner = DmapRunner::InEngine;
+          quickConfig.acoustics.enabled = true;
+          quickConfig.acoustics.fast = true;
+          quickConfig.launch.testExportAtCamera = true;
+
+          auto quickCompileConfigDidChange =
+            Observer<GameInfo>{gameManager.quickCompileConfigDidChangeNotifier};
+
+          REQUIRE(gameManager.updateQuickCompileConfig("Quake", quickConfig, logger)
+                    .is_success());
+
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK(gameInfo->quickCompileConfig == quickConfig);
+          CHECK(env.fileExists(userPath / "Quake/QuickCompileConfig.cfg"));
+          CHECK(quickCompileConfigDidChange.notifications == std::vector{*gameInfo});
+
+          // updating with the same config again should not notify
+          quickCompileConfigDidChange.reset();
+          REQUIRE(gameManager.updateQuickCompileConfig("Quake", quickConfig, logger)
+                    .is_success());
+          CHECK(quickCompileConfigDidChange.notifications == std::vector<GameInfo>{});
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+
+    // persisted file reloads into a fresh GameManager
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](const auto& gameManager, const auto&) {
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK_FALSE(gameInfo->quickCompileConfigParseFailed);
+          CHECK(gameInfo->quickCompileConfig.dmap.runner == DmapRunner::InEngine);
+          CHECK(gameInfo->quickCompileConfig.acoustics.enabled);
+          CHECK(gameInfo->quickCompileConfig.acoustics.fast);
+          CHECK(gameInfo->quickCompileConfig.launch.testExportAtCamera);
+        })
+      | kdl::transform_error([](const auto& e) { FAIL(e); });
+  }
+
+  SECTION("skips quick compile config with parse errors")
+  {
+    auto env = fs::TestEnvironment{};
+
+    env.createDirectory(gamesPath);
+    env.createDirectory(userPath);
+
+    writeGameConfig(env, "Quake", "Quake");
+    env.createDirectory(userPath / "Quake");
+    env.createFile(userPath / "Quake" / "QuickCompileConfig.cfg", "{asdf}");
+
+    const auto gameConfigSearchDirs = std::vector{env.dir() / gamesPath};
+    const auto userGameDir = env.dir() / userPath;
+
+    initializeGameManager(gameConfigSearchDirs, userGameDir)
+      | kdl::transform([&](const auto& gameManager, const auto& warnings) {
+          const auto* gameInfo = gameManager.gameInfo("Quake");
+          REQUIRE(gameInfo != nullptr);
+          CHECK(gameInfo->quickCompileConfigParseFailed);
+          CHECK(gameInfo->quickCompileConfig == QuickCompileConfig{});
+          CHECK(warnings.contains(std::filesystem::path{"Quake/QuickCompileConfig.cfg"}));
         })
       | kdl::transform_error([](const auto& e) { FAIL(e); });
   }

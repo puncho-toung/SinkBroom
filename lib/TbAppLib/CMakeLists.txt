@@ -29,6 +29,9 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreateEntityToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreatePrefabTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreatePrefabToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CurveShapeGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CurveShapeTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CurveShapeToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DropHotspotToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DrawShapeToolController2D.cpp
@@ -74,7 +77,6 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ShearToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolController.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Tool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolChain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolController.cpp
@@ -122,6 +124,10 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreateEntityToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreatePrefabTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CreatePrefabToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CursorOverlay.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CurveShapeGeometry.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CurveShapeTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CurveShapeToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DropHotspotToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DrawShapeToolController2D.h
@@ -171,7 +177,6 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ShearToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolController.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolUtils.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Tool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolChain.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolController.h

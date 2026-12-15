@@ -19,80 +19,558 @@
 
 #include "ui/BevelToolController.h"
 
+#include "base/Color.h"
 #include "base/PreferenceManager.h"
+#include "gl/AttrString.h"
 #include "gl/Camera.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushGeometry.h"
+#include "mdl/BrushNode.h"
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
+#include "mdl/PatchGeometryOps.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "prefs/Preferences.h"
+#include "render/RenderBatch.h"
 #include "render/RenderContext.h"
+#include "render/RenderService.h"
+#include "render/TextAnchor.h"
 #include "ui/BevelTool.h"
+#include "ui/CursorOverlay.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
 
-#include "vm/scalar.h"
+#include "vm/constants.h"
+#include "vm/distance.h"
+#include "vm/ray.h"
+#include "vm/segment.h"
+#include "vm/vec.h"
+
+#include <fmt/format.h>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
+#include <optional>
+#include <utility>
+#include <variant>
 
 namespace tb::ui
 {
 namespace
 {
 
+constexpr double GrazingSin = 0.25881904510252074; // sin(15 deg)
+
+struct BevelDragFrame
+{
+  bool isPatch = false;
+  vm::vec3d grabPoint{0.0, 0.0, 0.0};
+  vm::vec3d edgeDir{1.0, 0.0, 0.0};
+
+  bool hasFaceNormals = false;
+  vm::vec3d nA{0.0, 0.0, 1.0};
+  vm::vec3d nB{1.0, 0.0, 0.0};
+  vm::vec3d uBis{0.7071067811865476, 0.0, 0.7071067811865476};
+  vm::vec3d tA{-1.0, 0.0, 0.0};
+  vm::vec3d tB{0.0, 0.0, -1.0};
+  double sinPhi = 0.7071067811865476;
+
+  vm::vec3d patchNormal{0.0, 0.0, 1.0};
+  vm::vec3d patchOutwardTangent{1.0, 0.0, 0.0};
+
+  double arcPerUnitRadius = vm::Cd::half_pi();
+};
+
+const mdl::BrushEdge* findMatchingBrushEdge(
+  const mdl::Brush& brush, const vm::segment3d& seg)
+{
+  constexpr double EdgeMatchEps = 0.25;
+  for (const auto* edge : brush.edges())
+  {
+    const vm::vec3d a = edge->firstVertex()->position();
+    const vm::vec3d b = edge->secondVertex()->position();
+    const bool matchFwd = vm::distance(a, seg.start()) <= EdgeMatchEps
+                          && vm::distance(b, seg.end()) <= EdgeMatchEps;
+    const bool matchRev = vm::distance(a, seg.end()) <= EdgeMatchEps
+                          && vm::distance(b, seg.start()) <= EdgeMatchEps;
+    if (matchFwd || matchRev)
+    {
+      return edge;
+    }
+  }
+  return nullptr;
+}
+
+BevelDragFrame makeBrushDragFrame(
+  const BevelBrushEdge& edge, const vm::vec3d& hitPoint)
+{
+  BevelDragFrame frame;
+  const vm::vec3d a = edge.segment.start();
+  const vm::vec3d b = edge.segment.end();
+  const double segLen = vm::distance(a, b);
+  frame.edgeDir = segLen > 1e-6 ? vm::normalize(b - a) : vm::vec3d{1.0, 0.0, 0.0};
+  const double t0 = std::clamp(vm::dot(hitPoint - a, frame.edgeDir), 0.0, segLen);
+  frame.grabPoint = a + frame.edgeDir * t0;
+
+  if (!edge.brushNode)
+  {
+    return frame;
+  }
+
+  const auto& brush = edge.brushNode->brush();
+  const mdl::BrushEdge* matched = findMatchingBrushEdge(brush, edge.segment);
+  if (!matched || !matched->firstFace() || !matched->secondFace())
+  {
+    return frame;
+  }
+
+  const auto fAIdx = matched->firstFace()->payload();
+  const auto fBIdx = matched->secondFace()->payload();
+  if (!fAIdx || !fBIdx)
+  {
+    return frame;
+  }
+
+  const vm::vec3d nA = vm::normalize(brush.face(*fAIdx).normal());
+  const vm::vec3d nB = vm::normalize(brush.face(*fBIdx).normal());
+  const vm::vec3d bisSum = nA + nB;
+  if (vm::dot(nA, nB) > 0.999 || vm::is_zero(bisSum, 1e-6))
+  {
+    return frame;
+  }
+
+  frame.hasFaceNormals = true;
+  frame.nA = nA;
+  frame.nB = nB;
+  frame.uBis = vm::normalize(bisSum);
+
+  const double cosPhi =
+    std::clamp(std::sqrt(std::max(1e-4, 0.5 * (1.0 + vm::dot(nA, nB)))), 0.05, 0.999);
+  frame.sinPhi = std::sqrt(std::max(1e-4, 1.0 - cosPhi * cosPhi));
+  const double phi = std::acos(cosPhi);
+  frame.arcPerUnitRadius = 2.0 * phi * (cosPhi / frame.sinPhi);
+
+  vm::vec3d tA = vm::cross(nA, frame.edgeDir);
+  tA = vm::is_zero(tA, 1e-6) ? -frame.uBis : vm::normalize(tA);
+  if (vm::dot(tA, frame.uBis) > 0.0)
+  {
+    tA = -tA;
+  }
+
+  vm::vec3d tB = vm::cross(nB, frame.edgeDir);
+  tB = vm::is_zero(tB, 1e-6) ? -frame.uBis : vm::normalize(tB);
+  if (vm::dot(tB, frame.uBis) > 0.0)
+  {
+    tB = -tB;
+  }
+
+  frame.tA = tA;
+  frame.tB = tB;
+  return frame;
+}
+
+BevelDragFrame makePatchDragFrame(
+  const BevelPatchEdge& patchEdge, const vm::vec3d& hitPoint)
+{
+  BevelDragFrame frame;
+  frame.isPatch = true;
+  frame.grabPoint = hitPoint;
+  frame.arcPerUnitRadius = vm::Cd::half_pi();
+
+  if (!patchEdge.patchNode)
+  {
+    return frame;
+  }
+
+  frame.patchNormal = mdl::patchDominantNormal(patchEdge.patchNode->patch());
+
+  for (const auto& edgeInfo : mdl::openPatchOuterEdges(*patchEdge.patchNode))
+  {
+    if (edgeInfo.side != patchEdge.side)
+    {
+      continue;
+    }
+    if (!vm::is_zero(edgeInfo.avgOutwardTangent, 1e-6))
+    {
+      frame.patchOutwardTangent = vm::normalize(edgeInfo.avgOutwardTangent);
+    }
+
+    double bestDistSq = std::numeric_limits<double>::max();
+    for (size_t i = 0u; i + 1u < edgeInfo.polyline.size(); ++i)
+    {
+      const vm::vec3d a = edgeInfo.polyline[i];
+      const vm::vec3d b = edgeInfo.polyline[i + 1u];
+      const vm::vec3d segVec = b - a;
+      const double segLen = vm::length(segVec);
+      if (segLen <= 1e-6)
+      {
+        continue;
+      }
+      const vm::vec3d dir = segVec / segLen;
+      const double proj = std::clamp(vm::dot(hitPoint - a, dir), 0.0, segLen);
+      const vm::vec3d closest = a + dir * proj;
+      const double dSq = vm::squared_distance(hitPoint, closest);
+      if (dSq < bestDistSq)
+      {
+        bestDistSq = dSq;
+        frame.grabPoint = closest;
+        frame.edgeDir = dir;
+      }
+    }
+    break;
+  }
+
+  return frame;
+}
+
+std::optional<std::pair<double, vm::vec3d>> intersectRayWithPlane(
+  const vm::ray3d& ray,
+  const vm::vec3d& planeAnchor,
+  const vm::vec3d& planeNormal,
+  const bool allowBehindOrigin)
+{
+  const double denom = vm::dot(ray.direction, planeNormal);
+  if (std::abs(denom) < 1e-9)
+  {
+    return std::nullopt;
+  }
+  const double s = vm::dot(planeAnchor - ray.origin, planeNormal) / denom;
+  if (!std::isfinite(s) || (!allowBehindOrigin && s < -vm::Cd::almost_zero()))
+  {
+    return std::nullopt;
+  }
+  return std::pair{s, vm::point_at_distance(ray, s)};
+}
+
+vm::vec3d pullPlaneNormal(const vm::vec3d& edgeDir, const vm::vec3d& rayDir)
+{
+  if (std::abs(vm::dot(edgeDir, rayDir)) <= 0.95)
+  {
+    const vm::vec3d side = vm::cross(rayDir, edgeDir);
+    const vm::vec3d pull = vm::cross(edgeDir, side);
+    if (!vm::is_zero(pull, 1e-6))
+    {
+      return vm::normalize(pull);
+    }
+  }
+  return rayDir;
+}
+
+double computeRawRadius(
+  const BevelDragFrame& frame, const vm::ray3d& ray, const bool orthographic)
+{
+  const vm::vec3d rayDir =
+    vm::is_zero(ray.direction, 1e-9) ? vm::vec3d{0.0, 0.0, -1.0} : vm::normalize(ray.direction);
+
+  if (frame.isPatch)
+  {
+    const vm::vec3d planeN = std::abs(vm::dot(frame.patchNormal, rayDir)) >= GrazingSin
+                               ? frame.patchNormal
+                               : pullPlaneNormal(frame.edgeDir, rayDir);
+    if (
+      const auto hit =
+        intersectRayWithPlane(ray, frame.grabPoint, planeN, orthographic))
+    {
+      return std::max(0.0, vm::dot(hit->second - frame.grabPoint, frame.patchOutwardTangent));
+    }
+    return 0.0;
+  }
+
+  if (frame.hasFaceNormals)
+  {
+    bool testedAnyFace = false;
+    double bestDist = 0.0;
+    double bestRayT = std::numeric_limits<double>::max();
+
+    const auto testFace = [&](const vm::vec3d& faceNormal, const vm::vec3d& inwardTan) {
+      if (vm::dot(faceNormal, rayDir) < -GrazingSin)
+      {
+        testedAnyFace = true;
+        if (
+          const auto hit =
+            intersectRayWithPlane(ray, frame.grabPoint, faceNormal, orthographic))
+        {
+          const double d = vm::dot(hit->second - frame.grabPoint, inwardTan);
+          if (d > 0.0 && hit->first < bestRayT)
+          {
+            bestRayT = hit->first;
+            bestDist = d;
+          }
+        }
+      }
+    };
+
+    testFace(frame.nA, frame.tA);
+    testFace(frame.nB, frame.tB);
+
+    if (testedAnyFace)
+    {
+      return bestDist;
+    }
+
+    // Grazing or 2D end-on fallback
+    if (std::abs(vm::dot(frame.edgeDir, rayDir)) > 0.95)
+    {
+      if (
+        const auto hit =
+          intersectRayWithPlane(ray, frame.grabPoint, rayDir, orthographic))
+      {
+        return std::max(
+          0.0, vm::dot(frame.grabPoint - hit->second, frame.uBis) / frame.sinPhi);
+      }
+      return 0.0;
+    }
+
+    const vm::vec3d planeN = pullPlaneNormal(frame.edgeDir, rayDir);
+    if (
+      const auto hit =
+        intersectRayWithPlane(ray, frame.grabPoint, planeN, orthographic))
+    {
+      const vm::vec3d delta = hit->second - frame.grabPoint;
+      const vm::vec3d w = delta - frame.edgeDir * vm::dot(delta, frame.edgeDir);
+      return std::max(
+        {0.0,
+         vm::dot(w, frame.tA),
+         vm::dot(w, frame.tB),
+         -vm::dot(w, frame.uBis) / frame.sinPhi});
+    }
+    return 0.0;
+  }
+
+  const vm::vec3d planeN = pullPlaneNormal(frame.edgeDir, rayDir);
+  if (
+    const auto hit =
+      intersectRayWithPlane(ray, frame.grabPoint, planeN, orthographic))
+  {
+    const vm::vec3d delta = hit->second - frame.grabPoint;
+    const vm::vec3d w = delta - frame.edgeDir * vm::dot(delta, frame.edgeDir);
+    return vm::length(w);
+  }
+  return 0.0;
+}
+
+double quantizeDragRadius(
+  const double rawRadius, const bool snapToGrid, const double gridStep)
+{
+  if (!std::isfinite(rawRadius) || rawRadius <= 0.0)
+  {
+    return 0.0;
+  }
+  if (snapToGrid)
+  {
+    const double g = std::max(0.125, gridStep);
+    return std::clamp(std::round(rawRadius / g) * g, 0.0, 4096.0);
+  }
+  return rawRadius < 0.25 ? 0.0 : std::clamp(rawRadius, 0.5, 4096.0);
+}
+
+int computeAutoSteps(
+  const double radius, const double arcPerUnitRadius, const double gridStep)
+{
+  const double g = std::max(0.125, gridStep);
+  if (radius <= g + 1e-4)
+  {
+    return BevelTool::MinSegments;
+  }
+  const double arcLength = radius * arcPerUnitRadius;
+  const double targetFacetArc = 2.0 * g;
+  const int rawSteps = static_cast<int>(std::round(arcLength / targetFacetArc));
+  return std::clamp(rawSteps, BevelTool::MinSegments, BevelTool::MaxSegments);
+}
+
 class BevelGestureTracker : public GestureTracker
 {
 private:
   BevelTool& m_tool;
-  float m_startMouseX = 0.0f;
-  float m_startMouseY = 0.0f;
-  int m_startSegments = 1;
-  double m_startRadius = 16.0;
+  BevelDragFrame m_frame;
+  const gl::Camera* m_dragCamera = nullptr;
+  vm::vec2f m_cursorPos{0.0f, 0.0f};
+  double m_currentRadius = 0.0;
+  int m_autoSteps = BevelTool::MinSegments;
+  int m_wheelStepOffset = 0;
+  float m_scrollAccumulator = 0.0f;
 
 public:
-  BevelGestureTracker(BevelTool& tool, const InputState& inputState)
+  BevelGestureTracker(
+    BevelTool& tool, BevelDragFrame frame, const InputState& inputState)
     : m_tool{tool}
-    , m_startMouseX{inputState.mouseX()}
-    , m_startMouseY{inputState.mouseY()}
-    , m_startSegments{m_tool.segments()}
-    , m_startRadius{
-        m_tool.radius() > 1e-4 ? m_tool.radius() : std::max(16.0, m_tool.gridStep() * 2.0)}
+    , m_frame{std::move(frame)}
+    , m_dragCamera{&inputState.camera()}
+    , m_cursorPos{inputState.mouseX(), inputState.mouseY()}
   {
-    m_tool.beginDrag();
-    m_tool.updateDrag(m_startSegments, m_startRadius);
+    m_tool.beginDrag(BevelTool::MinSegments, 0.0);
   }
 
   bool update(const InputState& inputState) override
   {
-    const float dx = inputState.mouseX() - m_startMouseX;
-    // InputState mouseY increases downward from the top-left of the view.
-    const float dy = m_startMouseY - inputState.mouseY();
-
-    const int deltaSegs = static_cast<int>(std::round(static_cast<double>(dx) / 24.0));
-    const int newSegments =
-      std::clamp(m_startSegments + deltaSegs, BevelTool::MinSegments, BevelTool::MaxSegments);
-
-    const double gridStep = std::max(0.125, m_tool.gridStep());
-    const double stepPerPixel = std::max(0.0625, gridStep / 16.0);
-    double rawRadius = m_startRadius + static_cast<double>(dy) * stepPerPixel;
-
-    if (m_tool.snapToGrid())
+    if (!m_tool.dragging())
     {
-      rawRadius = std::round(rawRadius / gridStep) * gridStep;
-      rawRadius = std::clamp(rawRadius, gridStep, 4096.0);
-    }
-    else
-    {
-      rawRadius = std::clamp(rawRadius, 0.125, 4096.0);
+      return false;
     }
 
-    m_tool.updateDrag(newSegments, rawRadius);
+    m_cursorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
+
+    const double rawRadius = computeRawRadius(
+      m_frame, inputState.pickRay(), inputState.camera().orthographicProjection());
+    m_currentRadius =
+      quantizeDragRadius(rawRadius, m_tool.snapToGrid(), m_tool.gridStep());
+    m_autoSteps =
+      computeAutoSteps(m_currentRadius, m_frame.arcPerUnitRadius, m_tool.gridStep());
+
+    const int effectiveSteps = std::clamp(
+      m_autoSteps + m_wheelStepOffset, BevelTool::MinSegments, BevelTool::MaxSegments);
+    m_tool.updateDrag(effectiveSteps, m_currentRadius);
     return true;
   }
 
-  void end(const InputState&) override { m_tool.endDrag(); }
+  void mouseScroll(const InputState& inputState) override
+  {
+    if (!m_tool.dragging())
+    {
+      return;
+    }
+
+    float rawScroll = inputState.scrollY();
+    if (rawScroll == 0.0f && inputState.modifierKeysDown(ModifierKeys::Alt))
+    {
+      rawScroll = inputState.scrollX();
+    }
+    if (rawScroll == 0.0f)
+    {
+      return;
+    }
+
+    const float linesPerNotch = std::max(1.0f, inputState.scrollLinesPerStep());
+    const float notches = rawScroll / linesPerNotch;
+    if (
+      (m_scrollAccumulator > 0.0f && notches < 0.0f)
+      || (m_scrollAccumulator < 0.0f && notches > 0.0f))
+    {
+      m_scrollAccumulator = 0.0f;
+    }
+    m_scrollAccumulator += notches;
+
+    constexpr float Eps = 1e-4f;
+    int notchDelta = 0;
+    if (m_scrollAccumulator >= 1.0f - Eps)
+    {
+      notchDelta = static_cast<int>(std::floor(m_scrollAccumulator + Eps));
+      m_scrollAccumulator -= static_cast<float>(notchDelta);
+    }
+    else if (m_scrollAccumulator <= -1.0f + Eps)
+    {
+      notchDelta = -static_cast<int>(std::floor(-m_scrollAccumulator + Eps));
+      m_scrollAccumulator -= static_cast<float>(notchDelta);
+    }
+
+    if (notchDelta == 0)
+    {
+      return;
+    }
+
+    const int curSteps = std::clamp(
+      m_autoSteps + m_wheelStepOffset, BevelTool::MinSegments, BevelTool::MaxSegments);
+    const int nextSteps =
+      std::clamp(curSteps + notchDelta, BevelTool::MinSegments, BevelTool::MaxSegments);
+    m_wheelStepOffset = nextSteps - m_autoSteps;
+    m_tool.updateDrag(nextSteps, m_currentRadius);
+  }
+
+  void end(const InputState&) override
+  {
+    if (m_tool.dragging())
+    {
+      m_tool.endDrag();
+    }
+  }
 
   void cancel() override { m_tool.cancelDrag(); }
+
+  void render(
+    const InputState&,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch) const override
+  {
+    if (!m_tool.dragging())
+    {
+      return;
+    }
+
+    auto label = gl::AttrString{};
+    if (m_tool.previewFailed())
+    {
+      label.appendLeftJustified("Bevel");
+      label.appendLeftJustified("no bevel here");
+    }
+    else
+    {
+      const int shownSteps =
+        m_tool.hasPreview() ? m_tool.previewSegments() : m_tool.dragSegments();
+      const double shownRadius =
+        m_tool.hasPreview() ? m_tool.previewRadius() : m_tool.dragRadius();
+      label.appendLeftJustified(fmt::format("Steps: {}", shownSteps));
+      label.appendLeftJustified(fmt::format(
+        "Radius: {:.1f} u{}",
+        shownRadius,
+        m_tool.snapToGrid() ? " [Grid]" : ""));
+    }
+
+    renderCursorOverlay(renderContext, renderBatch, m_dragCamera, m_cursorPos, label);
+  }
+};
+
+class ShiftQuickApplyTracker : public GestureTracker
+{
+public:
+  using Target = std::variant<std::monostate, BevelBrushEdge, BevelPatchEdge>;
+
+private:
+  BevelTool& m_tool;
+  Target m_target;
+  float m_startMouseX = 0.0f;
+  float m_startMouseY = 0.0f;
+  float m_maxMovePx = 0.0f;
+
+public:
+  ShiftQuickApplyTracker(
+    BevelTool& tool, Target target, const InputState& inputState)
+    : m_tool{tool}
+    , m_target{std::move(target)}
+    , m_startMouseX{inputState.mouseX()}
+    , m_startMouseY{inputState.mouseY()}
+  {
+  }
+
+  bool needsPickResult() const override { return false; }
+
+  bool update(const InputState& inputState) override
+  {
+    const float dist = std::hypot(
+      inputState.mouseX() - m_startMouseX, inputState.mouseY() - m_startMouseY);
+    m_maxMovePx = std::max(m_maxMovePx, dist);
+    return true;
+  }
+
+  void end(const InputState&) override
+  {
+    if (m_maxMovePx > 12.0f)
+    {
+      return;
+    }
+    if (const auto* brushEdge = std::get_if<BevelBrushEdge>(&m_target))
+    {
+      m_tool.applyPreloadedBevelToEdge(*brushEdge);
+    }
+    else if (const auto* patchEdge = std::get_if<BevelPatchEdge>(&m_target))
+    {
+      m_tool.applyPreloadedBevelToPatchEdge(*patchEdge);
+    }
+  }
+
+  void cancel() override {}
 };
 
 } // namespace
@@ -116,6 +594,10 @@ const Tool& BevelToolController::tool() const
 
 void BevelToolController::pick(const InputState& inputState, mdl::PickResult& pickResult)
 {
+  if (m_tool.dragging())
+  {
+    return;
+  }
   if (const auto hit = m_tool.pickEdge(
         inputState.pickRay(),
         inputState.camera(),
@@ -132,9 +614,9 @@ bool BevelToolController::mouseClick(const InputState& inputState)
     return false;
   }
 
+  const bool quickApply = inputState.modifierKeysPressed(ModifierKeys::Shift);
   const bool toggle = inputState.modifierKeysPressed(ModifierKeys::CtrlCmd);
-  if (
-    !toggle && !inputState.modifierKeysPressed(ModifierKeys::None))
+  if (!quickApply && !toggle && !inputState.modifierKeysPressed(ModifierKeys::None))
   {
     return false;
   }
@@ -142,6 +624,24 @@ bool BevelToolController::mouseClick(const InputState& inputState)
   using namespace mdl::HitFilters;
   const auto& hit = inputState.pickResult().first(
     type(BevelTool::BrushEdgeHitType | BevelTool::PatchEdgeHitType));
+
+  if (quickApply)
+  {
+    if (hit.isMatch())
+    {
+      if (hit.hasType(BevelTool::BrushEdgeHitType))
+      {
+        m_tool.applyPreloadedBevelToEdge(hit.target<BevelBrushEdge>());
+      }
+      else if (hit.hasType(BevelTool::PatchEdgeHitType))
+      {
+        m_tool.applyPreloadedBevelToPatchEdge(hit.target<BevelPatchEdge>());
+      }
+    }
+    // Always consume Shift+click so SelectionTool never switches selection to faces.
+    return true;
+  }
+
   if (!hit.isMatch())
   {
     if (!toggle)
@@ -169,6 +669,17 @@ bool BevelToolController::mouseClick(const InputState& inputState)
   return false;
 }
 
+bool BevelToolController::mouseDoubleClick(const InputState& inputState)
+{
+  if (
+    inputState.mouseButtonsPressed(MouseButtons::Left)
+    && inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    return mouseClick(inputState);
+  }
+  return false;
+}
+
 std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
   const InputState& inputState)
 {
@@ -177,19 +688,40 @@ std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
     return nullptr;
   }
 
+  using namespace mdl::HitFilters;
+  const auto& hit = inputState.pickResult().first(
+    type(BevelTool::BrushEdgeHitType | BevelTool::PatchEdgeHitType));
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    if (hit.isMatch())
+    {
+      if (hit.hasType(BevelTool::BrushEdgeHitType))
+      {
+        return std::make_unique<ShiftQuickApplyTracker>(
+          m_tool, hit.target<BevelBrushEdge>(), inputState);
+      }
+      if (hit.hasType(BevelTool::PatchEdgeHitType))
+      {
+        return std::make_unique<ShiftQuickApplyTracker>(
+          m_tool, hit.target<BevelPatchEdge>(), inputState);
+      }
+    }
+    return std::make_unique<ShiftQuickApplyTracker>(
+      m_tool, std::monostate{}, inputState);
+  }
+
   if (!inputState.modifierKeysPressed(ModifierKeys::None))
   {
     return nullptr;
   }
 
-  using namespace mdl::HitFilters;
-  const auto& hit = inputState.pickResult().first(
-    type(BevelTool::BrushEdgeHitType | BevelTool::PatchEdgeHitType));
   if (!hit.isMatch())
   {
     return nullptr;
   }
 
+  BevelDragFrame frame;
   if (hit.hasType(BevelTool::BrushEdgeHitType))
   {
     const auto& edge = hit.target<BevelBrushEdge>();
@@ -197,6 +729,7 @@ std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
     {
       m_tool.selectEdge(edge.brushNode, edge.segment, false);
     }
+    frame = makeBrushDragFrame(edge, hit.hitPoint());
   }
   else if (hit.hasType(BevelTool::PatchEdgeHitType))
   {
@@ -205,6 +738,7 @@ std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
     {
       m_tool.selectPatchEdge(patchEdge.patchNode, patchEdge.side, false);
     }
+    frame = makePatchDragFrame(patchEdge, hit.hitPoint());
   }
 
   if (!m_tool.hasSelectedEdges())
@@ -212,7 +746,7 @@ std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
     return nullptr;
   }
 
-  return std::make_unique<BevelGestureTracker>(m_tool, inputState);
+  return std::make_unique<BevelGestureTracker>(m_tool, std::move(frame), inputState);
 }
 
 void BevelToolController::setRenderOptions(

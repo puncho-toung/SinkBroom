@@ -26,6 +26,7 @@
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
+#include "mdl/BrushGeometry.h"
 #include "mdl/BrushNode.h"
 #include "mdl/BrushSnap.h"
 #include "mdl/BrushVertexIndex.h"
@@ -67,6 +68,8 @@
 #include "kd/string_format.h"
 #include "kd/task_manager.h"
 #include "kd/vector_utils.h"
+
+#include "vm/constants.h"
 
 #include <algorithm>
 #include <atomic>
@@ -320,7 +323,39 @@ bool transformSelection(
   {
     const auto selectedVertexPositions =
       VertexHandle::getPositions(map.nodeHandles().selectedHandles<VertexHandle>());
-    return transformVertices(map, selectedVertexPositions, transformation).success;
+    const auto vertexCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedVertexPositions.size(), "Rotate Brush Vertex", "Rotate Brush Vertices")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    return transformVertices(
+             map, selectedVertexPositions, transformation, vertexCommandName)
+      .success;
+  }
+  if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
+  {
+    const auto selectedEdgePositions =
+      EdgeHandle::getPositions(map.nodeHandles().selectedHandles<EdgeHandle>());
+    const auto edgeCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedEdgePositions.size(), "Rotate Brush Edge", "Rotate Brush Edges")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    return transformEdges(map, selectedEdgePositions, transformation, edgeCommandName);
+  }
+  if (map.nodeHandles().anyHandleSelected<FaceHandle>())
+  {
+    const auto selectedFacePositions =
+      FaceHandle::getPositions(map.nodeHandles().selectedHandles<FaceHandle>());
+    const auto faceCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedFacePositions.size(), "Rotate Brush Face", "Rotate Brush Faces")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    return transformFaces(map, selectedFacePositions, transformation, faceCommandName);
   }
 
   auto nodesToTransform = std::vector<Node*>{};
@@ -948,7 +983,10 @@ std::vector<BrushNode*> collectCandidateSelectedBrushesForVertices(
 } // namespace
 
 TransformVerticesResult transformVertices(
-  Map& map, const std::vector<vm::vec3d>& vertexPositions, const vm::mat4x4d& transform)
+  Map& map,
+  const std::vector<vm::vec3d>& vertexPositions,
+  const vm::mat4x4d& transform,
+  const std::string& commandName)
 {
   const auto candidates = collectCandidateSelectedBrushesForVertices(map, vertexPositions);
   auto newVertexPositions = std::vector<vm::vec3d>{};
@@ -1011,15 +1049,21 @@ TransformVerticesResult transformVertices(
     return {true, hasRemainingVertices};
   }
 
-  auto commandName =
-    kdl::str_plural(vertexPositions.size(), "Move Brush Vertex", "Move Brush Vertices");
-  auto transaction = Transaction{map, commandName};
+  auto actualCommandName =
+    commandName.empty()
+      ? kdl::str_plural(
+          vertexPositions.size(), "Move Brush Vertex", "Move Brush Vertices")
+      : commandName;
+  auto transaction = Transaction{map, actualCommandName};
 
   const auto changedLinkedGroups = collectContainingGroups(
     newNodes | std::views::keys | kdl::ranges::to<std::vector>());
 
   auto command = std::make_unique<BrushVertexCommand>(
-    std::move(commandName), std::move(newNodes), vertexPositions, newVertexPositions);
+    std::move(actualCommandName),
+    std::move(newNodes),
+    vertexPositions,
+    newVertexPositions);
 
   if (!map.executeAndStore(std::move(command)))
   {
@@ -1038,7 +1082,10 @@ TransformVerticesResult transformVertices(
 }
 
 bool transformEdges(
-  Map& map, const std::vector<vm::segment3d>& edgePositions, const vm::mat4x4d& transform)
+  Map& map,
+  const std::vector<vm::segment3d>& edgePositions,
+  const vm::mat4x4d& transform,
+  const std::string& commandName)
 {
   const auto queryBounds =
     buildHandleQueryBounds(edgePositions.size(), [&](const size_t i, auto& builder) {
@@ -1112,15 +1159,17 @@ bool transformEdges(
 
   kdl::vec_sort_and_remove_duplicates(newEdgePositions);
 
-  const auto commandName =
-    kdl::str_plural(edgePositions.size(), "Move Brush Edge", "Move Brush Edges");
-  auto transaction = Transaction{map, commandName};
+  const auto actualCommandName =
+    commandName.empty()
+      ? kdl::str_plural(edgePositions.size(), "Move Brush Edge", "Move Brush Edges")
+      : commandName;
+  auto transaction = Transaction{map, actualCommandName};
 
   const auto changedLinkedGroups = collectContainingGroups(
     newNodes | std::views::keys | kdl::ranges::to<std::vector>());
 
   const auto result = map.executeAndStore(std::make_unique<BrushEdgeCommand>(
-    commandName, std::move(newNodes), edgePositions, newEdgePositions));
+    actualCommandName, std::move(newNodes), edgePositions, newEdgePositions));
 
   if (!result)
   {
@@ -1133,7 +1182,10 @@ bool transformEdges(
 }
 
 bool transformFaces(
-  Map& map, const std::vector<vm::polygon3d>& facePositions, const vm::mat4x4d& transform)
+  Map& map,
+  const std::vector<vm::polygon3d>& facePositions,
+  const vm::mat4x4d& transform,
+  const std::string& commandName)
 {
   const auto queryBounds =
     buildHandleQueryBounds(facePositions.size(), [&](const size_t i, auto& builder) {
@@ -1206,15 +1258,17 @@ bool transformFaces(
 
   kdl::vec_sort_and_remove_duplicates(newFacePositions);
 
-  const auto commandName =
-    kdl::str_plural(facePositions.size(), "Move Brush Face", "Move Brush Faces");
-  auto transaction = Transaction{map, commandName};
+  const auto actualCommandName =
+    commandName.empty()
+      ? kdl::str_plural(facePositions.size(), "Move Brush Face", "Move Brush Faces")
+      : commandName;
+  auto transaction = Transaction{map, actualCommandName};
 
   auto changedLinkedGroups = collectContainingGroups(
     newNodes | std::views::keys | kdl::ranges::to<std::vector>());
 
   const auto result = map.executeAndStore(std::make_unique<BrushFaceCommand>(
-    commandName, std::move(newNodes), facePositions, newFacePositions));
+    actualCommandName, std::move(newNodes), facePositions, newFacePositions));
 
   if (!result)
   {
@@ -1224,6 +1278,80 @@ bool transformFaces(
 
   setHasPendingChanges(changedLinkedGroups, true);
   return transaction.commit();
+}
+
+std::optional<vm::vec3d> brushesCenterOfMass(const std::vector<BrushNode*>& brushes)
+{
+  if (brushes.empty())
+  {
+    return std::nullopt;
+  }
+
+  auto totalVol6 = 0.0;
+  auto totalWeightedSum = vm::vec3d{0, 0, 0};
+  auto mergedBounds = std::optional<vm::bbox3d>{};
+
+  for (const auto* brushNode : brushes)
+  {
+    if (!brushNode)
+    {
+      continue;
+    }
+
+    const auto& brush = brushNode->brush();
+    mergedBounds = mergedBounds ? vm::merge(*mergedBounds, brush.bounds()) : brush.bounds();
+
+    const auto origin = brush.bounds().center();
+    auto brushSignedVol6 = 0.0;
+    auto brushWeightedOffset = vm::vec3d{0, 0, 0};
+
+    for (const auto& face : brush.faces())
+    {
+      const auto* faceGeometry = face.geometry();
+      if (!faceGeometry)
+      {
+        continue;
+      }
+
+      const auto& boundary = faceGeometry->boundary();
+      if (boundary.size() < 3u)
+      {
+        continue;
+      }
+
+      const auto* first = boundary.front();
+      const auto a = first->origin()->position() - origin;
+      for (const auto* cur = first->next(); cur->next() != first; cur = cur->next())
+      {
+        const auto b = cur->origin()->position() - origin;
+        const auto c = cur->next()->origin()->position() - origin;
+        const auto signedVol6 = vm::dot(a, vm::cross(b, c));
+        brushSignedVol6 += signedVol6;
+        brushWeightedOffset =
+          brushWeightedOffset + signedVol6 * 0.25 * (a + b + c);
+      }
+    }
+
+    if (std::abs(brushSignedVol6) > vm::Cd::almost_zero())
+    {
+      const auto absVol6 = std::abs(brushSignedVol6);
+      const auto brushCenter = origin + brushWeightedOffset / brushSignedVol6;
+      totalVol6 += absVol6;
+      totalWeightedSum = totalWeightedSum + absVol6 * brushCenter;
+    }
+  }
+
+  if (totalVol6 > vm::Cd::almost_zero())
+  {
+    return totalWeightedSum / totalVol6;
+  }
+
+  if (mergedBounds)
+  {
+    return mergedBounds->center();
+  }
+
+  return std::nullopt;
 }
 
 bool addVertex(Map& map, const vm::vec3d& vertexPosition)
@@ -2762,6 +2890,8 @@ bool canUsePictureDrag(const Map& map, const size_t threshold)
   if (
     !selection.brushFaces.empty()
     || map.nodeHandles().anyHandleSelected<VertexHandle>()
+    || map.nodeHandles().anyHandleSelected<EdgeHandle>()
+    || map.nodeHandles().anyHandleSelected<FaceHandle>()
     || selection.allBrushes().size() <= threshold)
   {
     return false;

@@ -46,6 +46,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CrashDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CrashReporter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CurrentGameIndicator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CurveShapeToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CyclingMapView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DialogButtonLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DialogHeader.cpp
@@ -86,6 +87,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameEngineProfileManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GamesPreferencePane.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/GameToolAutoDetect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GeometryToolsPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotEditorRegistry.cpp
@@ -115,6 +117,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LayerEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LayerListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightEditorPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LightPresetsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LimitedKeySequenceEdit.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapDocumentActionCache.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapInspector.cpp
@@ -161,13 +164,13 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QStyleUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QThreadUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QWidgetUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/QuickCompileDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RadialMenuWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocumentListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocuments.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RenderView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ReplaceMaterialDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RotateToolPage.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/SweepToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TerrainPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SavePrefabDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolPage.cpp
@@ -264,6 +267,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CrashDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CrashReporter.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CurrentGameIndicator.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CurveShapeToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CyclingMapView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DialogButtonLayout.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/DialogHeader.h
@@ -304,6 +308,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameEngineProfileManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GamesPreferencePane.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GameToolAutoDetect.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GeometryToolsPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotBrowser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HotspotEditorRegistry.h
@@ -333,6 +338,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LayerEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LayerListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightEditorPanel.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightPresetsPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LimitedKeySequenceEdit.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapDocumentActionCache.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/MapInspector.h
@@ -382,13 +388,13 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QThreadUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QVecUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QWidgetUtils.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QuickCompileDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RadialMenuWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocumentListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocuments.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RenderView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ReplaceMaterialDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RotateToolPage.h
-    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SweepToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TerrainPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SavePrefabDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolPage.h

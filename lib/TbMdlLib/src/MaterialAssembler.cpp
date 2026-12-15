@@ -21,6 +21,7 @@
 
 #include "img/DecodeImage.h"
 #include "img/SaveImage.h"
+#include "mdl/IdTech4MaterialName.h"
 
 #include "kd/string_compare.h"
 #include "kd/string_format.h"
@@ -29,10 +30,13 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
 #include <cctype>
 #include <fstream>
+#include <iterator>
 #include <set>
 #include <sstream>
+#include <unordered_set>
 
 namespace tb::mdl
 {
@@ -82,16 +86,6 @@ std::string trimCopy(std::string_view sv)
   return std::string{sv.substr(b, e - b)};
 }
 
-std::string stripComment(std::string_view line)
-{
-  const auto pos = line.find("//");
-  if (pos != std::string_view::npos)
-  {
-    return trimCopy(line.substr(0, pos));
-  }
-  return trimCopy(line);
-}
-
 std::optional<std::filesystem::path> resolveImagePathInModRoot(
   const std::filesystem::path& modRoot, std::string_view relPath)
 {
@@ -117,6 +111,474 @@ std::optional<std::filesystem::path> resolveImagePathInModRoot(
     }
   }
   return std::nullopt;
+}
+
+// ---------------------------------------------------------------------------------------
+// Decl lexer & splitter (mirrors Doom3MaterialParser's idDeclFile::LoadAndParse rules)
+// ---------------------------------------------------------------------------------------
+
+enum class MtrTokenKind
+{
+  Name,
+  Number,
+  String,
+  Punct,
+  Eof,
+};
+
+struct MtrToken
+{
+  MtrTokenKind kind = MtrTokenKind::Eof;
+  std::string_view text;
+  size_t rawStart = 0;
+  size_t rawEnd = 0;
+};
+
+struct MtrDeclSpan
+{
+  std::string name;
+  size_t start = 0;
+  size_t end = 0;
+  bool isMaterial = false;
+  bool terminated = true;
+};
+
+// clang-format off
+constexpr auto MtrDeclTypes = std::to_array<std::string_view>({
+  "table", "material", "skin", "entityDef", "sound", "mapDef", "fx", "particle",
+  "articulatedFigure", "pda", "email", "video", "audio", "model", "export",
+});
+// clang-format on
+
+bool isMtrWhitespace(const char c)
+{
+  const auto u = static_cast<unsigned char>(c);
+  return u <= ' ' || u >= 0x80;
+}
+
+bool isMtrDigit(const char c)
+{
+  return c >= '0' && c <= '9';
+}
+
+bool isMtrLetter(const char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z');
+}
+
+bool isMtrNameChar(const char c)
+{
+  return isMtrLetter(c) || isMtrDigit(c) || c == '_' || c == '/' || c == '\\' || c == ':'
+         || c == '.';
+}
+
+void skipMtrWhitespaceAndComments(const std::string_view str, size_t& pos)
+{
+  while (pos < str.size())
+  {
+    const auto c = str[pos];
+    if (isMtrWhitespace(c))
+    {
+      ++pos;
+    }
+    else if (c == '/' && pos + 1 < str.size() && str[pos + 1] == '/')
+    {
+      pos += 2;
+      while (pos < str.size() && str[pos] != '\n')
+      {
+        ++pos;
+      }
+    }
+    else if (c == '/' && pos + 1 < str.size() && str[pos + 1] == '*')
+    {
+      auto p = pos + 2;
+      while (p < str.size() && !(str[p] == '/' && str[p - 1] == '*'))
+      {
+        ++p;
+      }
+      pos = p < str.size() ? p + 1 : str.size();
+    }
+    else
+    {
+      break;
+    }
+  }
+}
+
+std::vector<MtrToken> tokenizeMtr(const std::string_view str)
+{
+  auto tokens = std::vector<MtrToken>{};
+  tokens.reserve(str.size() / 4 + 1);
+  size_t pos = 0;
+
+  while (true)
+  {
+    skipMtrWhitespaceAndComments(str, pos);
+    if (pos >= str.size())
+    {
+      tokens.push_back(MtrToken{MtrTokenKind::Eof, {}, str.size(), str.size()});
+      return tokens;
+    }
+
+    const auto start = pos;
+    const auto c = str[pos];
+    const auto next = (pos + 1 < str.size()) ? str[pos + 1] : '\0';
+
+    if (c == '"' || c == '\'')
+    {
+      const auto quote = c;
+      ++pos;
+      const auto textStart = pos;
+      while (pos < str.size() && str[pos] != quote && str[pos] != '\n')
+      {
+        ++pos;
+      }
+      const auto textEnd = pos;
+      if (pos < str.size() && str[pos] == quote)
+      {
+        ++pos;
+      }
+      tokens.push_back(MtrToken{
+        MtrTokenKind::String, str.substr(textStart, textEnd - textStart), start, pos});
+    }
+    else if (isMtrDigit(c) || (c == '.' && isMtrDigit(next)))
+    {
+      while (
+        pos < str.size()
+        && (isMtrDigit(str[pos]) || str[pos] == '.' || isMtrLetter(str[pos])))
+      {
+        ++pos;
+      }
+      tokens.push_back(
+        MtrToken{MtrTokenKind::Number, str.substr(start, pos - start), start, pos});
+    }
+    else if (isMtrLetter(c) || c == '_' || c == '/' || c == '\\' || c == '.')
+    {
+      ++pos;
+      while (pos < str.size() && isMtrNameChar(str[pos]))
+      {
+        ++pos;
+      }
+      tokens.push_back(
+        MtrToken{MtrTokenKind::Name, str.substr(start, pos - start), start, pos});
+    }
+    else
+    {
+      ++pos;
+      tokens.push_back(MtrToken{MtrTokenKind::Punct, str.substr(start, 1), start, pos});
+    }
+  }
+}
+
+struct SkippedMtrSection
+{
+  size_t nextIndex;
+  size_t closeBraceEnd;
+  bool terminated;
+};
+
+SkippedMtrSection skipMtrBraced(
+  const std::vector<MtrToken>& tokens, size_t i, int depth)
+{
+  do
+  {
+    const auto& tok = tokens[i];
+    if (tok.kind == MtrTokenKind::Eof)
+    {
+      return {i, tok.rawEnd, false};
+    }
+    ++i;
+    if (tok.kind == MtrTokenKind::Punct && tok.text == "{")
+    {
+      ++depth;
+    }
+    else if (tok.kind == MtrTokenKind::Punct && tok.text == "}")
+    {
+      --depth;
+    }
+  } while (depth != 0);
+
+  return {i, tokens[i - 1].rawEnd, true};
+}
+
+std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
+{
+  const auto tokens = tokenizeMtr(mtrText);
+  auto result = std::vector<MtrDeclSpan>{};
+
+  size_t i = 0;
+  while (tokens[i].kind != MtrTokenKind::Eof)
+  {
+    const auto& first = tokens[i];
+    const auto declStart = first.rawStart;
+    const auto typeIt = std::ranges::find_if(MtrDeclTypes, [&](const auto& t) {
+      return first.text.size() == t.size() && kdl::ci::str_is_equal(first.text, t);
+    });
+    if (typeIt != MtrDeclTypes.end())
+    {
+      ++i;
+    }
+    else if (first.text == "{")
+    {
+      i = skipMtrBraced(tokens, i + 1, 1).nextIndex;
+      continue;
+    }
+
+    const auto& nameToken = tokens[i];
+    if (nameToken.kind == MtrTokenKind::Eof)
+    {
+      break;
+    }
+    ++i;
+
+    if (nameToken.text == "{")
+    {
+      i = skipMtrBraced(tokens, i, 1).nextIndex;
+      continue;
+    }
+
+    if (typeIt != MtrDeclTypes.end() && *typeIt == "export")
+    {
+      const auto section = skipMtrBraced(tokens, i, 0);
+      i = section.nextIndex;
+      result.push_back(MtrDeclSpan{
+        .name = std::string{nameToken.text},
+        .start = declStart,
+        .end = section.closeBraceEnd,
+        .isMaterial = false,
+        .terminated = section.terminated,
+      });
+      continue;
+    }
+
+    const auto& open = tokens[i];
+    if (open.kind == MtrTokenKind::Eof)
+    {
+      break;
+    }
+    ++i;
+
+    if (open.text != "{")
+    {
+      continue;
+    }
+
+    const auto section = open.kind == MtrTokenKind::Punct
+                           ? skipMtrBraced(tokens, i, 1)
+                           : SkippedMtrSection{i, open.rawEnd, true};
+    i = section.nextIndex;
+
+    const auto isMaterial = (typeIt == MtrDeclTypes.end() || *typeIt == "material");
+    result.push_back(MtrDeclSpan{
+      .name = std::string{nameToken.text},
+      .start = declStart,
+      .end = section.closeBraceEnd,
+      .isMaterial = isMaterial,
+      .terminated = section.terminated,
+    });
+  }
+
+  return result;
+}
+
+std::string_view detectLineEnding(const std::string_view text)
+{
+  const auto nl = text.find('\n');
+  if (nl != std::string_view::npos && nl > 0 && text[nl - 1] == '\r')
+  {
+    return "\r\n";
+  }
+  return "\n";
+}
+
+std::string normalizeLineEndings(const std::string_view text, const std::string_view eol)
+{
+  auto out = std::string{};
+  out.reserve(text.size() + 32u);
+  for (size_t i = 0; i < text.size(); ++i)
+  {
+    if (text[i] == '\r')
+    {
+      if (i + 1 < text.size() && text[i + 1] == '\n')
+      {
+        ++i;
+      }
+      out += eol;
+    }
+    else if (text[i] == '\n')
+    {
+      out += eol;
+    }
+    else
+    {
+      out.push_back(text[i]);
+    }
+  }
+  return out;
+}
+
+std::string stripSingleTrailingNewline(std::string text)
+{
+  if (!text.empty() && text.back() == '\n')
+  {
+    text.pop_back();
+    if (!text.empty() && text.back() == '\r')
+    {
+      text.pop_back();
+    }
+  }
+  return text;
+}
+
+std::string joinTokenArgs(
+  const std::vector<MtrToken>& tokens, const size_t firstIdx, const size_t endIdx)
+{
+  auto out = std::string{};
+  for (size_t i = firstIdx; i < endIdx; ++i)
+  {
+    if (i > firstIdx && tokens[i].rawStart > tokens[i - 1].rawEnd)
+    {
+      out.push_back(' ');
+    }
+    out.append(tokens[i].text);
+  }
+  return out;
+}
+
+Result<std::string> readTextFile(const std::filesystem::path& path)
+{
+  auto in = std::ifstream{path, std::ios::binary};
+  if (!in.is_open())
+  {
+    return Error{fmt::format("Could not open material file '{}'", path.string())};
+  }
+  return std::string{
+    std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+}
+
+Result<void> writeTextFileAtomic(
+  const std::filesystem::path& path, const std::string_view text)
+{
+  auto tmpPath = path;
+  tmpPath += ".tmp";
+
+  auto cleanupTmp = [&]() {
+    auto removeEc = std::error_code{};
+    std::filesystem::remove(tmpPath, removeEc);
+  };
+
+  {
+    auto out = std::ofstream{tmpPath, std::ios::binary | std::ios::trunc};
+    if (!out.is_open())
+    {
+      return Error{
+        fmt::format("Could not create temporary material file '{}'", tmpPath.string())};
+    }
+    out.write(text.data(), static_cast<std::streamsize>(text.size()));
+    out.flush();
+    if (!out)
+    {
+      out.close();
+      cleanupTmp();
+      return Error{
+        fmt::format("Failed writing temporary material file '{}'", tmpPath.string())};
+    }
+    out.close();
+    if (out.fail())
+    {
+      cleanupTmp();
+      return Error{
+        fmt::format("Failed closing temporary material file '{}'", tmpPath.string())};
+    }
+  }
+
+  auto ec = std::error_code{};
+  std::filesystem::rename(tmpPath, path, ec);
+  if (ec)
+  {
+    cleanupTmp();
+    return Error{fmt::format(
+      "Could not replace material file '{}': {}", path.string(), ec.message())};
+  }
+
+  return kdl::void_success;
+}
+
+bool isDirectlyInDirectory(
+  const std::filesystem::path& filePath, const std::filesystem::path& dir)
+{
+  if (filePath.empty())
+  {
+    return false;
+  }
+  const auto normalized = filePath.lexically_normal();
+  if (!normalized.has_parent_path())
+  {
+    return false;
+  }
+  const auto parent = normalized.parent_path();
+  auto ec = std::error_code{};
+  if (std::filesystem::equivalent(parent, dir, ec) && !ec)
+  {
+    return true;
+  }
+
+  ec.clear();
+  auto absParent = std::filesystem::weakly_canonical(parent, ec);
+  if (ec)
+  {
+    absParent = parent;
+    ec.clear();
+  }
+  auto absDir = std::filesystem::weakly_canonical(dir, ec);
+  if (ec)
+  {
+    absDir = dir.lexically_normal();
+  }
+  return absParent == absDir;
+}
+
+size_t declLineStart(const std::string_view mtrText, const size_t declStart)
+{
+  auto p = declStart;
+  while (p > 0 && (mtrText[p - 1] == ' ' || mtrText[p - 1] == '\t'))
+  {
+    --p;
+  }
+  if (p == 0 || mtrText[p - 1] == '\n')
+  {
+    return p;
+  }
+  return declStart;
+}
+
+std::string normalizeLineForCompare(const std::string_view line)
+{
+  auto out = std::string{};
+  out.reserve(line.size());
+  bool inSpace = true;
+  for (const char ch : line)
+  {
+    const auto u = static_cast<unsigned char>(ch);
+    if (std::isspace(u))
+    {
+      if (!inSpace)
+      {
+        out.push_back(' ');
+        inSpace = true;
+      }
+    }
+    else
+    {
+      out.push_back(static_cast<char>(std::tolower(u)));
+      inSpace = false;
+    }
+  }
+  if (!out.empty() && out.back() == ' ')
+  {
+    out.pop_back();
+  }
+  return out;
 }
 
 } // namespace
@@ -515,6 +977,310 @@ std::string materialMtrFilename(const std::string_view folder, const std::string
   return flat + "_" + cleanName + ".mtr";
 }
 
+std::string sanitizeMtrFileName(const std::string_view raw)
+{
+  auto trimmed = trimCopy(raw);
+  if (trimmed.empty())
+  {
+    return {};
+  }
+  if (
+    trimmed.find('/') != std::string::npos || trimmed.find('\\') != std::string::npos)
+  {
+    return {};
+  }
+  if (kdl::ci::str_is_suffix(trimmed, ".mtr"))
+  {
+    trimmed.resize(trimmed.size() - 4u);
+  }
+
+  auto stem = std::string{};
+  stem.reserve(trimmed.size());
+  for (const char ch : trimmed)
+  {
+    const auto u = static_cast<unsigned char>(ch);
+    if (std::isalnum(u))
+    {
+      stem.push_back(static_cast<char>(std::tolower(u)));
+    }
+    else if (ch == '_' || ch == '-')
+    {
+      stem.push_back(ch);
+    }
+  }
+  if (stem.empty())
+  {
+    return {};
+  }
+  return stem + ".mtr";
+}
+
+std::vector<std::string> listMaterialMtrFiles(const std::filesystem::path& modRoot)
+{
+  const auto matDir = modRoot / "materials";
+  auto ec = std::error_code{};
+  if (!std::filesystem::is_directory(matDir, ec))
+  {
+    return {};
+  }
+
+  auto files = std::vector<std::string>{};
+  for (auto it = std::filesystem::directory_iterator{
+         matDir, std::filesystem::directory_options::skip_permission_denied, ec};
+       !ec && it != std::filesystem::directory_iterator{};
+       it.increment(ec))
+  {
+    if (it->is_regular_file(ec))
+    {
+      const auto& p = it->path();
+      if (kdl::ci::str_is_equal(p.extension().string(), ".mtr"))
+      {
+        files.push_back(p.filename().string());
+      }
+    }
+  }
+
+  std::ranges::sort(files, [](const auto& lhs, const auto& rhs) {
+    const auto cmp = kdl::ci::str_compare(lhs, rhs);
+    return cmp != 0 ? cmp < 0 : lhs < rhs;
+  });
+  return files;
+}
+
+std::vector<std::string> listMaterialDeclNames(const std::string_view mtrText)
+{
+  auto names = std::vector<std::string>{};
+  auto seenCanonical = std::unordered_set<std::string>{};
+  for (const auto& decl : splitMtrDecls(mtrText))
+  {
+    if (!decl.isMaterial)
+    {
+      continue;
+    }
+    if (seenCanonical.insert(canonicalIdTech4DeclName(decl.name)).second)
+    {
+      names.push_back(decl.name);
+    }
+  }
+  return names;
+}
+
+std::optional<std::string> materialDeclText(
+  const std::string_view mtrText, const std::string_view declPath)
+{
+  const auto targetCanonical = canonicalIdTech4DeclName(declPath);
+  for (const auto& decl : splitMtrDecls(mtrText))
+  {
+    if (decl.isMaterial && canonicalIdTech4DeclName(decl.name) == targetCanonical)
+    {
+      const auto start = declLineStart(mtrText, decl.start);
+      return std::string{mtrText.substr(start, decl.end - start)};
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<std::string> materialDeclLinesLost(
+  const std::string_view existingDeclText, const std::string_view newDeclText)
+{
+  auto visitLines = [](const std::string_view text, auto&& fn) {
+    size_t pos = 0;
+    while (pos <= text.size())
+    {
+      const auto nl = text.find('\n', pos);
+      const auto end = (nl == std::string_view::npos) ? text.size() : nl;
+      fn(text.substr(pos, end - pos));
+      if (nl == std::string_view::npos)
+      {
+        break;
+      }
+      pos = nl + 1;
+    }
+  };
+
+  auto newLines = std::unordered_set<std::string>{};
+  visitLines(newDeclText, [&](const std::string_view line) {
+    const auto norm = normalizeLineForCompare(line);
+    if (!norm.empty())
+    {
+      newLines.insert(norm);
+    }
+  });
+
+  auto lost = std::vector<std::string>{};
+  visitLines(existingDeclText, [&](const std::string_view line) {
+    auto trimmed = trimCopy(line);
+    if (trimmed.empty() || trimmed == "{" || trimmed == "}")
+    {
+      return;
+    }
+    const auto norm = normalizeLineForCompare(trimmed);
+    if (!newLines.contains(norm))
+    {
+      lost.push_back(std::move(trimmed));
+    }
+  });
+  return lost;
+}
+
+std::string upsertMaterialDecl(
+  const std::string_view mtrText,
+  const std::string_view declPath,
+  const std::string_view declText)
+{
+  const auto eol = detectLineEnding(mtrText);
+  const auto decls = splitMtrDecls(mtrText);
+  const auto targetCanonical = canonicalIdTech4DeclName(declPath);
+
+  for (const auto& decl : decls)
+  {
+    if (decl.isMaterial && canonicalIdTech4DeclName(decl.name) == targetCanonical)
+    {
+      const auto replaceStart = declLineStart(mtrText, decl.start);
+      const auto replacement =
+        stripSingleTrailingNewline(normalizeLineEndings(declText, eol));
+      auto out = std::string{};
+      out.reserve(mtrText.size() + replacement.size());
+      out.append(mtrText.substr(0, replaceStart));
+      out.append(replacement);
+      out.append(mtrText.substr(decl.end));
+      return out;
+    }
+  }
+
+  auto appended = normalizeLineEndings(declText, eol);
+  if (!appended.empty() && !appended.ends_with(eol))
+  {
+    appended += eol;
+  }
+
+  if (mtrText.empty())
+  {
+    return appended;
+  }
+
+  const auto endsWithDoubleEol =
+    (mtrText.size() >= 2 && mtrText[mtrText.size() - 1] == '\n'
+     && (mtrText[mtrText.size() - 2] == '\n'
+         || (mtrText.size() >= 4 && mtrText[mtrText.size() - 2] == '\r'
+             && mtrText[mtrText.size() - 3] == '\n')));
+  const auto endsWithSingleEol = mtrText.back() == '\n';
+
+  auto out = std::string{};
+  out.reserve(mtrText.size() + appended.size() + 4u);
+  out.append(mtrText);
+  if (!endsWithDoubleEol)
+  {
+    out.append(eol);
+    if (!endsWithSingleEol)
+    {
+      out.append(eol);
+    }
+  }
+  out.append(appended);
+  return out;
+}
+
+std::string removeMaterialDecl(
+  const std::string_view mtrText, const std::string_view declPath)
+{
+  const auto decls = splitMtrDecls(mtrText);
+  const auto targetCanonical = canonicalIdTech4DeclName(declPath);
+
+  for (const auto& decl : decls)
+  {
+    if (decl.isMaterial && canonicalIdTech4DeclName(decl.name) == targetCanonical)
+    {
+      auto removeStart = decl.start;
+      auto p = removeStart;
+      while (p > 0 && (mtrText[p - 1] == ' ' || mtrText[p - 1] == '\t'))
+      {
+        --p;
+      }
+      if (p == 0 || mtrText[p - 1] == '\n')
+      {
+        removeStart = p;
+      }
+
+      auto removeEnd = decl.end;
+      auto q = removeEnd;
+      while (q < mtrText.size() && (mtrText[q] == ' ' || mtrText[q] == '\t'))
+      {
+        ++q;
+      }
+      if (
+        q < mtrText.size() && mtrText[q] == '\r' && q + 1 < mtrText.size()
+        && mtrText[q + 1] == '\n')
+      {
+        removeEnd = q + 2;
+      }
+      else if (q < mtrText.size() && mtrText[q] == '\n')
+      {
+        removeEnd = q + 1;
+      }
+      else if (q == mtrText.size())
+      {
+        removeEnd = q;
+      }
+
+      auto removedLeadingBlank = false;
+      if (removeStart > 0 && mtrText[removeStart - 1] == '\n')
+      {
+        auto blankStart = removeStart - 1;
+        if (blankStart > 0 && mtrText[blankStart - 1] == '\r')
+        {
+          --blankStart;
+        }
+        while (blankStart > 0
+               && (mtrText[blankStart - 1] == ' ' || mtrText[blankStart - 1] == '\t'))
+        {
+          --blankStart;
+        }
+        if (blankStart == 0 || mtrText[blankStart - 1] == '\n')
+        {
+          removeStart = blankStart;
+          removedLeadingBlank = true;
+        }
+      }
+
+      if (!removedLeadingBlank && removeStart == 0)
+      {
+        auto blankEnd = removeEnd;
+        while (blankEnd < mtrText.size()
+               && (mtrText[blankEnd] == ' ' || mtrText[blankEnd] == '\t'))
+        {
+          ++blankEnd;
+        }
+        if (
+          blankEnd < mtrText.size() && mtrText[blankEnd] == '\r'
+          && blankEnd + 1 < mtrText.size() && mtrText[blankEnd + 1] == '\n')
+        {
+          removeEnd = blankEnd + 2;
+        }
+        else if (blankEnd < mtrText.size() && mtrText[blankEnd] == '\n')
+        {
+          removeEnd = blankEnd + 1;
+        }
+      }
+
+      auto out = std::string{};
+      out.reserve(mtrText.size());
+      out.append(mtrText.substr(0, removeStart));
+      out.append(mtrText.substr(removeEnd));
+      return out;
+    }
+  }
+
+  return std::string{mtrText};
+}
+
+bool mtrTextHasNoDecl(const std::string_view mtrText)
+{
+  size_t pos = 0;
+  skipMtrWhitespaceAndComments(mtrText, pos);
+  return pos >= mtrText.size();
+}
+
 std::string materialTextureStagePath(
   const std::string_view folder,
   const std::string_view name,
@@ -894,7 +1660,8 @@ Result<img::Image> loadImageFromDiskPath(const std::filesystem::path& path)
 Result<SavedMaterialResult> saveAssembledMaterial(
   const std::filesystem::path& modRoot,
   const MaterialAssemblerSpec& spec,
-  const MaterialAssemblerImages& images)
+  const MaterialAssemblerImages& images,
+  std::string mtrFileName)
 {
   const auto cleanName = sanitizeMaterialIdentifier(spec.name);
   const auto cleanFolder = sanitizeMaterialFolder(spec.folder);
@@ -908,7 +1675,16 @@ Result<SavedMaterialResult> saveAssembledMaterial(
   }
 
   const auto declPath = materialDeclPath(cleanFolder, cleanName);
-  const auto mtrFilename = materialMtrFilename(cleanFolder, cleanName);
+  const auto mtrFilename = mtrFileName.empty()
+                             ? materialMtrFilename(cleanFolder, cleanName)
+                             : sanitizeMtrFileName(mtrFileName);
+  if (mtrFilename.empty())
+  {
+    return Error{fmt::format(
+      "Invalid material file name '{}': must use valid characters and no folder separators",
+      mtrFileName)};
+  }
+
   const auto texDir =
     cleanFolder.empty()
       ? (modRoot / "textures")
@@ -997,16 +1773,69 @@ Result<SavedMaterialResult> saveAssembledMaterial(
   }
 
   const auto mtrText = generateMaterialMtrText(spec, presence);
+  auto existingMtrText = std::string{};
+  if (std::filesystem::is_regular_file(result.mtrPath, ec))
   {
-    auto out = std::ofstream{result.mtrPath, std::ios::binary | std::ios::trunc};
-    if (!out.is_open())
+    auto readRes = readTextFile(result.mtrPath);
+    if (readRes.is_error())
     {
-      return Error{fmt::format("Could not write material file '{}'", result.mtrPath.string())};
+      return std::get<Error>(readRes.error());
     }
-    out.write(mtrText.data(), static_cast<std::streamsize>(mtrText.size()));
-    if (!out)
+    existingMtrText = std::move(readRes.value());
+  }
+
+  const auto updatedMtrText = upsertMaterialDecl(existingMtrText, declPath, mtrText);
+  if (auto writeRes = writeTextFileAtomic(result.mtrPath, updatedMtrText);
+      writeRes.is_error())
+  {
+    return std::get<Error>(writeRes.error());
+  }
+
+  if (!spec.loadedMtrPath.empty())
+  {
+    if (isDirectlyInDirectory(spec.loadedMtrPath, matDir))
     {
-      return Error{fmt::format("Failed writing material file '{}'", result.mtrPath.string())};
+      const auto& oldMtrPath = spec.loadedMtrPath;
+      auto eqEc = std::error_code{};
+      const auto isSameFile =
+        std::filesystem::equivalent(oldMtrPath, result.mtrPath, eqEc) && !eqEc;
+      if (std::filesystem::is_regular_file(oldMtrPath, ec) && !isSameFile)
+      {
+        auto oldReadRes = readTextFile(oldMtrPath);
+        if (oldReadRes.is_error())
+        {
+          return std::get<Error>(oldReadRes.error());
+        }
+        const auto& oldText = oldReadRes.value();
+        const auto trimmedOldText = removeMaterialDecl(oldText, declPath);
+        if (trimmedOldText != oldText)
+        {
+          if (mtrTextHasNoDecl(trimmedOldText))
+          {
+            std::filesystem::remove(oldMtrPath, ec);
+            if (ec)
+            {
+              return Error{fmt::format(
+                "Could not delete empty material file '{}': {}",
+                oldMtrPath.string(),
+                ec.message())};
+            }
+          }
+          else
+          {
+            if (auto oldWriteRes = writeTextFileAtomic(oldMtrPath, trimmedOldText);
+                oldWriteRes.is_error())
+            {
+              return std::get<Error>(oldWriteRes.error());
+            }
+          }
+          result.movedFromMtrPath = oldMtrPath;
+        }
+      }
+    }
+    else
+    {
+      result.untouchedSourceMtrPath = spec.loadedMtrPath;
     }
   }
 
@@ -1046,19 +1875,59 @@ std::vector<std::string> listExistingMaterialFolders(const std::filesystem::path
 }
 
 Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
-  const std::filesystem::path& modRoot, const std::filesystem::path& mtrPath)
+  const std::filesystem::path& modRoot,
+  const std::filesystem::path& mtrPath,
+  std::optional<std::string> declName)
 {
-  auto in = std::ifstream{mtrPath, std::ios::binary};
-  if (!in.is_open())
+  auto readRes = readTextFile(mtrPath);
+  if (readRes.is_error())
   {
-    return Error{fmt::format("Could not open material file '{}'", mtrPath.string())};
+    return std::get<Error>(readRes.error());
+  }
+  const auto& mtrText = readRes.value();
+
+  const auto decls = splitMtrDecls(mtrText);
+  const auto targetCanonical =
+    declName.has_value()
+      ? std::optional<std::string>{canonicalIdTech4DeclName(*declName)}
+      : std::nullopt;
+  const MtrDeclSpan* targetDecl = nullptr;
+  for (const auto& decl : decls)
+  {
+    if (!decl.isMaterial)
+    {
+      continue;
+    }
+    if (!targetCanonical.has_value() || canonicalIdTech4DeclName(decl.name) == *targetCanonical)
+    {
+      targetDecl = &decl;
+      break;
+    }
+  }
+  if (!targetDecl)
+  {
+    if (declName.has_value())
+    {
+      return Error{fmt::format(
+        "Material declaration '{}' not found in '{}'", *declName, mtrPath.string())};
+    }
+    return Error{fmt::format("No material declaration found in '{}'", mtrPath.string())};
   }
 
+  const auto rawDeclStart = declLineStart(mtrText, targetDecl->start);
+  const auto rawDeclText =
+    std::string{mtrText.substr(rawDeclStart, targetDecl->end - rawDeclStart)};
+  const auto declView = std::string_view{mtrText}.substr(
+    targetDecl->start, targetDecl->end - targetDecl->start);
+  const auto tokens = tokenizeMtr(declView);
+
   auto loaded = LoadedMaterialResult{};
+  loaded.loadedDeclPath = targetDecl->name;
+  loaded.loadedDeclText = rawDeclText;
   auto& spec = loaded.spec;
   auto& images = loaded.images;
 
-  std::string declPath;
+  std::string declPath = targetDecl->name;
   std::string baseColorPath;
   std::string normalPath;
   std::string rmaoPath;
@@ -1067,7 +1936,6 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
   std::vector<std::string> advancedLines;
 
   int braceDepth = 0;
-  bool seenHeader = false;
   bool seenBaseColorMap = false;
   bool seenDiffuseMap = false;
   bool seenRmaoMap = false;
@@ -1156,34 +2024,15 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
     currentStageAlphaTest.reset();
   };
 
-  auto processSegment = [&](const std::string& segment) {
-    const auto trimmed = trimCopy(segment);
-    if (trimmed.empty())
+  auto processLineTokens = [&](const size_t lineFirst, const size_t lineEnd) {
+    if (lineFirst >= lineEnd || braceDepth == 0)
     {
       return;
     }
 
-    if (braceDepth == 0 && !seenHeader)
-    {
-      auto header = trimmed;
-      if (kdl::ci::str_is_prefix(header, "material "))
-      {
-        header = trimCopy(header.substr(9));
-      }
-      if (!header.empty())
-      {
-        declPath = header;
-        seenHeader = true;
-      }
-      return;
-    }
-
-    auto iss = std::istringstream{trimmed};
-    auto tok = std::string{};
-    iss >> tok;
-    auto rest = std::string{};
-    std::getline(iss, rest);
-    rest = trimCopy(rest);
+    const auto tok = std::string{tokens[lineFirst].text};
+    const auto rest =
+      (lineEnd > lineFirst + 1u) ? joinTokenArgs(tokens, lineFirst + 1u, lineEnd) : std::string{};
 
     if (braceDepth == 1)
     {
@@ -1251,7 +2100,9 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
       }
       else if (!kdl::ci::str_is_equal(tok, "stage"))
       {
-        advancedLines.push_back(trimmed);
+        const auto rawLineStart = tokens[lineFirst].rawStart;
+        const auto rawLineEnd = tokens[lineEnd - 1u].rawEnd;
+        advancedLines.emplace_back(declView.substr(rawLineStart, rawLineEnd - rawLineStart));
       }
     }
     else if (braceDepth == 2)
@@ -1278,48 +2129,57 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
     }
   };
 
-  auto rawLine = std::string{};
-  bool doneMaterial = false;
-  while (!doneMaterial && std::getline(in, rawLine))
+  size_t ti = 0;
+  while (tokens[ti].kind != MtrTokenKind::Eof)
   {
-    const auto line = stripComment(rawLine);
-    if (line.empty())
+    if (tokens[ti].kind == MtrTokenKind::Punct && tokens[ti].text == "{")
     {
+      braceDepth = 1;
+      ++ti;
+      break;
+    }
+    ++ti;
+  }
+
+  while (braceDepth > 0 && tokens[ti].kind != MtrTokenKind::Eof)
+  {
+    if (tokens[ti].kind == MtrTokenKind::Punct && tokens[ti].text == "{")
+    {
+      ++braceDepth;
+      ++ti;
+      continue;
+    }
+    if (tokens[ti].kind == MtrTokenKind::Punct && tokens[ti].text == "}")
+    {
+      if (braceDepth == 2)
+      {
+        flushStage();
+      }
+      --braceDepth;
+      ++ti;
       continue;
     }
 
-    size_t pos = 0;
-    while (pos < line.size())
+    const auto lineFirst = ti;
+    auto lineEnd = ti + 1u;
+    while (tokens[lineEnd].kind != MtrTokenKind::Eof)
     {
-      const auto bracePos = line.find_first_of("{}", pos);
-      if (bracePos == std::string::npos)
+      if (
+        tokens[lineEnd].kind == MtrTokenKind::Punct
+        && (tokens[lineEnd].text == "{" || tokens[lineEnd].text == "}"))
       {
-        processSegment(line.substr(pos));
         break;
       }
-      if (bracePos > pos)
+      const auto gap = declView.substr(
+        tokens[lineEnd - 1u].rawEnd, tokens[lineEnd].rawStart - tokens[lineEnd - 1u].rawEnd);
+      if (gap.find('\n') != std::string_view::npos)
       {
-        processSegment(line.substr(pos, bracePos - pos));
+        break;
       }
-      if (line[bracePos] == '{')
-      {
-        ++braceDepth;
-      }
-      else
-      {
-        if (braceDepth == 2)
-        {
-          flushStage();
-        }
-        --braceDepth;
-        if (braceDepth <= 0 && seenHeader)
-        {
-          doneMaterial = true;
-          break; // load first material block
-        }
-      }
-      pos = bracePos + 1u;
+      ++lineEnd;
     }
+    ti = lineEnd;
+    processLineTokens(lineFirst, lineEnd);
   }
 
   if (declPath.empty())
@@ -1348,9 +2208,9 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
     spec.workflow = MaterialWorkflowMode::LegacySpecular;
   }
 
-  // Extract folder & name from declPath ("textures/<folder>/<name>")
-  auto stripped = declPath;
-  if (kdl::ci::str_is_prefix(stripped, "textures/"))
+  // Extract folder & name from canonical declPath ("textures/<folder>/<name>")
+  auto stripped = canonicalIdTech4DeclName(declPath);
+  if (stripped.starts_with("textures/"))
   {
     stripped = stripped.substr(9);
   }
@@ -1400,6 +2260,11 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
   tryLoadSlot(MaterialComponentSlot::RmaoPacked, rmaoPath);
   tryLoadSlot(MaterialComponentSlot::LegacySpecular, specularPath);
   tryLoadSlot(MaterialComponentSlot::Emissive, emissivePath);
+
+  spec.loadedMtrPath = mtrPath;
+  spec.mtrFile = isDirectlyInDirectory(mtrPath, modRoot / "materials")
+                   ? mtrPath.filename().string()
+                   : std::string{};
 
   return loaded;
 }

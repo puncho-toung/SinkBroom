@@ -46,6 +46,7 @@ class BendTool;
 class BevelTool;
 class CreateEntityTool;
 class CreatePrefabTool;
+class CurveShapeTool;
 class DrawShapeTool;
 class MapDocument;
 class ModalExtrudeTool;
@@ -80,6 +81,7 @@ private:
   std::unique_ptr<ClipTool> m_clipTool;
   std::unique_ptr<AssembleBrushTool> m_assembleBrushTool;
   std::unique_ptr<AssemblePatchTool> m_assemblePatchTool;
+  std::unique_ptr<CurveShapeTool> m_curveShapeTool;
   std::unique_ptr<CreateEntityTool> m_createEntityTool;
   std::unique_ptr<CreatePrefabTool> m_createPrefabTool;
   std::unique_ptr<DrawShapeTool> m_drawShapeTool;
@@ -103,8 +105,8 @@ private:
   std::unique_ptr<MarqueeSelectTool> m_marqueeSelectTool;
 
   QWidget* m_emptyToolPage = nullptr;
+  QWidget* m_curveShapeToolPage = nullptr;
   QWidget* m_rotateToolPage = nullptr;
-  QWidget* m_sweepToolPage = nullptr;
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
   QWidget* m_selectToolPage = nullptr;
@@ -129,6 +131,9 @@ public: // tools
 
   const AssemblePatchTool& assemblePatchTool() const;
   AssemblePatchTool& assemblePatchTool();
+
+  const CurveShapeTool& curveShapeTool() const;
+  CurveShapeTool& curveShapeTool();
 
   const CreateEntityTool& createEntityTool() const;
   CreateEntityTool& createEntityTool();
@@ -207,6 +212,11 @@ public: // tools
   void toggleAssemblePatchTool();
   bool assemblePatchToolActive() const;
   void performAssemblePatch();
+
+  bool canToggleCurveShapeTool() const;
+  void toggleCurveShapeTool();
+  bool curveShapeToolActive() const;
+  void performCurveShape();
   void performDrawShape();
 
   bool canToggleClipTool() const;
@@ -226,10 +236,6 @@ public: // tools
   bool canToggleSweepTool() const;
   void toggleSweepTool();
   bool sweepToolActive() const;
-  void moveSweepCenter(const vm::vec3d& delta);
-  void rotateSweepCap(const vm::vec3d& axis, double angle);
-  void scaleSweepCap(double distance);
-  void performSweep();
 
   bool canToggleScaleTool() const;
   void toggleScaleTool();
@@ -315,6 +321,9 @@ public: // tools
    * delta. Returns false if the step is not the volume's, so that the keys move the
    * selection.
    */
+  bool cancel(ToolChain& chain) override;
+  bool deactivateCurrentTool() override;
+
   bool nudgeLightVolumeElement(const vm::vec3d& delta);
 
 private: // Tool related methods
@@ -326,6 +335,7 @@ private: // notification
   void toolActivated(Tool& tool);
   void toolDeactivated(Tool& tool);
   void updateEditorContext();
+  void updateRotateToolComponentMode();
   void documentWasLoaded();
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void lightVolumeToolModeDidChange();

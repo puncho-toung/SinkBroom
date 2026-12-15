@@ -115,6 +115,10 @@ std::string actionContextName(const ActionContext::Type actionContext)
     {
       actionContexts.emplace_back("bezier patch tool");
     }
+    if (actionContext & ActionContext::CurveShapeTool)
+    {
+      actionContexts.emplace_back("curve shape tool");
+    }
     if (actionContext & ActionContext::ClipTool)
     {
       actionContexts.emplace_back("clip tool");

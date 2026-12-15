@@ -38,6 +38,7 @@
 
 #include <fmt/format.h>
 
+#include <utility>
 #include <string>
 
 namespace tb::mdl
@@ -125,8 +126,13 @@ void NodeSerializer::endFile()
 {
   if (m_entityToAdd)
   {
+    // The entity to add is written whatever the strip pattern says. The two are used
+    // together to replace a map's player starts by one at the camera, and the pattern
+    // would otherwise strip the added entity too.
+    auto stripEntityPattern = std::exchange(m_stripEntityPattern, std::nullopt);
     auto entityNode = EntityNode{*m_entityToAdd};
     entity(entityNode, entityNode.entity().properties(), {}, entityNode);
+    m_stripEntityPattern = std::move(stripEntityPattern);
   }
   doEndFile();
 }

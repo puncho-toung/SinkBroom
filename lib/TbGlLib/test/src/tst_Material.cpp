@@ -116,6 +116,23 @@ TEST_CASE("Material")
     CHECK_FALSE(assigned.previewImageMissing());
   }
 
+  SECTION("declFile and setDeclFile")
+  {
+    auto material = Material{"some material", createTextureResource(Texture{4, 4})};
+    CHECK(material.declFile().empty());
+
+    material.setDeclFile("materials/base_wall.mtr");
+    CHECK(material.declFile() == "materials/base_wall.mtr");
+
+    // hand-written move operations carry declFile over
+    auto moved = Material{std::move(material)};
+    CHECK(moved.declFile() == "materials/base_wall.mtr");
+
+    auto assigned = Material{"other material", createTextureResource(Texture{4, 4})};
+    assigned = std::move(moved);
+    CHECK(assigned.declFile() == "materials/base_wall.mtr");
+  }
+
   SECTION("activate and deactivate")
   {
     auto gl = MockGl{};

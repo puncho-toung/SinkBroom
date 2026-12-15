@@ -190,7 +190,7 @@ TEST_CASE("GameConfigParser")
       CHECK(
         (config.compilationTools | std::views::transform(&CompilationTool::name)
          | kdl::ranges::to<std::vector>())
-        == std::vector<std::string>{"rbdmap", "rbdoom3bfg"});
+        == std::vector<std::string>{"rbdmap", "rbdoom3bfg", "aasrouterbake"});
 
       struct ExpectedTag
       {

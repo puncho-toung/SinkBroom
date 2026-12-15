@@ -19,11 +19,16 @@
 
 #pragma once
 
+#include "base/NotifierConnection.h"
 #include "ui/RotateHandle.h"
 #include "ui/RotateHandleController.h"
 #include "ui/Tool.h"
 
 #include "vm/scalar.h"
+#include "vm/vec.h"
+
+#include <memory>
+#include <optional>
 
 namespace tb
 {
@@ -49,25 +54,59 @@ class MapDocument;
 
 class RotateTool : public Tool, public RotateHandleDelegate
 {
+public:
+  enum class ComponentMode
+  {
+    None,
+    Vertex,
+    Edge,
+    Face
+  };
+
 private:
   MapDocument& m_document;
-  RotateHandle m_handle;
+  mutable RotateHandle m_handle;
   double m_angle = vm::to_radians(15.0);
-  // ES S3: above the picture-drag threshold a rotation moves only the preview and
-  // commits one real rotateSelection with the final angle on release.
+  ComponentMode m_componentMode = ComponentMode::None;
+  bool m_dragging = false;
+  bool m_pivotMovedManually = false;
+  bool m_pivotShiftedByTranslate = false;
+  mutable bool m_rotationCenterDirty = false;
+  mutable bool m_rotationCenterNotificationPending = false;
+  // ES S3: above the picture-drag threshold a rotation or translation moves only the
+  // preview and commits one real transform on release.
   bool m_pictureMode = false;
   vm::vec3d m_pictureCenter;
   vm::vec3d m_pictureAxis;
   double m_pictureAngle = 0.0;
+  double m_lastValidAngle = 0.0;
+  vm::vec3d m_lastValidCenter;
+  vm::vec3d m_lastValidAxis;
+  vm::vec3d m_translateStartCenter;
+  vm::vec3d m_translateAccumDelta;
+  NotifierConnection m_notifierConnection;
 
 public:
   Notifier<vm::vec3d> rotationCenterDidChangeNotifier;
   Notifier<vm::vec3d> rotationCenterWasUsedNotifier;
   Notifier<RotateHandle::HitArea> handleHitAreaDidChangeNotifier;
+  Notifier<> targetDidChangeNotifier;
 
   explicit RotateTool(MapDocument& document);
 
   bool doActivate() override;
+  bool doDeactivate() override;
+
+  ComponentMode componentMode() const;
+  void setComponentMode(ComponentMode mode);
+  void onComponentSelectionChanged();
+
+  ComponentMode activeTargetKind() const;
+  bool hasVisibleHandle() const;
+  bool hasTransformTarget() const;
+  bool dragging() const;
+  bool hasPendingCenterUpdate() const;
+  bool isExternalTransactionActive() const;
 
   void updateToolPageAxis(RotateHandle::HitArea area);
 
@@ -85,7 +124,13 @@ public:
   void cancelRotation();
 
   double snapRotationAngle(double angle) const;
-  void applyRotation(const vm::vec3d& center, const vm::vec3d& axis, double angle);
+  bool applyRotation(const vm::vec3d& center, const vm::vec3d& axis, double angle);
+  void applyFixedRotation(const vm::vec3d& center, const vm::vec3d& axis, double angle);
+
+  void beginTranslate();
+  DragStatus applyTranslate(const vm::vec3d& delta);
+  void commitTranslate();
+  void cancelTranslate();
 
   // RotateHandleDelegate
   Tool& tool() override;
@@ -97,6 +142,19 @@ public:
   vm::vec3d handleCenter() const override;
   void setHandleCenter(const vm::vec3d& position) override;
   std::unique_ptr<RingDragTracker> beginRingDrag() override;
+  std::unique_ptr<TranslateDragTracker> beginTranslateDrag(
+    RotateHandle::HitArea area) override;
+
+private:
+  std::optional<vm::vec3d> computeDefaultRotationCenter() const;
+  void resolveRotationCenterIfDirty() const;
+  void ensureRotationCenterUpToDate();
+  void updateRotationCenter(const vm::vec3d& position);
+  void onSelectionDidChange();
+  void onNodesDidChange();
+  void onTransactionDone(bool isModification);
+  void onTransactionUndone(bool isModification);
+  ComponentMode effectiveComponentMode() const;
 };
 
 } // namespace ui

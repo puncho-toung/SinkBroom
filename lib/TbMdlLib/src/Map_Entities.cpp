@@ -25,7 +25,9 @@
 #include "mdl/EntityDefinition.h"
 #include "mdl/EntityNaming.h"
 #include "mdl/EntityNode.h"
+#include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
+#include "mdl/LightPresets.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
@@ -116,6 +118,14 @@ EntityNode* createPointEntity(
     auto allocator = EntityNameAllocator{map};
     auto namingResult = EntityNamingResult{};
     allocateEntityName(entity, false, allocator, EntityNamingMode::Create, namingResult);
+  }
+
+  if (hasLightEditor(map.gameInfo().gameConfig) && isLightEntityDefinition(definition))
+  {
+    entity = applyLightPresetToNewEntity(
+      std::move(entity),
+      map.gameInfo().lightPresetConfig,
+      map.gameInfo().gameConfig.entityConfig.rotationPolicy);
   }
 
   auto* entityNode = new EntityNode{std::move(entity)};

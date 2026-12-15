@@ -47,6 +47,7 @@
 #include "ui/FormWithSectionsLayout.h"
 #include "ui/GameEngineDialog.h"
 #include "ui/GameListBox.h"
+#include "ui/GameToolAutoDetect.h"
 #include "ui/ImageUtils.h"
 #include "ui/MapDocument.h"
 #include "ui/MiniToolBarLayout.h"
@@ -374,7 +375,9 @@ void GamePreferencePane::updateGamePath(const QString& str)
   updateFileDialogDefaultDirectoryWithDirectory(FileDialogDir::GamePath, str);
 
   auto& prefs = PreferenceManager::instance();
-  prefs.set(m_gameInfo.gamePathPreference, pathFromQString(str));
+  const auto gamePath = pathFromQString(str);
+  prefs.set(m_gameInfo.gamePathPreference, gamePath);
+  autoDetectToolPreferences(m_gameInfo, gamePath, prefs);
   emit requestUpdate();
 }
 

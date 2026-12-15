@@ -1,5 +1,5 @@
 /*
- Copyright (C) 2026 Jackson Palmer
+ Copyright (C) 2026 TrenchBroom contributors
 
  This file is part of TrenchBroom.
 
@@ -23,45 +23,46 @@
 
 #include "base/NotifierConnection.h"
 
+#include <filesystem>
+
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QPushButton;
 class QSpinBox;
 
 namespace tb::ui
 {
-class SweepTool;
+class CurveShapeTool;
 
-/**
- * The Sweep tool's page. The destination cap is manipulated by the gizmo in the viewport,
- * so the page only carries the construction settings.
- */
-class SweepToolPage : public QWidget
+class CurveShapeToolPage : public QWidget
 {
   Q_OBJECT
 private:
-  SweepTool& m_tool;
+  CurveShapeTool* m_tool = nullptr;
 
-  QSpinBox* m_segments = nullptr;
-  QComboBox* m_pathMode = nullptr;
-  QSpinBox* m_iterations = nullptr;
-  QCheckBox* m_snapToInteger = nullptr;
-  QPushButton* m_resetButton = nullptr;
+  QDoubleSpinBox* m_widthSpin = nullptr;
+  QComboBox* m_cornerStyleCombo = nullptr;
+  QSpinBox* m_facesPer90Spin = nullptr;
+  QCheckBox* m_groupCheck = nullptr;
+  QPushButton* m_clearButton = nullptr;
 
   NotifierConnection m_notifierConnection;
 
 public:
-  explicit SweepToolPage(SweepTool& tool, QWidget* parent = nullptr);
+  explicit CurveShapeToolPage(CurveShapeTool& tool, QWidget* parent = nullptr);
 
 private:
   void createGui();
   void syncFromTool();
+  void preferenceDidChange(const std::filesystem::path& path);
+  void returnFocusToMapView();
 
-  void segmentsChanged(int value);
-  void pathModeChanged(int index);
-  void iterationsChanged(int value);
-  void snapToIntegerChanged(bool checked);
-  void resetClicked();
+  void widthChanged(double value);
+  void cornerStyleChanged(int index);
+  void facesPer90Changed(int value);
+  void groupChanged(bool checked);
+  void clearClicked();
 };
 
 } // namespace tb::ui

@@ -52,6 +52,7 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
+#include "ui/CurveShapeToolController.h"
 #include "ui/DrawShapeToolController2D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
@@ -158,7 +159,7 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<MoveObjectsToolController>(toolBox.moveObjectsTool()));
   addToolController(std::make_unique<RotateToolController2D>(toolBox.rotateTool()));
-  addToolController(std::make_unique<SweepToolController2D>(toolBox.sweepTool()));
+  addToolController(std::make_unique<SweepToolController>(toolBox.sweepTool()));
   addToolController(std::make_unique<ScaleToolController2D>(toolBox.scaleTool()));
   addToolController(std::make_unique<ShearToolController2D>(toolBox.shearTool()));
   addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
@@ -171,6 +172,8 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
     std::make_unique<AssembleBrushToolController2D>(toolBox.assembleBrushTool()));
   addToolController(
     std::make_unique<AssemblePatchToolController2D>(toolBox.assemblePatchTool()));
+  addToolController(
+    std::make_unique<CurveShapeToolController2D>(toolBox.curveShapeTool()));
   addToolController(std::make_unique<ClipToolController2D>(toolBox.clipTool()));
   addToolController(std::make_unique<VertexToolController>(toolBox.vertexTool()));
   addToolController(std::make_unique<EdgeToolController>(toolBox.edgeTool()));

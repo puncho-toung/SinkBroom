@@ -24,6 +24,7 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/Map_World.h"
+#include "mdl/QuickCompileConfig.h"
 #include "ui/SystemPaths.h"
 
 #include "kd/path_utils.h"
@@ -48,7 +49,7 @@ CommonVariables::CommonVariables(const mdl::Map& map)
 
   using namespace CompilationVariableNames;
   set(MAP_BASE_NAME, el::Value{kdl::path_remove_extension(filename).string()});
-  set(GAME_DIR_PATH, el::Value{gamePath.string()});
+  set(GAME_DIR_PATH, el::Value{mdl::sanitizeGameDirPath(gamePath.string())});
   set(
     MODS,
     el::Value{

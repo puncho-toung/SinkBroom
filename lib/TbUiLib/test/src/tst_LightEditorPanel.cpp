@@ -38,19 +38,26 @@
 
 #include "SidebarTestUtils.h"
 #include "TestParserStatus.h"
+#include "base/Color.h"
 #include "base/NotifierConnection.h"
 #include "base/PreferenceManager.h"
 #include "fs/DiskFileSystem.h"
+#include "fs/TestEnvironment.h"
+#include "gl/ResourceManager.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
 #include "mdl/Doom3MaterialParser.h"
 #include "mdl/Entity.h"
+#include "mdl/EntityDefinition.h"
 #include "mdl/EntityDefinitionManager.h"
 #include "mdl/EntityModelManager.h"
 #include "mdl/EntityNode.h"
+#include "mdl/GameInfo.h"
+#include "mdl/GameManager.h"
 #include "mdl/GroupNode.h"
 #include "mdl/Hit.h"
 #include "mdl/Light.h"
+#include "mdl/LightPresets.h"
 #include "mdl/LightVolume.h"
 #include "mdl/LoadMaterialCollections.h"
 #include "mdl/Map.h"
@@ -58,14 +65,18 @@
 #include "mdl/Map_Assets.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Groups.h"
+#include "mdl/Map_NodeLocking.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/TestUtils.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
+#include "ui/AppController.h"
+#include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
 #include "ui/ColorButton.h"
 #include "ui/LightEditorPanel.h"
+#include "ui/LightPresetsPage.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -3951,6 +3962,532 @@ textures/fixture_fog
     findControl<QToolButton>(panel, "MakeFogLight").click();
     QApplication::processEvents();
     CHECK(fogNode->entity().properties() == before);
+  }
+}
+
+namespace
+{
+
+template <typename T>
+T& findPresetControl(const QWidget& root, const QString& name)
+{
+  auto* control = root.findChild<T*>("LightPresetsPage_" + name);
+  REQUIRE(control != nullptr);
+  return *control;
+}
+
+std::vector<TabBarButton*> modeTabButtons(const LightEditorPanel& panel)
+{
+  const auto buttons =
+    findControl<TabBook>(panel, "ModeTabs").tabBar()->findChildren<TabBarButton*>();
+  REQUIRE(buttons.size() == 2);
+  return {buttons.begin(), buttons.end()};
+}
+
+void clickModeTab(const LightEditorPanel& panel, const int page)
+{
+  modeTabButtons(panel)[size_t(page)]->clicked();
+  QApplication::processEvents();
+}
+
+constexpr auto SelectedModePage = 0;
+constexpr auto PresetsModePage = 1;
+
+} // namespace
+
+TEST_CASE("LightEditorPanel's Presets tab")
+{
+  SECTION("top-level Selected and Presets tabs hide for games without a light editor")
+  {
+    auto fixture = SidebarContextFixture{mdl::QuakeFixtureConfig};
+    auto panel = LightEditorPanel{fixture.context()};
+
+    CHECK(currentText(panel) == "This game has no light editor");
+    CHECK_FALSE(findControl<TabBook>(panel, "ModeTabs").isVisibleTo(&panel));
+  }
+
+  SECTION("top-level Selected and Presets tabs work with nothing selected")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto& map = fixture.document().map();
+    auto panel = LightEditorPanel{fixture.context()};
+
+    CHECK(findControl<TabBook>(panel, "ModeTabs").isVisibleTo(&panel));
+    const auto buttons = modeTabButtons(panel);
+    const auto title = [](const TabBarButton* button) {
+      const auto* label = button->findChild<QLabel*>();
+      REQUIRE(label != nullptr);
+      return label->text();
+    };
+    CHECK(title(buttons[SelectedModePage]) == "Selected");
+    CHECK(title(buttons[PresetsModePage]) == "Presets");
+
+    // Starts on Selected with the no-selection message
+    CHECK(findControl<TabBookPage>(panel, "SelectedPage").isVisibleTo(&panel));
+    CHECK_FALSE(findControl<LightPresetsPage>(panel, "PresetsPage").isVisibleTo(&panel));
+    CHECK(currentText(panel) == "Select a light");
+
+    // Switching to Presets works with nothing selected
+    clickModeTab(panel, PresetsModePage);
+    CHECK(findControl<LightPresetsPage>(panel, "PresetsPage").isVisibleTo(&panel));
+    CHECK_FALSE(findControl<TabBookPage>(panel, "SelectedPage").isVisibleTo(&panel));
+    CHECK(findPresetControl<QToolButton>(panel, "ApplyToAll").isVisibleTo(&panel));
+    CHECK(findPresetControl<QToolButton>(panel, "ApplyToAll").isEnabled());
+
+    // Selecting a light while on Presets keeps Presets open; switching back shows editor
+    auto* lightNode = addLight(map, emitterProperties("0 0 0", "omni", "288 288 288"));
+    selectOnly(map, {lightNode});
+    CHECK(findControl<LightPresetsPage>(panel, "PresetsPage").isVisibleTo(&panel));
+
+    clickModeTab(panel, SelectedModePage);
+    CHECK(showsEditor(panel));
+    CHECK(tabButtons(panel).size() == 3u);
+  }
+
+  SECTION("kind switcher updates visible emitter fields and Apply button caption")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto panel = LightEditorPanel{fixture.context()};
+    clickModeTab(panel, PresetsModePage);
+
+    auto& applyButton = findPresetControl<QToolButton>(panel, "ApplyToAll");
+    CHECK(findPresetControl<QRadioButton>(panel, "KindPoint").isChecked());
+    CHECK(applyButton.text() == "Apply to all point lights");
+    CHECK(findPresetControl<SpinControl>(panel, "Range").isVisibleTo(&panel));
+    CHECK(findPresetControl<QCheckBox>(panel, "AutoRange").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "EmitSize").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "EmitStart").isVisibleTo(&panel));
+    CHECK(findPresetControl<QCheckBox>(panel, "EqualRadius").isVisibleTo(&panel));
+    CHECK(findPresetControl<QComboBox>(panel, "Falloff").isVisibleTo(&panel));
+    CHECK(findPresetControl<QCheckBox>(panel, "Center").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Radius").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "RadiusX").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "ConeH").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Penumbra").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Squareness").isVisibleTo(&panel));
+
+    // Presets have no transform (origin/angles/rotation) controls
+    CHECK(panel.findChild<QWidget*>("LightPresetsPage_OriginX") == nullptr);
+    CHECK(panel.findChild<QWidget*>("LightPresetsPage_AnglesX") == nullptr);
+
+    // Unticking Equilateral on Point reveals per-axis radius
+    findPresetControl<QCheckBox>(panel, "EqualRadius").click();
+    QApplication::processEvents();
+    CHECK(findPresetControl<SpinControl>(panel, "RadiusX").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Radius").isVisibleTo(&panel));
+
+    // Spot shows cone, penumbra, squareness; hides radius/center
+    findPresetControl<QRadioButton>(panel, "KindSpot").click();
+    QApplication::processEvents();
+    CHECK(applyButton.text() == "Apply to all spot lights");
+    CHECK(findPresetControl<SpinControl>(panel, "Range").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "ConeH").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "ConeV").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "Penumbra").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "Squareness").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "EqualRadius").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "RadiusX").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "Center").isVisibleTo(&panel));
+
+    // Sun shows radius and center; hides range, falloff, cone, penumbra, squareness
+    findPresetControl<QRadioButton>(panel, "KindSun").click();
+    QApplication::processEvents();
+    CHECK(applyButton.text() == "Apply to all sun lights");
+    CHECK(findPresetControl<QCheckBox>(panel, "EqualRadius").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "RadiusX").isVisibleTo(&panel));
+    CHECK(findPresetControl<QCheckBox>(panel, "Center").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Range").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "AutoRange").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "EmitSize").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "EmitStart").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<QComboBox>(panel, "Falloff").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "ConeH").isVisibleTo(&panel));
+    CHECK_FALSE(findPresetControl<SpinControl>(panel, "Penumbra").isVisibleTo(&panel));
+  }
+
+  SECTION("default kind selector, All/None toggles, and field checkboxes update config")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto panel = LightEditorPanel{fixture.context()};
+    clickModeTab(panel, PresetsModePage);
+
+    auto& page = findControl<LightPresetsPage>(panel, "PresetsPage");
+    auto& defaultKind = findPresetControl<QComboBox>(panel, "DefaultKind");
+    const auto spotIndex = defaultKind.findData(static_cast<int>(mdl::LightType::Spot));
+    REQUIRE(spotIndex != -1);
+    defaultKind.setCurrentIndex(spotIndex);
+    defaultKind.activated(spotIndex);
+    QApplication::processEvents();
+    CHECK(page.config().defaultCreateType == mdl::LightType::Spot);
+    CHECK(page.selectedKind() == mdl::LightType::Point);
+
+    findPresetControl<QToolButton>(panel, "SelectNone").click();
+    QApplication::processEvents();
+    CHECK(page.config().point.applyFields.empty());
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "Apply_intensity").isChecked());
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "Apply_hue").isChecked());
+
+    findPresetControl<QCheckBox>(panel, "Apply_intensity").click();
+    QApplication::processEvents();
+    CHECK(mdl::hasApplyField(page.config().point, mdl::LightPresetField::Intensity));
+    CHECK_FALSE(mdl::hasApplyField(page.config().point, mdl::LightPresetField::Hue));
+
+    findPresetControl<QToolButton>(panel, "SelectAll").click();
+    QApplication::processEvents();
+    CHECK(
+      page.config().point.applyFields
+      == mdl::availablePresetFields(mdl::LightType::Point));
+  }
+
+  SECTION("editing updates auto-range and Save/Load round-trips via file")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto panel = LightEditorPanel{fixture.context()};
+    clickModeTab(panel, PresetsModePage);
+
+    auto& page = findControl<LightPresetsPage>(panel, "PresetsPage");
+
+    // Intensity edit under auto-range recomputes range
+    findPresetControl<SpinControl>(panel, "Intensity").setValue(2.0);
+    QApplication::processEvents();
+    CHECK(
+      findPresetControl<SpinControl>(panel, "Range").value()
+      == Catch::Approx(418.45).margin(0.1));
+
+    findPresetControl<ColorButton>(panel, "Color")
+      .colorChangedByUser(QColor{255, 128, 0});
+    findPresetControl<QCheckBox>(panel, "CastShadows").click();
+    auto& pattern = findPresetControl<QComboBox>(panel, "Pattern");
+    pattern.setCurrentIndex(static_cast<int>(mdl::LightPattern::Caustic));
+    pattern.activated(static_cast<int>(mdl::LightPattern::Caustic));
+    auto& effect = findPresetControl<QComboBox>(panel, "Effect");
+    const auto strobeIdx = effect.findData(12);
+    REQUIRE(strobeIdx != -1);
+    effect.setCurrentIndex(strobeIdx);
+    effect.activated(strobeIdx);
+    auto& effectPhase = findPresetControl<SpinControl>(panel, "EffectPhase");
+    effectPhase.setValue(1.0);
+    findPresetControl<QCheckBox>(panel, "Apply_range").click();
+
+    auto& defaultKind = findPresetControl<QComboBox>(panel, "DefaultKind");
+    const auto sunIdx = defaultKind.findData(static_cast<int>(mdl::LightType::Sun));
+    REQUIRE(sunIdx != -1);
+    defaultKind.setCurrentIndex(sunIdx);
+    defaultKind.activated(sunIdx);
+    QApplication::processEvents();
+
+    CHECK(findPresetControl<SpinControl>(panel, "PatternStrength").isVisibleTo(&panel));
+    CHECK(findPresetControl<SpinControl>(panel, "EffectSpeed").isVisibleTo(&panel));
+    // Effect phase 1.0 stays 1.0 in both config and spinbox (never wraps back to 0.0)
+    CHECK(page.config().point.properties.emitter.effectPhase == Catch::Approx(1.0));
+    CHECK(effectPhase.value() == Catch::Approx(1.0));
+
+    const auto savedConfig = page.config();
+
+    auto env = fs::TestEnvironment{};
+    const auto filePath = env.dir() / "light_presets.txt";
+    REQUIRE(page.savePresetsToPath(filePath).is_success());
+
+    // Mutate state, then reload from file
+    findPresetControl<SpinControl>(panel, "Intensity").setValue(1.0);
+    findPresetControl<QToolButton>(panel, "SelectAll").click();
+    const auto pointIdx = defaultKind.findData(static_cast<int>(mdl::LightType::Point));
+    defaultKind.setCurrentIndex(pointIdx);
+    defaultKind.activated(pointIdx);
+    QApplication::processEvents();
+    REQUIRE(page.config() != savedConfig);
+
+    REQUIRE(page.loadPresetsFromPath(filePath).is_success());
+    CHECK(page.config().defaultCreateType == mdl::LightType::Sun);
+    CHECK(
+      mdl::lightIntensity(page.config().point.properties)
+      == Catch::Approx(2.0).margin(0.01));
+    CHECK_FALSE(page.config().point.properties.castShadows);
+    CHECK(page.config().point.properties.emitter.pattern == mdl::LightPattern::Caustic);
+    CHECK(page.config().point.properties.emitter.effect == 12);
+    CHECK(page.config().point.properties.emitter.effectPhase == Catch::Approx(1.0));
+    CHECK(effectPhase.value() == Catch::Approx(1.0));
+    CHECK_FALSE(mdl::hasApplyField(page.config().point, mdl::LightPresetField::Range));
+    CHECK(findPresetControl<SpinControl>(panel, "Intensity").value() == Catch::Approx(2.0).margin(0.01));
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "CastShadows").isChecked());
+    CHECK_FALSE(findPresetControl<QCheckBox>(panel, "Apply_range").isChecked());
+
+    // Loading a malformed file returns an error and leaves config untouched
+    const auto badPath = env.dir() / "bad.txt";
+    env.createFile("bad.txt", "not valid { json");
+    const auto beforeBad = page.config();
+    CHECK(page.loadPresetsFromPath(badPath).is_error());
+    CHECK(page.config() == beforeBad);
+  }
+
+  SECTION("Apply to all updates lights in one undo step and reports changed/converted/skipped")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto& map = fixture.document().map();
+    const auto policy = map.gameInfo().gameConfig.entityConfig.rotationPolicy;
+
+    auto emitterPointProps = emitterProperties("0 0 0", "omni", "288 288 288");
+    emitterPointProps.emplace_back("angles", "15 45 0");
+    auto* emitterPoint = addLight(map, std::move(emitterPointProps));
+    auto* texturePoint = addLight(
+      map,
+      {{"classname", "light"},
+       {"origin", "64 0 0"},
+       {"light_radius", "300 300 300"},
+       {"texture", "lights/tb_test_point"},
+       {"style", "3"}});
+    auto* fogPoint = addLight(map, fogLightProperties("128 0 0"));
+    auto* legacyPoint = addLight(
+      map,
+      {{"classname", "light"},
+       {"origin", "192 0 0"},
+       {"light_origin", "1 2 3"},
+       {"light_radius", "300 300 300"}});
+    auto* lockedPoint =
+      addLight(map, emitterProperties("256 0 0", "omni", "288 288 288"));
+    mdl::lockNodes(map, {lockedPoint});
+    auto* textureSpot = addLight(
+      map,
+      {{"classname", "light"},
+       {"origin", "320 0 0"},
+       {"light_target", "0 0 -256"},
+       {"light_up", "0 -128 0"},
+       {"light_right", "-128 0 0"},
+       {"texture", "lights/tb_test_point"},
+       {"style", "2"}});
+
+    const auto fogBefore = fogPoint->entity().properties();
+    const auto legacyBefore = legacyPoint->entity().properties();
+    const auto lockedBefore = lockedPoint->entity().properties();
+    const auto spotBefore = textureSpot->entity().properties();
+    const auto emitterBefore = emitterPoint->entity().properties();
+    const auto textureBefore = texturePoint->entity().properties();
+
+    auto panel = LightEditorPanel{fixture.context()};
+    clickModeTab(panel, PresetsModePage);
+
+    // Tick only Intensity and CastShadows on Point preset
+    findPresetControl<QToolButton>(panel, "SelectNone").click();
+    findPresetControl<QCheckBox>(panel, "Apply_intensity").click();
+    findPresetControl<QCheckBox>(panel, "Apply_castShadows").click();
+    findPresetControl<SpinControl>(panel, "Intensity").setValue(2.5);
+    findPresetControl<QCheckBox>(panel, "CastShadows").click();
+    QApplication::processEvents();
+
+    const auto modCountBefore = map.modificationCount();
+    findPresetControl<QToolButton>(panel, "ApplyToAll").click();
+    QApplication::processEvents();
+
+    // One undo step for all changed lights
+    CHECK(map.modificationCount() == modCountBefore + 1);
+    CHECK(valueOf(*emitterPoint, "_color") == "2.5 2.5 2.5");
+    CHECK(valueOf(*emitterPoint, "noshadows") == "1");
+    CHECK(valueOf(*emitterPoint, "origin") == "0 0 0");
+    CHECK(valueOf(*emitterPoint, "angles") == "15 45 0");
+
+    CHECK(valueOf(*texturePoint, "emitter") == "1");
+    CHECK(valueOf(*texturePoint, "_color") == "2.5 2.5 2.5");
+    CHECK(valueOf(*texturePoint, "noshadows") == "1");
+    CHECK(valueOf(*texturePoint, "origin") == "64 0 0");
+    CHECK(property(*texturePoint, "texture") == nullptr);
+    CHECK(property(*texturePoint, "style") == nullptr);
+
+    CHECK(fogPoint->entity().properties() == fogBefore);
+    CHECK(legacyPoint->entity().properties() == legacyBefore);
+    CHECK(lockedPoint->entity().properties() == lockedBefore);
+    CHECK(textureSpot->entity().properties() == spotBefore);
+
+    const auto statusText = findPresetControl<QLabel>(panel, "Status").text();
+    CHECK(statusText.contains("Updated 2 point lights"));
+    CHECK(statusText.contains("1 converted from texture"));
+    CHECK(statusText.contains("1 fog"));
+    CHECK(statusText.contains("1 legacy"));
+    CHECK(statusText.contains("1 locked"));
+    CHECK_FALSE(statusText.contains("materials not loaded"));
+
+    // Undo reverts both lights in a single step
+    map.undoCommand();
+    QApplication::processEvents();
+    CHECK(emitterPoint->entity().properties() == emitterBefore);
+    CHECK(texturePoint->entity().properties() == textureBefore);
+
+    // Apply Spot preset converts texture spot while preserving its downward aim
+    findPresetControl<QRadioButton>(panel, "KindSpot").click();
+    QApplication::processEvents();
+    findPresetControl<QToolButton>(panel, "ApplyToAll").click();
+    QApplication::processEvents();
+    CHECK(valueOf(*textureSpot, "emitter") == "1");
+    CHECK(valueOf(*textureSpot, "emit_shape") == "spot");
+    CHECK(valueOf(*textureSpot, "origin") == "320 0 0");
+    CHECK(property(*textureSpot, "light_target") == nullptr);
+    CHECK(property(*textureSpot, "texture") == nullptr);
+    CHECK(property(*textureSpot, "style") == nullptr);
+    CHECK(vm::is_equal(
+      mdl::lightRotation(textureSpot->entity(), policy)[0], vm::vec3d{0, 0, -1}, 1e-4));
+    CHECK(
+      findPresetControl<QLabel>(panel, "Status").text()
+      == "Updated 1 spot light (1 converted from texture)");
+
+    // Without materials loaded, fogs/ heuristic still protects fog lights and warns
+    map.entityModelManager().setShaders(std::make_shared<const mdl::IndexedShaders>());
+    findPresetControl<QRadioButton>(panel, "KindPoint").click();
+    QApplication::processEvents();
+    findPresetControl<QToolButton>(panel, "ApplyToAll").click();
+    QApplication::processEvents();
+    CHECK(fogPoint->entity().properties() == fogBefore);
+    CHECK(
+      findPresetControl<QLabel>(panel, "Status").text().contains("materials not loaded"));
+  }
+
+  SECTION("edits persist through GameManager, sync across pages, and apply to new lights")
+  {
+    auto resourceManager = gl::ResourceManager{};
+    auto appControllerFixture = AppControllerFixture{[](const auto& writeGameConfig) {
+      writeGameConfig(
+        "TestLightGame",
+        R"({
+          "version": 9,
+          "name": "TestLightGame",
+          "icon": "Icon.png",
+          "fileformats": [ { "format": "Valve" } ],
+          "filesystem": {
+            "searchpath": "base",
+            "packageformat": { "extension": "pk4", "format": "zip" }
+          },
+          "materials": {
+            "root": "textures",
+            "extensions": [".tga"]
+          },
+          "entities": {
+            "definitions": [],
+            "defaultcolor": "0.6 0.6 0.6 1.0",
+            "modelformats": [ "ase" ],
+            "rotation": { "policy": "idtech4" },
+            "lightEditor": "idtech4"
+          },
+          "tags": {
+            "brush": [],
+            "brushface": []
+          }
+        })",
+        std::nullopt,
+        std::nullopt);
+    }};
+
+    auto& appController = appControllerFixture.appController();
+    const auto* gameInfo = appController.gameManager().gameInfo("TestLightGame");
+    REQUIRE(gameInfo != nullptr);
+
+    auto documentResult = MapDocument::createDocument(
+      appController.environmentConfig(),
+      *gameInfo,
+      mdl::MapFormat::Valve,
+      vm::bbox3d{8192.0},
+      appController.taskManager(),
+      resourceManager);
+    REQUIRE(documentResult.is_success());
+    auto document = std::move(documentResult).value();
+
+    auto page1 = std::make_unique<LightPresetsPage>(appController, *document);
+    auto page2 = LightPresetsPage{appController, *document};
+
+    auto changeNotifications = 0;
+    auto notifierConnection = NotifierConnection{};
+    notifierConnection +=
+      appController.gameManager().lightPresetConfigDidChangeNotifier.connect(
+        [&](const auto&) { ++changeNotifications; });
+
+    // Discrete combo edit persists immediately
+    auto& defaultKind = findPresetControl<QComboBox>(*page1, "DefaultKind");
+    const auto spotIdx = defaultKind.findData(static_cast<int>(mdl::LightType::Spot));
+    REQUIRE(spotIdx != -1);
+    defaultKind.setCurrentIndex(spotIdx);
+    defaultKind.activated(spotIdx);
+    CHECK(changeNotifications == 1);
+    CHECK(gameInfo->lightPresetConfig.defaultCreateType == mdl::LightType::Spot);
+
+    // Burst of spinbox steps does not write per step; editingFinished flushes once
+    findPresetControl<QRadioButton>(*page1, "KindSpot").click();
+    auto& coneH = findPresetControl<SpinControl>(*page1, "ConeH");
+    coneH.setValue(40.0);
+    coneH.setValue(42.0);
+    coneH.setValue(45.0);
+    QApplication::processEvents();
+    CHECK(changeNotifications == 1);
+    CHECK(page1->config().spot.properties.emitter.coneH == 45.0);
+
+    coneH.editingFinished();
+    QApplication::processEvents();
+    CHECK(changeNotifications == 2);
+    CHECK(gameInfo->lightPresetConfig.spot.properties.emitter.coneH == 45.0);
+    CHECK(page2.config() == page1->config());
+
+    // Burst of spinbox steps also flushes once after the debounce interval pauses
+    auto& intensity = findPresetControl<SpinControl>(*page1, "Intensity");
+    intensity.setValue(1.4);
+    intensity.setValue(1.7);
+    intensity.setValue(2.0);
+    QApplication::processEvents();
+    CHECK(changeNotifications == 2);
+    REQUIRE(waitFor([&]() { return changeNotifications == 3; }));
+    CHECK(
+      mdl::lightIntensity(gameInfo->lightPresetConfig.spot.properties)
+      == Catch::Approx(2.0));
+
+    // Slider drag does not write mid-drag, and writes once on release
+    auto& penumbraSlider = findPresetControl<QSlider>(*page1, "PenumbraSlider");
+    penumbraSlider.setSliderDown(true);
+    penumbraSlider.setSliderPosition(300);
+    penumbraSlider.setSliderPosition(500);
+    QApplication::processEvents();
+    CHECK(changeNotifications == 3);
+
+    penumbraSlider.setSliderDown(false);
+    QApplication::processEvents();
+    CHECK(changeNotifications == 4);
+    CHECK(
+      gameInfo->lightPresetConfig.spot.properties.emitter.penumbra == Catch::Approx(0.5));
+
+    // Pending spinbox edits flush before Apply to all, Save to file, and page close
+    auto& coneV = findPresetControl<SpinControl>(*page1, "ConeV");
+    coneV.setValue(30.0);
+    CHECK(changeNotifications == 4);
+    findPresetControl<QToolButton>(*page1, "ApplyToAll").click();
+    QApplication::processEvents();
+    CHECK(changeNotifications == 5);
+    CHECK(gameInfo->lightPresetConfig.spot.properties.emitter.coneV == 30.0);
+
+    auto env = fs::TestEnvironment{};
+    coneV.setValue(35.0);
+    CHECK(changeNotifications == 5);
+    REQUIRE(page1->savePresetsToPath(env.dir() / "flushed.txt").is_success());
+    CHECK(changeNotifications == 6);
+    CHECK(gameInfo->lightPresetConfig.spot.properties.emitter.coneV == 35.0);
+
+    coneV.setValue(40.0);
+    CHECK(changeNotifications == 6);
+    page1.reset();
+    CHECK(changeNotifications == 7);
+    CHECK(gameInfo->lightPresetConfig.spot.properties.emitter.coneV == 40.0);
+    CHECK(page2.config().spot.properties.emitter.coneV == 40.0);
+
+    // Placing a new light immediately uses the persisted preset
+    const auto lightDef = mdl::EntityDefinition{
+      "light", Color{}, "", {}, mdl::PointEntityDefinition{vm::bbox3d{8.0}, {}, {}}};
+    auto* createdNode =
+      mdl::createPointEntity(document->map(), lightDef, {16, 32, 64});
+    REQUIRE(createdNode != nullptr);
+    CHECK(valueOf(*createdNode, "emitter") == "1");
+    CHECK(valueOf(*createdNode, "emit_shape") == "spot");
+    CHECK(valueOf(*createdNode, "emit_cone") == "45 40");
+    CHECK(valueOf(*createdNode, "_color") == "2 2 2");
+    CHECK(valueOf(*createdNode, "emit_penumbra") == "0.5");
+    CHECK(vm::is_equal(
+      mdl::lightRotation(
+        createdNode->entity(),
+        gameInfo->gameConfig.entityConfig.rotationPolicy)[0],
+      vm::vec3d{0, 0, -1},
+      1e-4));
   }
 }
 

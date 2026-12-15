@@ -1,5 +1,5 @@
 /*
- Copyright (C) 2026 Jackson Palmer
+ Copyright (C) 2026 Kristian Duske
 
  This file is part of TrenchBroom.
 
@@ -21,71 +21,34 @@
 
 #include "ui/ToolController.h"
 
-namespace tb
-{
-namespace render
-{
-class RenderBatch;
-class RenderContext;
-} // namespace render
+#include <memory>
 
-namespace ui
+namespace tb::ui
 {
 class SweepTool;
 
-class SweepToolController : public ToolControllerGroup
+class SweepToolController : public ToolController
 {
-protected:
+private:
   SweepTool& m_tool;
 
-protected:
-  explicit SweepToolController(SweepTool& tool);
-
 public:
+  explicit SweepToolController(SweepTool& tool);
   ~SweepToolController() override;
 
-private:
   Tool& tool() override;
   const Tool& tool() const override;
 
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
+  bool mouseClick(const InputState& inputState) override;
+  std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
-  void setRenderOptions(
-    const InputState& inputState, render::RenderContext& renderContext) const override;
   void render(
     const InputState& inputState,
     render::RenderContext& renderContext,
     render::RenderBatch& renderBatch) override;
 
   bool cancel() override;
-
-private: // subclassing interface
-  virtual mdl::Hit doPick(const InputState& inputState) = 0;
-  virtual void doRenderHandle(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) = 0;
 };
 
-class SweepToolController2D : public SweepToolController
-{
-public:
-  explicit SweepToolController2D(SweepTool& tool);
-
-private:
-  mdl::Hit doPick(const InputState& inputState) override;
-  void doRenderHandle(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) override;
-};
-
-class SweepToolController3D : public SweepToolController
-{
-public:
-  explicit SweepToolController3D(SweepTool& tool);
-
-private:
-  mdl::Hit doPick(const InputState& inputState) override;
-  void doRenderHandle(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) override;
-};
-
-} // namespace ui
-} // namespace tb
+} // namespace tb::ui

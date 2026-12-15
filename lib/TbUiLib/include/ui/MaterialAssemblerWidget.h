@@ -30,6 +30,7 @@
 #include <filesystem>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 class QCheckBox;
@@ -235,6 +236,10 @@ private:
   uint64_t m_mergeEpoch = 1;
   std::chrono::steady_clock::time_point m_lastFilterPushTime{};
   std::string m_lastSavedRegisteredName;
+  std::string m_selectedMtrFile;
+  std::string m_lastSavedMtrFile;
+  std::string m_savedDeclPath;
+  std::unordered_map<std::string, std::string> m_lastWrittenDecls;
   NotifierConnection m_notifierConnection;
 
   QUndoStack* m_undoStack = nullptr;
@@ -252,6 +257,7 @@ private:
   // Identity controls
   QLineEdit* m_nameEdit = nullptr;
   QComboBox* m_folderCombo = nullptr;
+  QComboBox* m_mtrFileCombo = nullptr;
   QComboBox* m_workflowCombo = nullptr;
   QDoubleSpinBox* m_densitySpin = nullptr;
 

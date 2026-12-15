@@ -84,5 +84,22 @@ private:
   vm::vec2f extraOffsets(TextAlignment::Type a) const override;
 };
 
+class ScreenTextAnchor : public TextAnchor
+{
+private:
+  vm::vec2f m_cursorTopLeft;
+  vm::vec2f m_cursorOffset;
+  float m_viewportMargin;
+
+public:
+  explicit ScreenTextAnchor(
+    const vm::vec2f& cursorTopLeft,
+    const vm::vec2f& cursorOffset = vm::vec2f{16.0f, -12.0f},
+    float viewportMargin = 8.0f);
+
+  vm::vec3f offset(const gl::Camera& camera, const vm::vec2f& size) const override;
+  vm::vec3f position(const gl::Camera& camera) const override;
+};
+
 } // namespace render
 } // namespace tb

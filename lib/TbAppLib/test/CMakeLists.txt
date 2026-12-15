@@ -9,6 +9,7 @@ target_sources(TbAppLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ClipToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ControlPointTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CreatePrefabTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CurveShapeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolExtensions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ExtrudeTool.cpp
@@ -27,7 +28,6 @@ target_sources(TbAppLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SetBrushFaceAttributesTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ShearTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SweepTool.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SweepToolUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ToolChain.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvOffsetTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UvOriginTool.cpp

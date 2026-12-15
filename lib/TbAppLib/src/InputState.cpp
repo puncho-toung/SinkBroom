@@ -154,6 +154,11 @@ float InputState::scrollY() const
   return m_scrollY;
 }
 
+float InputState::scrollLinesPerStep() const
+{
+  return m_scrollLinesPerStep;
+}
+
 bool InputState::gestureActive() const
 {
   return m_gestureActive;
@@ -223,11 +228,15 @@ void InputState::mouseMove(
 }
 
 void InputState::scroll(
-  const ScrollSource scrollSource, const float scrollX, const float scrollY)
+  const ScrollSource scrollSource,
+  const float scrollX,
+  const float scrollY,
+  const float scrollLinesPerStep)
 {
   m_scrollSource = scrollSource;
   m_scrollX = scrollX;
   m_scrollY = scrollY;
+  m_scrollLinesPerStep = scrollLinesPerStep > 0.0f ? scrollLinesPerStep : 3.0f;
 }
 
 void InputState::startGesture()

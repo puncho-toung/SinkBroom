@@ -23,6 +23,8 @@
 #include "mdl/CompilationConfig.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameEngineConfig.h"
+#include "mdl/LightPresets.h"
+#include "mdl/QuickCompileConfig.h"
 
 #include "kd/reflection_decl.h"
 
@@ -44,8 +46,12 @@ struct GameInfo
 
   CompilationConfig compilationConfig = {};
   GameEngineConfig gameEngineConfig = {};
+  LightPresetConfig lightPresetConfig = defaultLightPresetConfig();
+  QuickCompileConfig quickCompileConfig = {};
   bool compilationConfigParseFailed = false;
   bool gameEngineConfigParseFailed = false;
+  bool lightPresetConfigParseFailed = false;
+  bool quickCompileConfigParseFailed = false;
 
   kdl_reflect_decl(
     GameInfo,
@@ -56,8 +62,12 @@ struct GameInfo
     hotspotPathPreference,
     compilationConfig,
     gameEngineConfig,
+    lightPresetConfig,
+    quickCompileConfig,
     compilationConfigParseFailed,
-    gameEngineConfigParseFailed);
+    gameEngineConfigParseFailed,
+    lightPresetConfigParseFailed,
+    quickCompileConfigParseFailed);
 };
 
 GameInfo makeGameInfo(GameConfig gameConfig);

@@ -36,6 +36,7 @@
 #include <QSize>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QString>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
@@ -69,8 +70,16 @@ struct GeometryToolSpec
 
 constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
   {GeometryToolsPalette::ToolSlot::Shear, "Shear", "ShearTool.svg", "Shear selected objects and patches (G)"},
-  {GeometryToolsPalette::ToolSlot::Sweep, "Sweep", "SweepTool.svg", "Sweep selected brush faces or patches (Y)"},
-  {GeometryToolsPalette::ToolSlot::Bevel, "Bevel", "BevelTool.svg", "Select edges, then hold LMB and drag Right/Left = segments, Up/Down = radius"},
+  {GeometryToolsPalette::ToolSlot::Sweep,
+   "Sweep",
+   "SweepTool.svg",
+   "Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ make "
+   "a dome"},
+  {GeometryToolsPalette::ToolSlot::Bevel,
+   "Bevel",
+   "BevelTool.svg",
+   "Drag an edge across a face to pull the bevel (Wheel nudges steps); Shift+Click "
+   "applies preloaded Segments & Radius"},
   {GeometryToolsPalette::ToolSlot::Twist,
    "Twist",
    "TwistTool.svg",
@@ -229,42 +238,29 @@ void GeometryToolsPalette::createGui()
   // Page 2: Sweep
   auto* sweepPage = new QGroupBox{tr("Sweep"), m_paramStack};
   auto* sweepForm = new QFormLayout{sweepPage};
-  m_sweepSegmentsSpin = new QSpinBox{sweepPage};
-  m_sweepSegmentsSpin->setRange(1, 64);
-  m_sweepCommitBtn = new QPushButton{tr("Commit (Enter)"), sweepPage};
-  m_sweepCommitBtn->setFocusPolicy(Qt::NoFocus);
-  m_sweepResetBtn = new QPushButton{tr("Reset"), sweepPage};
-  m_sweepResetBtn->setFocusPolicy(Qt::NoFocus);
-  auto* sweepBtnRow = new QHBoxLayout{};
-  sweepBtnRow->addWidget(m_sweepCommitBtn);
-  sweepBtnRow->addWidget(m_sweepResetBtn);
-  sweepForm->addRow(tr("Segments"), m_sweepSegmentsSpin);
-  sweepForm->addRow(sweepBtnRow);
+  m_sweepStepsSpin = new QSpinBox{sweepPage};
+  m_sweepStepsSpin->setRange(SweepTool::MinSteps, SweepTool::MaxSteps);
+  m_sweepSnapCheck = new QCheckBox{tr("Snap to grid"), sweepPage};
+  m_sweepSnapCheck->setFocusPolicy(Qt::NoFocus);
+  auto* sweepHint = new QLabel{
+    tr("Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ "
+       "make a dome (Alt: lift; Wheel: steps or roll; Esc: cancel)."),
+    sweepPage};
+  sweepHint->setWordWrap(true);
+  sweepForm->addRow(tr("Steps"), m_sweepStepsSpin);
+  sweepForm->addRow(m_sweepSnapCheck);
+  sweepForm->addRow(sweepHint);
   m_paramStack->addWidget(sweepPage);
 
   connect(
-    m_sweepSegmentsSpin,
+    m_sweepStepsSpin,
     QOverload<int>::of(&QSpinBox::valueChanged),
     this,
-    [this](const int val) {
-      auto params = m_toolBox.sweepTool().parameters();
-      params.segments = static_cast<size_t>(std::max(1, val));
-      m_toolBox.sweepTool().setParameters(params);
-    });
-  new SpinBoxFocusReturnFilter{*m_sweepSegmentsSpin, [this]() { emit requestMapViewFocus(); }};
-  connect(m_sweepCommitBtn, &QPushButton::clicked, this, [this]() {
-    if (m_toolBox.sweepToolActive())
-    {
-      m_toolBox.performSweep();
-      emit requestMapViewFocus();
-    }
-  });
-  connect(m_sweepResetBtn, &QPushButton::clicked, this, [this]() {
-    if (m_toolBox.sweepToolActive())
-    {
-      m_toolBox.sweepTool().reset();
-      emit requestMapViewFocus();
-    }
+    [this](const int val) { m_toolBox.sweepTool().setSteps(val); });
+  new SpinBoxFocusReturnFilter{*m_sweepStepsSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_sweepSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.sweepTool().setSnapToGrid(checked);
+    emit requestMapViewFocus();
   });
 
   // Page 3: Bevel
@@ -283,18 +279,29 @@ void GeometryToolsPalette::createGui()
   m_bevelApplyBtn->setFocusPolicy(Qt::NoFocus);
   m_bevelClearBtn = new QPushButton{tr("Clear Edges"), bevelPage};
   m_bevelClearBtn->setFocusPolicy(Qt::NoFocus);
+  m_bevelAllBtn = new QPushButton{tr("Bevel All Edges"), bevelPage};
+  m_bevelAllBtn->setFocusPolicy(Qt::NoFocus);
+  m_bevelAllBtn->setToolTip(
+    tr("Apply the preloaded Segments and Radius to every edge of every selected brush, "
+       "reducing radius/steps per brush or skipping thin brushes to avoid slivers"));
+  m_bevelStatusLabel = new QLabel{bevelPage};
+  m_bevelStatusLabel->setWordWrap(true);
+  m_bevelStatusLabel->setVisible(false);
   auto* bevelBtnRow = new QHBoxLayout{};
   bevelBtnRow->addWidget(m_bevelApplyBtn);
   bevelBtnRow->addWidget(m_bevelClearBtn);
   auto* bevelHint = new QLabel{
-    tr("Click / Ctrl+Click edges, then hold LMB and drag:\nLeft/Right = Segments, "
-       "Up/Down = Radius.\nApplies on LMB release."),
+    tr("Drag an edge across a face to bevel (Wheel nudges steps; applies on release, "
+       "Esc cancels).\nSegments & Radius are the preloaded bevel for Shift+Click on an "
+       "edge or Bevel All Edges."),
     bevelPage};
   bevelHint->setWordWrap(true);
   bevelForm->addRow(tr("Segments"), m_bevelSegmentsSpin);
   bevelForm->addRow(tr("Radius"), m_bevelRadiusSpin);
   bevelForm->addRow(m_bevelSnapCheck);
   bevelForm->addRow(bevelBtnRow);
+  bevelForm->addRow(m_bevelAllBtn);
+  bevelForm->addRow(m_bevelStatusLabel);
   bevelForm->addRow(bevelHint);
   m_paramStack->addWidget(bevelPage);
 
@@ -320,6 +327,10 @@ void GeometryToolsPalette::createGui()
   });
   connect(m_bevelClearBtn, &QPushButton::clicked, this, [this]() {
     m_toolBox.bevelTool().clearSelection();
+    emit requestMapViewFocus();
+  });
+  connect(m_bevelAllBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.bevelTool().bevelAllEdges();
     emit requestMapViewFocus();
   });
 
@@ -551,9 +562,11 @@ void GeometryToolsPalette::syncFromTools()
   m_paramStack->setCurrentIndex(page);
 
   {
-    const QSignalBlocker b{m_sweepSegmentsSpin};
-    m_sweepSegmentsSpin->setValue(
-      static_cast<int>(m_toolBox.sweepTool().parameters().segments));
+    const QSignalBlocker b1{m_sweepStepsSpin};
+    const QSignalBlocker b2{m_sweepSnapCheck};
+    const auto& sweep = m_toolBox.sweepTool();
+    m_sweepStepsSpin->setValue(sweep.steps());
+    m_sweepSnapCheck->setChecked(sweep.snapToGrid());
   }
 
   {
@@ -566,6 +579,10 @@ void GeometryToolsPalette::syncFromTools()
     m_bevelSnapCheck->setChecked(bevel.snapToGrid());
     m_bevelApplyBtn->setEnabled(bevel.hasSelectedEdges() && bevel.radius() > 0.0);
     m_bevelClearBtn->setEnabled(bevel.hasSelectedEdges());
+    m_bevelAllBtn->setEnabled(bevel.hasUnlockedSelectedBrushes() && bevel.radius() > 0.0);
+    const auto& statusMsg = bevel.lastBevelAllSummary().message;
+    m_bevelStatusLabel->setText(QString::fromStdString(statusMsg));
+    m_bevelStatusLabel->setVisible(!statusMsg.empty());
   }
 
   {

@@ -29,6 +29,8 @@
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <cmath>
+#include <string>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -54,6 +56,24 @@ mdl::EntityNode* createLight(
   // a light created at 0 0 0 has no origin property until it is set
   auto* entityNode = mdl::createPointEntity(map, *definition, *position);
   REQUIRE(entityNode != nullptr);
+
+  // The tests that use this helper are about a bare light. A new light gets the keys of
+  // the default light preset (an emitter light), so take them off again.
+  auto presetKeys = std::vector<std::string>{};
+  for (const auto& property : entityNode->entity().properties())
+  {
+    if (
+      property.key() != "classname" && property.key() != "name"
+      && property.key() != "origin")
+    {
+      presetKeys.push_back(property.key());
+    }
+  }
+  for (const auto& key : presetKeys)
+  {
+    REQUIRE(mdl::removeEntityProperty(map, key));
+  }
+
   REQUIRE(mdl::setEntityProperty(map, "origin", origin));
   for (const auto& [key, value] : properties)
   {

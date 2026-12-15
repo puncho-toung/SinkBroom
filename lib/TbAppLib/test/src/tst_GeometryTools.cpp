@@ -67,6 +67,7 @@
 #include "ui/InsetToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
+#include "ui/PickRequest.h"
 #include "ui/ScaleTool.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
@@ -86,6 +87,7 @@
 
 #include <cmath>
 #include <filesystem>
+#include <string>
 #include <vector>
 
 namespace tb::ui
@@ -122,6 +124,7 @@ TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
   auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
   const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
   auto* brushNode = new mdl::BrushNode{
@@ -134,6 +137,10 @@ TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
   BevelToolController controller{tool};
   REQUIRE(tool.activate());
 
+  // Set preloaded preset values and verify free-hand drag never overwrites them
+  tool.setSegments(3);
+  tool.setRadius(12.0);
+
   const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
   tool.selectEdge(brushNode, edge, false);
   tool.selectPatchEdge(patchNode, mdl::PatchEdgeSide::Right, true);
@@ -142,42 +149,97 @@ TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
   const size_t initialFaces = brushNode->brush().faceCount();
   const size_t initialCols = patchNode->patch().pointColumnCount();
 
-  // Drag right (+48px => +2 segments) and up (-32px in Y => larger radius)
-  InputState downState{100.0f, 100.0f};
+  // Perspective camera viewing both the top (+Z) and right (+X) faces cleanly
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 800, 600},
+    vm::vec3f{128.0f, 32.0f, 160.0f},
+    vm::normalize(vm::vec3f{-80.0f, 0.0f, -96.0f}),
+    vm::vec3f{0.0f, 0.0f, 1.0f}};
+
+  auto makeCamInput = [&](const vm::vec3d& worldPt) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    return st;
+  };
+
+  InputState downState = makeCamInput({64.0, 32.0, 64.0});
   downState.mouseDown(MouseButtons::Left);
   mdl::PickResult bevPick;
   bevPick.addHit(mdl::Hit{
     BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{brushNode, edge}});
   downState.setPickResult(std::move(bevPick));
+
   auto tracker = controller.acceptMouseDrag(downState);
   REQUIRE(tracker != nullptr);
   CHECK(tool.dragging());
+  CHECK_FALSE(tool.hasPreview());
+  CHECK(tool.segments() == 3);
+  CHECK(tool.radius() == Catch::Approx(12.0));
 
-  InputState dragState{148.0f, 68.0f};
-  dragState.mouseDown(MouseButtons::Left);
-  REQUIRE(tracker->update(dragState));
-
+  // Pull 1 grid unit (8 u) across the top face -> radius = 8, automatic steps = 1
+  InputState smallPull = makeCamInput({56.0, 32.0, 64.0});
+  smallPull.mouseDown(MouseButtons::Left);
+  REQUIRE(tracker->update(smallPull));
   CHECK(tool.hasPreview());
-  CHECK(tool.segments() > 1);
-  CHECK(tool.radius() > 16.0);
+  CHECK(tool.dragRadius() == Catch::Approx(8.0));
+  CHECK(tool.dragSegments() == 1);
+  CHECK(tool.segments() == 3);
+  CHECK(tool.radius() == Catch::Approx(12.0));
+
+  // Pull 4 grid units (32 u) across the top face -> arc = 16*pi ~ 50.3 u, auto steps = 3
+  InputState widePull = makeCamInput({32.0, 32.0, 64.0});
+  widePull.mouseDown(MouseButtons::Left);
+  REQUIRE(tracker->update(widePull));
+  CHECK(tool.dragRadius() == Catch::Approx(32.0));
+  CHECK(tool.dragSegments() == 3);
+
+  // One physical wheel notch (3 lines at 3 lines/step) nudges steps by +1 (not +3),
+  // and keeps that +1 offset across subsequent drag motion.
+  InputState wheelUp = widePull;
+  wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+  tracker->mouseScroll(wheelUp);
+  CHECK(tool.dragSegments() == 4);
+
+  // Pull back to 3 grid units (24 u -> auto steps = 2); +1 wheel offset stays active -> 3
+  InputState medPull = makeCamInput({40.0, 32.0, 64.0});
+  medPull.mouseDown(MouseButtons::Left);
+  REQUIRE(tracker->update(medPull));
+  CHECK(tool.dragRadius() == Catch::Approx(24.0));
+  CHECK(tool.dragSegments() == 3);
+
+  // Preloaded preset values MUST remain untouched throughout the drag
+  CHECK(tool.segments() == 3);
+  CHECK(tool.radius() == Catch::Approx(12.0));
   // Map MUST remain untouched during drag until LMB release
   CHECK(brushNode->brush().faceCount() == initialFaces);
   CHECK(patchNode->patch().pointColumnCount() == initialCols);
 
-  SECTION("cancelling drag leaves map untouched")
+  SECTION("cancelling drag leaves map untouched and preserves preset")
   {
+    const bool hadUndoBefore = map.canUndoCommand();
     tracker->cancel();
     CHECK_FALSE(tool.dragging());
     CHECK_FALSE(tool.hasPreview());
+    CHECK(tool.segments() == 3);
+    CHECK(tool.radius() == Catch::Approx(12.0));
+    CHECK(map.canUndoCommand() == hadUndoBefore);
     CHECK(brushNode->brush().faceCount() == initialFaces);
     CHECK(patchNode->patch().pointColumnCount() == initialCols);
   }
 
   SECTION("releasing LMB commits bevels on both brush and patch in 1 undo step")
   {
-    tracker->end(dragState);
+    tracker->end(medPull);
     CHECK_FALSE(tool.dragging());
     CHECK_FALSE(tool.hasPreview());
+    CHECK(tool.segments() == 3);
+    CHECK(tool.radius() == Catch::Approx(12.0));
     CHECK(brushNode->brush().faceCount() > initialFaces);
     CHECK(patchNode->patch().pointColumnCount() > initialCols);
 
@@ -185,6 +247,325 @@ TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
     map.undoCommand();
     CHECK(brushNode->brush().faceCount() == initialFaces);
     CHECK(patchNode->patch().pointColumnCount() == initialCols);
+  }
+}
+
+TEST_CASE("GeometryTools.BevelToolShiftClick2DPickAndBevelAll")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* cubeNode = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode}}});
+  mdl::selectNodes(map, {cubeNode});
+
+  BevelTool tool{document};
+  BevelToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  SECTION("Shift+click consumes click even at radius 0 and applies preloaded bevel in 1 undo step")
+  {
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+
+    InputState shiftClick{100.0f, 100.0f};
+    shiftClick.mouseDown(MouseButtons::Left);
+    shiftClick.setModifierKeys(ModifierKeys::Shift);
+    mdl::PickResult pr;
+    pr.addHit(mdl::Hit{
+      BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{cubeNode, edge}});
+    shiftClick.setPickResult(std::move(pr));
+
+    // At radius 0, click is still consumed (preventing SelectionTool face conversion)
+    CHECK(controller.mouseClick(shiftClick));
+    CHECK(cubeNode->brush().faceCount() == 6u);
+
+    // Empty-space Shift+click is also consumed
+    InputState emptyShiftClick{20.0f, 20.0f};
+    emptyShiftClick.mouseDown(MouseButtons::Left);
+    emptyShiftClick.setModifierKeys(ModifierKeys::Shift);
+    CHECK(controller.mouseClick(emptyShiftClick));
+
+    tool.setSegments(2);
+    tool.setRadius(8.0);
+    tool.setSnapToGrid(false);
+
+    CHECK(controller.mouseClick(shiftClick));
+    CHECK(cubeNode->brush().faceCount() == 8u);
+    CHECK(tool.segments() == 2);
+    CHECK(tool.radius() == Catch::Approx(8.0));
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(cubeNode->brush().faceCount() == 6u);
+  }
+
+  SECTION("2D top view picks end-on vertical edge and drags on cross-section plane")
+  {
+    const gl::OrthographicCamera topCam{
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{32.0f, 32.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+    auto makeOrthoInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = topCam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(topCam.viewport().height) - winPt.y();
+      const vm::ray3d ray{topCam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, topCam});
+      return st;
+    };
+
+    InputState cornerInput = makeOrthoInput({64.0, 64.0, 32.0});
+    const auto hit = tool.pickEdge(cornerInput.pickRay(), topCam, 4.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(BevelTool::BrushEdgeHitType));
+    const auto& pickedEdge = hit->target<BevelBrushEdge>();
+    CHECK(std::abs(pickedEdge.segment.start().x() - 64.0) < 0.1);
+    CHECK(std::abs(pickedEdge.segment.end().x() - 64.0) < 0.1);
+    CHECK(std::abs(pickedEdge.segment.start().y() - 64.0) < 0.1);
+    CHECK(std::abs(pickedEdge.segment.end().y() - 64.0) < 0.1);
+    CHECK(std::abs(pickedEdge.segment.end().z() - pickedEdge.segment.start().z()) > 60.0);
+
+    cornerInput.mouseDown(MouseButtons::Left);
+    mdl::PickResult pr;
+    pr.addHit(*hit);
+    cornerInput.setPickResult(std::move(pr));
+
+    auto tracker = controller.acceptMouseDrag(cornerInput);
+    REQUIRE(tracker != nullptr);
+
+    // Pull diagonally inward by (8, 8) -> cross-section setback radius = 16 u
+    InputState pullInput = makeOrthoInput({56.0, 56.0, 32.0});
+    pullInput.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(pullInput));
+    CHECK(tool.dragRadius() == Catch::Approx(16.0));
+    tracker->cancel();
+  }
+
+  SECTION("bevelAllEdges bevels, reduces, and skips selected brushes in one undo step")
+  {
+    auto* thinNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 6}}, "stone") | kdl::value()};
+    auto* waferNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{256, 0, 0}, {320, 64, 1}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {thinNode, waferNode}}});
+    mdl::selectNodes(map, {thinNode, waferNode});
+
+    tool.setSegments(4);
+    tool.setRadius(8.0);
+    tool.setSnapToGrid(false);
+
+    REQUIRE(tool.bevelAllEdges());
+    const auto& summary = tool.lastBevelAllSummary();
+    CHECK(summary.brushCount == 3u);
+    CHECK(summary.beveledCount == 2u);
+    CHECK(summary.clampedCount == 1u);
+    CHECK(summary.skippedCount == 1u);
+    CHECK(cubeNode->brush().faceCount() > 6u);
+    CHECK(thinNode->brush().faceCount() > 6u);
+    CHECK(waferNode->brush().faceCount() == 6u);
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(cubeNode->brush().faceCount() == 6u);
+    CHECK(thinNode->brush().faceCount() == 6u);
+    CHECK(waferNode->brush().faceCount() == 6u);
+  }
+}
+
+TEST_CASE("GeometryTools.BevelToolLifecycleSnapAndPreviewFixes")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(4); // 16-unit grid
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  BevelTool tool{document};
+  BevelToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  SECTION("failed preview sets previewFailed and releasing writes no undo step")
+  {
+    auto* cubeNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode}}});
+    mdl::selectNodes(map, {cubeNode});
+
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    tool.selectEdge(cubeNode, edge, false);
+    tool.beginDrag(1, 0.0);
+    // A setback of 256 on a 64-unit cube cuts the whole brush away (96 still leaves a
+    // wedge); the preview must fail cleanly with no undo step
+    tool.updateDrag(2, 256.0);
+    CHECK_FALSE(tool.hasPreview());
+    CHECK(tool.previewFailed());
+    CHECK_FALSE(tool.hideOriginalSelectionForPreview());
+
+    const size_t modCountBefore = map.modificationCount();
+    const std::string undoNameBefore =
+      map.undoCommandName() ? *map.undoCommandName() : std::string{};
+    CHECK_FALSE(tool.endDrag());
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.previewFailed());
+    CHECK(map.modificationCount() == modCountBefore);
+    CHECK((map.undoCommandName() ? *map.undoCommandName() : std::string{}) == undoNameBefore);
+    CHECK(cubeNode->brush().faceCount() == 6u);
+  }
+
+  SECTION("grid-snapped drag reports actual built steps and skips redundant preview rebuilds")
+  {
+    auto* bigCube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {bigCube}}});
+    mdl::selectNodes(map, {bigCube});
+
+    const vm::segment3d edge{{128, 0, 128}, {128, 128, 128}};
+    tool.selectEdge(bigCube, edge, false);
+    tool.setSnapToGrid(true);
+
+    tool.beginDrag(1, 0.0);
+    // 2 grid cells (32 u) with 2 requested steps builds a 1-facet snapped chamfer of 32 u
+    tool.updateDrag(2, 32.0);
+    CHECK(tool.hasPreview());
+    CHECK_FALSE(tool.previewFailed());
+    CHECK(tool.previewSegments() == 1);
+    CHECK(tool.previewRadius() == Catch::Approx(32.0));
+
+    const size_t revAfterFirst = tool.previewRevision();
+    tool.updateDrag(2, 32.0);
+    tool.updateDrag(2, 31.6); // snaps to the same 32 u radius
+    CHECK(tool.previewRevision() == revAfterFirst);
+
+    // 3 grid cells (48 u) with 2 requested steps builds 2 snapped facets
+    tool.updateDrag(2, 48.0);
+    CHECK(tool.previewRevision() == revAfterFirst + 1u);
+    CHECK(tool.previewSegments() == 2);
+    CHECK(tool.previewRadius() == Catch::Approx(48.0));
+
+    // N3 wheel monotonicity: at 8 grid cells (64 u on 8-unit grid), asking more steps
+    // never drops the reported facet count in the cursor box (3 -> 3, 4 -> 3, 6 -> 4)
+    map.grid().setSize(3); // 8-unit grid
+    int prevShown = 0;
+    for (int reqSteps = 1; reqSteps <= 6; ++reqSteps)
+    {
+      tool.updateDrag(reqSteps, 64.0);
+      CHECK(tool.hasPreview());
+      CHECK(tool.previewSegments() >= prevShown);
+      prevShown = tool.previewSegments();
+    }
+    CHECK(tool.previewSegments() == 4);
+
+    tool.cancelDrag();
+  }
+
+  SECTION("removing an ancestor group mid-drag cancels drag and guards tracker callbacks")
+  {
+    auto* cubeNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode}}});
+    mdl::selectNodes(map, {cubeNode});
+
+    auto* groupNode = mdl::groupSelectedNodes(map, "BevelGroup");
+    REQUIRE(groupNode != nullptr);
+    mdl::openGroup(map, *groupNode);
+    mdl::selectNodes(map, {cubeNode});
+
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    const gl::PerspectiveCamera cam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{128.0f, 32.0f, 160.0f},
+      vm::normalize(vm::vec3f{-80.0f, 0.0f, -96.0f}),
+      vm::vec3f{0.0f, 0.0f, 1.0f}};
+
+    auto makeCamInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = cam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam});
+      return st;
+    };
+
+    InputState downState = makeCamInput({64.0, 32.0, 64.0});
+    downState.mouseDown(MouseButtons::Left);
+    mdl::PickResult bevPick;
+    bevPick.addHit(mdl::Hit{
+      BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{cubeNode, edge}});
+    downState.setPickResult(std::move(bevPick));
+
+    auto tracker = controller.acceptMouseDrag(downState);
+    REQUIRE(tracker != nullptr);
+    InputState pullState = makeCamInput({48.0, 32.0, 64.0});
+    pullState.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(pullState));
+    REQUIRE(tool.dragging());
+    REQUIRE(tool.hasPreview());
+
+    // Controller skips edge picking while a bevel drag is running
+    mdl::PickResult dragPick;
+    controller.pick(downState, dragPick);
+    CHECK(dragPick.empty());
+
+    // Removing the ancestor group fires nodesWillBeRemoved with only groupNode
+    mdl::removeNodes(map, {groupNode});
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK_FALSE(tool.hasPreview());
+
+    // Subsequent callbacks on the cancelled tracker and tool must safely no-op
+    CHECK_FALSE(tracker->update(pullState));
+    InputState wheelUp = pullState;
+    wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(wheelUp);
+    tracker->end(pullState);
+    tool.updateDrag(2, 16.0);
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+  }
+
+  SECTION("nodesDidChange prunes stale edges, clears stale preview, and cancels active drag")
+  {
+    auto* cubeNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode}}});
+    mdl::selectNodes(map, {cubeNode});
+
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    tool.selectEdge(cubeNode, edge, false);
+    tool.setRadius(16.0);
+    tool.updatePreview();
+    REQUIRE(tool.hasPreview());
+    REQUIRE(tool.hideOriginalSelectionForPreview());
+
+    REQUIRE(mdl::translateSelection(map, vm::vec3d{32, 0, 0}));
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.hideOriginalSelectionForPreview());
+
+    // Moving/undoing a brush while a drag is active cancels the drag and prunes stale edges
+    const vm::segment3d movedEdge{{96, 0, 64}, {96, 64, 64}};
+    tool.selectEdge(cubeNode, movedEdge, false);
+    tool.beginDrag(1, 0.0);
+    tool.updateDrag(1, 16.0);
+    REQUIRE(tool.dragging());
+    REQUIRE(tool.hasPreview());
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.hasSelectedEdges());
   }
 }
 
@@ -557,28 +938,36 @@ TEST_CASE("GeometryTools.ModalExtrudePatchExtrudeShearAndSweepPatches")
     CHECK(patchNode->patch().bounds().max.z() > 16.0);
   }
 
-  SECTION("SweepTool handles deleted group parent for patch sources without UAF")
+  SECTION("SweepTool cancels drag and prunes edges when source brush group is removed")
   {
-    auto* patchNode = makeFlatPatchNode({0, 0, 0}, 64.0, 64.0);
-    mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
-    mdl::selectNodes(map, {patchNode});
-    auto* groupNode = mdl::groupSelectedNodes(map, "PatchGroup");
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode}}});
+    mdl::selectNodes(map, {brushNode});
+    auto* groupNode = mdl::groupSelectedNodes(map, "SweepGroup");
     REQUIRE(groupNode != nullptr);
     mdl::openGroup(map, *groupNode);
-    mdl::selectNodes(map, {patchNode});
+    mdl::selectNodes(map, {brushNode});
 
     SweepTool tool{document};
     REQUIRE(tool.activate());
-    tool.setParameters(
-      SweepParameters{2, 1, SweepPathMode::Straight, SweepAlignment::Free});
-    tool.setDestinationCenter(tool.destinationCenter() + vm::vec3d{0, 0, 64});
+    const vm::segment3d edge{{0, 0, 64}, {64, 0, 64}};
+    tool.selectEdge(brushNode, edge, false);
+    const auto topFaceIdx = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+    REQUIRE(topFaceIdx.has_value());
+    tool.beginDrag(SweepBrushEdge{brushNode, edge}, *topFaceIdx);
+    tool.updateDrag(32.0, 0.0, 0);
+    REQUIRE(tool.dragging());
+    REQUIRE(tool.hasPreview());
 
-    // Simulate parent group removal before commit
+    // Simulate parent group removal mid-drag
     mdl::closeGroup(map);
     mdl::removeNodes(map, {groupNode});
 
-    tool.commitSweep();
-    CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
+    CHECK_FALSE(tool.dragging());
+    CHECK_FALSE(tool.hasPreview());
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK_FALSE(tool.endDrag());
   }
 
   SECTION("Regression guards: Bevel empty/unselected edge, Bend invalid click, Shear flat axis, Inset closed group")
@@ -807,7 +1196,17 @@ TEST_CASE("GeometryTools.BevelTwistBendInsetPreviewRenderSafe")
     bevel.selectEdge(brushNode, edge, false);
     bevel.selectPatchEdge(patchNode, mdl::PatchEdgeSide::Right, true);
 
-    InputState downState{100.0f, 100.0f};
+    // the free-hand drag measures on the brush, so both states need a pick ray
+    auto makeCamInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = cam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam});
+      return st;
+    };
+
+    InputState downState = makeCamInput({64.0, 32.0, 64.0});
     downState.mouseDown(MouseButtons::Left);
     mdl::PickResult bevPick;
     bevPick.addHit(mdl::Hit{
@@ -816,7 +1215,7 @@ TEST_CASE("GeometryTools.BevelTwistBendInsetPreviewRenderSafe")
     auto tracker = controller.acceptMouseDrag(downState);
     REQUIRE(tracker != nullptr);
 
-    InputState dragState{148.0f, 68.0f};
+    InputState dragState = makeCamInput({40.0, 32.0, 64.0});
     dragState.mouseDown(MouseButtons::Left);
     REQUIRE(tracker->update(dragState));
     REQUIRE(bevel.hasPreview());

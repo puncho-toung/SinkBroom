@@ -41,6 +41,7 @@
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Matchers.h"
+#include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
 #include "mdl/PatchGeometryOps.h"
 #include "mdl/PatchNode.h"
@@ -54,6 +55,10 @@
 #include "kd/ranges/zip_view.h"
 
 #include "vm/approx.h"
+#include "vm/bbox.h"
+#include "vm/constants.h"
+#include "vm/scalar.h"
+#include "vm/segment.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <array>
@@ -658,6 +663,116 @@ TEST_CASE("Map_Geometry")
       CHECK(brushNode->brush().hasVertex({-32, +32, -32}, e));
       CHECK(brushNode->brush().hasVertex({+32, -32, -32}, e));
       CHECK(brushNode->brush().hasVertex({+32, +32, -32}, e));
+    }
+
+    SECTION("edges")
+    {
+      const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+      auto* brushNode = new BrushNode{
+        builder.createCuboid(vm::bbox3d{{-32, -32, -32}, {32, 32, 32}}, "material")
+        | kdl::value()};
+
+      addNodes(map, {{&parentForNodes(map), {brushNode}}});
+      selectNodes(map, {brushNode});
+
+      auto& handles = map.nodeHandles();
+      handles.addHandles<EdgeHandle>(*brushNode);
+      handles.selectHandles<EdgeHandle>(std::vector<EdgeHandle>{
+        {vm::segment3d{{-32, -32, 32}, {32, -32, 32}}},
+        {vm::segment3d{{-32, 32, 32}, {32, 32, 32}}},
+      });
+
+      REQUIRE(rotateSelection(map, {0, 0, 0}, {0, 0, 1}, vm::to_radians(45.0)));
+      REQUIRE(map.undoCommandName() != nullptr);
+      CHECK(*map.undoCommandName() == "Rotate Brush Edges");
+
+      const auto e = vm::constants<double>::almost_zero();
+      const auto x = 45.254833995939407;
+
+      CHECK(brushNode->brush().hasVertex({-x, 0, +32}, e));
+      CHECK(brushNode->brush().hasVertex({+x, 0, +32}, e));
+      CHECK(brushNode->brush().hasVertex({0, -x, +32}, e));
+      CHECK(brushNode->brush().hasVertex({0, +x, +32}, e));
+
+      CHECK(brushNode->brush().hasVertex({-32, -32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({-32, +32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({+32, -32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({+32, +32, -32}, e));
+
+      // no tool is active here, so nothing moves the handles with the brush: do it by
+      // hand, as NodeHandleToolBase does when the command has run
+      auto topEdges = std::vector<EdgeHandle>{};
+      for (const auto* edge : brushNode->brush().edges())
+      {
+        const auto segment = edge->segment();
+        if (segment.start().z() > 0.0 && segment.end().z() > 0.0)
+        {
+          topEdges.emplace_back(segment);
+        }
+      }
+      REQUIRE(topEdges.size() == 4u);
+      handles.clear<EdgeHandle>();
+      handles.addHandles<EdgeHandle>(*brushNode);
+      handles.selectHandles<EdgeHandle>(topEdges);
+
+      REQUIRE(translateSelection(map, {0, 0, 16}));
+      CHECK(brushNode->brush().hasVertex({-x, 0, +48}, e));
+      CHECK(brushNode->brush().hasVertex({+x, 0, +48}, e));
+      CHECK(brushNode->brush().hasVertex({0, -x, +48}, e));
+      CHECK(brushNode->brush().hasVertex({0, +x, +48}, e));
+    }
+
+    SECTION("faces")
+    {
+      const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+      auto* brushNode = new BrushNode{
+        builder.createCuboid(vm::bbox3d{{-32, -32, -32}, {32, 32, 32}}, "material")
+        | kdl::value()};
+
+      addNodes(map, {{&parentForNodes(map), {brushNode}}});
+      selectNodes(map, {brushNode});
+
+      const auto topFaceIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topFaceIndex);
+      const auto topPolygon = brushNode->brush().face(*topFaceIndex).polygon();
+
+      auto& handles = map.nodeHandles();
+      handles.addHandles<FaceHandle>(*brushNode);
+      handles.selectHandle<FaceHandle>(FaceHandle{topPolygon});
+
+      REQUIRE(rotateSelection(map, {0, 0, 0}, {0, 0, 1}, vm::to_radians(45.0)));
+      REQUIRE(map.undoCommandName() != nullptr);
+      CHECK(*map.undoCommandName() == "Rotate Brush Face");
+
+      const auto e = vm::constants<double>::almost_zero();
+      const auto x = 45.254833995939407;
+
+      CHECK(brushNode->brush().hasVertex({-x, 0, +32}, e));
+      CHECK(brushNode->brush().hasVertex({+x, 0, +32}, e));
+      CHECK(brushNode->brush().hasVertex({0, -x, +32}, e));
+      CHECK(brushNode->brush().hasVertex({0, +x, +32}, e));
+
+      CHECK(brushNode->brush().hasVertex({-32, -32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({-32, +32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({+32, -32, -32}, e));
+      CHECK(brushNode->brush().hasVertex({+32, +32, -32}, e));
+
+      // no tool is active here, so nothing moves the handles with the brush: do it by
+      // hand, as NodeHandleToolBase does when the command has run
+      const auto rotatedTopFaceIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(rotatedTopFaceIndex);
+      handles.clear<FaceHandle>();
+      handles.addHandles<FaceHandle>(*brushNode);
+      handles.selectHandle<FaceHandle>(
+        FaceHandle{brushNode->brush().face(*rotatedTopFaceIndex).polygon()});
+
+      REQUIRE(translateSelection(map, {0, 0, 16}));
+      CHECK(brushNode->brush().hasVertex({-x, 0, +48}, e));
+      CHECK(brushNode->brush().hasVertex({+x, 0, +48}, e));
+      CHECK(brushNode->brush().hasVertex({0, -x, +48}, e));
+      CHECK(brushNode->brush().hasVertex({0, +x, +48}, e));
     }
 
     SECTION("Rotating a group containing a brush entity")
@@ -3339,6 +3454,103 @@ TEST_CASE("Map_Geometry.patchOpsSubdivisionsNullGuardWrappedSeamAndSelectionHasA
     deselectAll(map);
     selectNodes(map, {pointEntity});
     CHECK_FALSE(map.selection().hasAnyBrushFaces());
+  }
+
+  SECTION("canUsePictureDrag returns false when edge or face handles are selected")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create();
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{-32, -32, -32}, {32, 32, 32}}, "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    CHECK(canUsePictureDrag(map, 0u));
+
+    auto& handles = map.nodeHandles();
+    handles.addHandles<EdgeHandle>(*brushNode);
+    handles.selectHandle<EdgeHandle>(
+      EdgeHandle{vm::segment3d{{-32, -32, 32}, {32, -32, 32}}});
+    CHECK_FALSE(canUsePictureDrag(map, 0u));
+
+    handles.clear<EdgeHandle>();
+    CHECK(canUsePictureDrag(map, 0u));
+
+    const auto topFaceIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+    REQUIRE(topFaceIndex);
+    handles.addHandles<FaceHandle>(*brushNode);
+    handles.selectHandle<FaceHandle>(
+      FaceHandle{brushNode->brush().face(*topFaceIndex).polygon()});
+    CHECK_FALSE(canUsePictureDrag(map, 0u));
+  }
+
+  SECTION("brushesCenterOfMass")
+  {
+    auto fixture = MapFixture{};
+    auto& map = fixture.create();
+    const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    CHECK_FALSE(brushesCenterOfMass({}).has_value());
+
+    auto* cuboidNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 32, 16}}, "material")
+      | kdl::value()};
+    auto* tetraNode = new BrushNode{
+      builder.createBrush(
+        std::vector<vm::vec3d>{{0, 0, 0}, {100, 0, 0}, {0, 100, 0}, {0, 0, 100}},
+        "material")
+      | kdl::value()};
+    auto* smallCubeNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {10, 10, 10}}, "material")
+      | kdl::value()};
+    auto* bigCubeNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{100, 0, 0}, {120, 20, 20}}, "material")
+      | kdl::value()};
+
+    addNodes(
+      map,
+      {{&parentForNodes(map), {cuboidNode, tetraNode, smallCubeNode, bigCubeNode}}});
+
+    const auto cuboidCom = brushesCenterOfMass({cuboidNode});
+    REQUIRE(cuboidCom.has_value());
+    CHECK(*cuboidCom == vm::approx{vm::vec3d{32, 16, 8}});
+
+    // Tetrahedron bbox center is (50, 50, 50) (outside the brush); true CoM is (25, 25, 25)
+    const auto tetraCom = brushesCenterOfMass({tetraNode});
+    REQUIRE(tetraCom.has_value());
+    CHECK(*tetraCom == vm::approx{vm::vec3d{25, 25, 25}});
+
+    // Volume-weighted average: vol(small)=1000 at (5,5,5), vol(big)=8000 at (110,10,10)
+    const auto multiCom = brushesCenterOfMass({smallCubeNode, bigCubeNode});
+    REQUIRE(multiCom.has_value());
+    CHECK(*multiCom == vm::approx{vm::vec3d{885.0 / 9.0, 85.0 / 9.0, 85.0 / 9.0}});
+
+    // Asymmetric 5-vertex pentagonal prism: [0,60]x[0,40] rect + (0,40)-(60,40)-(30,70)
+    // triangle, extruded z in [0,20]; exercises n-gon boundary fan without allocations
+    auto* pentagonPrismNode = new BrushNode{
+      builder.createBrush(
+        std::vector<vm::vec3d>{
+          {0, 0, 0},
+          {60, 0, 0},
+          {60, 40, 0},
+          {30, 70, 0},
+          {0, 40, 0},
+          {0, 0, 20},
+          {60, 0, 20},
+          {60, 40, 20},
+          {30, 70, 20},
+          {0, 40, 20},
+        },
+        "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {pentagonPrismNode}}});
+
+    const auto pentagonCom = brushesCenterOfMass({pentagonPrismNode});
+    REQUIRE(pentagonCom.has_value());
+    CHECK(*pentagonCom == vm::approx{vm::vec3d{30.0, 310.0 / 11.0, 10.0}});
   }
 }
 

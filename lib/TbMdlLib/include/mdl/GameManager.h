@@ -22,6 +22,8 @@
 #include "base/Notifier.h"
 #include "mdl/CompilationConfig.h"
 #include "mdl/GameInfo.h"
+#include "mdl/LightPresets.h"
+#include "mdl/QuickCompileConfig.h"
 
 #include <map>
 #include <memory>
@@ -49,6 +51,8 @@ private:
 public:
   Notifier<const GameInfo&> compilationConfigDidChangeNotifier;
   Notifier<const GameInfo&> gameEngineConfigDidChangeNotifier;
+  Notifier<const GameInfo&> lightPresetConfigDidChangeNotifier;
+  Notifier<const GameInfo&> quickCompileConfigDidChangeNotifier;
 
   GameManager(
     std::unique_ptr<fs::WritableFileSystem> configFs, std::vector<GameInfo> gameInfos);
@@ -68,6 +72,12 @@ public:
 
   Result<void> updateGameEngineConfig(
     std::string_view gameName, GameEngineConfig gameEngineConfig, Logger& logger);
+
+  Result<void> updateLightPresetConfig(
+    std::string_view gameName, LightPresetConfig lightPresetConfig, Logger& logger);
+
+  Result<void> updateQuickCompileConfig(
+    std::string_view gameName, QuickCompileConfig quickCompileConfig, Logger& logger);
 };
 
 

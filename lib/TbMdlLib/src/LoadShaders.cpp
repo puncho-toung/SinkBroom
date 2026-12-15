@@ -76,11 +76,19 @@ Result<ShaderFile> parseShaderFile(
              // the Doom 3 parser reports every problem as a warning and never fails
              auto parser = Doom3MaterialParser{bufferedReader.stringView()};
              auto shaders = parser.parse(status);
+             for (auto& shader : shaders)
+             {
+               shader.declFile = path;
+             }
              return ShaderFile{path, std::move(shaders), parser.declaredTables()};
            }
 
            auto parser = Quake3ShaderParser{bufferedReader.stringView()};
            return parser.parse(status) | kdl::transform([&](auto shaders) {
+                    for (auto& shader : shaders)
+                    {
+                      shader.declFile = path;
+                    }
                     return ShaderFile{path, std::move(shaders), {}};
                   });
          })

@@ -38,6 +38,7 @@ namespace render
 {
 class RenderBatch;
 class RenderContext;
+class RenderService;
 } // namespace render
 
 namespace ui
@@ -53,7 +54,10 @@ public:
     Center = 1,
     XAxis = 2,
     YAxis = 4,
-    ZAxis = 8
+    ZAxis = 8,
+    TranslateX = 16,
+    TranslateY = 32,
+    TranslateZ = 64
   };
 
 private:
@@ -61,9 +65,10 @@ private:
   {
   protected:
     const vm::vec3d& m_position;
+    const bool& m_showTranslateArrows;
 
   public:
-    explicit Handle(const vm::vec3d& position);
+    Handle(const vm::vec3d& position, const bool& showTranslateArrows);
     virtual ~Handle();
 
     virtual mdl::Hit pick(const vm::ray3d& pickRay, const gl::Camera& camera) const = 0;
@@ -82,6 +87,14 @@ private:
     mdl::Hit pickCenterHandle(const vm::ray3d& pickRay, const gl::Camera& camera) const;
     virtual mdl::Hit pickRotateHandle(
       const vm::ray3d& pickRay, const gl::Camera& camera, HitArea area) const;
+    mdl::Hit pickTranslateArrow(
+      const vm::ray3d& pickRay, const gl::Camera& camera, HitArea area) const;
+
+    void renderTranslateArrow(
+      render::RenderService& renderService,
+      const gl::Camera& camera,
+      HitArea area,
+      bool highlight) const;
 
     vm::mat4x4d handleTransform(const gl::Camera& camera, HitArea area) const;
   };
@@ -130,11 +143,15 @@ private:
 
 private:
   vm::vec3d m_position;
+  bool m_showTranslateArrows = false;
   Handle2D m_handle2D;
   Handle3D m_handle3D;
 
 public:
-  RotateHandle();
+  explicit RotateHandle(bool showTranslateArrows = false);
+
+  static bool isRotationArea(HitArea area);
+  static bool isTranslateArea(HitArea area);
 
   const vm::vec3d& position() const;
   void setPosition(const vm::vec3d& position);
@@ -146,6 +163,7 @@ public:
   double minorHandleRadius(const gl::Camera& camera) const;
 
   vm::vec3d rotationAxis(HitArea area) const;
+  vm::vec3d translationAxis(HitArea area) const;
 
 public:
   void renderHandle2D(

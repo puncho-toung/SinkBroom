@@ -1,0 +1,76 @@
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include "base/Result.h"
+
+#include "vm/vec.h"
+
+#include <cstddef>
+#include <vector>
+
+namespace tb::mdl
+{
+
+struct EdgeSweepInput
+{
+  std::vector<vm::vec3d> face; // counter-clockwise seen from outside, convex, >= 3 points
+  vm::vec3d normal;            // outward unit normal
+  std::vector<size_t> edges;   // edge i runs from face[i] to face[(i + 1) % face.size()]
+  size_t grabbedEdge = 0;      // one of edges: the edge the drag started on
+};
+
+struct EdgeSweepParams
+{
+  double across = 0.0;   // distance across the face from grabbed edge along inward a
+  double lift = 0.0;     // distance lifted above the face along outward normal n
+  int steps = 4;         // slices per quarter turn, 1..16
+  int rollNotches = 0;   // wheel notches, two or more edges
+  double gridSize = 0.0; // > 0: snap the generated points to this grid
+};
+
+enum class EdgeSweepKind
+{
+  Bend,
+  Fold,
+  Dome,
+};
+
+struct EdgeSweepResult
+{
+  EdgeSweepKind kind = EdgeSweepKind::Bend;
+  std::vector<std::vector<vm::vec3d>> brushes; // one point list per convex brush
+  double angle = 0.0;       // radians: the bend, fold or roll angle actually built
+  double innerRadius = 0.0; // Bend
+  double straight = 0.0;    // Bend
+  double height = 0.0;      // Fold, Dome: height of the highest point above the face
+  size_t dropped = 0;       // pieces left out because they would be degenerate
+};
+
+/**
+ * Distance the cursor must travel across the face from the grabbed edge for a quarter
+ * turn (at lift = 0).
+ */
+double edgeSweepReach(const EdgeSweepInput& input);
+
+Result<EdgeSweepResult> sweepFaceEdges(
+  const EdgeSweepInput& input, const EdgeSweepParams& params);
+
+} // namespace tb::mdl

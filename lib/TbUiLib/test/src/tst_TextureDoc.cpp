@@ -422,6 +422,12 @@ TEST_CASE("TextureDoc.registryAndSidebarAction")
     CHECK(surfCombo->findData(QString{"metal"}) >= 0);
     CHECK(surfCombo->findData(QString{"stone"}) >= 0);
 
+    // Material file combo exists, is editable, and starts empty for a new material
+    auto* mtrFileCombo = ma->findChild<QComboBox*>("MaterialAssembler_MtrFileCombo");
+    REQUIRE(mtrFileCombo != nullptr);
+    CHECK(mtrFileCombo->isEditable());
+    CHECK(mtrFileCombo->currentText().isEmpty());
+
     // Feed a name + BaseColor + Roughness to check _rmao vs _rmaod + alphaTest emission
     auto* nameEdit = ma->findChild<QLineEdit*>("MaterialAssembler_NameEdit");
     REQUIRE(nameEdit != nullptr);

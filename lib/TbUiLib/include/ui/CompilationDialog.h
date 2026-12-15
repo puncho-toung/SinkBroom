@@ -23,6 +23,8 @@
 
 #include "ui/CompilationRun.h"
 
+#include <functional>
+
 class QLabel;
 class QPushButton;
 class QTextEdit;
@@ -48,10 +50,13 @@ class MapDocument;
 class CompilationDialog : public QDialog
 {
   Q_OBJECT
+public:
+  using CameraProviderFn = std::function<const gl::PerspectiveCamera&()>;
+
 private:
   AppController& m_appController;
   MapDocument& m_document;
-  const gl::PerspectiveCamera& m_camera;
+  CameraProviderFn m_cameraProvider;
 
   CompilationProfileManager* m_profileManager = nullptr;
   QPushButton* m_launchButton = nullptr;
@@ -67,6 +72,11 @@ public:
   explicit CompilationDialog(
     AppController& appController,
     MapDocument& document,
+    CameraProviderFn cameraProvider,
+    QWidget* parent = nullptr);
+  explicit CompilationDialog(
+    AppController& appController,
+    MapDocument& document,
     const gl::PerspectiveCamera& camera,
     QWidget* parent = nullptr);
 
@@ -74,6 +84,7 @@ public:
   void selectFirstProfile();
 
   void runSelectedProfile();
+  bool running() const;
 
 signals:
   void compilationProfileStarted(const std::string& profileName);

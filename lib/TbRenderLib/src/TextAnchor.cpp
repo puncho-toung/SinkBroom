@@ -23,6 +23,9 @@
 
 #include "vm/vec.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace tb::render
 {
 
@@ -99,6 +102,58 @@ SimpleTextAnchor::SimpleTextAnchor(
   , m_alignment{alignment}
   , m_extraOffsets{extraOffsets}
 {
+}
+
+ScreenTextAnchor::ScreenTextAnchor(
+  const vm::vec2f& cursorTopLeft,
+  const vm::vec2f& cursorOffset,
+  const float viewportMargin)
+  : m_cursorTopLeft{cursorTopLeft}
+  , m_cursorOffset{cursorOffset}
+  , m_viewportMargin{viewportMargin}
+{
+}
+
+vm::vec3f ScreenTextAnchor::offset(
+  const gl::Camera& camera, const vm::vec2f& size) const
+{
+  const auto& viewport = camera.viewport();
+  const auto vpW = static_cast<float>(viewport.width);
+  const auto vpH = static_cast<float>(viewport.height);
+
+  // Convert top-left logical cursor coordinates to TextRenderer bottom-left coordinates.
+  const auto cx = m_cursorTopLeft.x();
+  const auto cy = vpH - m_cursorTopLeft.y();
+
+  auto x = cx + m_cursorOffset.x();
+  auto y = m_cursorOffset.y() <= 0.0f ? (cy + m_cursorOffset.y() - size.y())
+                                      : (cy + m_cursorOffset.y());
+
+  if (x + size.x() + m_viewportMargin > vpW)
+  {
+    x = cx - std::abs(m_cursorOffset.x()) - size.x();
+  }
+  if (y < m_viewportMargin)
+  {
+    y = cy + std::abs(m_cursorOffset.y());
+  }
+  else if (y + size.y() + m_viewportMargin > vpH)
+  {
+    y = cy - std::abs(m_cursorOffset.y()) - size.y();
+  }
+
+  const auto maxX = vpW - size.x() - m_viewportMargin;
+  x = maxX >= m_viewportMargin ? std::clamp(x, m_viewportMargin, maxX) : m_viewportMargin;
+
+  const auto maxY = vpH - size.y() - m_viewportMargin;
+  y = maxY >= m_viewportMargin ? std::clamp(y, m_viewportMargin, maxY) : m_viewportMargin;
+
+  return vm::vec3f{std::round(x), std::round(y), 0.0f};
+}
+
+vm::vec3f ScreenTextAnchor::position(const gl::Camera& camera) const
+{
+  return camera.position() + camera.direction() * std::max(1.0f, camera.nearPlane());
 }
 
 } // namespace tb::render

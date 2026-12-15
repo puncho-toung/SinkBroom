@@ -38,6 +38,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DefParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Doom3MaterialParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DuplicateEntityNameValidator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EdgeSweep.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EditorContext.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyBrushEntityValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyGroupValidator.cpp
@@ -90,6 +91,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LayerNode.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LegacyModelDefinitionParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Light.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LightPresets.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolume.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LinkedGroupUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LinkSourceValidator.cpp
@@ -198,6 +200,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PushSelection.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Quake3Shader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Quake3ShaderParser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/QuickCompileConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ReparentNodesCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RepeatStack.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Selection.cpp

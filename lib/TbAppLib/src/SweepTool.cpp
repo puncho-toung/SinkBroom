@@ -1,5 +1,4 @@
 /*
- Copyright (C) 2026 Jackson Palmer
  Copyright (C) 2026 Kristian Duske
 
  This file is part of TrenchBroom.
@@ -20,655 +19,282 @@
 
 #include "ui/SweepTool.h"
 
-#include "base/Logger.h"
+#include "base/Color.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
-#include "mdl/BrushFace.h" // IWYU pragma: keep
-#include "mdl/BrushNode.h" // IWYU pragma: keep
+#include "gl/MaterialManager.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushGeometry.h"
+#include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Grid.h"
 #include "mdl/Hit.h"
+#include "mdl/HitFilter.h"
 #include "mdl/Map.h"
-#include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/Node.h"
-#include "mdl/PatchGeometryOps.h"
-#include "mdl/PatchNode.h"
+#include "mdl/PickResult.h"
+#include "mdl/Selection.h"
 #include "mdl/Transaction.h"
+#include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "render/BrushRenderer.h"
-#include "render/PatchRenderer.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
 #include "render/RenderService.h"
-#include "ui/HandleDragTracker.h"
 #include "ui/MapDocument.h"
 
-#include "kd/contracts.h"
 #include "kd/flat_map.h"
-#include "kd/ranges/concat_view.h"
-#include "kd/ranges/contains.h"
-#include "kd/ranges/to.h"
 
 #include "vm/bbox.h"
-#include "vm/line.h"
-#include "vm/mat.h"
-#include "vm/polygon_io.h" // IWYU pragma: keep
-#include "vm/quat.h"
-#include "vm/quat_io.h" // IWYU pragma: keep
+#include "vm/intersection.h"
+#include "vm/scalar.h"
 #include "vm/vec.h"
-#include "vm/vec_io.h" // IWYU pragma: keep
+
+#include <fmt/format.h>
 
 #include <algorithm>
-#include <array>
-#include <map>
-#include <numeric>
-#include <optional>
-#include <ranges>
+#include <cmath>
+#include <limits>
+#include <unordered_set>
+#include <utility>
 
 namespace tb::ui
 {
 namespace
 {
 
-vm::vec3d clampScale(const vm::vec3d& factors)
+vm::segment3d canonicalizeSegment(const vm::segment3d& seg)
 {
-  // a factor at zero collapses the profile, a negative one turns it inside-out
-  return vm::max(factors, vm::vec3d::fill(SweepTool::MinScaleFactor));
-}
-
-auto initializeFaces(const auto& faces)
-{
-  return faces | std::views::transform([](const auto& faceHandle) {
-           const auto& face = faceHandle.face();
-           auto polygon = face.polygon();
-           return SweepFace{std::move(polygon), faceHandle.node()->parent()};
-         })
-         | kdl::ranges::to<std::vector>();
-}
-
-auto initializeCenter(const auto& faces)
-{
-  contract_pre(!faces.empty());
-
-  return vm::bbox3d::build(faces | std::views::transform([](const auto& faceHandle) {
-                             return faceHandle.face().bounds();
-                           }))
-    ->center();
-}
-
-auto initializeNormal(const auto& faces)
-{
-  const auto normals = faces | std::views::transform([](const auto& faceHandle) {
-                         const auto& face = faceHandle.face();
-                         return face.normal();
-                       });
-
-  const auto sumOfAllNormals =
-    std::accumulate(normals.begin(), normals.end(), vm::vec3d{0, 0, 0});
-
-  // cancelling normals leave no forward direction; S-bend falls back to straight
-  return vm::squared_length(sumOfAllNormals) > vm::Cd::almost_zero()
-           ? vm::normalize(sumOfAllNormals)
-           : vm::vec3d{0, 0, 0};
-}
-
-vm::vec3d initializeScaleBaseVector(
-  const std::vector<SweepFace>& sourceFaces, const vm::vec3d& center)
-{
-  if (sourceFaces.empty())
+  const vm::vec3d a = seg.start();
+  const vm::vec3d b = seg.end();
+  if (a < b)
   {
-    return vm::vec3d{0, 0, 0};
+    return vm::segment3d{a, b};
+  }
+  return vm::segment3d{b, a};
+}
+
+bool segmentsMatch(const vm::segment3d& lhs, const vm::segment3d& rhs)
+{
+  constexpr double Eps = 0.05;
+  return (vm::is_equal(lhs.start(), rhs.start(), Eps)
+          && vm::is_equal(lhs.end(), rhs.end(), Eps))
+         || (vm::is_equal(lhs.start(), rhs.end(), Eps)
+             && vm::is_equal(lhs.end(), rhs.start(), Eps));
+}
+
+bool rayCouldHitBounds(
+  const vm::ray3d& pickRay,
+  const gl::Camera& camera,
+  const vm::bbox3d& bounds,
+  const double handleRadius)
+{
+  const auto center = bounds.center();
+  const auto halfDiag = vm::length(bounds.size()) * 0.5;
+  const auto farPoint =
+    vm::vec3f{center} + camera.direction() * static_cast<float>(halfDiag);
+  const auto maxScale = std::max(
+    static_cast<double>(camera.perspectiveScalingFactor(vm::vec3f{center})),
+    static_cast<double>(camera.perspectiveScalingFactor(farPoint)));
+  const auto pad = std::max(4.0, 2.5 * handleRadius * std::max(0.0, maxScale));
+  const auto expanded = bounds.expand(pad);
+  return expanded.contains(pickRay.origin)
+         || vm::intersect_ray_bbox(pickRay, expanded).has_value();
+}
+
+std::optional<double> pickSegmentWith2DFallback(
+  const vm::ray3d& pickRay,
+  const gl::Camera& camera,
+  const vm::segment3d& seg,
+  const double handleRadius)
+{
+  if (const auto rayDist = camera.pickLineSegmentHandle(pickRay, seg, handleRadius))
+  {
+    return rayDist;
+  }
+  if (camera.orthographicProjection())
+  {
+    const auto edgeVec = seg.end() - seg.start();
+    if (!vm::is_zero(edgeVec, 1e-6))
+    {
+      const auto edgeDir = vm::normalize(edgeVec);
+      if (std::abs(vm::dot(edgeDir, pickRay.direction)) > 0.99)
+      {
+        const double dStart = vm::dot(seg.start() - pickRay.origin, pickRay.direction);
+        const double dEnd = vm::dot(seg.end() - pickRay.origin, pickRay.direction);
+        const vm::vec3d closerEnd = dStart <= dEnd ? seg.start() : seg.end();
+        if (const auto ptDist = camera.pickPointHandle(pickRay, closerEnd, handleRadius))
+        {
+          return std::max(0.0, *ptDist - 1e-2);
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+bool isEndOnIn2D(const render::RenderContext& renderContext, const vm::segment3d& seg)
+{
+  if (!renderContext.render2D())
+  {
+    return false;
+  }
+  const auto edgeVec = seg.end() - seg.start();
+  if (vm::is_zero(edgeVec, 1e-6))
+  {
+    return true;
+  }
+  const auto edgeDir = vm::normalize(edgeVec);
+  const auto camDir = vm::vec3d{renderContext.camera().direction()};
+  return std::abs(vm::dot(edgeDir, camDir)) > 0.99;
+}
+
+std::vector<vm::vec3d> facePolygonCcw(const mdl::BrushFace& face)
+{
+  auto verts = face.vertexPositions();
+  if (verts.size() < 3u)
+  {
+    return verts;
+  }
+  const vm::vec3d normal = vm::normalize(face.normal());
+  double signedDoubleArea = 0.0;
+  for (size_t i = 1u; i + 1u < verts.size(); ++i)
+  {
+    signedDoubleArea +=
+      vm::dot(vm::cross(verts[i] - verts[0], verts[i + 1u] - verts[0]), normal);
+  }
+  if (signedDoubleArea < 0.0)
+  {
+    std::reverse(verts.begin(), verts.end());
+  }
+  return verts;
+}
+
+std::optional<size_t> findEdgeIndexInPolygon(
+  const std::vector<vm::vec3d>& poly, const vm::segment3d& seg)
+{
+  const size_t m = poly.size();
+  for (size_t i = 0u; i < m; ++i)
+  {
+    const vm::segment3d faceSeg{poly[i], poly[(i + 1u) % m]};
+    if (segmentsMatch(faceSeg, seg))
+    {
+      return i;
+    }
+  }
+  return std::nullopt;
+}
+
+bool faceContainsSegment(const mdl::BrushFace& face, const vm::segment3d& seg)
+{
+  const auto verts = face.vertexPositions();
+  return findEdgeIndexInPolygon(verts, seg).has_value();
+}
+
+std::vector<size_t> findCommonFaceIndices(
+  const mdl::Brush& brush, const std::vector<vm::segment3d>& segments)
+{
+  std::vector<size_t> result;
+  if (segments.empty())
+  {
+    return result;
   }
 
-  const auto getVertices = [](const auto& sourceFace) {
-    return sourceFace.polygon.vertices();
-  };
-
-  const auto getScaleBaseVector = [&](const auto& vertex) { return vertex - center; };
-
-  const auto scaleBaseVectors =
-    sourceFaces | std::views::transform(getVertices) | std::views::join
-    | std::views::transform(getScaleBaseVector) | kdl::ranges::to<std::vector>();
-
-  const auto iLongestScaleBaseVector =
-    std::ranges::max_element(scaleBaseVectors, std::less<double>{}, [](const auto& arm) {
-      return vm::squared_length(arm);
-    });
-
-  contract_assert(iLongestScaleBaseVector != scaleBaseVectors.end());
-  return *iLongestScaleBaseVector;
-}
-
-auto initializeSweepSource(const auto& faces)
-{
-  auto sourceFaces = initializeFaces(faces);
-  const auto center = initializeCenter(faces);
-  const auto normal = initializeNormal(faces);
-  const auto scaleBaseVector = initializeScaleBaseVector(sourceFaces, center);
-
-  return SweepSource{
-    std::move(sourceFaces),
-    center,
-    normal,
-    scaleBaseVector,
-  };
-}
-
-bool hasNonIntegerVertices(const SweepSource& source)
-{
-  return std::ranges::any_of(source.faces, [](const auto& sourceFace) {
-    return !std::ranges::all_of(sourceFace.polygon.vertices(), [](const auto& vertex) {
-      return vm::is_integral(vertex);
-    });
-  });
-}
-
-vm::vec3d scaleArmAtCap(const vm::vec3d& scaleBase, const SweepTransform& transform)
-{
-  return transform.effectiveRotation() * scaleBase;
-}
-
-class SweepRingDragTracker : public RingDragTracker
-{
-private:
-  SweepTool& m_tool;
-  vm::quatd m_initialRotation;
-
-public:
-  explicit SweepRingDragTracker(SweepTool& tool)
-    : m_tool{tool}
-    , m_initialRotation{tool.transform().rotation}
+  for (size_t fi = 0u; fi < brush.faceCount(); ++fi)
   {
+    const auto& face = brush.face(fi);
+    const bool allOnFace = std::ranges::all_of(
+      segments, [&](const auto& seg) { return faceContainsSegment(face, seg); });
+    if (allOnFace)
+    {
+      result.push_back(fi);
+    }
   }
+  return result;
+}
 
-  void apply(const vm::vec3d&, const vm::vec3d& axis, const double angle) override
+std::optional<vm::segment3d> findSharedEdgeBetweenFaces(
+  const mdl::BrushFace& faceA, const mdl::BrushFace& faceB)
+{
+  const auto vertsA = faceA.vertexPositions();
+  const size_t m = vertsA.size();
+  for (size_t i = 0u; i < m; ++i)
   {
-    auto transform = m_tool.transform();
-    transform.rotation = vm::quatd{vm::normalize(axis), angle} * m_initialRotation;
-    m_tool.setTransform(transform);
+    const vm::segment3d seg{vertsA[i], vertsA[(i + 1u) % m]};
+    if (faceContainsSegment(faceB, seg))
+    {
+      return canonicalizeSegment(seg);
+    }
   }
+  return std::nullopt;
+}
 
-  void end() override {}
-
-  void cancel() override
+std::string formatMetric(const double v)
+{
+  const double rounded = std::round(v);
+  if (std::abs(v - rounded) < 0.05)
   {
-    auto transform = m_tool.transform();
-    transform.rotation = m_initialRotation;
-    m_tool.setTransform(transform);
+    return fmt::format("{}", static_cast<long long>(rounded));
   }
-};
+  return fmt::format("{:.1f}", v);
+}
 
 } // namespace
 
-const mdl::HitType::Type SweepTool::ScaleHitType = mdl::HitType::freeType();
+const mdl::HitType::Type SweepTool::BrushEdgeHitType = mdl::HitType::freeType();
 
 SweepTool::SweepTool(MapDocument& document)
   : Tool{false}
   , m_document{document}
   , m_brushRenderer{std::make_unique<render::BrushRenderer>()}
-  , m_patchRenderer{std::make_unique<render::PatchRenderer>(document.map().editorContext())}
 {
 }
 
-SweepTool::~SweepTool() = default;
-
-bool SweepTool::ownsSelection() const
+SweepTool::~SweepTool()
 {
-  return true;
+  clearPreview();
 }
 
 bool SweepTool::doActivate()
 {
-  auto& map = m_document.map();
-  const auto& faces = map.selection().brushFaces;
-  const auto& patches = map.selection().patches;
-  if (faces.empty() && patches.empty())
-  {
-    return false;
-  }
-
-  m_sourcePatches.clear();
-  if (!faces.empty())
-  {
-    m_source = initializeSweepSource(faces);
-  }
-  else
-  {
-    m_source = SweepSource{};
-    std::optional<vm::bbox3d> mergedBounds;
-    for (auto* patchNode : patches)
-    {
-      if (!patchNode)
-      {
-        continue;
-      }
-      auto* parent = patchNode->parent() ? patchNode->parent() : &mdl::parentForNodes(map);
-      m_sourcePatches.emplace_back(parent, patchNode->patch());
-      const auto b = patchNode->logicalBounds();
-      mergedBounds = mergedBounds ? vm::merge(*mergedBounds, b) : b;
-    }
-    if (m_sourcePatches.empty() || !mergedBounds)
-    {
-      return false;
-    }
-    m_source.center = mergedBounds->center();
-    m_source.normal = mdl::patchDominantNormal(m_sourcePatches.front().second);
-    const vm::vec3d size = mergedBounds->size();
-    const double armLen = std::max(16.0, 0.5 * std::max({size.x(), size.y(), size.z()}));
-    const vm::vec3d ref =
-      std::abs(m_source.normal.z()) < 0.9 ? vm::vec3d{0, 0, 1} : vm::vec3d{1, 0, 0};
-    m_source.scaleBaseVector = vm::normalize(vm::cross(ref, m_source.normal)) * armLen;
-  }
-
   connectObservers();
-  reset();
-
+  m_dragging = false;
+  m_dragAcross = 0.0;
+  m_dragLift = 0.0;
+  m_dragRollNotches = 0;
+  m_dragSourceBrush = nullptr;
+  m_dragFaceIndex.reset();
+  m_dragGrabbedEdge.reset();
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+  clearPreview();
+  pruneInvalidSelections();
+  refreshViews();
   return true;
 }
 
 bool SweepTool::doDeactivate()
 {
   m_notifierConnection.disconnect();
-  m_source = SweepSource{};
-  m_sourcePatches.clear();
-
-  m_preview = SweepResult{};
-  m_previewPatches.clear();
-  m_brushRenderer->clear();
-  m_patchRenderer->clear();
-
+  m_dragging = false;
+  m_dragAcross = 0.0;
+  m_dragLift = 0.0;
+  m_dragRollNotches = 0;
+  m_dragSourceBrush = nullptr;
+  m_dragFaceIndex.reset();
+  m_dragGrabbedEdge.reset();
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+  clearPreview();
+  m_selectedEdges.clear();
+  m_selectedEdgeTracks.clear();
+  m_sharedFace.reset();
   refreshViews();
-
   return true;
-}
-
-bool SweepTool::applies() const
-{
-  const auto& sel = m_document.map().selection();
-  return sel.hasBrushFaces() || sel.hasPatches();
-}
-
-const SweepTransform& SweepTool::transform() const
-{
-  return m_transform;
-}
-
-void SweepTool::setTransform(const SweepTransform& transform)
-{
-  m_transform = transform;
-  m_handle.setPosition(destinationCenter());
-  updateBrushes();
-}
-
-const SweepParameters& SweepTool::parameters() const
-{
-  return m_parameters;
-}
-
-void SweepTool::setParameters(const SweepParameters& parameters)
-{
-  m_parameters = parameters;
-  updateBrushes();
-  parametersDidChangeNotifier();
-}
-
-vm::vec3d SweepTool::destinationCenter() const
-{
-  return m_transform.destinationCenter(m_source);
-}
-
-void SweepTool::setDestinationCenter(const vm::vec3d& position)
-{
-  auto transform = m_transform;
-  transform.translation = position - m_source.center;
-  setTransform(transform);
-}
-
-void SweepTool::rotateDestinationCap(const vm::vec3d& axis, const double angle)
-{
-  auto transform = m_transform;
-  transform.rotation = vm::quatd{vm::normalize(axis), angle} * transform.rotation;
-  setTransform(transform);
-}
-
-void SweepTool::reset()
-{
-  setTransform(SweepTransform{});
-}
-
-bool SweepTool::cancel()
-{
-  if (!m_transform.isNoOp())
-  {
-    reset();
-    return true;
-  }
-
-  return false;
-}
-
-double SweepTool::minorHandleRadius(const gl::Camera& camera) const
-{
-  return m_handle.minorHandleRadius(camera);
-}
-
-void SweepTool::updateBrushes()
-{
-  if (active())
-  {
-    m_preview = SweepResult{};
-    m_previewPatches.clear();
-    m_brushRenderer->clear();
-    m_patchRenderer->clear();
-
-    if (!m_source.faces.empty() && m_parameters.segments > 0 && !m_transform.isNoOp())
-    {
-      m_preview =
-        generateSweepBrushes(m_document.map(), m_source, m_transform, m_parameters);
-
-      for (const auto& [parent, brushNodes] : m_preview.brushes)
-      {
-        for (auto& brushNode : brushNodes)
-        {
-          m_brushRenderer->addBrush(*brushNode);
-        }
-      }
-    }
-    else if (
-      !m_sourcePatches.empty() && m_parameters.segments > 0 && !m_transform.isNoOp())
-    {
-      const double gridStep = mdl::Grid::actualSize(m_document.map().grid().size());
-      const auto fullRot = m_transform.effectiveRotation();
-      const auto capTransform =
-        stationTransform(m_source, m_transform, m_parameters, 1.0, fullRot);
-
-      for (const auto& [parent, srcPatch] : m_sourcePatches)
-      {
-        vm::mat4x4d acc = vm::mat4x4d::identity();
-        for (size_t r = 0u; r < m_parameters.iterations; ++r)
-        {
-          for (size_t s = 1u; s <= m_parameters.segments; ++s)
-          {
-            const double t =
-              static_cast<double>(s) / static_cast<double>(m_parameters.segments);
-            const vm::mat4x4d M =
-              acc * stationTransform(m_source, m_transform, m_parameters, t, fullRot);
-            mdl::BezierPatch swept = srcPatch;
-            swept.transform(M);
-            if (m_parameters.alignment == SweepAlignment::Integer)
-            {
-              swept = mdl::snapPatchControlPointsToGrid(swept, std::min(1.0, gridStep));
-            }
-            auto node = std::make_unique<mdl::PatchNode>(std::move(swept));
-            m_patchRenderer->addPatch(*node);
-            m_previewPatches[parent].push_back(std::move(node));
-          }
-          acc = acc * capTransform;
-        }
-      }
-    }
-
-    refreshViews();
-  }
-}
-
-void SweepTool::commitSweep()
-{
-  auto& map = m_document.map();
-  if (m_preview.stoppedRuns > 0)
-  {
-    map.logger().warn() << "Sweep: " << m_preview.stoppedRuns << " of "
-                        << m_source.faces.size()
-                        << " runs stopped early because the cap became too small for "
-                           "the engine to build; move the cap or widen it";
-  }
-
-  if (!m_preview.brushes.empty() || !m_previewPatches.empty())
-  {
-    // integer alignment rounds every station but the source face itself
-    if (
-      !m_preview.brushes.empty() && m_parameters.alignment == SweepAlignment::Integer
-      && hasNonIntegerVertices(m_source))
-    {
-      map.logger().warn()
-        << "Sweep: the source face keeps its non-integer vertices at the first station; "
-           "run Snap Vertices on the result if the engine needs integer vertices";
-    }
-
-    auto nodesToAdd = kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>>{};
-    for (auto&& [parent, childrenPtrs] : m_preview.brushes)
-    {
-      auto childrenRaw = childrenPtrs | std::views::transform([](auto& childPtr) {
-                           return static_cast<mdl::Node*>(childPtr.release());
-                         })
-                         | kdl::ranges::to<std::vector>();
-      nodesToAdd.insert({parent, std::move(childrenRaw)});
-    }
-    for (auto&& [parent, patchPtrs] : m_previewPatches)
-    {
-      auto* resolvedParent = parent ? parent : &mdl::parentForNodes(map);
-      auto& dest = nodesToAdd[resolvedParent];
-      for (auto& pPtr : patchPtrs)
-      {
-        dest.push_back(static_cast<mdl::Node*>(pPtr.release()));
-      }
-    }
-
-    m_preview = SweepResult{};
-    m_previewPatches.clear();
-    m_brushRenderer->clear();
-    m_patchRenderer->clear();
-
-    auto transaction = mdl::Transaction{map, "Sweep"};
-    const auto addedNodes = mdl::addNodes(map, nodesToAdd);
-    mdl::deselectAll(map);
-    mdl::selectNodes(map, addedNodes);
-    transaction.commit();
-  }
-
-  refreshViews();
-}
-
-void SweepTool::renderDestinationGhost(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
-{
-  if (m_source.faces.empty() && m_sourcePatches.empty())
-  {
-    return;
-  }
-
-  auto renderService = render::RenderService{renderContext, renderBatch};
-  renderService.setLineWidth(2.0f);
-
-  const auto renderCaps = [&](const vm::mat4x4d& transform) {
-    for (const auto& sourceFace : m_source.faces)
-    {
-      const auto& vertices = sourceFace.polygon.vertices();
-      if (vertices.size() < 2)
-      {
-        continue;
-      }
-
-      const auto loop =
-        kdl::views::concat(vertices, vertices | std::views::take(1))
-        | std::views::transform([&](const auto& v) { return vm::vec3f{transform * v}; })
-        | kdl::ranges::to<std::vector>();
-
-      renderService.renderLineStrip(loop);
-    }
-
-    for (const auto& [parent, patch] : m_sourcePatches)
-    {
-      unused(parent);
-      const size_t rows = patch.pointRowCount();
-      const size_t cols = patch.pointColumnCount();
-      std::vector<vm::vec3f> outline;
-      outline.reserve((rows + cols) * 2u);
-      for (size_t c = 0u; c < cols; ++c)
-      {
-        outline.emplace_back(transform * patch.controlPoint(0u, c).xyz());
-      }
-      for (size_t r = 1u; r < rows; ++r)
-      {
-        outline.emplace_back(transform * patch.controlPoint(r, cols - 1u).xyz());
-      }
-      for (size_t c = cols - 1u; c > 0u; --c)
-      {
-        outline.emplace_back(transform * patch.controlPoint(rows - 1u, c - 1u).xyz());
-      }
-      for (size_t r = rows - 1u; r > 0u; --r)
-      {
-        outline.emplace_back(transform * patch.controlPoint(r - 1u, 0u).xyz());
-      }
-      if (outline.size() >= 2u)
-      {
-        renderService.renderLineStrip(outline);
-      }
-    }
-  };
-
-  // later iterations' caps are drawn as fainter echoes
-  const auto capTransform = stationTransform(
-    m_source, m_transform, m_parameters, 1.0, m_transform.effectiveRotation());
-
-  auto transform = capTransform;
-  for (size_t r = 0; r < m_parameters.iterations; ++r)
-  {
-    renderService.setForegroundColor(
-      r == 0 ? pref(Preferences::HandleColor)
-             : RgbaF{pref(Preferences::HandleColor).to<RgbF>(), 0.35f});
-    renderCaps(transform);
-    transform = transform * capTransform;
-  }
-}
-
-void SweepTool::renderPreview(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
-{
-  m_brushRenderer->setFaceColor(pref(Preferences::FaceColor));
-  m_brushRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
-  m_brushRenderer->setShowEdges(true);
-  m_brushRenderer->setShowOccludedEdges(true);
-  m_brushRenderer->setOccludedEdgeColor(RgbaF{
-    pref(Preferences::SelectedEdgeColor).to<RgbF>(),
-    pref(Preferences::OccludedSelectedEdgeAlpha)});
-  m_brushRenderer->setTint(true);
-  m_brushRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
-  m_brushRenderer->render(renderContext, renderBatch);
-
-  if (m_patchRenderer)
-  {
-    m_patchRenderer->setDefaultColor(pref(Preferences::FaceColor));
-    m_patchRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
-    m_patchRenderer->setShowEdges(true);
-    m_patchRenderer->setShowOccludedEdges(true);
-    m_patchRenderer->setOccludedEdgeColor(RgbaF{
-      pref(Preferences::SelectedEdgeColor).to<RgbF>(),
-      pref(Preferences::OccludedSelectedEdgeAlpha)});
-    m_patchRenderer->setTint(true);
-    m_patchRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
-    m_patchRenderer->renderOpaque(renderContext, renderBatch);
-    m_patchRenderer->renderTransparent(renderContext, renderBatch);
-  }
-}
-
-bool SweepTool::hasScaleHandle() const
-{
-  return (!m_source.faces.empty() || !m_sourcePatches.empty())
-         && vm::squared_length(m_source.scaleBaseVector) > vm::Cd::almost_zero();
-}
-
-vm::vec3d SweepTool::scaleHandlePosition() const
-{
-  const auto scaledArm =
-    m_transform.effectiveRotation() * (m_transform.scale * m_source.scaleBaseVector);
-  return destinationCenter() + scaledArm;
-}
-
-void SweepTool::dragScaleHandleTo(const vm::vec3d& position)
-{
-  const auto arm = scaleArmAtCap(m_source.scaleBaseVector, m_transform);
-  const auto armLengthSquared = vm::squared_length(arm);
-  if (armLengthSquared < vm::Cd::almost_zero())
-  {
-    return;
-  }
-
-  // project the dragged position onto the arm to read off a uniform factor
-  const auto factor = vm::dot(position - destinationCenter(), arm) / armLengthSquared;
-  m_transform.scale = clampScale(vm::vec3d{factor, factor, factor});
-  updateBrushes();
-}
-
-void SweepTool::moveScaleHandle(const double distance)
-{
-  const auto center = destinationCenter();
-  const auto arm = scaleHandlePosition() - center;
-  const auto armLength = vm::length(arm);
-  if (armLength < vm::Cd::almost_zero())
-  {
-    return;
-  }
-
-  // move the arm's largest component by the given distance, like a snapped drag
-  const auto direction = arm / armLength;
-  const auto step = distance / vm::abs(vm::get_abs_max_component(direction));
-  const auto target = center + direction * (armLength + step);
-  dragScaleHandleTo(grid().snap(target, vm::line3d{center, direction}));
-}
-
-mdl::Hit SweepTool::pickScaleHandle(
-  const vm::ray3d& pickRay, const gl::Camera& camera) const
-{
-  if (hasScaleHandle())
-  {
-    if (
-      const auto distance = camera.pickPointHandle(
-        pickRay, scaleHandlePosition(), double(pref(Preferences::HandleRadius))))
-    {
-      return {ScaleHitType, *distance, vm::point_at_distance(pickRay, *distance), 0};
-    }
-  }
-
-  return mdl::Hit::NoHit;
-}
-
-void SweepTool::renderScaleHandle(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
-{
-  if (hasScaleHandle())
-  {
-    const auto center = destinationCenter();
-    const auto position = scaleHandlePosition();
-
-    auto renderService = render::RenderService{renderContext, renderBatch};
-    // green like the Scale tool's handles
-    renderService.setForegroundColor(pref(Preferences::ScaleHandleColor));
-    renderService.renderLine(vm::vec3f{center}, vm::vec3f{position});
-    renderService.renderHandle(vm::vec3f{position});
-  }
-}
-
-void SweepTool::renderScaleHighlight(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
-{
-  if (hasScaleHandle())
-  {
-    auto renderService = render::RenderService{renderContext, renderBatch};
-    renderService.setForegroundColor(pref(Preferences::SelectedHandleColor));
-    renderService.renderHandleHighlight(vm::vec3f{scaleHandlePosition()});
-  }
-}
-
-Tool& SweepTool::tool()
-{
-  return *this;
-}
-
-const Tool& SweepTool::tool() const
-{
-  return *this;
 }
 
 const mdl::Grid& SweepTool::grid() const
@@ -676,95 +302,890 @@ const mdl::Grid& SweepTool::grid() const
   return m_document.map().grid();
 }
 
-RotateHandle& SweepTool::handle()
+double SweepTool::gridStep() const
 {
-  return m_handle;
+  return mdl::Grid::actualSize(m_document.map().grid().size());
 }
 
-double SweepTool::handleSnapAngle() const
+const vm::bbox3d& SweepTool::worldBounds() const
 {
-  return grid().angle();
+  return m_document.map().worldBounds();
 }
 
-vm::vec3d SweepTool::handleCenter() const
+bool SweepTool::applies() const
 {
-  return destinationCenter();
+  return m_document.map().selection().hasOnlyBrushes();
 }
 
-void SweepTool::setHandleCenter(const vm::vec3d& position)
+int SweepTool::steps() const
 {
-  setDestinationCenter(position);
+  return m_steps;
 }
 
-std::unique_ptr<RingDragTracker> SweepTool::beginRingDrag()
+void SweepTool::setSteps(const int steps)
 {
-  return std::make_unique<SweepRingDragTracker>(*this);
-}
-
-vm::vec3d SweepTool::handlePosition() const
-{
-  return scaleHandlePosition();
-}
-
-void SweepTool::setHandlePosition(const vm::vec3d& position)
-{
-  dragScaleHandleTo(position);
-}
-
-DragHandleSnapper SweepTool::makeDragHandleSnapper(const SnapMode snapMode) const
-{
-  const auto center = destinationCenter();
-  const auto arm = scaleHandlePosition() - center;
-  const auto armLength = vm::length(arm);
-  if (armLength < vm::Cd::almost_zero())
+  const int clamped = std::clamp(steps, MinSteps, MaxSteps);
+  if (m_steps != clamped)
   {
-    return PointHandleDelegate::makeDragHandleSnapper(snapMode);
+    m_steps = clamped;
+    if (m_dragging)
+    {
+      updatePreview();
+    }
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
+bool SweepTool::snapToGrid() const
+{
+  return m_snapToGrid;
+}
+
+void SweepTool::setSnapToGrid(const bool snapToGrid)
+{
+  if (m_snapToGrid != snapToGrid)
+  {
+    m_snapToGrid = snapToGrid;
+    if (m_dragging)
+    {
+      updatePreview();
+    }
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
+bool SweepTool::dragging() const
+{
+  return m_dragging;
+}
+
+double SweepTool::dragAcross() const
+{
+  return m_dragAcross;
+}
+
+double SweepTool::dragLift() const
+{
+  return m_dragLift;
+}
+
+int SweepTool::dragRollNotches() const
+{
+  return m_dragRollNotches;
+}
+
+const std::optional<mdl::EdgeSweepResult>& SweepTool::lastResult() const
+{
+  return m_lastResult;
+}
+
+size_t SweepTool::totalDroppedCount() const
+{
+  const size_t geomDropped = m_lastResult ? m_lastResult->dropped : 0u;
+  return geomDropped + m_builderDroppedCount;
+}
+
+std::string SweepTool::dragStatusText() const
+{
+  if (!m_lastResult)
+  {
+    return {};
   }
 
-  // snap along the arm, otherwise off-arm drags land the cap between grid lines
-  return makeAbsoluteLineHandleSnapper(grid(), vm::line3d{center, arm / armLength});
+  const auto& res = *m_lastResult;
+  const int deg = static_cast<int>(std::lround(vm::to_degrees(res.angle)));
+  std::string text;
+
+  switch (res.kind)
+  {
+  case mdl::EdgeSweepKind::Bend:
+    text = fmt::format("Bend {} deg", deg);
+    if (res.innerRadius > 1e-6)
+    {
+      text += fmt::format(" r {}", formatMetric(res.innerRadius));
+    }
+    if (res.straight > 1e-6)
+    {
+      text += fmt::format(" +{}", formatMetric(res.straight));
+    }
+    break;
+  case mdl::EdgeSweepKind::Fold:
+    text = fmt::format("Fold {} deg", deg);
+    if (m_dragLift > 1e-6)
+    {
+      text += fmt::format(" h +{}", formatMetric(m_dragLift));
+    }
+    break;
+  case mdl::EdgeSweepKind::Dome:
+    text = fmt::format("Dome {} deg", deg);
+    if (res.height > 1e-6)
+    {
+      text += fmt::format(" h {}", formatMetric(res.height));
+    }
+    break;
+  }
+
+  const size_t dropped = totalDroppedCount();
+  if (dropped > 0u)
+  {
+    text += fmt::format(" ({} dropped)", dropped);
+  }
+  return text;
 }
 
-void SweepTool::renderHighlight(
-  render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
+bool SweepTool::hasSelectedEdges() const
 {
-  renderScaleHighlight(renderContext, renderBatch);
+  return !m_selectedEdges.empty();
+}
+
+size_t SweepTool::selectedEdgeCount() const
+{
+  return m_selectedEdges.size();
+}
+
+const std::vector<SweepBrushEdge>& SweepTool::selectedEdges() const
+{
+  return m_selectedEdges;
+}
+
+const std::optional<SweepSharedFace>& SweepTool::sharedFace() const
+{
+  return m_sharedFace;
+}
+
+bool SweepTool::isEdgeSelected(
+  mdl::BrushNode* brushNode, const vm::segment3d& segment) const
+{
+  return std::ranges::any_of(m_selectedEdges, [&](const auto& entry) {
+    return entry.brushNode == brushNode && segmentsMatch(entry.segment, segment);
+  });
+}
+
+void SweepTool::selectEdge(
+  mdl::BrushNode* brushNode, const vm::segment3d& segment, const bool toggle)
+{
+  if (!brushNode)
+  {
+    return;
+  }
+
+  const vm::segment3d canon = canonicalizeSegment(segment);
+  if (!toggle)
+  {
+    m_selectedEdges.clear();
+    m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+  }
+  else
+  {
+    const auto it = std::ranges::find_if(m_selectedEdges, [&](const auto& entry) {
+      return entry.brushNode == brushNode && segmentsMatch(entry.segment, canon);
+    });
+    if (it != m_selectedEdges.end())
+    {
+      m_selectedEdges.erase(it);
+    }
+    else if (m_selectedEdges.empty())
+    {
+      m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+    }
+    else if (m_selectedEdges.front().brushNode != brushNode)
+    {
+      m_selectedEdges.clear();
+      m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+    }
+    else
+    {
+      std::vector<vm::segment3d> candidateSegments;
+      candidateSegments.reserve(m_selectedEdges.size() + 1u);
+      for (const auto& entry : m_selectedEdges)
+      {
+        candidateSegments.push_back(entry.segment);
+      }
+      candidateSegments.push_back(canon);
+
+      const auto commonFaces =
+        findCommonFaceIndices(brushNode->brush(), candidateSegments);
+      if (!commonFaces.empty())
+      {
+        m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+      }
+      else
+      {
+        // Ctrl+click on an edge sharing no face with the current selection replaces it.
+        m_selectedEdges.clear();
+        m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+      }
+    }
+  }
+
+  recomputeSharedFace();
+  rebuildEdgeTracks();
+  selectionDidChangeNotifier();
+  refreshViews();
+}
+
+void SweepTool::clearSelection()
+{
+  if (!hasSelectedEdges() && !hasPreview())
+  {
+    return;
+  }
+  m_selectedEdges.clear();
+  m_selectedEdgeTracks.clear();
+  m_sharedFace.reset();
+  clearPreview();
+  selectionDidChangeNotifier();
+  refreshViews();
+}
+
+std::optional<mdl::Hit> SweepTool::pickEdge(
+  const vm::ray3d& pickRay, const gl::Camera& camera, const double handleRadius) const
+{
+  const auto& map = m_document.map();
+  const auto& selection = map.selection();
+
+  std::optional<mdl::Hit> bestHit;
+  double bestRayDist = std::numeric_limits<double>::max();
+
+  for (auto* brushNode : selection.brushes)
+  {
+    if (!brushNode || brushNode->locked() || !map.editorContext().visible(*brushNode))
+    {
+      continue;
+    }
+    if (!rayCouldHitBounds(pickRay, camera, brushNode->logicalBounds(), handleRadius))
+    {
+      continue;
+    }
+
+    for (const auto* edge : brushNode->brush().edges())
+    {
+      const vm::segment3d seg = edge->segment();
+      if (
+        const auto rayDist =
+          pickSegmentWith2DFallback(pickRay, camera, seg, handleRadius))
+      {
+        if (*rayDist < bestRayDist)
+        {
+          bestRayDist = *rayDist;
+          const vm::vec3d hitPt = vm::point_at_distance(pickRay, *rayDist);
+          bestHit = mdl::Hit{
+            BrushEdgeHitType,
+            *rayDist,
+            hitPt,
+            SweepBrushEdge{brushNode, canonicalizeSegment(seg)}};
+        }
+      }
+    }
+  }
+
+  return bestHit;
+}
+
+std::optional<mdl::EdgeSweepInput> SweepTool::buildSweepInput(
+  mdl::BrushNode* brushNode,
+  const size_t faceIndex,
+  const SweepBrushEdge& grabbedEdge) const
+{
+  if (!brushNode || faceIndex >= brushNode->brush().faceCount())
+  {
+    return std::nullopt;
+  }
+
+  const auto& face = brushNode->brush().face(faceIndex);
+  auto poly = facePolygonCcw(face);
+  if (poly.size() < 3u)
+  {
+    return std::nullopt;
+  }
+
+  std::vector<size_t> edgeIndices;
+  edgeIndices.reserve(m_selectedEdges.size());
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (entry.brushNode != brushNode)
+    {
+      return std::nullopt;
+    }
+    const auto idx = findEdgeIndexInPolygon(poly, entry.segment);
+    if (!idx)
+    {
+      return std::nullopt;
+    }
+    if (std::ranges::find(edgeIndices, *idx) == edgeIndices.end())
+    {
+      edgeIndices.push_back(*idx);
+    }
+  }
+
+  if (edgeIndices.empty())
+  {
+    return std::nullopt;
+  }
+
+  const auto grabbedIdx = findEdgeIndexInPolygon(poly, grabbedEdge.segment);
+  const size_t resolvedGrabbed =
+    grabbedIdx && std::ranges::find(edgeIndices, *grabbedIdx) != edgeIndices.end()
+      ? *grabbedIdx
+      : edgeIndices.front();
+
+  return mdl::EdgeSweepInput{
+    std::move(poly),
+    vm::normalize(face.normal()),
+    std::move(edgeIndices),
+    resolvedGrabbed,
+  };
+}
+
+void SweepTool::beginDrag(
+  const SweepBrushEdge& grabbedEdge, const std::optional<size_t> resolvedFaceIndex)
+{
+  m_dragging = true;
+  m_dragAcross = 0.0;
+  m_dragLift = 0.0;
+  m_dragRollNotches = 0;
+  m_dragSourceBrush = grabbedEdge.brushNode;
+  m_dragFaceIndex = resolvedFaceIndex;
+  m_dragGrabbedEdge = grabbedEdge;
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+  clearPreview();
+}
+
+void SweepTool::setDragFaceIndex(const size_t faceIndex)
+{
+  m_dragFaceIndex = faceIndex;
+  m_builtPreviewKey.reset();
+}
+
+void SweepTool::updateDrag(
+  const double across, const double lift, const int rollNotches)
+{
+  if (!m_dragging)
+  {
+    return;
+  }
+  m_dragAcross = std::max(0.0, across);
+  m_dragLift = std::max(0.0, lift);
+  m_dragRollNotches = rollNotches;
+
+  const auto nextKey = currentPreviewKey();
+  const bool unchanged =
+    m_builtPreviewKey && std::abs(m_builtPreviewKey->across - nextKey.across) <= 1e-9
+    && std::abs(m_builtPreviewKey->lift - nextKey.lift) <= 1e-9
+    && m_builtPreviewKey->rollNotches == nextKey.rollNotches
+    && m_builtPreviewKey->steps == nextKey.steps
+    && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
+    && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
+    && m_builtPreviewKey->faceIndex == nextKey.faceIndex;
+
+  if (!unchanged)
+  {
+    updatePreview();
+  }
+  refreshViews();
+}
+
+bool SweepTool::endDrag()
+{
+  auto* sourceBrush = m_dragSourceBrush;
+  m_dragging = false;
+  m_dragAcross = 0.0;
+  m_dragLift = 0.0;
+  m_dragRollNotches = 0;
+  m_dragSourceBrush = nullptr;
+  m_dragFaceIndex.reset();
+  m_dragGrabbedEdge.reset();
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+
+  if (m_previewBrushes.empty())
+  {
+    clearPreview();
+    refreshViews();
+    return false;
+  }
+
+  // Clear renderer before releasing preview nodes to avoid dangling brush pointers.
+  m_brushRenderer->clear();
+  auto committedNodes = std::move(m_previewBrushes);
+  m_previewBrushes.clear();
+  m_builtPreviewKey.reset();
+
+  auto& map = m_document.map();
+  mdl::Node* parent = nullptr;
+  if (
+    sourceBrush && sourceBrush->parent()
+    && (sourceBrush->parent() == &map.worldNode()
+        || sourceBrush->parent()->isDescendantOf(map.worldNode())))
+  {
+    parent = sourceBrush->parent();
+  }
+  else
+  {
+    parent = &mdl::parentForNodes(map);
+  }
+
+  std::vector<mdl::Node*> rawNodes;
+  rawNodes.reserve(committedNodes.size());
+  for (auto& nodePtr : committedNodes)
+  {
+    rawNodes.push_back(static_cast<mdl::Node*>(nodePtr.release()));
+  }
+
+  auto nodesToAdd = kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>>{};
+  nodesToAdd.insert({parent, std::move(rawNodes)});
+
+  auto transaction = mdl::Transaction{map, "Sweep"};
+  const auto addedNodes = mdl::addNodes(map, nodesToAdd);
+  if (!addedNodes.empty())
+  {
+    m_selectedEdges.clear();
+    m_selectedEdgeTracks.clear();
+    m_sharedFace.reset();
+    mdl::selectNodes(map, addedNodes);
+    transaction.commit();
+    selectionDidChangeNotifier();
+    refreshViews();
+    return true;
+  }
+
+  transaction.cancel();
+  refreshViews();
+  return false;
+}
+
+void SweepTool::cancelDrag()
+{
+  m_dragging = false;
+  m_dragAcross = 0.0;
+  m_dragLift = 0.0;
+  m_dragRollNotches = 0;
+  m_dragSourceBrush = nullptr;
+  m_dragFaceIndex.reset();
+  m_dragGrabbedEdge.reset();
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+  clearPreview();
+  refreshViews();
+}
+
+bool SweepTool::cancel()
+{
+  if (!active())
+  {
+    return false;
+  }
+  if (m_dragging)
+  {
+    cancelDrag();
+    return true;
+  }
+  if (hasSelectedEdges())
+  {
+    clearSelection();
+    return true;
+  }
+  return false;
+}
+
+bool SweepTool::hasPreview() const
+{
+  return !m_previewBrushes.empty();
+}
+
+size_t SweepTool::previewBrushCount() const
+{
+  return m_previewBrushes.size();
+}
+
+uint64_t SweepTool::previewBuildCount() const
+{
+  return m_previewBuildCount;
+}
+
+SweepTool::PreviewKey SweepTool::currentPreviewKey() const
+{
+  return PreviewKey{
+    m_dragAcross,
+    m_dragLift,
+    m_dragRollNotches,
+    m_steps,
+    m_snapToGrid,
+    m_snapToGrid ? gridStep() : 0.0,
+    m_dragFaceIndex,
+  };
+}
+
+void SweepTool::updatePreview()
+{
+  clearPreview();
+  m_lastResult.reset();
+  m_builderDroppedCount = 0u;
+
+  if (!m_dragging || !m_dragSourceBrush || !m_dragFaceIndex || !m_dragGrabbedEdge)
+  {
+    return;
+  }
+
+  const auto input =
+    buildSweepInput(m_dragSourceBrush, *m_dragFaceIndex, *m_dragGrabbedEdge);
+  if (!input)
+  {
+    return;
+  }
+
+  m_builtPreviewKey = currentPreviewKey();
+  ++m_previewBuildCount;
+
+  const auto params = mdl::EdgeSweepParams{
+    m_dragAcross,
+    m_dragLift,
+    m_steps,
+    m_dragRollNotches,
+    m_snapToGrid ? gridStep() : 0.0,
+  };
+
+  auto sweepRes = mdl::sweepFaceEdges(*input, params);
+  if (sweepRes.is_error())
+  {
+    return;
+  }
+
+  m_lastResult = std::move(sweepRes.value());
+
+  auto& map = m_document.map();
+  const auto& sourceFace = m_dragSourceBrush->brush().face(*m_dragFaceIndex);
+  const auto& materialName = sourceFace.materialName();
+  auto* material = map.materialManager().material(materialName);
+
+  const auto builder = mdl::BrushBuilder{
+    map.worldNode().mapFormat(),
+    map.worldBounds(),
+    sourceFace.uvAttributes(),
+    sourceFace.surfaceAttributes(),
+  };
+
+  m_previewBrushes.reserve(m_lastResult->brushes.size());
+  for (const auto& pts : m_lastResult->brushes)
+  {
+    auto brushRes = builder.createBrush(pts, materialName);
+    if (brushRes.is_success())
+    {
+      auto brush = std::move(brushRes.value());
+      for (auto& brushFace : brush.faces())
+      {
+        brushFace.setMaterial(material);
+      }
+      auto node = std::make_unique<mdl::BrushNode>(std::move(brush));
+      m_brushRenderer->addBrush(*node);
+      m_previewBrushes.push_back(std::move(node));
+    }
+    else
+    {
+      ++m_builderDroppedCount;
+    }
+  }
+}
+
+void SweepTool::clearPreview()
+{
+  if (m_brushRenderer)
+  {
+    m_brushRenderer->clear();
+  }
+  m_previewBrushes.clear();
+  m_builtPreviewKey.reset();
+}
+
+void SweepTool::render(
+  render::RenderContext& renderContext,
+  render::RenderBatch& renderBatch,
+  const mdl::PickResult& pickResult) const
+{
+  if (!m_previewBrushes.empty())
+  {
+    m_brushRenderer->setFaceColor(pref(Preferences::FaceColor));
+    m_brushRenderer->setEdgeColor(pref(Preferences::SelectedEdgeColor));
+    m_brushRenderer->setShowEdges(true);
+    m_brushRenderer->setShowOccludedEdges(true);
+    m_brushRenderer->setOccludedEdgeColor(RgbaF{
+      pref(Preferences::SelectedEdgeColor).to<RgbF>(),
+      pref(Preferences::OccludedSelectedEdgeAlpha)});
+    m_brushRenderer->setTint(true);
+    m_brushRenderer->setTintColor(pref(Preferences::SelectedFaceColor));
+    m_brushRenderer->render(renderContext, renderBatch);
+  }
+
+  auto renderService = render::RenderService{renderContext, renderBatch};
+
+  if (!hasPreview())
+  {
+    renderService.setShowOccludedObjectsTransparent();
+    renderService.setLineWidth(3.0f);
+    renderService.setForegroundColor(pref(Preferences::HandleColor));
+    for (const auto& entry : m_selectedEdges)
+    {
+      renderService.renderLine(
+        vm::vec3f{entry.segment.start()}, vm::vec3f{entry.segment.end()});
+      if (isEndOnIn2D(renderContext, entry.segment))
+      {
+        renderService.renderHandle(vm::vec3f{entry.segment.center()});
+      }
+    }
+
+    using namespace mdl::HitFilters;
+    if (!m_dragging && pickResult.first(type(BrushEdgeHitType)).isMatch())
+    {
+      const auto& hit = pickResult.first(type(BrushEdgeHitType));
+      const auto& edgeData = hit.target<SweepBrushEdge>();
+      renderService.setLineWidth(4.0f);
+      renderService.setForegroundColor(pref(Preferences::SelectedHandleColor));
+      renderService.renderLine(
+        vm::vec3f{edgeData.segment.start()}, vm::vec3f{edgeData.segment.end()});
+      if (isEndOnIn2D(renderContext, edgeData.segment))
+      {
+        renderService.renderHandleHighlight(vm::vec3f{edgeData.segment.center()});
+      }
+    }
+  }
+}
+
+void SweepTool::recomputeSharedFace()
+{
+  m_sharedFace.reset();
+  if (m_selectedEdges.empty())
+  {
+    return;
+  }
+
+  auto* brushNode = m_selectedEdges.front().brushNode;
+  if (!brushNode)
+  {
+    return;
+  }
+
+  std::vector<vm::segment3d> segments;
+  segments.reserve(m_selectedEdges.size());
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (entry.brushNode != brushNode)
+    {
+      return;
+    }
+    segments.push_back(entry.segment);
+  }
+
+  const auto commonFaces = findCommonFaceIndices(brushNode->brush(), segments);
+  if (commonFaces.size() == 1u)
+  {
+    m_sharedFace = SweepSharedFace{brushNode, commonFaces.front()};
+  }
+}
+
+void SweepTool::rebuildEdgeTracks()
+{
+  m_selectedEdgeTracks.clear();
+  m_selectedEdgeTracks.reserve(m_selectedEdges.size());
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (!entry.brushNode)
+    {
+      m_selectedEdgeTracks.push_back(std::nullopt);
+      continue;
+    }
+    const auto& brush = entry.brushNode->brush();
+    const auto faces = findCommonFaceIndices(brush, {entry.segment});
+    if (faces.size() >= 2u)
+    {
+      m_selectedEdgeTracks.push_back(EdgeTrack{faces[0], faces[1], brush.faceCount()});
+    }
+    else
+    {
+      m_selectedEdgeTracks.push_back(std::nullopt);
+    }
+  }
 }
 
 void SweepTool::connectObservers()
 {
-  m_notifierConnection += m_document.nodesWereRemovedNotifier.connect(
-    [&](const auto& nodes) { nodesWereRemoved(nodes); });
+  m_notifierConnection += m_document.documentWasLoadedNotifier.connect(
+    this, &SweepTool::documentWasLoaded);
+  m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
+    this, &SweepTool::selectionDidChange);
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    this, &SweepTool::nodesWillBeRemoved);
+  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
+    this, &SweepTool::nodesDidChange);
 }
 
-void SweepTool::nodesWereRemoved(const std::vector<mdl::Node*>& nodes)
+void SweepTool::documentWasLoaded()
 {
-  // a source face or patch's parent may be deleted while the tool is active; null it so
-  // the commit falls back to the default parent
-  auto mustRebuild = false;
-  for (auto& sourceFace : m_source.faces)
+  cancelDrag();
+  clearSelection();
+}
+
+void SweepTool::selectionDidChange(const mdl::SelectionChange&)
+{
+  if (!m_dragging)
   {
-    if (
-      sourceFace.parent
-      && (kdl::ranges::contains(nodes, sourceFace.parent) || sourceFace.parent->isDescendantOf(nodes)))
+    clearPreview();
+    pruneInvalidSelections();
+    refreshViews();
+  }
+}
+
+void SweepTool::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)
+{
+  std::unordered_set<const mdl::Node*> removed{nodes.begin(), nodes.end()};
+  const auto isRemoved = [&](const mdl::Node* node) {
+    return !node || removed.contains(node) || node->isDescendantOf(nodes);
+  };
+
+  const size_t beforeCount = m_selectedEdges.size();
+  std::erase_if(
+    m_selectedEdges, [&](const auto& entry) { return isRemoved(entry.brushNode); });
+  if (m_selectedEdges.size() != beforeCount)
+  {
+    recomputeSharedFace();
+    rebuildEdgeTracks();
+    selectionDidChangeNotifier();
+  }
+
+  if (m_dragging)
+  {
+    cancelDrag();
+  }
+  else
+  {
+    clearPreview();
+  }
+}
+
+void SweepTool::nodesDidChange(const std::vector<mdl::Node*>& nodes)
+{
+  if (m_dragging)
+  {
+    cancelDrag();
+  }
+  else
+  {
+    clearPreview();
+  }
+
+  if (m_selectedEdges.empty())
+  {
+    return;
+  }
+
+  std::unordered_set<const mdl::Node*> changed{nodes.begin(), nodes.end()};
+  const auto& selection = m_document.map().selection();
+  std::unordered_set<const mdl::BrushNode*> selBrushes{
+    selection.brushes.begin(), selection.brushes.end()};
+
+  std::vector<SweepBrushEdge> updated;
+  updated.reserve(m_selectedEdges.size());
+  bool anyTouched = false;
+  bool anyChanged = false;
+
+  for (size_t i = 0u; i < m_selectedEdges.size(); ++i)
+  {
+    const auto& entry = m_selectedEdges[i];
+    if (!entry.brushNode || !selBrushes.contains(entry.brushNode))
     {
-      sourceFace.parent = nullptr;
-      mustRebuild = true;
+      anyChanged = true;
+      continue;
+    }
+
+    if (!changed.contains(entry.brushNode))
+    {
+      updated.push_back(entry);
+      continue;
+    }
+
+    anyTouched = true;
+    const auto& brush = entry.brushNode->brush();
+    if (brush.hasEdge(entry.segment, 0.05))
+    {
+      updated.push_back(entry);
+      continue;
+    }
+
+    if (
+      i < m_selectedEdgeTracks.size() && m_selectedEdgeTracks[i]
+      && brush.faceCount() == m_selectedEdgeTracks[i]->faceCount
+      && m_selectedEdgeTracks[i]->faceA < brush.faceCount()
+      && m_selectedEdgeTracks[i]->faceB < brush.faceCount())
+    {
+      if (
+        const auto tracked = findSharedEdgeBetweenFaces(
+          brush.face(m_selectedEdgeTracks[i]->faceA),
+          brush.face(m_selectedEdgeTracks[i]->faceB)))
+      {
+        updated.push_back(SweepBrushEdge{entry.brushNode, *tracked});
+        anyChanged = true;
+        continue;
+      }
+    }
+
+    anyChanged = true;
+  }
+
+  if (updated.size() >= 2u)
+  {
+    auto* brushNode = updated.front().brushNode;
+    std::vector<vm::segment3d> segs;
+    segs.reserve(updated.size());
+    bool sameBrush = true;
+    for (const auto& entry : updated)
+    {
+      if (entry.brushNode != brushNode)
+      {
+        sameBrush = false;
+        break;
+      }
+      segs.push_back(entry.segment);
+    }
+    if (!sameBrush || findCommonFaceIndices(brushNode->brush(), segs).empty())
+    {
+      updated.clear();
+      anyChanged = true;
     }
   }
-  for (auto& sourcePatch : m_sourcePatches)
+
+  if (anyChanged)
   {
-    if (
-      sourcePatch.first
-      && (kdl::ranges::contains(nodes, sourcePatch.first) || sourcePatch.first->isDescendantOf(nodes)))
-    {
-      sourcePatch.first = nullptr;
-      mustRebuild = true;
-    }
+    m_selectedEdges = std::move(updated);
+    recomputeSharedFace();
+    rebuildEdgeTracks();
+    selectionDidChangeNotifier();
+    refreshViews();
   }
-  if (mustRebuild)
+  else if (anyTouched)
   {
-    updateBrushes();
+    rebuildEdgeTracks();
+  }
+}
+
+void SweepTool::pruneInvalidSelections()
+{
+  const auto& selection = m_document.map().selection();
+  std::unordered_set<const mdl::BrushNode*> selBrushes{
+    selection.brushes.begin(), selection.brushes.end()};
+
+  const size_t beforeCount = m_selectedEdges.size();
+  std::erase_if(m_selectedEdges, [&](const auto& entry) {
+    return !entry.brushNode || !selBrushes.contains(entry.brushNode)
+           || !entry.brushNode->brush().hasEdge(entry.segment, 0.05);
+  });
+
+  if (m_selectedEdges.size() != beforeCount)
+  {
+    recomputeSharedFace();
+    rebuildEdgeTracks();
+    selectionDidChangeNotifier();
   }
 }
 

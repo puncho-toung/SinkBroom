@@ -412,7 +412,7 @@ const LayoutBounds& LayoutGroup::titleBounds() const
 LayoutBounds LayoutGroup::titleBoundsForVisibleRect(
   const float y, const float height, const float groupMargin) const
 {
-  if (intersectsY(y, height) && m_titleBounds.top() < y)
+  if (!m_rows.empty() && intersectsY(y, height) && m_titleBounds.top() < y)
   {
     if (y > m_contentBounds.bottom() - m_titleBounds.height + groupMargin)
     {
@@ -435,6 +435,10 @@ const LayoutBounds& LayoutGroup::contentBounds() const
 
 LayoutBounds LayoutGroup::bounds() const
 {
+  if (m_rows.empty())
+  {
+    return m_titleBounds;
+  }
   return LayoutBounds{
     m_titleBounds.left(),
     m_titleBounds.top(),
@@ -729,7 +733,10 @@ float CellLayout::rowPosition(const float y, const int offset)
   {
     const LayoutGroup& candidate = m_groups[i];
     const LayoutBounds groupBounds = candidate.bounds();
-    if (y + m_rowMargin > groupBounds.bottom())
+    const auto pastGroup = candidate.rows().empty()
+                             ? (y >= groupBounds.bottom())
+                             : (y + m_rowMargin > groupBounds.bottom());
+    if (pastGroup)
     {
       continue;
     }
@@ -747,34 +754,86 @@ float CellLayout::rowPosition(const float y, const int offset)
     return y;
   }
 
-  auto rowIndex = m_groups[groupIndex].indexOfRowAt(y);
-  int newIndex = int(rowIndex) + offset;
-  if (newIndex < 0)
+  // First try stepping across real item rows so a line step from closed groups passes
+  // over them to the next real row when one exists in that direction.
   {
-    while (newIndex < 0 && groupIndex > 0)
+    auto realGroupIndex = groupIndex;
+    auto rowIndex = m_groups[realGroupIndex].indexOfRowAt(y);
+    int newIndex = int(rowIndex) + offset;
+    if (m_groups[realGroupIndex].rows().empty() && offset > 0)
     {
-      newIndex += int(m_groups[--groupIndex].rows().size());
+      // a closed group has no row to count from: the next row is the first one after it
+      newIndex = offset - 1;
     }
-  }
-  else if (newIndex >= int(m_groups[groupIndex].rows().size()))
-  {
-    while (groupIndex < m_groups.size() - 1
-           && newIndex >= int(m_groups[groupIndex].rows().size()))
+    if (newIndex < 0)
     {
-      newIndex -= int(m_groups[groupIndex++].rows().size());
+      while (newIndex < 0 && realGroupIndex > 0)
+      {
+        newIndex += int(m_groups[--realGroupIndex].rows().size());
+      }
+    }
+    else if (newIndex >= int(m_groups[realGroupIndex].rows().size()))
+    {
+      while (realGroupIndex < m_groups.size() - 1
+             && newIndex >= int(m_groups[realGroupIndex].rows().size()))
+      {
+        newIndex -= int(m_groups[realGroupIndex++].rows().size());
+      }
+    }
+
+    if (
+      realGroupIndex < m_groups.size() && newIndex >= 0
+      && size_t(newIndex) < m_groups[realGroupIndex].rows().size())
+    {
+      return m_groups[realGroupIndex].rows()[size_t(newIndex)].bounds().top();
     }
   }
 
-  if (groupIndex < m_groups.size())
-  {
-    if (newIndex >= 0)
+  // Otherwise (e.g. every group is closed, or stepping into closed headings above the
+  // first / below the last open group), count each closed titled group as one navigable
+  // row at its heading.
+  const auto stepCount = [](const LayoutGroup& group) -> int {
+    if (!group.rows().empty())
     {
-      rowIndex = size_t(newIndex);
-      if (rowIndex < m_groups[groupIndex].rows().size())
-      {
-        return m_groups[groupIndex].rows()[rowIndex].bounds().top();
-      }
+      return int(group.rows().size());
     }
+    return group.title().empty() ? 0 : 1;
+  };
+  const auto stepTop = [](const LayoutGroup& group, const size_t index) -> float {
+    if (!group.rows().empty())
+    {
+      return group.rows()[index].bounds().top();
+    }
+    return group.titleBounds().top();
+  };
+
+  auto navGroupIndex = groupIndex;
+  const auto startRow =
+    m_groups[navGroupIndex].rows().empty()
+      ? 0
+      : int(m_groups[navGroupIndex].indexOfRowAt(y));
+  int navIndex = startRow + offset;
+  if (navIndex < 0)
+  {
+    while (navIndex < 0 && navGroupIndex > 0)
+    {
+      navIndex += stepCount(m_groups[--navGroupIndex]);
+    }
+  }
+  else if (navIndex >= stepCount(m_groups[navGroupIndex]))
+  {
+    while (navGroupIndex < m_groups.size() - 1
+           && navIndex >= stepCount(m_groups[navGroupIndex]))
+    {
+      navIndex -= stepCount(m_groups[navGroupIndex++]);
+    }
+  }
+
+  if (
+    navGroupIndex < m_groups.size() && navIndex >= 0
+    && navIndex < stepCount(m_groups[navGroupIndex]))
+  {
+    return stepTop(m_groups[navGroupIndex], size_t(navIndex));
   }
 
   return y;

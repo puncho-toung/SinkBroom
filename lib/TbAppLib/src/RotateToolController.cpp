@@ -21,6 +21,7 @@
 
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
+#include "mdl/NodeHandles.h"
 #include "render/RenderContext.h"
 #include "ui/RotateHandle.h"
 #include "ui/RotateHandleController.h"
@@ -49,6 +50,14 @@ const Tool& RotateToolController::tool() const
 
 void RotateToolController::pick(const InputState& inputState, mdl::PickResult& pickResult)
 {
+  if (
+    !m_tool.hasVisibleHandle()
+    || (inputState.anyToolDragging() && !m_tool.dragging())
+    || m_tool.isExternalTransactionActive())
+  {
+    return;
+  }
+
   const auto hit = doPick(inputState);
   if (hit.isMatch())
   {
@@ -56,9 +65,47 @@ void RotateToolController::pick(const InputState& inputState, mdl::PickResult& p
   }
 }
 
+bool RotateToolController::mouseClick(const InputState& inputState)
+{
+  if (ToolControllerGroup::mouseClick(inputState))
+  {
+    return true;
+  }
+
+  using namespace mdl::HitFilters;
+  if (
+    m_tool.hasVisibleHandle() && inputState.mouseButtonsPressed(MouseButtons::Left)
+    && inputState.checkModifierKeys(
+      ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
+  {
+    const auto& hit = inputState.pickResult().first(type(RotateHandle::HandleHitType));
+    if (
+      hit.isMatch()
+      && hit.target<RotateHandle::HitArea>() == RotateHandle::HitArea::Center)
+    {
+      const auto hasComponentHandleHit =
+        inputState.pickResult()
+          .first(type(
+            mdl::VertexHandle::HandleHitType | mdl::EdgeHandle::HandleHitType
+            | mdl::FaceHandle::HandleHitType))
+          .isMatch();
+      if (!hasComponentHandleHit)
+      {
+        return true;
+      }
+    }
+  }
+
+  return false;
+}
+
 void RotateToolController::setRenderOptions(
   const InputState& inputState, render::RenderContext& renderContext) const
 {
+  if (!m_tool.hasVisibleHandle())
+  {
+    return;
+  }
   setHandleRenderOptions(inputState, renderContext, RotateHandle::HandleHitType);
 }
 
@@ -67,6 +114,14 @@ void RotateToolController::render(
   render::RenderContext& renderContext,
   render::RenderBatch& renderBatch)
 {
+  if (
+    !m_tool.hasVisibleHandle()
+    || (m_tool.hasPendingCenterUpdate()
+        && (inputState.anyToolDragging() || m_tool.isExternalTransactionActive())))
+  {
+    return;
+  }
+
   doRenderHandle(renderContext, renderBatch);
   ToolControllerGroup::render(inputState, renderContext, renderBatch);
 }
@@ -81,6 +136,7 @@ RotateToolController2D::RotateToolController2D(RotateTool& tool)
 {
   addController(createCenterHandlePart2D(tool));
   addController(createRingHandlePart2D(tool));
+  addController(createTranslateArrowPart2D(tool));
 }
 
 mdl::Hit RotateToolController2D::doPick(const InputState& inputState)
@@ -99,6 +155,7 @@ RotateToolController3D::RotateToolController3D(RotateTool& tool)
 {
   addController(createCenterHandlePart3D(tool));
   addController(createRingHandlePart3D(tool));
+  addController(createTranslateArrowPart3D(tool));
 }
 
 mdl::Hit RotateToolController3D::doPick(const InputState& inputState)

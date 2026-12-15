@@ -60,6 +60,30 @@
 
 namespace tb::ui
 {
+namespace
+{
+
+bool isFilterActive(const std::string& filterText)
+{
+  return !kdl::str_split(filterText, " ").empty();
+}
+
+bool matchesFilterPatterns(
+  const mdl::EntityDefinition& definition,
+  const std::vector<std::string>& filterPatterns)
+{
+  return std::ranges::all_of(filterPatterns, [&](const auto& pattern) {
+    return kdl::ci::str_contains(definition.name, pattern);
+  });
+}
+
+} // namespace
+
+bool entityGroupOpen(
+  const bool filterActive, const bool manuallyOpen, const bool closedDuringSearch)
+{
+  return filterActive ? !closedDuringSearch : manuallyOpen;
+}
 
 EntityBrowserView::EntityBrowserView(
   AppController& appController, QScrollBar* scrollBar, MapDocument& document)
@@ -121,6 +145,10 @@ void EntityBrowserView::setFilterText(const std::string& filterText)
   if (filterText != m_filterText)
   {
     m_filterText = filterText;
+    if (!isFilterActive(m_filterText))
+    {
+      m_closedDuringSearchGroups.clear();
+    }
     invalidate();
     update();
   }
@@ -139,24 +167,45 @@ void EntityBrowserView::doInitLayout(Layout& layout)
 
 void EntityBrowserView::doReloadLayout(Layout& layout)
 {
+  m_groupNames.clear();
+
   const auto& fontPath = pref(Preferences::RendererFontPath);
   const auto fontSize = pref(Preferences::BrowserFontSize);
   contract_assert(fontSize > 0);
 
   const auto& entityDefinitionManager = m_document.map().entityDefinitionManager();
   const auto font = gl::FontDescriptor{fontPath, static_cast<size_t>(fontSize)};
+  const auto filterPatterns = kdl::str_split(m_filterText, " ");
 
   if (m_group)
   {
+    const auto filterActive = !filterPatterns.empty();
+    static const auto noExtraFilter = std::vector<std::string>{};
     for (const auto& group : entityDefinitionManager.groups())
     {
-      if (const auto definitions = filterAndSort(
-            group.definitions, mdl::EntityDefinitionType::Point, m_sortOrder);
-          !definitions.empty())
+      auto definitions = filterAndSort(
+        group.definitions, mdl::EntityDefinitionType::Point, m_sortOrder);
+      std::erase_if(definitions, [&](const auto* definition) {
+        return (m_hideUnused && definition->usageCount() == 0)
+               || !matchesFilterPatterns(*definition, filterPatterns);
+      });
+      if (!definitions.empty())
       {
-        layout.addGroup(displayName(group), static_cast<float>(fontSize) + 2.0f);
+        const auto isOpen = entityGroupOpen(
+          filterActive,
+          m_manuallyOpenGroups.contains(group.name),
+          m_closedDuringSearchGroups.contains(group.name));
+        const auto heading =
+          std::string{isOpen ? "[-] " : "[+] "} + displayName(group) + " ("
+          + std::to_string(definitions.size()) + ")";
 
-        addEntitiesToLayout(layout, definitions, font);
+        m_groupNames.push_back(group.name);
+        layout.addGroup(heading, static_cast<float>(fontSize) + 2.0f);
+
+        if (isOpen)
+        {
+          addEntitiesToLayout(layout, definitions, font, noExtraFilter);
+        }
       }
     }
   }
@@ -164,7 +213,7 @@ void EntityBrowserView::doReloadLayout(Layout& layout)
   {
     const auto& definitions =
       entityDefinitionManager.definitions(mdl::EntityDefinitionType::Point, m_sortOrder);
-    addEntitiesToLayout(layout, definitions, font);
+    addEntitiesToLayout(layout, definitions, font, filterPatterns);
   }
 }
 
@@ -188,29 +237,20 @@ void EntityBrowserView::resourcesWereProcessed(const std::vector<gl::ResourceId>
 void EntityBrowserView::addEntitiesToLayout(
   Layout& layout,
   const std::vector<const mdl::EntityDefinition*>& definitions,
-  const gl::FontDescriptor& font)
+  const gl::FontDescriptor& font,
+  const std::vector<std::string>& filterPatterns)
 {
   for (const auto* definition : definitions)
   {
-    addEntityToLayout(layout, *definition, font);
+    addEntityToLayout(layout, *definition, font, filterPatterns);
   }
 }
 
-namespace
-{
-bool matchesFilterText(
-  const mdl::EntityDefinition& definition, const std::string& filterText)
-{
-  return filterText.empty()
-         || std::ranges::all_of(
-           kdl::str_split(filterText, " "), [&](const auto& pattern) {
-             return kdl::ci::str_contains(definition.name, pattern);
-           });
-}
-} // namespace
-
 void EntityBrowserView::addEntityToLayout(
-  Layout& layout, const mdl::EntityDefinition& definition, const gl::FontDescriptor& font)
+  Layout& layout,
+  const mdl::EntityDefinition& definition,
+  const gl::FontDescriptor& font,
+  const std::vector<std::string>& filterPatterns)
 {
   auto& map = m_document.map();
   const auto name =
@@ -218,7 +258,7 @@ void EntityBrowserView::addEntityToLayout(
 
   if (
     (!m_hideUnused || definition.usageCount() > 0)
-    && matchesFilterText(definition, m_filterText))
+    && matchesFilterPatterns(definition, filterPatterns))
   {
     contract_assert(definition.pointEntityDefinition != std::nullopt);
     const auto& pointEntityDefinition = *definition.pointEntityDefinition;
@@ -287,7 +327,64 @@ void EntityBrowserView::addEntityToLayout(
   }
 }
 
-void EntityBrowserView::doClear() {}
+void EntityBrowserView::doClear()
+{
+  m_groupNames.clear();
+}
+
+void EntityBrowserView::doLeftClick(Layout& layout, const float x, const float y)
+{
+  if (!m_group)
+  {
+    return;
+  }
+
+  const auto& groups = layout.groups();
+  if (m_groupNames.size() != groups.size())
+  {
+    return;
+  }
+
+  if (const auto* hitGroup = groupTitleAt(layout, x, y))
+  {
+    const auto index = static_cast<size_t>(hitGroup - groups.data());
+    if (index < m_groupNames.size())
+    {
+      toggleGroup(m_groupNames[index]);
+    }
+  }
+}
+
+void EntityBrowserView::doLeftDoubleClick(Layout& layout, const float x, const float y)
+{
+  doLeftClick(layout, x, y);
+}
+
+void EntityBrowserView::toggleGroup(const std::string& groupName)
+{
+  const auto filterActive = isFilterActive(m_filterText);
+  const auto isOpen = entityGroupOpen(
+    filterActive,
+    m_manuallyOpenGroups.contains(groupName),
+    m_closedDuringSearchGroups.contains(groupName));
+
+  if (isOpen)
+  {
+    m_manuallyOpenGroups.erase(groupName);
+    if (filterActive)
+    {
+      m_closedDuringSearchGroups.insert(groupName);
+    }
+  }
+  else
+  {
+    m_manuallyOpenGroups.insert(groupName);
+    m_closedDuringSearchGroups.erase(groupName);
+  }
+
+  invalidate();
+  update();
+}
 
 void EntityBrowserView::doRender(
   gl::Gl& gl, Layout& layout, const float y, const float height)

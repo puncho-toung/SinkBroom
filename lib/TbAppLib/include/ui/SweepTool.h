@@ -1,5 +1,4 @@
 /*
- Copyright (C) 2026 Jackson Palmer
  Copyright (C) 2026 Kristian Duske
 
  This file is part of TrenchBroom.
@@ -22,20 +21,20 @@
 
 #include "base/Notifier.h"
 #include "base/NotifierConnection.h"
-#include "mdl/BezierPatch.h"
+#include "mdl/EdgeSweep.h"
 #include "mdl/Hit.h"
 #include "mdl/HitType.h"
-#include "ui/RotateHandle.h"
-#include "ui/RotateHandleController.h"
-#include "ui/SweepToolUtils.h"
 #include "ui/Tool.h"
 
-#include "kd/flat_map.h"
-
+#include "vm/bbox.h"
 #include "vm/ray.h"
-#include "vm/vec.h"
+#include "vm/segment.h"
 
+#include <cstddef>
+#include <cstdint>
 #include <memory>
+#include <optional>
+#include <string>
 #include <vector>
 
 namespace tb
@@ -47,15 +46,16 @@ class Camera;
 
 namespace mdl
 {
+class BrushNode;
 class Grid;
 class Node;
-class PatchNode;
+class PickResult;
+struct SelectionChange;
 } // namespace mdl
 
 namespace render
 {
 class BrushRenderer;
-class PatchRenderer;
 class RenderBatch;
 class RenderContext;
 } // namespace render
@@ -64,103 +64,156 @@ namespace ui
 {
 class MapDocument;
 
+struct SweepBrushEdge
+{
+  mdl::BrushNode* brushNode = nullptr;
+  vm::segment3d segment;
+};
+
+struct SweepSharedFace
+{
+  mdl::BrushNode* brushNode = nullptr;
+  size_t faceIndex = 0u;
+};
+
 /**
- * Sweeps the selected brush faces into a run of brushes. A ghost copy of the faces (the
- * destination cap) is dragged into place with a gizmo, and the gap is filled with one
- * brush per segment.
+ * Edge-driven Sweep tool for brushes.
+ *
+ * Select one or more edges sharing a single brush face and drag across that face:
+ * 1 edge builds a Bend elbow (with optional inner radius from lift and straight run past
+ * the far edge), 2 edges Fold about their halfway line, and 3+ edges build a Dome of
+ * panels meeting over the face centroid. Preview brushes are added as new brush nodes
+ * under the source brush's parent in one "Sweep" transaction on LMB release.
  */
-class SweepTool : public Tool, public RotateHandleDelegate, public PointHandleDelegate
+class SweepTool : public Tool
 {
 public:
-  static constexpr double MinScaleFactor = 0.01;
+  static constexpr int MinSteps = 1;
+  static constexpr int MaxSteps = 16;
+  static constexpr int DefaultSteps = 4;
 
-  static const mdl::HitType::Type ScaleHitType;
+  static const mdl::HitType::Type BrushEdgeHitType;
 
 private:
   MapDocument& m_document;
-  RotateHandle m_handle;
+  int m_steps = DefaultSteps;
+  bool m_snapToGrid = true;
 
-  SweepSource m_source;
-  std::vector<std::pair<mdl::Node*, mdl::BezierPatch>> m_sourcePatches;
-  SweepTransform m_transform;
-  SweepParameters m_parameters;
+  bool m_dragging = false;
+  double m_dragAcross = 0.0;
+  double m_dragLift = 0.0;
+  int m_dragRollNotches = 0;
+  mdl::BrushNode* m_dragSourceBrush = nullptr;
+  std::optional<size_t> m_dragFaceIndex;
+  std::optional<SweepBrushEdge> m_dragGrabbedEdge;
 
-  SweepResult m_preview;
-  kdl::flat_map<mdl::Node*, std::vector<std::unique_ptr<mdl::PatchNode>>> m_previewPatches;
+  std::optional<mdl::EdgeSweepResult> m_lastResult;
+  size_t m_builderDroppedCount = 0u;
+
+  struct PreviewKey
+  {
+    double across = 0.0;
+    double lift = 0.0;
+    int rollNotches = 0;
+    int steps = DefaultSteps;
+    bool snapToGrid = true;
+    double gridSize = 0.0;
+    std::optional<size_t> faceIndex;
+  };
+  std::optional<PreviewKey> m_builtPreviewKey;
+  uint64_t m_previewBuildCount = 0u;
+
+  struct EdgeTrack
+  {
+    size_t faceA = 0u;
+    size_t faceB = 0u;
+    size_t faceCount = 0u;
+  };
+  std::vector<SweepBrushEdge> m_selectedEdges;
+  std::vector<std::optional<EdgeTrack>> m_selectedEdgeTracks;
+  std::optional<SweepSharedFace> m_sharedFace;
+
   std::unique_ptr<render::BrushRenderer> m_brushRenderer;
-  std::unique_ptr<render::PatchRenderer> m_patchRenderer;
+  std::vector<std::unique_ptr<mdl::BrushNode>> m_previewBrushes;
 
   NotifierConnection m_notifierConnection;
 
 public:
   Notifier<> parametersDidChangeNotifier;
+  Notifier<> selectionDidChangeNotifier;
 
 public:
   explicit SweepTool(MapDocument& document);
   ~SweepTool() override;
 
-  bool ownsSelection() const override;
-
   bool doActivate() override;
   bool doDeactivate() override;
 
+  const mdl::Grid& grid() const;
+  double gridStep() const;
+  const vm::bbox3d& worldBounds() const;
   bool applies() const;
 
-  const SweepTransform& transform() const;
-  void setTransform(const SweepTransform& transform);
+  int steps() const;
+  void setSteps(int steps);
 
-  const SweepParameters& parameters() const;
-  void setParameters(const SweepParameters& parameters);
+  bool snapToGrid() const;
+  void setSnapToGrid(bool snapToGrid);
 
-  vm::vec3d destinationCenter() const;
-  void setDestinationCenter(const vm::vec3d& position);
+  bool dragging() const;
+  double dragAcross() const;
+  double dragLift() const;
+  int dragRollNotches() const;
+  const std::optional<mdl::EdgeSweepResult>& lastResult() const;
+  size_t totalDroppedCount() const;
+  std::string dragStatusText() const;
 
-  void rotateDestinationCap(const vm::vec3d& axis, double angle);
+  bool hasSelectedEdges() const;
+  size_t selectedEdgeCount() const;
+  const std::vector<SweepBrushEdge>& selectedEdges() const;
+  const std::optional<SweepSharedFace>& sharedFace() const;
 
-  void reset();
+  bool isEdgeSelected(mdl::BrushNode* brushNode, const vm::segment3d& segment) const;
+  void selectEdge(mdl::BrushNode* brushNode, const vm::segment3d& segment, bool toggle);
+  void clearSelection();
+
+  std::optional<mdl::Hit> pickEdge(
+    const vm::ray3d& pickRay, const gl::Camera& camera, double handleRadius) const;
+
+  std::optional<mdl::EdgeSweepInput> buildSweepInput(
+    mdl::BrushNode* brushNode,
+    size_t faceIndex,
+    const SweepBrushEdge& grabbedEdge) const;
+
+  void beginDrag(
+    const SweepBrushEdge& grabbedEdge, std::optional<size_t> resolvedFaceIndex);
+  void setDragFaceIndex(size_t faceIndex);
+  void updateDrag(double across, double lift, int rollNotches);
+  bool endDrag();
+  void cancelDrag();
   bool cancel();
 
-  double minorHandleRadius(const gl::Camera& camera) const;
+  bool hasPreview() const;
+  size_t previewBrushCount() const;
+  uint64_t previewBuildCount() const;
+  void updatePreview();
+  void clearPreview();
 
-  void updateBrushes();
-  void commitSweep();
-
-  void renderDestinationGhost(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) const;
-  void renderPreview(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) const;
-
-  bool hasScaleHandle() const;
-  vm::vec3d scaleHandlePosition() const;
-  void dragScaleHandleTo(const vm::vec3d& position);
-  void moveScaleHandle(double distance);
-  mdl::Hit pickScaleHandle(const vm::ray3d& pickRay, const gl::Camera& camera) const;
-  void renderScaleHandle(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) const;
-  void renderScaleHighlight(
-    render::RenderContext& renderContext, render::RenderBatch& renderBatch) const;
-
-  // RotateHandleDelegate
-  Tool& tool() override;
-  const Tool& tool() const override;
-  const mdl::Grid& grid() const override;
-  RotateHandle& handle() override;
-  double handleSnapAngle() const override;
-  vm::vec3d handleCenter() const override;
-  void setHandleCenter(const vm::vec3d& position) override;
-  std::unique_ptr<RingDragTracker> beginRingDrag() override;
-
-  // PointHandleDelegate (scale handle)
-  vm::vec3d handlePosition() const override;
-  void setHandlePosition(const vm::vec3d& position) override;
-  DragHandleSnapper makeDragHandleSnapper(SnapMode snapMode) const override;
-  void renderHighlight(
+  void render(
     render::RenderContext& renderContext,
-    render::RenderBatch& renderBatch) const override;
+    render::RenderBatch& renderBatch,
+    const mdl::PickResult& pickResult) const;
 
 private:
+  PreviewKey currentPreviewKey() const;
+  void recomputeSharedFace();
+  void rebuildEdgeTracks();
   void connectObservers();
-  void nodesWereRemoved(const std::vector<mdl::Node*>& nodes);
+  void documentWasLoaded();
+  void selectionDidChange(const mdl::SelectionChange& selectionChange);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void pruneInvalidSelections();
 };
 
 } // namespace ui

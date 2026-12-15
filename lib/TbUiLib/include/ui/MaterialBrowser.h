@@ -25,11 +25,16 @@
 #include "ui/MaterialBrowserScope.h"
 
 #include <filesystem>
+#include <optional>
 #include <string>
+#include <string_view>
+#include <vector>
 
 class QPushButton;
 class QComboBox;
 class QLineEdit;
+class QListWidget;
+class QListWidgetItem;
 class QScrollBar;
 
 namespace tb
@@ -44,20 +49,47 @@ namespace ui
 class AppController;
 class MapDocument;
 class MaterialBrowserView;
+class Splitter;
 enum class MaterialSortOrder;
+
+/**
+ * Returns whether a material file name matches the file list's search text. Every
+ * space-separated word in filterText must appear anywhere in fileName, ignoring case.
+ */
+bool matchesMaterialFileFilter(std::string_view fileName, std::string_view filterText);
 
 class MaterialBrowser : public QWidget
 {
   Q_OBJECT
 private:
+  struct DeclFileEntry
+  {
+    std::filesystem::path declFile;
+    std::string displayName;
+    size_t count = 0;
+
+    bool operator==(const DeclFileEntry&) const = default;
+  };
+
   MapDocument& m_document;
+  MaterialBrowserScope m_scope;
   QComboBox* m_sortOrderChoice = nullptr;
   QPushButton* m_groupButton = nullptr;
   QPushButton* m_usedButton = nullptr;
   QPushButton* m_missingButton = nullptr;
   QLineEdit* m_filterBox = nullptr;
+  Splitter* m_splitter = nullptr;
+  QWidget* m_filePanel = nullptr;
+  QLineEdit* m_fileFilterBox = nullptr;
+  QListWidget* m_fileList = nullptr;
   QScrollBar* m_scrollBar = nullptr;
   MaterialBrowserView* m_view = nullptr;
+
+  std::optional<std::filesystem::path> m_activeDeclFile;
+  std::vector<DeclFileEntry> m_fileEntries;
+  size_t m_totalMaterialCount = 0;
+  size_t m_noDeclFileCount = 0;
+  bool m_hasShaderFiles = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -88,7 +120,15 @@ private:
   void connectObservers();
 
   void reload();
+  void reloadWithFileList();
   void updateSelectedMaterial();
+  void rebuildFileList();
+  void populateFileListWidget();
+  void updateFileListStyle();
+  void updateSplitterForGame(bool forceInitial);
+  bool isActiveDeclFile(const std::optional<std::filesystem::path>& declFile) const;
+  void setActiveDeclFile(std::optional<std::filesystem::path> declFile);
+  void onFileItemActivated(QListWidgetItem* item);
 };
 
 } // namespace ui

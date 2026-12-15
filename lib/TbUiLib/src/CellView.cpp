@@ -221,7 +221,10 @@ void CellView::mousePressEvent(QMouseEvent* event)
   {
     m_suppressNextLeftRelease = false;
     m_pressPos = event->pos();
-    m_potentialDrag = true;
+    const auto top = m_scrollBar ? m_scrollBar->value() : 0;
+    const auto x = float(event->position().x());
+    const auto y = float(event->position().y() + top);
+    m_potentialDrag = groupTitleAt(m_layout, x, y) == nullptr;
   }
   else if (event->button() == Qt::RightButton)
   {
@@ -327,6 +330,10 @@ bool CellView::startDrag(const QMouseEvent* event)
     const auto top = m_scrollBar ? m_scrollBar->value() : 0;
     const auto x = float(event->position().x());
     const auto y = float(event->position().y() + top);
+    if (groupTitleAt(m_layout, x, y) != nullptr)
+    {
+      return false;
+    }
     if (const Cell* cell = m_layout.cellAt(x, y))
     {
       /*
@@ -378,7 +385,12 @@ bool CellView::updateTooltip(QHelpEvent* event)
   const auto y = float(event->pos().y() + top);
 
   // see: https://doc.qt.io/qt-5/qtwidgets-widgets-tooltips-example.html
-  if (const auto* cell = m_layout.cellAt(x, y))
+  if (groupTitleAt(m_layout, x, y) != nullptr)
+  {
+    QToolTip::hideText();
+    event->ignore();
+  }
+  else if (const auto* cell = m_layout.cellAt(x, y))
   {
     QToolTip::showText(event->globalPos(), tooltip(*cell));
   }
@@ -394,6 +406,29 @@ QRect CellView::visibleRect() const
 {
   const auto top = m_scrollBar ? m_scrollBar->value() : 0;
   return QRect{QPoint{0, top}, size()};
+}
+
+const CellView::Group* CellView::groupTitleAt(
+  Layout& layout, const float x, const float y) const
+{
+  const auto visRect = visibleRect();
+  const auto visY = float(visRect.y());
+  const auto visHeight = float(visRect.height());
+  const auto& groups = layout.groups();
+
+  for (size_t i = groups.size(); i > 0; --i)
+  {
+    const auto& group = groups[i - 1];
+    if (group.intersectsY(visY, visHeight) && !group.title().empty())
+    {
+      const auto titleBounds = layout.titleBoundsForVisibleRect(group, visY, visHeight);
+      if (titleBounds.containsPoint(x, y))
+      {
+        return &group;
+      }
+    }
+  }
+  return nullptr;
 }
 
 void CellView::renderContents(gl::Gl& gl)

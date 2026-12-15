@@ -60,6 +60,7 @@
 #include "ui/BitmapButton.h"
 #include "ui/ColorButton.h"
 #include "ui/FormWithSectionsLayout.h"
+#include "ui/LightPresetsPage.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -1223,6 +1224,7 @@ struct LightEditorPanel::Controls
 
 LightEditorPanel::LightEditorPanel(const SidebarContext& context, QWidget* parent)
   : SidebarPanel{parent}
+  , m_appController{context.appController}
   , m_document{context.document}
   , m_toolBox{context.toolBox}
   , m_controls{std::make_unique<Controls>()}
@@ -1276,9 +1278,32 @@ void LightEditorPanel::createGui()
   m_stack->addWidget(createMessagePage(m_messageLabel));
   m_stack->addWidget(createEditorPage());
 
+  auto* selectedPageLayout = new QVBoxLayout{};
+  selectedPageLayout->setContentsMargins(0, 0, 0, 0);
+  selectedPageLayout->addWidget(m_stack);
+
+  auto* selectedPage = new TabBookPage{};
+  selectedPage->setObjectName("LightEditorPanel_SelectedPage");
+  selectedPage->setLayout(selectedPageLayout);
+
+  m_presetsPage = new LightPresetsPage{m_appController, m_document};
+
+  m_modeTabs = new TabBook{};
+  m_modeTabs->setObjectName("LightEditorPanel_ModeTabs");
+  m_modeTabs->addPage(selectedPage, tr("Selected"));
+  m_modeTabs->addPage(m_presetsPage, tr("Presets"));
+
+  m_noLightEditorLabel = new QLabel{tr("This game has no light editor")};
+  m_noLightEditorLabel->setObjectName("LightEditorPanel_NoLightEditorMessage");
+
+  m_rootStack = new QStackedWidget{};
+  m_rootStack->setObjectName("LightEditorPanel_RootStack");
+  m_rootStack->addWidget(createMessagePage(m_noLightEditorLabel));
+  m_rootStack->addWidget(m_modeTabs);
+
   auto* layout = new QVBoxLayout{};
   layout->setContentsMargins(0, 0, 0, 0);
-  layout->addWidget(m_stack);
+  layout->addWidget(m_rootStack);
   setLayout(layout);
 }
 
@@ -2444,16 +2469,20 @@ void LightEditorPanel::updateControls()
   case PanelState::NoLightEditor:
     m_messageLabel->setText(tr("This game has no light editor"));
     m_stack->setCurrentIndex(0);
+    m_rootStack->setCurrentIndex(0);
     break;
   case PanelState::NoLightSelected:
+    m_rootStack->setCurrentIndex(1);
     m_messageLabel->setText(tr("Select a light"));
     m_stack->setCurrentIndex(0);
     break;
   case PanelState::NotOnlyLightsSelected:
+    m_rootStack->setCurrentIndex(1);
     m_messageLabel->setText(tr("Select only lights"));
     m_stack->setCurrentIndex(0);
     break;
   case PanelState::OnlyLightsSelected:
+    m_rootStack->setCurrentIndex(1);
     updateEditor();
     m_stack->setCurrentIndex(1);
     break;

@@ -699,6 +699,7 @@ gl::Material makeShaderMaterial(
   std::shared_ptr<gl::TextureResource> textureResource)
 {
   auto material = gl::Material{std::move(name), std::move(textureResource)};
+  material.setDeclFile(shader.declFile);
   material.setSurfaceParms(shader.surfaceParms);
   material.setPreviewImageMissing(previewImageMissing);
   if (!previewImageMissing && !previewImagePath.empty())

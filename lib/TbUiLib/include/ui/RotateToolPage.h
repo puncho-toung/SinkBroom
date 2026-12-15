@@ -28,6 +28,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QLabel;
 class QPushButton;
 
 namespace tb::ui
@@ -46,6 +47,7 @@ private:
   QComboBox* m_recentlyUsedCentersList = nullptr;
   QPushButton* m_resetCenterButton = nullptr;
 
+  QLabel* m_rotateLabel = nullptr;
   SpinControl* m_angle = nullptr;
   QComboBox* m_axis = nullptr;
   QPushButton* m_rotateButton = nullptr;

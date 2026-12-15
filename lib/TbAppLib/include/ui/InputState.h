@@ -84,6 +84,7 @@ private:
   ScrollSource m_scrollSource = ScrollSource::Mouse;
   float m_scrollX = 0.0f;
   float m_scrollY = 0.0f;
+  float m_scrollLinesPerStep = 3.0f;
 
   bool m_gestureActive = false;
   float m_gesturePanX = 0.0;
@@ -134,6 +135,10 @@ public:
    * Number of "lines" to scroll vertically.
    */
   float scrollY() const;
+  /**
+   * Number of scroll "lines" produced by one physical mouse-wheel notch.
+   */
+  float scrollLinesPerStep() const;
 
   bool gestureActive() const;
   float gesturePanX() const;
@@ -149,7 +154,11 @@ public:
   void mouseUp(MouseButtonState button);
   void clearMouseButtons();
   void mouseMove(float mouseX, float mouseY, float mouseDX, float mouseDY);
-  void scroll(ScrollSource scrollSource, float scrollX, float scrollY);
+  void scroll(
+    ScrollSource scrollSource,
+    float scrollX,
+    float scrollY,
+    float scrollLinesPerStep = 3.0f);
 
   void startGesture();
   void gesturePan(float x, float y, float dx, float dy);

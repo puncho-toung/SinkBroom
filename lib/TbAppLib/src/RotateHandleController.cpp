@@ -19,21 +19,33 @@
 
 #include "ui/RotateHandleController.h"
 
+#include "base/Color.h"
+#include "base/Macros.h"
+#include "base/PreferenceManager.h"
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
+#include "mdl/NodeHandles.h"
+#include "prefs/Preferences.h"
 #include "render/RenderContext.h"
+#include "render/RenderService.h"
+#include "render/TextAnchor.h"
 #include "ui/AngleIndicatorRenderer.h"
 #include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
 #include "ui/MoveHandleDragTracker.h"
 #include "ui/ToolController.h"
 
+#include "kd/string_utils.h"
+
 #include "vm/intersection.h"
+#include "vm/line.h"
 #include "vm/scalar.h"
 #include "vm/vec.h"
 
+#include <array>
 #include <functional>
 #include <memory>
+#include <string>
 #include <utility>
 
 namespace tb::ui
@@ -41,9 +53,24 @@ namespace tb::ui
 
 RingDragTracker::~RingDragTracker() = default;
 
+bool RingDragTracker::tryApply(
+  const vm::vec3d& center, const vm::vec3d& axis, const double angle)
+{
+  apply(center, axis, angle);
+  return true;
+}
+
+TranslateDragTracker::~TranslateDragTracker() = default;
+
 RotateHandleDelegate::~RotateHandleDelegate() = default;
 
 void RotateHandleDelegate::handleClicked(RotateHandle::HitArea) {}
+
+std::unique_ptr<TranslateDragTracker> RotateHandleDelegate::beginTranslateDrag(
+  RotateHandle::HitArea)
+{
+  return nullptr;
+}
 
 PointHandleDelegate::~PointHandleDelegate() = default;
 
@@ -107,9 +134,13 @@ public:
     const auto axis = m_delegate.handle().rotationAxis(m_area);
     const auto ref = vm::normalize(dragState.initialHandlePosition - center);
     const auto vec = vm::normalize(proposedHandlePosition - center);
-    m_angle = vm::measure_angle(vec, ref, axis);
-    m_session->apply(center, axis, m_angle);
+    const auto angle = vm::measure_angle(vec, ref, axis);
+    if (!m_session->tryApply(center, axis, angle))
+    {
+      return DragStatus::Deny;
+    }
 
+    m_angle = angle;
     return DragStatus::Continue;
   }
 
@@ -182,7 +213,7 @@ private:
     }
 
     const auto area = hit.target<RotateHandle::HitArea>();
-    if (area == RotateHandle::HitArea::Center)
+    if (!RotateHandle::isRotationArea(area))
     {
       return false;
     }
@@ -209,7 +240,7 @@ private:
     }
 
     const auto area = hit.target<RotateHandle::HitArea>();
-    if (area == RotateHandle::HitArea::Center)
+    if (!RotateHandle::isRotationArea(area))
     {
       return nullptr;
     }
@@ -257,10 +288,9 @@ private:
       if (hit.isMatch())
       {
         const auto area = hit.target<RotateHandle::HitArea>();
-        if (area != RotateHandle::HitArea::Center)
+        if (RotateHandle::isRotationArea(area))
         {
-          doRenderHighlight(
-            inputState, renderContext, renderBatch, hit.target<RotateHandle::HitArea>());
+          doRenderHighlight(inputState, renderContext, renderBatch, area);
         }
       }
     }
@@ -424,9 +454,25 @@ mdl::HitFilter centerHandleHitFilter()
 
 bool acceptCenterHandleDrag(const InputState& inputState)
 {
-  return inputState.mouseButtonsPressed(MouseButtons::Left)
-         && inputState.checkModifierKeys(
-           ModifierKeyPressed::No, ModifierKeyPressed::DontCare, ModifierKeyPressed::No);
+  using namespace mdl::HitFilters;
+  if (
+    !inputState.mouseButtonsPressed(MouseButtons::Left)
+    || !inputState.checkModifierKeys(
+      ModifierKeyPressed::No, ModifierKeyPressed::DontCare, ModifierKeyPressed::No))
+  {
+    return false;
+  }
+
+  if (inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt))
+  {
+    return true;
+  }
+
+  return !inputState.pickResult()
+            .first(type(
+              mdl::VertexHandle::HandleHitType | mdl::EdgeHandle::HandleHitType
+              | mdl::FaceHandle::HandleHitType))
+            .isMatch();
 }
 
 class CenterHandlePointDelegate : public PointHandleDelegate
@@ -509,6 +555,303 @@ public:
   }
 };
 
+size_t translateAxisIndex(const RotateHandle::HitArea area)
+{
+  switch (area)
+  {
+  case RotateHandle::HitArea::TranslateX:
+    return 0u;
+  case RotateHandle::HitArea::TranslateY:
+    return 1u;
+  case RotateHandle::HitArea::TranslateZ:
+    return 2u;
+  case RotateHandle::HitArea::None:
+  case RotateHandle::HitArea::Center:
+  case RotateHandle::HitArea::XAxis:
+  case RotateHandle::HitArea::YAxis:
+  case RotateHandle::HitArea::ZAxis:
+    return 0u;
+    switchDefault();
+  }
+}
+
+class TranslateArrowDragDelegate : public HandleDragTrackerDelegate
+{
+private:
+  RotateHandleDelegate& m_delegate;
+  RotateHandle::HitArea m_area;
+  RenderHighlight m_renderHighlight;
+  std::unique_ptr<TranslateDragTracker> m_session;
+  vm::line3d m_line = vm::line3d{vm::vec3d{0, 0, 0}, vm::vec3d{1, 0, 0}};
+  SnapMode m_lastSnapMode = SnapMode::Relative;
+
+public:
+  TranslateArrowDragDelegate(
+    RotateHandleDelegate& delegate,
+    const RotateHandle::HitArea area,
+    RenderHighlight renderHighlight,
+    std::unique_ptr<TranslateDragTracker> session)
+    : m_delegate{delegate}
+    , m_area{area}
+    , m_renderHighlight{std::move(renderHighlight)}
+    , m_session{std::move(session)}
+  {
+  }
+
+  HandlePositionProposer start(
+    const InputState& inputState,
+    const vm::vec3d& initialHandlePosition,
+    const vm::vec3d& handleOffset) override
+  {
+    const auto axis = m_delegate.handle().translationAxis(m_area);
+    m_line = vm::line3d{initialHandlePosition, axis};
+    m_lastSnapMode = snapMode(inputState);
+    return makeProposer(handleOffset, m_lastSnapMode);
+  }
+
+  DragStatus update(
+    const InputState&,
+    const DragState& dragState,
+    const vm::vec3d& proposedHandlePosition) override
+  {
+    const auto delta = proposedHandlePosition - dragState.currentHandlePosition;
+    return m_session->apply(delta);
+  }
+
+  void end(const InputState&, const DragState&) override { m_session->end(); }
+
+  void cancel(const DragState&) override { m_session->cancel(); }
+
+  std::optional<UpdateDragConfig> modifierKeyChange(
+    const InputState& inputState, const DragState& dragState) override
+  {
+    const auto nextSnapMode = snapMode(inputState);
+    if (nextSnapMode != m_lastSnapMode)
+    {
+      m_lastSnapMode = nextSnapMode;
+      return UpdateDragConfig{
+        makeProposer(dragState.handleOffset, m_lastSnapMode),
+        ResetInitialHandlePosition::Keep};
+    }
+    return std::nullopt;
+  }
+
+  void setRenderOptions(
+    const InputState&, render::RenderContext& renderContext) const override
+  {
+    renderContext.setForceShowSelectionGuide();
+  }
+
+  void render(
+    const InputState& inputState,
+    const DragState& dragState,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch) const override
+  {
+    if (dragState.currentHandlePosition != dragState.initialHandlePosition)
+    {
+      const auto vec = dragState.currentHandlePosition - dragState.initialHandlePosition;
+      const auto axisIndex = translateAxisIndex(m_area);
+      const auto distance = vec[axisIndex];
+      const auto midPoint =
+        (dragState.initialHandlePosition + dragState.currentHandlePosition) / 2.0;
+
+      static const auto axisLabels = std::array<std::string, 3>{"X: ", "Y: ", "Z: "};
+      const auto colors = std::array<Color, 3>{
+        pref(Preferences::XAxisColor),
+        pref(Preferences::YAxisColor),
+        pref(Preferences::ZAxisColor),
+      };
+
+      auto renderService = render::RenderService{renderContext, renderBatch};
+      renderService.setShowOccludedObjects();
+      renderService.setForegroundColor(colors[axisIndex]);
+      renderService.setLineWidth(2.0f);
+      renderService.renderLine(
+        vm::vec3f{dragState.initialHandlePosition},
+        vm::vec3f{dragState.currentHandlePosition});
+
+      renderService.setForegroundColor(pref(Preferences::InfoOverlayTextColor));
+      renderService.setBackgroundColor(pref(Preferences::InfoOverlayBackgroundColor));
+      renderService.renderString(
+        axisLabels[axisIndex] + kdl::str_to_string(distance),
+        render::SimpleTextAnchor{vm::vec3f{midPoint}, render::TextAlignment::Bottom});
+    }
+
+    m_renderHighlight(inputState, renderContext, renderBatch, m_area);
+  }
+
+private:
+  static SnapMode snapMode(const InputState& inputState)
+  {
+    return inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::CtrlCmd)
+             ? SnapMode::Absolute
+             : SnapMode::Relative;
+  }
+
+  HandlePositionProposer makeProposer(
+    const vm::vec3d& handleOffset, const SnapMode mode) const
+  {
+    auto snapper = mode == SnapMode::Absolute
+                     ? makeAbsoluteLineHandleSnapper(m_delegate.grid(), m_line)
+                     : makeRelativeLineHandleSnapper(m_delegate.grid(), m_line);
+    return makeHandlePositionProposer(
+      makeLineHandlePicker(m_line, handleOffset), std::move(snapper));
+  }
+};
+
+class TranslateArrowPart : public ToolController
+{
+protected:
+  RotateHandleDelegate& m_delegate;
+
+protected:
+  explicit TranslateArrowPart(RotateHandleDelegate& delegate)
+    : m_delegate{delegate}
+  {
+  }
+
+private:
+  Tool& tool() override { return m_delegate.tool(); }
+
+  const Tool& tool() const override { return m_delegate.tool(); }
+
+  bool mouseClick(const InputState& inputState) override
+  {
+    using namespace mdl::HitFilters;
+
+    if (
+      !inputState.mouseButtonsPressed(MouseButtons::Left)
+      || !inputState.checkModifierKeys(
+        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
+    {
+      return false;
+    }
+
+    const auto& hit = inputState.pickResult().first(type(RotateHandle::HandleHitType));
+    if (!hit.isMatch())
+    {
+      return false;
+    }
+
+    return RotateHandle::isTranslateArea(hit.target<RotateHandle::HitArea>());
+  }
+
+  std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override
+  {
+    using namespace mdl::HitFilters;
+
+    if (
+      !inputState.mouseButtonsPressed(MouseButtons::Left)
+      || !inputState.checkModifierKeys(
+        ModifierKeyPressed::DontCare, ModifierKeyPressed::No, ModifierKeyPressed::No))
+    {
+      return nullptr;
+    }
+
+    const auto& hit = inputState.pickResult().first(type(RotateHandle::HandleHitType));
+    if (!hit.isMatch())
+    {
+      return nullptr;
+    }
+
+    const auto area = hit.target<RotateHandle::HitArea>();
+    if (!RotateHandle::isTranslateArea(area))
+    {
+      return nullptr;
+    }
+
+    auto session = m_delegate.beginTranslateDrag(area);
+    if (!session)
+    {
+      return nullptr;
+    }
+
+    auto renderHighlight = [this](
+                             const auto& inputState_,
+                             auto& renderContext,
+                             auto& renderBatch,
+                             const auto area_) {
+      doRenderHighlight(inputState_, renderContext, renderBatch, area_);
+    };
+
+    return createHandleDragTracker(
+      TranslateArrowDragDelegate{
+        m_delegate, area, std::move(renderHighlight), std::move(session)},
+      inputState,
+      m_delegate.handleCenter(),
+      hit.hitPoint());
+  }
+
+  void render(
+    const InputState& inputState,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch) override
+  {
+    using namespace mdl::HitFilters;
+
+    if (!inputState.anyToolDragging())
+    {
+      const auto& hit = inputState.pickResult().first(type(RotateHandle::HandleHitType));
+      if (hit.isMatch())
+      {
+        const auto area = hit.target<RotateHandle::HitArea>();
+        if (RotateHandle::isTranslateArea(area))
+        {
+          doRenderHighlight(inputState, renderContext, renderBatch, area);
+        }
+      }
+    }
+  }
+
+  bool cancel() override { return false; }
+
+private:
+  virtual void doRenderHighlight(
+    const InputState& inputState,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch,
+    RotateHandle::HitArea area) = 0;
+};
+
+class TranslateArrowPart2D : public TranslateArrowPart
+{
+public:
+  explicit TranslateArrowPart2D(RotateHandleDelegate& delegate)
+    : TranslateArrowPart{delegate}
+  {
+  }
+
+private:
+  void doRenderHighlight(
+    const InputState&,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch,
+    const RotateHandle::HitArea area) override
+  {
+    m_delegate.handle().renderHighlight2D(renderContext, renderBatch, area);
+  }
+};
+
+class TranslateArrowPart3D : public TranslateArrowPart
+{
+public:
+  explicit TranslateArrowPart3D(RotateHandleDelegate& delegate)
+    : TranslateArrowPart{delegate}
+  {
+  }
+
+private:
+  void doRenderHighlight(
+    const InputState&,
+    render::RenderContext& renderContext,
+    render::RenderBatch& renderBatch,
+    const RotateHandle::HitArea area) override
+  {
+    m_delegate.handle().renderHighlight3D(renderContext, renderBatch, area);
+  }
+};
+
 } // namespace
 
 void setHandleRenderOptions(
@@ -541,6 +884,16 @@ std::unique_ptr<ToolController> createCenterHandlePart2D(RotateHandleDelegate& d
 std::unique_ptr<ToolController> createCenterHandlePart3D(RotateHandleDelegate& delegate)
 {
   return std::make_unique<CenterHandlePart3D>(delegate);
+}
+
+std::unique_ptr<ToolController> createTranslateArrowPart2D(RotateHandleDelegate& delegate)
+{
+  return std::make_unique<TranslateArrowPart2D>(delegate);
+}
+
+std::unique_ptr<ToolController> createTranslateArrowPart3D(RotateHandleDelegate& delegate)
+{
+  return std::make_unique<TranslateArrowPart3D>(delegate);
 }
 
 std::unique_ptr<ToolController> createPointHandlePart(

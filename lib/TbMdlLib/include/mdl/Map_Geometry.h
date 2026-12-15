@@ -28,6 +28,7 @@
 #include "vm/util.h"
 #include "vm/vec.h"
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -82,15 +83,22 @@ struct TransformVerticesResult
 };
 
 TransformVerticesResult transformVertices(
-  Map& map, const std::vector<vm::vec3d>& vertexPositions, const vm::mat4x4d& transform);
+  Map& map,
+  const std::vector<vm::vec3d>& vertexPositions,
+  const vm::mat4x4d& transform,
+  const std::string& commandName = {});
 bool transformEdges(
   Map& map,
   const std::vector<vm::segment3d>& edgePositions,
-  const vm::mat4x4d& transform);
+  const vm::mat4x4d& transform,
+  const std::string& commandName = {});
 bool transformFaces(
   Map& map,
   const std::vector<vm::polygon3d>& facePositions,
-  const vm::mat4x4d& transform);
+  const vm::mat4x4d& transform,
+  const std::string& commandName = {});
+
+std::optional<vm::vec3d> brushesCenterOfMass(const std::vector<BrushNode*>& brushes);
 
 bool addVertex(Map& map, const vm::vec3d& vertexPosition);
 bool removeVertices(
@@ -181,10 +189,10 @@ bool extrudeBrushes(
 
 /**
  * ES S3 D7: Picture-only drag is permitted only when more than `threshold` brushes are
- * selected, no brush faces or vertex handles are selected, the selection holds only
- * brushes and plain (unlinked) groups, and editing does not occur inside an open linked
- * group. Selections holding point entities, patches, brush entities, or linked groups
- * stay live.
+ * selected, no brush faces or vertex/edge/face handles are selected, the selection holds
+ * only brushes and plain (unlinked) groups, and editing does not occur inside an open
+ * linked group. Selections holding point entities, patches, brush entities, or linked
+ * groups stay live.
  */
 bool canUsePictureDrag(const Map& map, size_t threshold);
 

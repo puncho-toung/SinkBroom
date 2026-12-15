@@ -26,9 +26,11 @@
 #include "fs/TraversalMode.h"
 #include "fs/VirtualFileSystem.h"
 #include "mdl/GameInfo.h"
+#include "mdl/LightPresets.h"
 #include "mdl/ParseCompilationConfig.h"
 #include "mdl/ParseGameConfig.h"
 #include "mdl/ParseGameEngineConfig.h"
+#include "mdl/QuickCompileConfig.h"
 
 #include "kd/const_overload.h"
 #include "kd/path_utils.h"
@@ -48,6 +50,8 @@ namespace
 const auto gameConfigFilename = "GameConfig.cfg";
 const auto compilationConfigFilename = "CompilationProfiles.cfg";
 const auto gameEngineConfigFilename = "GameEngineProfiles.cfg";
+const auto lightPresetsFilename = "LightPresets.cfg";
+const auto quickCompileConfigFilename = "QuickCompileConfig.cfg";
 
 struct LoadConfigError
 {
@@ -151,6 +155,48 @@ LoadConfigResult<void> loadGameEngineConfig(const fs::FileSystem& fs, GameInfo& 
   return LoadConfigResult<void>{};
 }
 
+LoadConfigResult<void> loadLightPresetConfig(
+  const fs::FileSystem& fs, GameInfo& gameInfo)
+{
+  const auto path = gameInfo.gameConfig.configFileFolder() / lightPresetsFilename;
+  if (fs.pathInfo(path) == fs::PathInfo::File)
+  {
+    return fs.openFile(path) | kdl::and_then([&](auto presetsFile) {
+             auto reader = presetsFile->reader().buffer();
+             return parseLightPresetConfig(reader.stringView());
+           })
+           | toLoadConfigResult<LightPresetConfig>(path)
+           | kdl::transform([&](auto lightPresetConfig) {
+               gameInfo.lightPresetConfig = std::move(lightPresetConfig);
+             })
+           | kdl::if_error(
+             [&](const auto&) { gameInfo.lightPresetConfigParseFailed = true; });
+  }
+
+  return LoadConfigResult<void>{};
+}
+
+LoadConfigResult<void> loadQuickCompileConfig(
+  const fs::FileSystem& fs, GameInfo& gameInfo)
+{
+  const auto path = gameInfo.gameConfig.configFileFolder() / quickCompileConfigFilename;
+  if (fs.pathInfo(path) == fs::PathInfo::File)
+  {
+    return fs.openFile(path) | kdl::and_then([&](auto configFile) {
+             auto reader = configFile->reader().buffer();
+             return parseQuickCompileConfig(reader.stringView());
+           })
+           | toLoadConfigResult<QuickCompileConfig>(path)
+           | kdl::transform([&](auto quickCompileConfig) {
+               gameInfo.quickCompileConfig = std::move(quickCompileConfig);
+             })
+           | kdl::if_error(
+             [&](const auto&) { gameInfo.quickCompileConfigParseFailed = true; });
+  }
+
+  return LoadConfigResult<void>{};
+}
+
 Result<GameConfig> loadGameConfig(
   fs::FileSystem& fs,
   const std::filesystem::path& userGameDir,
@@ -185,6 +231,8 @@ LoadConfigResult<GameInfo> loadGameInfo(
 
            loadCompilationConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
            loadGameEngineConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
+           loadLightPresetConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
+           loadQuickCompileConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
 
            return gameInfo;
          })
@@ -315,6 +363,40 @@ Result<bool> writeGameEngineConfig(
     logger);
 }
 
+Result<bool> writeLightPresetConfig(
+  fs::WritableFileSystem& fs,
+  GameInfo& gameInfo,
+  LightPresetConfig lightPresetConfig,
+  Logger& logger)
+{
+  return writeConfig(
+    fs,
+    gameInfo,
+    &GameInfo::lightPresetConfig,
+    &GameInfo::lightPresetConfigParseFailed,
+    std::move(lightPresetConfig),
+    lightPresetsFilename,
+    "light preset config",
+    logger);
+}
+
+Result<bool> writeQuickCompileConfig(
+  fs::WritableFileSystem& fs,
+  GameInfo& gameInfo,
+  QuickCompileConfig quickCompileConfig,
+  Logger& logger)
+{
+  return writeConfig(
+    fs,
+    gameInfo,
+    &GameInfo::quickCompileConfig,
+    &GameInfo::quickCompileConfigParseFailed,
+    std::move(quickCompileConfig),
+    quickCompileConfigFilename,
+    "quick compile config",
+    logger);
+}
+
 } // namespace
 
 GameManager::GameManager(
@@ -381,6 +463,40 @@ Result<void> GameManager::updateGameEngineConfig(
                if (changed)
                {
                  gameEngineConfigDidChangeNotifier(*info);
+               }
+             });
+  }
+  return Error{fmt::format("Unknown game: {}", gameName)};
+}
+
+Result<void> GameManager::updateLightPresetConfig(
+  const std::string_view gameName, LightPresetConfig lightPresetConfig, Logger& logger)
+{
+  if (auto* info = gameInfo(gameName))
+  {
+    return writeLightPresetConfig(
+             *m_configFs, *info, std::move(lightPresetConfig), logger)
+           | kdl::transform([&](const auto changed) {
+               if (changed)
+               {
+                 lightPresetConfigDidChangeNotifier(*info);
+               }
+             });
+  }
+  return Error{fmt::format("Unknown game: {}", gameName)};
+}
+
+Result<void> GameManager::updateQuickCompileConfig(
+  const std::string_view gameName, QuickCompileConfig quickCompileConfig, Logger& logger)
+{
+  if (auto* info = gameInfo(gameName))
+  {
+    return writeQuickCompileConfig(
+             *m_configFs, *info, std::move(quickCompileConfig), logger)
+           | kdl::transform([&](const auto changed) {
+               if (changed)
+               {
+                 quickCompileConfigDidChangeNotifier(*info);
                }
              });
   }

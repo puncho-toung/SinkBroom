@@ -21,6 +21,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialog>
+#include <QDialogButtonBox>
 #include <QDoubleSpinBox>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -33,6 +35,7 @@
 #include <QImage>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QMimeData>
 #include <QPixmap>
@@ -54,6 +57,7 @@
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/HotspotLibrary.h"
+#include "mdl/IdTech4MaterialName.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Assets.h"
 #include "ui/AppController.h"
@@ -73,7 +77,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cctype>
 #include <cmath>
+#include <fstream>
+#include <iterator>
+#include <string_view>
 
 namespace tb::ui
 {
@@ -83,6 +91,47 @@ namespace
 constexpr size_t slotIdx(const mdl::MaterialComponentSlot slot)
 {
   return static_cast<size_t>(slot);
+}
+
+std::string foldWhitespace(const std::string_view text)
+{
+  auto out = std::string{};
+  out.reserve(text.size());
+  bool inSpace = true;
+  for (const char ch : text)
+  {
+    if (std::isspace(static_cast<unsigned char>(ch)))
+    {
+      if (!inSpace)
+      {
+        out.push_back(' ');
+        inSpace = true;
+      }
+    }
+    else
+    {
+      out.push_back(ch);
+      inSpace = false;
+    }
+  }
+  if (!out.empty() && out.back() == ' ')
+  {
+    out.pop_back();
+  }
+  return out;
+}
+
+std::string writtenDeclKey(
+  const std::filesystem::path& mtrPath, const std::string_view declPath)
+{
+  auto ec = std::error_code{};
+  auto normPath = std::filesystem::weakly_canonical(mtrPath, ec);
+  if (ec)
+  {
+    normPath = mtrPath.lexically_normal();
+  }
+  return kdl::str_to_lower(normPath.generic_string()) + "\n"
+         + mdl::canonicalIdTech4DeclName(declPath);
 }
 
 constexpr size_t rmaoIdx(const mdl::RmaoChannel ch)
@@ -674,6 +723,29 @@ void MaterialAssemblerWidget::createGui()
     updateMtrTextOnly();
   });
 
+  m_mtrFileCombo = new QComboBox{identityGroup};
+  m_mtrFileCombo->setObjectName("MaterialAssembler_MtrFileCombo");
+  m_mtrFileCombo->setEditable(true);
+  m_mtrFileCombo->setInsertPolicy(QComboBox::NoInsert);
+  m_mtrFileCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_mtrFileCombo->setMinimumContentsLength(12);
+  if (auto* le = m_mtrFileCombo->lineEdit())
+  {
+    le->setPlaceholderText(tr("Choose or type .mtr file (asked on save if empty)"));
+  }
+  connect(
+    m_mtrFileCombo,
+    &QComboBox::currentTextChanged,
+    this,
+    [this](const QString& text) {
+      if (m_updatingUi)
+      {
+        return;
+      }
+      m_selectedMtrFile = text.toStdString();
+      markNonUndoableDirty();
+    });
+
   m_workflowCombo = new QComboBox{identityGroup};
   m_workflowCombo->setObjectName("MaterialAssembler_WorkflowCombo");
   m_workflowCombo->addItem(
@@ -721,6 +793,7 @@ void MaterialAssemblerWidget::createGui()
 
   idForm->addRow(tr("Name:"), m_nameEdit);
   idForm->addRow(tr("Folder:"), m_folderCombo);
+  idForm->addRow(tr("Material file:"), m_mtrFileCombo);
   idForm->addRow(tr("Workflow:"), m_workflowCombo);
   idForm->addRow(tr("Default Density:"), m_densitySpin);
   leftLayout->addWidget(identityGroup);
@@ -1580,14 +1653,29 @@ void MaterialAssemblerWidget::refreshFolderList()
 {
   const bool prev = m_updatingUi;
   m_updatingUi = true;
+  const auto modRoot = resolveModRoot();
+
   const auto cur = m_folderCombo->currentText();
   m_folderCombo->clear();
   m_folderCombo->addItem(QString{});
-  for (const auto& folder : mdl::listExistingMaterialFolders(resolveModRoot()))
+  for (const auto& folder : mdl::listExistingMaterialFolders(modRoot))
   {
     m_folderCombo->addItem(QString::fromStdString(folder));
   }
   m_folderCombo->setCurrentText(cur);
+
+  if (m_mtrFileCombo)
+  {
+    const auto curMtr = m_mtrFileCombo->currentText();
+    m_mtrFileCombo->clear();
+    m_mtrFileCombo->addItem(QString{});
+    for (const auto& mtrFile : mdl::listMaterialMtrFiles(modRoot))
+    {
+      m_mtrFileCombo->addItem(QString::fromStdString(mtrFile));
+    }
+    m_mtrFileCombo->setCurrentText(curMtr);
+  }
+
   m_updatingUi = prev;
 }
 
@@ -1596,6 +1684,10 @@ void MaterialAssemblerWidget::syncUiFromSpec()
   m_updatingUi = true;
   m_nameEdit->setText(QString::fromStdString(m_spec.name));
   m_folderCombo->setCurrentText(QString::fromStdString(m_spec.folder));
+  if (m_mtrFileCombo)
+  {
+    m_mtrFileCombo->setCurrentText(QString::fromStdString(m_selectedMtrFile));
+  }
   const int wfIdx = m_workflowCombo->findData(static_cast<int>(m_spec.workflow));
   if (wfIdx >= 0)
   {
@@ -2556,6 +2648,8 @@ void MaterialAssemblerWidget::resetNewMaterial()
   m_nonUndoableDirty = false;
   bumpFilterMergeEpoch();
   m_lastSavedRegisteredName.clear();
+  m_selectedMtrFile.clear();
+  m_savedDeclPath.clear();
   if (m_createHotspotBtn)
   {
     m_createHotspotBtn->setEnabled(false);
@@ -2709,6 +2803,187 @@ bool MaterialAssemblerWidget::saveMaterial()
     return false;
   }
 
+  const auto modRoot = resolveModRoot();
+  auto chosenMtrFile = std::string{};
+  const auto rawMtrFile =
+    m_mtrFileCombo ? m_mtrFileCombo->currentText().trimmed().toStdString()
+                   : m_selectedMtrFile;
+
+  if (rawMtrFile.empty())
+  {
+    auto dlg = QDialog{this};
+    dlg.setWindowTitle(tr("Choose Material File"));
+    dlg.setModal(true);
+    dlg.setMinimumWidth(360);
+
+    auto* prompt =
+      new QLabel{tr("Which .mtr file should hold this material?"), &dlg};
+    prompt->setWordWrap(true);
+
+    auto* combo = new QComboBox{&dlg};
+    combo->setEditable(true);
+    combo->setInsertPolicy(QComboBox::NoInsert);
+    for (const auto& mtrFile : mdl::listMaterialMtrFiles(modRoot))
+    {
+      combo->addItem(QString::fromStdString(mtrFile));
+    }
+    const auto defaultFile =
+      !m_lastSavedMtrFile.empty()
+        ? m_lastSavedMtrFile
+        : mdl::materialMtrFilename(m_spec.folder, m_spec.name);
+    combo->setCurrentText(QString::fromStdString(defaultFile));
+    if (auto* le = combo->lineEdit())
+    {
+      le->selectAll();
+    }
+
+    auto* buttons =
+      new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg};
+    QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    auto updateOk = [buttons, combo]() {
+      if (auto* okBtn = buttons->button(QDialogButtonBox::Ok))
+      {
+        okBtn->setEnabled(
+          !mdl::sanitizeMtrFileName(combo->currentText().toStdString()).empty());
+      }
+    };
+    QObject::connect(combo, &QComboBox::currentTextChanged, &dlg, [updateOk](const QString&) {
+      updateOk();
+    });
+    updateOk();
+
+    auto* dlgLayout = new QVBoxLayout{&dlg};
+    dlgLayout->addWidget(prompt);
+    dlgLayout->addWidget(combo);
+    dlgLayout->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+    {
+      return false;
+    }
+
+    chosenMtrFile = mdl::sanitizeMtrFileName(combo->currentText().toStdString());
+    if (chosenMtrFile.empty())
+    {
+      return false;
+    }
+
+    m_selectedMtrFile = chosenMtrFile;
+    if (m_mtrFileCombo)
+    {
+      const bool prev = m_updatingUi;
+      m_updatingUi = true;
+      m_mtrFileCombo->setCurrentText(QString::fromStdString(chosenMtrFile));
+      m_updatingUi = prev;
+    }
+  }
+  else
+  {
+    chosenMtrFile = mdl::sanitizeMtrFileName(rawMtrFile);
+    if (chosenMtrFile.empty())
+    {
+      QMessageBox::warning(
+        this,
+        tr("Save Material"),
+        tr("Invalid material file name '%1'. Use letters, digits, underscores, or "
+           "hyphens without folder separators.")
+          .arg(QString::fromStdString(rawMtrFile)));
+      if (m_mtrFileCombo)
+      {
+        m_mtrFileCombo->setFocus();
+      }
+      return false;
+    }
+  }
+
+  const auto declPath = mdl::materialDeclPath(m_spec.folder, m_spec.name);
+  const auto newDeclText = generatedMtrText();
+  const auto targetMtrPath = modRoot / "materials" / chosenMtrFile;
+  auto ec = std::error_code{};
+  if (std::filesystem::is_regular_file(targetMtrPath, ec))
+  {
+    auto in = std::ifstream{targetMtrPath, std::ios::binary};
+    if (in.is_open())
+    {
+      const auto existingText = std::string{
+        std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      if (const auto existingDecl = mdl::materialDeclText(existingText, declPath))
+      {
+        const auto lostLines = mdl::materialDeclLinesLost(*existingDecl, newDeclText);
+        const auto key = writtenDeclKey(targetMtrPath, declPath);
+        const auto writtenIt = m_lastWrittenDecls.find(key);
+        const auto matchesLastWritten =
+          writtenIt != m_lastWrittenDecls.end()
+          && foldWhitespace(*existingDecl) == writtenIt->second;
+
+        auto eqEc = std::error_code{};
+        const auto sameFile =
+          !m_spec.loadedMtrPath.empty()
+          && std::filesystem::equivalent(m_spec.loadedMtrPath, targetMtrPath, eqEc)
+          && !eqEc;
+        const auto sameMaterialInSameFile =
+          sameFile
+          && mdl::canonicalIdTech4DeclName(m_savedDeclPath)
+               == mdl::canonicalIdTech4DeclName(declPath);
+
+        if (!lostLines.empty() && !matchesLastWritten)
+        {
+          constexpr size_t maxShownLines = 12u;
+          auto linesText = QString{};
+          const auto shownCount = std::min(lostLines.size(), maxShownLines);
+          for (size_t i = 0; i < shownCount; ++i)
+          {
+            if (i > 0)
+            {
+              linesText += "\n";
+            }
+            linesText += "  " + QString::fromStdString(lostLines[i]);
+          }
+          if (lostLines.size() > maxShownLines)
+          {
+            linesText += tr("\n... and %1 more").arg(lostLines.size() - maxShownLines);
+          }
+
+          auto box = QMessageBox{this};
+          box.setIcon(QMessageBox::Warning);
+          box.setWindowTitle(tr("Replace Material Declaration?"));
+          box.setText(
+            tr("'%1' already holds '%2'. These lines are not kept by the Material "
+               "Assembler and will be gone:\n\n%3")
+              .arg(QString::fromStdString(chosenMtrFile))
+              .arg(QString::fromStdString(declPath))
+              .arg(linesText));
+          auto* replaceBtn = box.addButton(tr("Replace"), QMessageBox::AcceptRole);
+          auto* cancelBtn = box.addButton(QMessageBox::Cancel);
+          box.setDefaultButton(cancelBtn);
+          box.exec();
+          if (box.clickedButton() != replaceBtn)
+          {
+            return false;
+          }
+        }
+        else if (!sameMaterialInSameFile)
+        {
+          const auto overwriteChoice = QMessageBox::question(
+            this,
+            tr("Overwrite Material?"),
+            tr("Material '%1' already exists in '%2'.\n\nOverwrite this material "
+               "declaration?")
+              .arg(QString::fromStdString(declPath))
+              .arg(QString::fromStdString(chosenMtrFile)),
+            QMessageBox::Yes | QMessageBox::No,
+            QMessageBox::No);
+          if (overwriteChoice != QMessageBox::Yes)
+          {
+            return false;
+          }
+        }
+      }
+    }
+  }
+
   if (hasAnyNonIdentityFilters())
   {
     const auto choice = QMessageBox::question(
@@ -2727,8 +3002,8 @@ bool MaterialAssemblerWidget::saveMaterial()
     }
   }
 
-  const auto modRoot = resolveModRoot();
-  const auto saveRes = mdl::saveAssembledMaterial(modRoot, m_spec, m_images);
+  const auto saveRes =
+    mdl::saveAssembledMaterial(modRoot, m_spec, m_images, chosenMtrFile);
   if (saveRes.is_error())
   {
     QMessageBox::warning(
@@ -2738,9 +3013,22 @@ bool MaterialAssemblerWidget::saveMaterial()
     return false;
   }
 
+  const auto& saved = saveRes.value();
+  const auto savedFileName = saved.mtrPath.filename().string();
+  m_spec.mtrFile = savedFileName;
+  m_spec.loadedMtrPath = saved.mtrPath;
+  m_selectedMtrFile = savedFileName;
+  m_lastSavedMtrFile = savedFileName;
+  m_savedDeclPath = saved.declPath;
+  m_lastWrittenDecls[writtenDeclKey(saved.mtrPath, saved.declPath)] =
+    foldWhitespace(newDeclText);
+  if (saved.movedFromMtrPath.has_value())
+  {
+    m_lastWrittenDecls.erase(writtenDeclKey(*saved.movedFromMtrPath, saved.declPath));
+  }
+
   mdl::reloadMaterialCollections(m_document.map());
 
-  const auto& saved = saveRes.value();
   m_lastSavedRegisteredName = registeredNameForDecl(saved.declPath);
   if (m_createHotspotBtn)
   {
@@ -2751,15 +3039,30 @@ bool MaterialAssemblerWidget::saveMaterial()
   m_nonUndoableDirty = false;
   updateDirtyState();
   refreshFolderList();
+  if (m_mtrFileCombo)
+  {
+    const bool prev = m_updatingUi;
+    m_updatingUi = true;
+    m_mtrFileCombo->setCurrentText(QString::fromStdString(savedFileName));
+    m_updatingUi = prev;
+  }
   emit materialSaved(saved.declPath, m_lastSavedRegisteredName);
 
-  QMessageBox::information(
-    this,
-    tr("Material Saved"),
-    tr("Saved material '%1'\n.mtr: %2\nImages written: %3")
-      .arg(QString::fromStdString(saved.declPath))
-      .arg(pathAsQString(saved.mtrPath))
-      .arg(saved.writtenImagePaths.size()));
+  auto infoMsg = tr("Saved material '%1'\n.mtr: %2\nImages written: %3")
+                   .arg(QString::fromStdString(saved.declPath))
+                   .arg(pathAsQString(saved.mtrPath))
+                   .arg(saved.writtenImagePaths.size());
+  if (saved.movedFromMtrPath.has_value())
+  {
+    infoMsg += tr("\nMoved from: %1").arg(pathAsQString(*saved.movedFromMtrPath));
+  }
+  else if (saved.untouchedSourceMtrPath.has_value())
+  {
+    infoMsg +=
+      tr("\nSaved as a new declaration; original file left untouched: %1")
+        .arg(pathAsQString(*saved.untouchedSourceMtrPath));
+  }
+  QMessageBox::information(this, tr("Material Saved"), infoMsg);
   return true;
 }
 
@@ -2806,7 +3109,63 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
     return false;
   }
 
-  auto loadedRes = mdl::loadAssembledMaterialFromMtr(modRoot, pathFromQString(file));
+  const auto mtrPath = pathFromQString(file);
+  auto chosenDecl = std::optional<std::string>{};
+  {
+    auto in = std::ifstream{mtrPath, std::ios::binary};
+    if (in.is_open())
+    {
+      const auto mtrText = std::string{
+        std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      const auto declNames = mdl::listMaterialDeclNames(mtrText);
+      if (declNames.size() > 1u)
+      {
+        auto dlg = QDialog{this};
+        dlg.setWindowTitle(tr("Choose Material Declaration"));
+        dlg.setModal(true);
+        dlg.setMinimumSize(380, 320);
+
+        auto* prompt = new QLabel{
+          tr("'%1' contains %2 materials. Choose one to load:")
+            .arg(pathAsQString(mtrPath.filename()))
+            .arg(declNames.size()),
+          &dlg};
+        prompt->setWordWrap(true);
+
+        auto* list = new QListWidget{&dlg};
+        for (const auto& name : declNames)
+        {
+          list->addItem(QString::fromStdString(name));
+        }
+        list->setCurrentRow(0);
+        QObject::connect(
+          list, &QListWidget::itemDoubleClicked, &dlg, [&](QListWidgetItem*) {
+            dlg.accept();
+          });
+
+        auto* buttons =
+          new QDialogButtonBox{QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg};
+        QObject::connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+        QObject::connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+        auto* dlgLayout = new QVBoxLayout{&dlg};
+        dlgLayout->addWidget(prompt);
+        dlgLayout->addWidget(list, 1);
+        dlgLayout->addWidget(buttons);
+
+        if (dlg.exec() != QDialog::Accepted)
+        {
+          return false;
+        }
+        if (const auto* item = list->currentItem())
+        {
+          chosenDecl = item->text().toStdString();
+        }
+      }
+    }
+  }
+
+  auto loadedRes = mdl::loadAssembledMaterialFromMtr(modRoot, mtrPath, chosenDecl);
   if (loadedRes.is_error())
   {
     QMessageBox::warning(
@@ -2816,7 +3175,10 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
     return false;
   }
 
+  const auto loadedDeclPath = std::move(loadedRes.value().loadedDeclPath);
+  const auto loadedDeclText = std::move(loadedRes.value().loadedDeclText);
   m_spec = std::move(loadedRes.value().spec);
+  m_selectedMtrFile = m_spec.mtrFile;
   m_images = std::move(loadedRes.value().images);
   rebuildAllProxies();
   m_cachedPreviewEffectiveRmao.reset();
@@ -2827,10 +3189,24 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
   m_activeFilterSlot = mdl::MaterialComponentSlot::BaseColor;
   m_activeRmaoChannel = mdl::RmaoChannel::Roughness;
   const auto decl = mdl::materialDeclPath(m_spec.folder, m_spec.name);
+  m_savedDeclPath = loadedDeclPath;
   m_lastSavedRegisteredName = registeredNameForDecl(decl);
   if (m_createHotspotBtn)
   {
     m_createHotspotBtn->setEnabled(!m_lastSavedRegisteredName.empty());
+  }
+
+  const auto canonicalLoadedDecl = mdl::canonicalIdTech4DeclName(loadedDeclPath);
+  if (
+    !loadedDeclText.empty()
+    && canonicalLoadedDecl == mdl::canonicalIdTech4DeclName(decl)
+    && mdl::materialDeclLinesLost(loadedDeclText, generatedMtrText()).empty())
+  {
+    m_lastWrittenDecls[writtenDeclKey(mtrPath, decl)] = foldWhitespace(loadedDeclText);
+  }
+  else if (!decl.empty())
+  {
+    m_lastWrittenDecls.erase(writtenDeclKey(mtrPath, decl));
   }
 
   refreshFolderList();
@@ -2841,6 +3217,17 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
   updateDirtyState();
   emit materialTitleChanged(
     m_spec.name.empty() ? tr("Untitled Material") : QString::fromStdString(m_spec.name));
+
+  if (!canonicalLoadedDecl.empty() && !canonicalLoadedDecl.starts_with("textures/"))
+  {
+    const auto targetDecl = decl.empty() ? std::string{"textures/..."} : decl;
+    QMessageBox::information(
+      this,
+      tr("Material Outside textures/"),
+      tr("This material is not under textures/. Saving it here makes a new material "
+         "%1; the original stays as it is.")
+        .arg(QString::fromStdString(targetDecl)));
+  }
   return true;
 }
 

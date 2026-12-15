@@ -28,6 +28,7 @@
 
 #include "kd/contracts.h"
 
+#include "vm/constants.h"
 #include "vm/mat.h"
 #include "vm/mat_ext.h"
 #include "vm/vec.h"
@@ -324,6 +325,48 @@ void PrimitiveRenderer::renderCylinder(
 
   m_triangleMeshes[TriangleRenderAttributes{color, occlusionPolicy, cullingPolicy}]
     .addTriangleStrip(Vertex::toList(vertices.size(), vertices.begin()));
+}
+
+void PrimitiveRenderer::renderCone(
+  const Color& color,
+  const float radius,
+  const size_t segments,
+  const PrimitiveRendererOcclusionPolicy occlusionPolicy,
+  const PrimitiveRendererCullingPolicy cullingPolicy,
+  const vm::vec3f& base,
+  const vm::vec3f& tip)
+{
+  contract_pre(radius > 0.0f);
+  contract_pre(segments > 2);
+
+  const auto vec = tip - base;
+  const auto len = vm::length(vec);
+  if (len <= vm::Cf::almost_zero())
+  {
+    return;
+  }
+  const auto dir = vec / len;
+
+  const auto translation = vm::translation_matrix(base);
+  const auto rotation =
+    vm::is_equal(dir, vm::vec3f{0, 0, 1}, vm::Cf::almost_zero())
+      ? vm::mat4x4f::identity()
+    : vm::is_equal(dir, vm::vec3f{0, 0, -1}, vm::Cf::almost_zero())
+      ? vm::mat4x4f::rot_180_x()
+      : vm::rotation_matrix(vm::vec3f{0, 0, 1}, dir);
+  const auto transform = translation * rotation;
+
+  const auto coneMesh = mdl::cone(radius, len, segments);
+  const auto coneVertices = transform * coneMesh.vertices;
+
+  const auto capMesh = mdl::circle3D(radius, segments);
+  const auto capTransform = transform * vm::mat4x4f::rot_180_x();
+  const auto capVertices = capTransform * capMesh.vertices;
+
+  auto& meshBuilder =
+    m_triangleMeshes[TriangleRenderAttributes{color, occlusionPolicy, cullingPolicy}];
+  meshBuilder.addTriangles(Vertex::toList(coneVertices.size(), coneVertices.begin()));
+  meshBuilder.addTriangleFan(Vertex::toList(capVertices.size(), capVertices.begin()));
 }
 
 void PrimitiveRenderer::prepare(gl::Gl& gl, gl::VboManager& vboManager)

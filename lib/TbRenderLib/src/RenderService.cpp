@@ -343,6 +343,16 @@ void RenderService::renderFilledPolygon(const std::vector<vm::vec3f>& positions)
     m_foregroundColor, m_occlusionPolicy, m_cullingPolicy, positions);
 }
 
+void RenderService::renderCone(
+  const vm::vec3f& base,
+  const vm::vec3f& tip,
+  const float radius,
+  const size_t segments)
+{
+  m_primitiveRenderer->renderCone(
+    m_foregroundColor, radius, segments, m_occlusionPolicy, m_cullingPolicy, base, tip);
+}
+
 void RenderService::renderBounds(const vm::bbox3f& bounds)
 {
   if (m_renderContext.render2D())

@@ -100,6 +100,7 @@ class MapViewBase;
 class MapViewToolBox;
 class ObjExportDialog;
 class PatchToolDockWidget;
+class QuickCompileDialog;
 class SculptPaintDockWidget;
 class SidebarManager;
 class SignalDelayer;
@@ -201,6 +202,7 @@ private:
   bool m_dropAutoRepeatKeys = false;
 
   QPointer<CompilationDialog> m_compilationDialog;
+  QPointer<QuickCompileDialog> m_quickCompileDialog;
   QPointer<ObjExportDialog> m_objExportDialog;
   QPointer<EntityPropertiesDialog> m_entityPropertiesDialog;
 
@@ -647,6 +649,11 @@ public:
   void rerunLastCompilation();
   bool hasLastCompilationProfile() const;
 
+  void compileAndLaunch();
+  void showQuickCompileDialog();
+  bool closeQuickCompileDialog();
+  bool isQuickCompileRunning() const;
+
   void showLaunchEngineDialog();
 
   /**
@@ -674,6 +681,8 @@ public:
   MapViewBase* currentMapViewBase();
 
 private:
+  QuickCompileDialog& ensureQuickCompileDialog();
+  bool prepareForQuickCompile();
   const mdl::CompilationProfile* lastCompilationProfile() const;
   void setLastCompilationProfileName(std::string name);
   void loadLastCompilationProfileName();

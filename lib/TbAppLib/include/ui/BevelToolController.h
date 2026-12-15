@@ -41,6 +41,7 @@ public:
 
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
   bool mouseClick(const InputState& inputState) override;
+  bool mouseDoubleClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
   void setRenderOptions(

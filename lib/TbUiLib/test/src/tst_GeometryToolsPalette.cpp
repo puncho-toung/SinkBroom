@@ -18,9 +18,11 @@
  */
 
 #include <QCheckBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
 #include <QStackedLayout>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QWidget>
 
@@ -51,7 +53,6 @@
 #include "ui/MapViewToolBox.h"
 #include "ui/PatchToolPalette.h"
 #include "ui/SweepTool.h"
-#include "ui/SweepToolPage.h"
 #include "ui/TwistTool.h"
 
 #include "kd/result.h"
@@ -106,10 +107,16 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.shearToolActive());
     CHECK(palette.currentPageIndex() == 1);
 
+    // Sweep requires only brushes selected (no patches)
+    CHECK_FALSE(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushNode});
+    CHECK(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
     palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->click();
     CHECK(toolBox.sweepToolActive());
     CHECK(palette.currentPageIndex() == 2);
 
+    mdl::selectNodes(map, {patchNode});
     palette.toolButton(GeometryToolsPalette::ToolSlot::Bevel)->click();
     CHECK(toolBox.bevelToolActive());
     CHECK(palette.currentPageIndex() == 3);
@@ -194,11 +201,12 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK((itNudge->second.actionContext() & ActionContext::NoSelection) != 0);
   }
 
-  SECTION("Bevel buttons sync with edge selection, Sweep syncs with SweepToolPage, and deactivateGeometryTools spares VertexTool")
+  SECTION("Bevel buttons sync with edge selection, Sweep controls sync with SweepTool, and deactivateGeometryTools spares VertexTool")
   {
     palette.toolButton(GeometryToolsPalette::ToolSlot::Bevel)->click();
     QPushButton* applyBtn = nullptr;
     QPushButton* clearBtn = nullptr;
+    QPushButton* bevelAllBtn = nullptr;
     for (auto* btn : palette.findChildren<QPushButton*>())
     {
       if (btn->text() == "Apply")
@@ -209,13 +217,20 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
       {
         clearBtn = btn;
       }
+      else if (btn->text() == "Bevel All Edges")
+      {
+        bevelAllBtn = btn;
+      }
     }
     REQUIRE(applyBtn != nullptr);
     REQUIRE(clearBtn != nullptr);
+    REQUIRE(bevelAllBtn != nullptr);
     CHECK_FALSE(applyBtn->isEnabled());
     CHECK_FALSE(clearBtn->isEnabled());
+    CHECK_FALSE(bevelAllBtn->isEnabled());
 
     toolBox.bevelTool().setRadius(8.0);
+    CHECK(bevelAllBtn->isEnabled());
     toolBox.bevelTool().selectEdge(brushNode, vm::segment3d{{32, -32, 64}, {32, 32, 64}}, false);
     CHECK(applyBtn->isEnabled());
     CHECK(clearBtn->isEnabled());
@@ -223,17 +238,61 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK_FALSE(applyBtn->isEnabled());
     CHECK_FALSE(clearBtn->isEnabled());
 
-    SweepToolPage sweepPage{toolBox.sweepTool()};
-    toolBox.sweepTool().setParameters(
-      SweepParameters{12, 1, SweepPathMode::Arc, SweepAlignment::Free});
-    auto pageSpins = sweepPage.findChildren<QSpinBox*>();
-    REQUIRE(!pageSpins.isEmpty());
-    CHECK(pageSpins.first()->value() == 12);
+    const size_t facesBeforeAll = brushNode->brush().faceCount();
+    bevelAllBtn->click();
+    CHECK(brushNode->brush().faceCount() > facesBeforeAll);
+    CHECK(toolBox.bevelTool().lastBevelAllSummary().beveledCount == 1u);
+    CHECK(toolBox.bevelTool().lastBevelAllSummary().clampedCount == 0u);
+    CHECK(toolBox.bevelTool().lastBevelAllSummary().skippedCount == 0u);
+    bool foundStatusLabel = false;
+    for (auto* lbl : palette.findChildren<QLabel*>())
+    {
+      if (lbl->text().contains("Beveled 1 brush"))
+      {
+        foundStatusLabel = true;
+        break;
+      }
+    }
+    CHECK(foundStatusLabel);
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(brushNode->brush().faceCount() == facesBeforeAll);
 
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushNode});
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->click();
+    REQUIRE(toolBox.sweepToolActive());
+    CHECK(
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->toolTip()
+      == "Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ "
+         "make a dome");
+
+    auto* stack = palette.findChild<QStackedWidget*>();
+    REQUIRE(stack != nullptr);
+    auto* sweepPage = stack->widget(2);
+    REQUIRE(sweepPage != nullptr);
+    const auto sweepSpins = sweepPage->findChildren<QSpinBox*>();
+    const auto sweepChecks = sweepPage->findChildren<QCheckBox*>();
+    const auto sweepButtons = sweepPage->findChildren<QPushButton*>();
+    REQUIRE(sweepSpins.size() == 1);
+    REQUIRE(sweepChecks.size() == 1);
+    CHECK(sweepButtons.isEmpty());
+
+    CHECK(sweepSpins.first()->minimum() == SweepTool::MinSteps);
+    CHECK(sweepSpins.first()->maximum() == SweepTool::MaxSteps);
+    CHECK(sweepSpins.first()->value() == SweepTool::DefaultSteps);
+    CHECK(sweepChecks.first()->isChecked());
+
+    toolBox.sweepTool().setSteps(12);
+    CHECK(sweepSpins.first()->value() == 12);
+    sweepSpins.first()->setValue(6);
+    CHECK(toolBox.sweepTool().steps() == 6);
+    sweepChecks.first()->setChecked(false);
+    CHECK_FALSE(toolBox.sweepTool().snapToGrid());
+
     toolBox.toggleVertexTool();
     REQUIRE(toolBox.vertexToolActive());
+    CHECK_FALSE(toolBox.sweepToolActive());
     toolBox.deactivateGeometryTools();
     CHECK(toolBox.vertexToolActive());
   }

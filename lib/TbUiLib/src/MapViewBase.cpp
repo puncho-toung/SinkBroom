@@ -104,6 +104,7 @@
 #include "ui/QPathUtils.h"
 #include "ui/QKeySequenceUtils.h"
 #include "ui/RadialMenuWidget.h"
+#include "ui/RotateTool.h"
 #include "ui/SculptPaintTool.h"
 #include "ui/SelectionTool.h"
 #include "ui/SignalDelayer.h"
@@ -780,17 +781,13 @@ void MapViewBase::move(const vm::direction direction)
       moveBendHandle(direction);
     }
   }
-  else if ((actionContext() & ActionContext::RotateTool) != 0)
-  {
-    moveRotationCenter(direction);
-  }
   else if ((actionContext() & ActionContext::AnyNodeHandleTool) != 0)
   {
     moveNodeHandles(direction);
   }
-  else if ((actionContext() & ActionContext::SweepTool) != 0)
+  else if ((actionContext() & ActionContext::RotateTool) != 0)
   {
-    moveSweepCenter(direction);
+    moveRotationCenter(direction);
   }
   else if ((actionContext() & ActionContext::NodeSelection) != 0)
   {
@@ -804,15 +801,6 @@ void MapViewBase::moveRotationCenter(const vm::direction direction)
   const auto& grid = map.grid();
   const auto delta = moveDirection(direction) * double(grid.actualSize());
   m_toolBox.moveRotationCenter(delta);
-  update();
-}
-
-void MapViewBase::moveSweepCenter(const vm::direction direction)
-{
-  const auto& map = m_document.map();
-  const auto& grid = map.grid();
-  const auto delta = moveDirection(direction) * double(grid.actualSize());
-  m_toolBox.moveSweepCenter(delta);
   update();
 }
 
@@ -896,11 +884,9 @@ void MapViewBase::rotate(const vm::rotation_axis axisSpec, const bool clockwise)
   const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
 
   auto& map = m_document.map();
-  if (m_toolBox.sweepToolActive())
+  if (m_toolBox.rotateToolActive() && !m_toolBox.rotateTool().hasTransformTarget())
   {
-    const auto axis = rotationAxis(axisSpec, clockwise);
-    m_toolBox.rotateSweepCap(axis, map.grid().angle());
-    update();
+    return;
   }
   else if (const auto& bounds = map.selectionBounds())
   {
@@ -939,22 +925,6 @@ vm::vec3d MapViewBase::rotationAxis(
   }
 
   return clockwise ? -axis : axis;
-}
-
-void MapViewBase::increaseSweepScale()
-{
-  const auto& map = m_document.map();
-  const auto& grid = map.grid();
-  m_toolBox.scaleSweepCap(double(grid.actualSize()));
-  update();
-}
-
-void MapViewBase::decreaseSweepScale()
-{
-  const auto& map = m_document.map();
-  const auto& grid = map.grid();
-  m_toolBox.scaleSweepCap(-double(grid.actualSize()));
-  update();
 }
 
 void MapViewBase::decreaseSculptSize()
@@ -1151,6 +1121,14 @@ void MapViewBase::assemblePatch()
   }
 }
 
+void MapViewBase::performCurveShape()
+{
+  if (m_toolBox.curveShapeToolActive())
+  {
+    m_toolBox.performCurveShape();
+  }
+}
+
 void MapViewBase::drawShape()
 {
   if (m_toolBox.drawShapeTool().active() && m_toolBox.drawShapeTool().hasPendingShapeVolume())
@@ -1167,11 +1145,6 @@ void MapViewBase::toggleClipSide()
 void MapViewBase::performClip()
 {
   m_toolBox.performClip();
-}
-
-void MapViewBase::performSweep()
-{
-  m_toolBox.performSweep();
 }
 
 void MapViewBase::performTwist()
@@ -1478,9 +1451,10 @@ ActionContext::Type MapViewBase::actionContext() const
   const auto& map = m_document.map();
 
   const auto viewContext = viewActionContext();
-  const auto toolContext =
+  auto toolContext =
     m_toolBox.assembleBrushToolActive()  ? ActionContext::AssembleBrushTool
     : m_toolBox.assemblePatchToolActive() ? ActionContext::AssemblePatchTool
+    : m_toolBox.curveShapeToolActive()   ? ActionContext::CurveShapeTool
     : m_toolBox.clipToolActive()         ? ActionContext::ClipTool
     : m_toolBox.anyVertexToolActive()    ? ActionContext::AnyVertexTool
     : m_toolBox.controlPointToolActive() ? ActionContext::ControlPointTool
@@ -1495,6 +1469,10 @@ ActionContext::Type MapViewBase::actionContext() const
     : m_toolBox.sculptPaintToolActive()  ? ActionContext::SculptPaintTool
     : m_toolBox.modalExtrudeToolActive() ? ActionContext::ModalExtrudeTool
                                          : ActionContext::NoTool;
+  if (m_toolBox.rotateToolActive())
+  {
+    toolContext |= ActionContext::RotateTool;
+  }
   const auto selectionContext =
     m_toolBox.selectionOwnedByTool()  ? ActionContext::SelectionOwnedByTool
     : map.selection().hasNodes()      ? ActionContext::NodeSelection
@@ -2353,6 +2331,21 @@ void MapViewBase::showPopupMenuLater()
           [self]() { self->m_toolBox.toggleAssemblePatchTool(); });
       };
       sector.items.push_back(std::move(patchItem));
+    }
+
+    {
+      auto curveItem = RadialMenuAction{};
+      curveItem.label = tr("Curve Shape");
+      curveItem.icon = loadSVGIcon("CurveShapeTool.svg");
+      curveItem.enabled = m_toolBox.canToggleCurveShapeTool();
+      curveItem.checked = m_toolBox.curveShapeToolActive();
+      curveItem.callback = [&, self]() {
+        activateToolWithAutoSelect(
+          [self]() { return self->m_toolBox.canToggleCurveShapeTool(); },
+          [self]() { return self->m_toolBox.curveShapeToolActive(); },
+          [self]() { self->m_toolBox.toggleCurveShapeTool(); });
+      };
+      sector.items.push_back(std::move(curveItem));
     }
 
     sectors.push_back(std::move(sector));

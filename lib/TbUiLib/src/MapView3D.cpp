@@ -56,6 +56,7 @@
 #include "ui/ControlPointToolController.h"
 #include "ui/CreateEntityToolController.h"
 #include "ui/CreatePrefabToolController.h"
+#include "ui/CurveShapeToolController.h"
 #include "ui/DrawShapeToolController3D.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
@@ -130,7 +131,7 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<MoveObjectsToolController>(toolBox.moveObjectsTool()));
   addToolController(std::make_unique<RotateToolController3D>(toolBox.rotateTool()));
-  addToolController(std::make_unique<SweepToolController3D>(toolBox.sweepTool()));
+  addToolController(std::make_unique<SweepToolController>(toolBox.sweepTool()));
   addToolController(std::make_unique<ScaleToolController3D>(toolBox.scaleTool()));
   addToolController(std::make_unique<ShearToolController3D>(toolBox.shearTool()));
   addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
@@ -143,6 +144,8 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
     std::make_unique<AssembleBrushToolController3D>(toolBox.assembleBrushTool()));
   addToolController(
     std::make_unique<AssemblePatchToolController3D>(toolBox.assemblePatchTool()));
+  addToolController(
+    std::make_unique<CurveShapeToolController3D>(toolBox.curveShapeTool()));
   addToolController(std::make_unique<ClipToolController3D>(toolBox.clipTool()));
   addToolController(std::make_unique<VertexToolController>(toolBox.vertexTool()));
   addToolController(std::make_unique<EdgeToolController>(toolBox.edgeTool()));

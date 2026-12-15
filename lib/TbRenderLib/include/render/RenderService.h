@@ -116,6 +116,11 @@ public:
 
   void renderPolygonOutline(const std::vector<vm::vec3f>& positions);
   void renderFilledPolygon(const std::vector<vm::vec3f>& positions);
+  void renderCone(
+    const vm::vec3f& base,
+    const vm::vec3f& tip,
+    float radius,
+    size_t segments = 16);
 
   void renderBounds(const vm::bbox3f& bounds);
 

@@ -199,6 +199,7 @@ private:
   CompilationContext m_context;
   TaskRunnerList m_taskRunners;
   TaskRunnerList::iterator m_currentTask;
+  bool m_succeeded = false;
 
 public:
   CompilationRunner(
@@ -215,6 +216,7 @@ public:
   void execute();
   void terminate();
   bool running() const;
+  bool succeeded() const;
 
 private:
   void bindEvents(CompilationTaskRunner& runner) const;

@@ -177,6 +177,15 @@ public:
     const vm::vec3f& start,
     const vm::vec3f& end);
 
+  void renderCone(
+    const Color& color,
+    float radius,
+    size_t segments,
+    PrimitiveRendererOcclusionPolicy occlusionPolicy,
+    PrimitiveRendererCullingPolicy cullingPolicy,
+    const vm::vec3f& base,
+    const vm::vec3f& tip);
+
 private:
   void prepare(gl::Gl& gl, gl::VboManager& vboManager) override;
   void prepareLines(gl::Gl& gl, gl::VboManager& vboManager);

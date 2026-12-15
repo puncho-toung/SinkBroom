@@ -633,6 +633,7 @@ void CompilationRunner::execute()
 {
   contract_pre(!running());
 
+  m_succeeded = false;
   m_currentTask = std::begin(m_taskRunners);
   if (m_currentTask == std::end(m_taskRunners))
   {
@@ -666,6 +667,7 @@ void CompilationRunner::terminate()
 {
   contract_pre(running());
 
+  m_succeeded = false;
   unbindEvents(*m_currentTask->get());
   m_currentTask->get()->terminate();
   m_currentTask = std::end(m_taskRunners);
@@ -676,6 +678,11 @@ void CompilationRunner::terminate()
 bool CompilationRunner::running() const
 {
   return m_currentTask != std::end(m_taskRunners);
+}
+
+bool CompilationRunner::succeeded() const
+{
+  return m_succeeded;
 }
 
 void CompilationRunner::bindEvents(CompilationTaskRunner& runner) const
@@ -693,6 +700,7 @@ void CompilationRunner::taskError()
 {
   if (running())
   {
+    m_succeeded = false;
     unbindEvents(*m_currentTask->get());
     m_currentTask = std::end(m_taskRunners);
     emit compilationEnded();
@@ -712,6 +720,7 @@ void CompilationRunner::taskEnd()
     }
     else
     {
+      m_succeeded = true;
       emit compilationEnded();
     }
   }

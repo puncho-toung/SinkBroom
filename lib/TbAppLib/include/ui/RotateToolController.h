@@ -50,6 +50,8 @@ private:
 
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
 
+  bool mouseClick(const InputState& inputState) override;
+
   void setRenderOptions(
     const InputState& inputState, render::RenderContext& renderContext) const override;
   void render(

@@ -67,6 +67,51 @@
 
 namespace tb::ui
 {
+namespace
+{
+
+bool declFilesEqual(
+  const std::filesystem::path& lhs, const std::filesystem::path& rhs)
+{
+  const auto& a = lhs.native();
+  const auto& b = rhs.native();
+  if (a.size() != b.size())
+  {
+    return false;
+  }
+  for (size_t i = 0; i < a.size(); ++i)
+  {
+    auto ca = a[i];
+    auto cb = b[i];
+    if (ca == cb)
+    {
+      continue;
+    }
+    if (ca == '\\')
+    {
+      ca = '/';
+    }
+    if (cb == '\\')
+    {
+      cb = '/';
+    }
+    if (ca >= 'A' && ca <= 'Z')
+    {
+      ca = static_cast<std::filesystem::path::value_type>(ca - 'A' + 'a');
+    }
+    if (cb >= 'A' && cb <= 'Z')
+    {
+      cb = static_cast<std::filesystem::path::value_type>(cb - 'A' + 'a');
+    }
+    if (ca != cb)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
+} // namespace
 
 std::vector<const gl::Material*> filterMaterials(
   std::vector<const gl::Material*> materials,
@@ -74,7 +119,8 @@ std::vector<const gl::Material*> filterMaterials(
   const bool hideMissing,
   const std::string& filterText,
   const MaterialBrowserScope scope,
-  const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials)
+  const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials,
+  const std::optional<std::filesystem::path>& declFileFilter)
 {
   if (hideUnused)
   {
@@ -102,6 +148,13 @@ std::vector<const gl::Material*> filterMaterials(
     std::erase_if(materials, [&](const auto* material) {
       return mdl::isUtilityMaterial(utilityMaterials, material->name())
              != keepUtilityMaterials;
+    });
+  }
+  if (declFileFilter.has_value())
+  {
+    const auto& target = *declFileFilter;
+    std::erase_if(materials, [&](const auto* material) {
+      return !declFilesEqual(material->declFile(), target);
     });
   }
   return materials;
@@ -217,6 +270,21 @@ void MaterialBrowserView::setFilterText(const std::string& filterText)
   }
 }
 
+const std::optional<std::filesystem::path>& MaterialBrowserView::declFileFilter() const
+{
+  return m_declFileFilter;
+}
+
+void MaterialBrowserView::setDeclFileFilter(
+  std::optional<std::filesystem::path> declFileFilter)
+{
+  if (declFileFilter != m_declFileFilter)
+  {
+    m_declFileFilter = std::move(declFileFilter);
+    reloadMaterials();
+  }
+}
+
 const gl::Material* MaterialBrowserView::selectedMaterial() const
 {
   return m_selectedMaterial;
@@ -276,10 +344,12 @@ void MaterialBrowserView::doReloadLayout(Layout& layout)
     for (const auto* collection : getCollections())
     {
       auto materials = getMaterials(*collection);
-      if (m_scope != MaterialBrowserScope::All && materials.empty())
+      if (
+        (m_scope != MaterialBrowserScope::All || m_declFileFilter.has_value())
+        && materials.empty())
       {
-        // a scoped browser leaves out the collections that hold none of its materials,
-        // or the other tab's folders would show here as empty headings
+        // a scoped or file-filtered browser leaves out collections that hold none of its
+        // materials, or unrelated folders would show here as empty headings
         continue;
       }
       layout.addGroup(collection->path().string(), float(fontSize) + 2.0f);
@@ -390,7 +460,8 @@ std::vector<const gl::Material*> MaterialBrowserView::filterMaterials(
     m_hideMissing,
     m_filterText,
     m_scope,
-    utilityMaterials());
+    utilityMaterials(),
+    m_declFileFilter);
 }
 
 std::vector<const gl::Material*> MaterialBrowserView::sortMaterials(
@@ -564,6 +635,10 @@ void MaterialBrowserView::renderMaterials(
 
 void MaterialBrowserView::doLeftClick(Layout& layout, const float x, const float y)
 {
+  if (groupTitleAt(layout, x, y) != nullptr)
+  {
+    return;
+  }
   if (const auto* cell = layout.cellAt(x, y))
   {
     const auto& material = cellData(*cell);
@@ -576,6 +651,10 @@ void MaterialBrowserView::doLeftClick(Layout& layout, const float x, const float
 
 void MaterialBrowserView::doLeftDoubleClick(Layout& layout, const float x, const float y)
 {
+  if (groupTitleAt(layout, x, y) != nullptr)
+  {
+    return;
+  }
   if (const auto* cell = layout.cellAt(x, y))
   {
     const auto& material = cellData(*cell);
@@ -650,6 +729,10 @@ QString MaterialBrowserView::tooltip(const Cell& cell)
 void MaterialBrowserView::doContextMenu(
   Layout& layout, float x, float y, QContextMenuEvent* event)
 {
+  if (groupTitleAt(layout, x, y) != nullptr)
+  {
+    return;
+  }
   if (const auto* cell = layout.cellAt(x, y))
   {
     auto menu = QMenu{this};

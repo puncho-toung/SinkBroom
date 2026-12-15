@@ -47,7 +47,9 @@
 #include "ui/ActionManager.h"
 #include "ui/CrashDialog.h"
 #include "ui/FileDialogDefaultDir.h"
+#include "ui/FileLogger.h"
 #include "ui/GameDialog.h"
+#include "ui/GameToolAutoDetect.h"
 #include "ui/GlFunctions.h"
 #include "ui/GlQt.h"
 #include "ui/MapDocument.h"
@@ -76,6 +78,8 @@
 #include <fmt/std.h>
 
 #include <chrono>
+#include <ranges>
+#include <vector>
 
 namespace tb::ui
 {
@@ -201,6 +205,7 @@ AppController::AppController(
   // without the lit preview build, which carries the engine's patch code)
   installGamePatchGridProvider();
 
+  autoDetectConfiguredGameTools();
   connectObservers();
 
   m_reloadRecentDocumentsTimer->start(1s);
@@ -427,6 +432,29 @@ void AppController::debugShowCrashReportDialog()
   dialog.exec();
 }
 
+void AppController::autoDetectConfiguredGameTools()
+{
+  auto& prefs = PreferenceManager::instance();
+  const auto gameNames =
+    m_gameManager->gameInfos()
+    | std::views::transform([](const auto& info) { return info.gameConfig.name; })
+    | kdl::ranges::to<std::vector>();
+
+  for (const auto& gameName : gameNames)
+  {
+    if (const auto* info = m_gameManager->gameInfo(gameName);
+        info && supportsDoom3ToolAutoDetect(*info))
+    {
+      const auto gamePath = prefs.get(info->gamePathPreference);
+      if (!gamePath.empty())
+      {
+        autoDetectGameToolsAndEngines(
+          *m_gameManager, *info, gamePath, prefs, FileLogger::instance());
+      }
+    }
+  }
+}
+
 void AppController::connectObservers()
 {
   connect(
@@ -441,6 +469,34 @@ void AppController::connectObservers()
     &RecentDocuments::reload);
   connect(
     m_processResourcesTimer, &QTimer::timeout, this, &AppController::processGlResources);
+
+  m_notifierConnection +=
+    PreferenceManager::instance().preferenceDidChangeNotifier.connect(
+      [this](const std::filesystem::path& prefPath) {
+        for (const auto& gameInfo : m_gameManager->gameInfos())
+        {
+          if (
+            prefPath == gameInfo.gamePathPreference.path
+            && supportsDoom3ToolAutoDetect(gameInfo))
+          {
+            const auto gameName = gameInfo.gameConfig.name;
+            // Defer past PreferenceManager::saveChanges() iteration over pending values.
+            QTimer::singleShot(0, this, [this, gameName]() {
+              if (const auto* info = m_gameManager->gameInfo(gameName))
+              {
+                auto& prefs = PreferenceManager::instance();
+                const auto gamePath = prefs.get(info->gamePathPreference);
+                auto* topWindow = m_mapWindowManager->topMapWindow();
+                auto& logger = topWindow ? topWindow->logger()
+                                         : static_cast<Logger&>(FileLogger::instance());
+                autoDetectGameToolsAndEngines(
+                  *m_gameManager, *info, gamePath, prefs, logger);
+              }
+            });
+            break;
+          }
+        }
+      });
 }
 
 void AppController::processGlResources()

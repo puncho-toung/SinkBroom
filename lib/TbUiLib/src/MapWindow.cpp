@@ -111,6 +111,7 @@
 #include "ui/Console.h"
 #include "ui/CrashReporter.h"
 #include "ui/CreatePrefabTool.h"
+#include "ui/CurveShapeTool.h"
 #include "ui/EdgeTool.h"
 #include "ui/EntityInspector.h"
 #include "ui/EntityPropertiesDialog.h"
@@ -148,6 +149,7 @@
 #include "ui/QStringUtils.h"
 #include "ui/QStyleUtils.h"
 #include "ui/QVecUtils.h"
+#include "ui/QuickCompileDialog.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
 #include "ui/ReplaceMaterialDialog.h"
@@ -495,6 +497,10 @@ MapWindow::~MapWindow()
   m_document->map().setOnSaveCompletedCallback({});
   cancelAsyncLoad(false);
   cancelAsyncPaste();
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->stopCompilation();
+  }
   m_notifierConnection.disconnect();
   while (m_busyCursorDepth > 0u)
   {
@@ -1238,6 +1244,15 @@ void MapWindow::createToolBar()
   }
 
   m_toolBar->addWidget(m_gridChoice);
+  m_toolBar->addSeparator();
+  if (auto* compileAndLaunchAction = findAction("Menu/Run/Compile and Launch"))
+  {
+    m_toolBar->addAction(compileAndLaunchAction);
+  }
+  if (auto* compileOptionsAction = findAction("Menu/Run/Compile and Launch Options..."))
+  {
+    m_toolBar->addAction(compileOptionsAction);
+  }
   refreshShortcutPrefPaths();
 }
 
@@ -1426,6 +1441,10 @@ void MapWindow::beginAsyncLoad(
 
   cancelAsyncLoad(false);
   cancelAsyncPaste();
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->stopCompilation();
+  }
 
   m_asyncLoadPath = path;
   m_asyncLoadCloseOnFail = closeOnCancelOrError;
@@ -2023,6 +2042,9 @@ void MapWindow::connectObservers()
     m_mapView->toolBox().assemblePatchTool().undoStateDidChangeNotifier.connect(
       [this]() { updateUndoRedoActions(); });
   m_notifierConnection +=
+    m_mapView->toolBox().curveShapeTool().undoStateDidChangeNotifier.connect(
+      [this]() { updateUndoRedoActions(); });
+  m_notifierConnection +=
     m_mapView->toolBox().insetTool().undoStateDidChangeNotifier.connect(
       [this]() { updateUndoRedoActions(); });
 }
@@ -2055,6 +2077,10 @@ void MapWindow::documentWasLoaded()
   updateToolBarWidgets();
   updateRecentDocumentsMenu();
   loadLastCompilationProfileName();
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->reloadForDocument();
+  }
 }
 
 void MapWindow::documentWasSaved()
@@ -2634,6 +2660,10 @@ void MapWindow::revertDocument()
 {
   cancelAsyncLoad(false);
   cancelAsyncPaste();
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->stopCompilation();
+  }
   auto& map = m_document->map();
   if (map.persistent() && confirmRevertDocument())
   {
@@ -4574,10 +4604,11 @@ void MapWindow::showCompileDialog()
 {
   if (!m_compilationDialog)
   {
-    const auto& camera = m_mapView->perspectiveCamera();
-
-    m_compilationDialog =
-      new CompilationDialog{m_appController, *m_document, camera, this};
+    m_compilationDialog = new CompilationDialog{
+      m_appController,
+      *m_document,
+      [this]() -> const gl::PerspectiveCamera& { return m_mapView->perspectiveCamera(); },
+      this};
     connect(
       m_compilationDialog,
       &CompilationDialog::compilationProfileStarted,
@@ -4694,6 +4725,102 @@ bool MapWindow::closeCompileDialog()
   }
 
   return false;
+}
+
+QuickCompileDialog& MapWindow::ensureQuickCompileDialog()
+{
+  if (!m_quickCompileDialog)
+  {
+    m_quickCompileDialog = new QuickCompileDialog{
+      m_appController,
+      *m_document,
+      [this]() -> const gl::PerspectiveCamera& { return m_mapView->perspectiveCamera(); },
+      [this]() { return prepareForQuickCompile(); },
+      this};
+  }
+  return *m_quickCompileDialog;
+}
+
+bool MapWindow::prepareForQuickCompile()
+{
+  if (m_compilationDialog && m_compilationDialog->running())
+  {
+    QMessageBox::information(
+      this,
+      tr("Compile already running"),
+      tr("A compilation is already running in the Compile dialog. Stop it before "
+         "starting Compile and Launch."));
+    showModelessDialog(m_compilationDialog);
+    return false;
+  }
+
+  if (m_quickCompileDialog && m_quickCompileDialog->running())
+  {
+    showModelessDialog(m_quickCompileDialog);
+    return false;
+  }
+
+  auto& map = m_document->map();
+  if (const auto saveRes = map.waitForPendingSaves(); !saveRes)
+  {
+    QMessageBox::critical(
+      this,
+      "TrenchBroom",
+      tr("Cannot compile: pending save failed (%1)")
+        .arg(QString::fromStdString(std::get<Error>(saveRes.error()).msg)),
+      QMessageBox::Ok);
+    return false;
+  }
+
+  if (!map.persistent())
+  {
+    if (!saveDocumentAs(true))
+    {
+      return false;
+    }
+  }
+  else if (map.modified())
+  {
+    if (!saveDocument(true))
+    {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+void MapWindow::compileAndLaunch()
+{
+  if (!prepareForQuickCompile())
+  {
+    return;
+  }
+
+  auto& dialog = ensureQuickCompileDialog();
+  showModelessDialog(&dialog);
+  dialog.startCompileAndLaunch(false);
+}
+
+void MapWindow::showQuickCompileDialog()
+{
+  auto& dialog = ensureQuickCompileDialog();
+  showModelessDialog(&dialog);
+}
+
+bool MapWindow::closeQuickCompileDialog()
+{
+  if (!m_quickCompileDialog)
+  {
+    return true;
+  }
+
+  return m_quickCompileDialog->close();
+}
+
+bool MapWindow::isQuickCompileRunning() const
+{
+  return m_quickCompileDialog && m_quickCompileDialog->running();
 }
 
 void MapWindow::showLaunchEngineDialog()
@@ -5239,7 +5366,7 @@ void MapWindow::closeEvent(QCloseEvent* event)
   cancelAsyncPaste();
   (void)m_document->map().waitForPendingSaves();
 
-  if (!closeCompileDialog() || !confirmOrDiscardChanges())
+  if (!closeCompileDialog() || !closeQuickCompileDialog() || !confirmOrDiscardChanges())
   {
     event->ignore();
     return;

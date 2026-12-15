@@ -16,12 +16,14 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationTaskListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Console.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ViewEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionFileChooser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityPropertyModel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Es5Ui.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FaceInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GamesPreferencePane.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GameToolAutoDetect.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GeometryToolsPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_TextureDoc.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_InputEvent.cpp
@@ -41,6 +43,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QPreferenceStoreUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QStringUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QVecUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QuickCompileDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_RadialMenuWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_RecentDocuments.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SculptPaintPalette.cpp
@@ -129,6 +132,13 @@ if(TB_ENABLE_LIT_PREVIEW)
   add_custom_command(TARGET TbUiLibTest POST_BUILD
     COMMAND ${CMAKE_COMMAND} -E copy_directory "${CMAKE_CURRENT_SOURCE_DIR}/../../TbLitLib/test/fixture/lit" "${TEST_FIXTURE_DEST_DIR}/test/lit"
   )
+endif()
+
+if(COMPILER_IS_MSVC)
+  # The stack of the editor itself on Windows (app/TrenchBroom/CMakeLists.txt): 8 MB. The
+  # default of 1 MB is too small for the largest test cases here, whose one function holds
+  # a game info record per section (tst_LightEditorPanel.cpp).
+  target_link_options(TbUiLibTest PRIVATE "/STACK:8388608")
 endif()
 
 include(Catch)

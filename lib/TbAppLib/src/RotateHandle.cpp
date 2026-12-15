@@ -19,6 +19,7 @@
 
 #include "ui/RotateHandle.h"
 
+#include "base/Color.h"
 #include "base/Macros.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
@@ -31,11 +32,13 @@
 #include "vm/intersection.h"
 #include "vm/mat_ext.h"
 #include "vm/scalar.h"
+#include "vm/segment.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <fmt/format.h>
 #include <fmt/ostream.h>
 
+#include <algorithm>
 #include <tuple>
 
 namespace tb::ui
@@ -57,12 +60,54 @@ std::tuple<vm::vec<T, 3>, vm::vec<T, 3>, vm::vec<T, 3>> computeAxes(
                viewDir.z() > T(0) ? vm::vec<T, 3>{0, 0, -1} : vm::vec<T, 3>{0, 0, 1}};
 }
 
+vm::vec3d translateAxisForArea(const RotateHandle::HitArea area)
+{
+  switch (area)
+  {
+  case RotateHandle::HitArea::TranslateX:
+    return vm::vec3d{1, 0, 0};
+  case RotateHandle::HitArea::TranslateY:
+    return vm::vec3d{0, 1, 0};
+  case RotateHandle::HitArea::TranslateZ:
+    return vm::vec3d{0, 0, 1};
+  case RotateHandle::HitArea::None:
+  case RotateHandle::HitArea::Center:
+  case RotateHandle::HitArea::XAxis:
+  case RotateHandle::HitArea::YAxis:
+  case RotateHandle::HitArea::ZAxis:
+    return vm::vec3d{0, 0, 1};
+    switchDefault();
+  }
+}
+
+Color translateAxisColor(const RotateHandle::HitArea area)
+{
+  switch (area)
+  {
+  case RotateHandle::HitArea::TranslateX:
+    return pref(Preferences::XAxisColor);
+  case RotateHandle::HitArea::TranslateY:
+    return pref(Preferences::YAxisColor);
+  case RotateHandle::HitArea::TranslateZ:
+    return pref(Preferences::ZAxisColor);
+  case RotateHandle::HitArea::None:
+  case RotateHandle::HitArea::Center:
+  case RotateHandle::HitArea::XAxis:
+  case RotateHandle::HitArea::YAxis:
+  case RotateHandle::HitArea::ZAxis:
+    return pref(Preferences::HandleColor);
+    switchDefault();
+  }
+}
+
 } // namespace
 
 const mdl::HitType::Type RotateHandle::HandleHitType = mdl::HitType::freeType();
 
-RotateHandle::Handle::Handle(const vm::vec3d& position)
+RotateHandle::Handle::Handle(
+  const vm::vec3d& position, const bool& showTranslateArrows)
   : m_position{position}
+  , m_showTranslateArrows{showTranslateArrows}
 {
 }
 
@@ -120,6 +165,66 @@ mdl::Hit RotateHandle::Handle::pickRotateHandle(
   return mdl::Hit::NoHit;
 }
 
+mdl::Hit RotateHandle::Handle::pickTranslateArrow(
+  const vm::ray3d& pickRay, const gl::Camera& camera, const HitArea area) const
+{
+  const auto s = scalingFactor(camera);
+  const auto radius = majorRadius() * s;
+  if (radius <= 0.0)
+  {
+    return mdl::Hit::NoHit;
+  }
+
+  const auto axis = translateAxisForArea(area);
+  // Start the pick capsule past the center dot's 2 * minorRadius pick sphere so the
+  // center pivot dot stays cleanly grabbable without arrows stealing nearby clicks.
+  const auto pickStartOffset = 4.0 * minorRadius() * s;
+  const auto tipOffset = 1.38 * radius;
+  const auto segment =
+    vm::segment3d{m_position + axis * pickStartOffset, m_position + axis * tipOffset};
+  const auto pickRadius = std::max(minorRadius(), 3.2);
+
+  if (const auto distance = camera.pickLineSegmentHandle(pickRay, segment, pickRadius))
+  {
+    const auto hitPoint = vm::point_at_distance(pickRay, *distance);
+    return {HandleHitType, *distance, hitPoint, area};
+  }
+
+  return mdl::Hit::NoHit;
+}
+
+void RotateHandle::Handle::renderTranslateArrow(
+  render::RenderService& renderService,
+  const gl::Camera& camera,
+  const HitArea area,
+  const bool highlight) const
+{
+  const auto s = scalingFactor(camera);
+  const auto radius = majorRadius() * s;
+  if (radius <= 0.0)
+  {
+    return;
+  }
+
+  const auto axis = translateAxisForArea(area);
+  const auto startOffset = 2.5 * minorRadius() * s;
+  const auto shaftEndOffset = 1.15 * radius;
+  const auto tipOffset = 1.38 * radius;
+  const auto headRadius = static_cast<float>((highlight ? 0.125 : 0.10) * radius);
+
+  const auto start = vm::vec3f{m_position + axis * startOffset};
+  const auto shaftEnd = vm::vec3f{m_position + axis * shaftEndOffset};
+  const auto tip = vm::vec3f{m_position + axis * tipOffset};
+
+  renderService.setForegroundColor(translateAxisColor(area));
+  renderService.setLineWidth(highlight ? 3.0f : 2.0f);
+  renderService.renderLine(start, shaftEnd);
+
+  renderService.setShowBackfaces();
+  renderService.renderCone(shaftEnd, tip, headRadius, 16u);
+  renderService.setCullBackfaces();
+}
+
 vm::mat4x4d RotateHandle::Handle::handleTransform(
   const gl::Camera& camera, const HitArea area) const
 {
@@ -139,6 +244,9 @@ vm::mat4x4d RotateHandle::Handle::handleTransform(
     return vm::mat4x4d::rot_90_x_cw() * scalingMatrix;
   case HitArea::ZAxis:
   case HitArea::Center:
+  case HitArea::TranslateX:
+  case HitArea::TranslateY:
+  case HitArea::TranslateZ:
   case HitArea::None:
     return vm::mat4x4d::identity() * scalingMatrix;
     switchDefault();
@@ -151,17 +259,35 @@ mdl::Hit RotateHandle::Handle2D::pick(
   switch (vm::find_abs_max_component(camera.direction()))
   {
   case vm::axis::x:
-    return mdl::selectClosest(
-      pickCenterHandle(pickRay, camera),
-      pickRotateHandle(pickRay, camera, HitArea::XAxis));
+    return m_showTranslateArrows
+             ? mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::XAxis),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateY),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateZ))
+             : mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::XAxis));
   case vm::axis::y:
-    return mdl::selectClosest(
-      pickCenterHandle(pickRay, camera),
-      pickRotateHandle(pickRay, camera, HitArea::YAxis));
+    return m_showTranslateArrows
+             ? mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::YAxis),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateX),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateZ))
+             : mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::YAxis));
   default:
-    return mdl::selectClosest(
-      pickCenterHandle(pickRay, camera),
-      pickRotateHandle(pickRay, camera, HitArea::ZAxis));
+    return m_showTranslateArrows
+             ? mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::ZAxis),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateX),
+                 pickTranslateArrow(pickRay, camera, HitArea::TranslateY))
+             : mdl::selectClosest(
+                 pickCenterHandle(pickRay, camera),
+                 pickRotateHandle(pickRay, camera, HitArea::ZAxis));
   }
 }
 
@@ -190,6 +316,9 @@ mdl::Hit RotateHandle::Handle2D::pickRotateHandle(
 
   case HitArea::None:
   case HitArea::Center:
+  case HitArea::TranslateX:
+  case HitArea::TranslateY:
+  case HitArea::TranslateZ:
     break;
 
     switchDefault();
@@ -202,17 +331,32 @@ void RotateHandle::Handle2D::renderHandle(
   render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
 {
   const auto& camera = renderContext.camera();
-  if (const auto radius = float(majorRadius() * scalingFactor(renderContext.camera()));
-      radius > 0.0f)
+  if (const auto radius = float(majorRadius() * scalingFactor(camera)); radius > 0.0f)
   {
+    const auto viewAxis = vm::find_abs_max_component(camera.direction());
+
     auto renderService = render::RenderService{renderContext, renderBatch};
     renderService.setShowOccludedObjects();
 
     renderService.setLineWidth(2.0f);
-    renderService.setForegroundColor(
-      pref(Preferences::axisColor(vm::find_abs_max_component(camera.direction()))));
-    renderService.renderCircle(
-      vm::vec3f{m_position}, vm::find_abs_max_component(camera.direction()), 64, radius);
+    renderService.setForegroundColor(pref(Preferences::axisColor(viewAxis)));
+    renderService.renderCircle(vm::vec3f{m_position}, viewAxis, 64, radius);
+
+    if (m_showTranslateArrows)
+    {
+      if (viewAxis != vm::axis::x)
+      {
+        renderTranslateArrow(renderService, camera, HitArea::TranslateX, false);
+      }
+      if (viewAxis != vm::axis::y)
+      {
+        renderTranslateArrow(renderService, camera, HitArea::TranslateY, false);
+      }
+      if (viewAxis != vm::axis::z)
+      {
+        renderTranslateArrow(renderService, camera, HitArea::TranslateZ, false);
+      }
+    }
 
     renderService.setForegroundColor(pref(Preferences::HandleColor));
     renderService.renderHandle(vm::vec3f{m_position});
@@ -250,6 +394,11 @@ void RotateHandle::Handle2D::renderHighlight(
         64,
         radius);
       break;
+    case HitArea::TranslateX:
+    case HitArea::TranslateY:
+    case HitArea::TranslateZ:
+      renderTranslateArrow(renderService, camera, area, true);
+      break;
     case HitArea::None:
       break;
       switchDefault();
@@ -260,27 +409,49 @@ void RotateHandle::Handle2D::renderHighlight(
 mdl::Hit RotateHandle::Handle3D::pick(
   const vm::ray3d& pickRay, const gl::Camera& camera) const
 {
-  return mdl::selectClosest(
-    pickCenterHandle(pickRay, camera),
-    pickRotateHandle(pickRay, camera, HitArea::XAxis),
-    pickRotateHandle(pickRay, camera, HitArea::YAxis),
-    pickRotateHandle(pickRay, camera, HitArea::ZAxis));
+  return m_showTranslateArrows
+           ? mdl::selectClosest(
+               pickCenterHandle(pickRay, camera),
+               pickRotateHandle(pickRay, camera, HitArea::XAxis),
+               pickRotateHandle(pickRay, camera, HitArea::YAxis),
+               pickRotateHandle(pickRay, camera, HitArea::ZAxis),
+               pickTranslateArrow(pickRay, camera, HitArea::TranslateX),
+               pickTranslateArrow(pickRay, camera, HitArea::TranslateY),
+               pickTranslateArrow(pickRay, camera, HitArea::TranslateZ))
+           : mdl::selectClosest(
+               pickCenterHandle(pickRay, camera),
+               pickRotateHandle(pickRay, camera, HitArea::XAxis),
+               pickRotateHandle(pickRay, camera, HitArea::YAxis),
+               pickRotateHandle(pickRay, camera, HitArea::ZAxis));
 }
 
 void RotateHandle::Handle3D::renderHandle(
   render::RenderContext& renderContext, render::RenderBatch& renderBatch) const
 {
-  if (const auto radius = float(majorRadius() * scalingFactor(renderContext.camera()));
-      radius > 0.0f)
+  const auto& camera = renderContext.camera();
+  if (const auto radius = float(majorRadius() * scalingFactor(camera)); radius > 0.0f)
   {
-    const auto [xAxis, yAxis, zAxis] =
-      computeAxes(m_position, renderContext.camera().position());
+    const auto [xAxis, yAxis, zAxis] = computeAxes(m_position, camera.position());
 
     auto renderService = render::RenderService{renderContext, renderBatch};
     renderService.setShowOccludedObjects();
 
-    renderService.renderCoordinateSystem(
-      vm::bbox3f{radius}.translate(vm::vec3f{m_position}));
+    if (m_showTranslateArrows)
+    {
+      const auto center = vm::vec3f{m_position};
+      renderService.setLineWidth(1.0f);
+      renderService.setForegroundColor(pref(Preferences::XAxisColor));
+      renderService.renderLine(center - vm::vec3f{radius, 0.0f, 0.0f}, center);
+      renderService.setForegroundColor(pref(Preferences::YAxisColor));
+      renderService.renderLine(center - vm::vec3f{0.0f, radius, 0.0f}, center);
+      renderService.setForegroundColor(pref(Preferences::ZAxisColor));
+      renderService.renderLine(center - vm::vec3f{0.0f, 0.0f, radius}, center);
+    }
+    else
+    {
+      renderService.renderCoordinateSystem(
+        vm::bbox3f{radius}.translate(vm::vec3f{m_position}));
+    }
 
     renderService.setLineWidth(2.0f);
     renderService.setForegroundColor(pref(Preferences::XAxisColor));
@@ -293,6 +464,13 @@ void RotateHandle::Handle3D::renderHandle(
     renderService.renderCircle(
       vm::vec3f{m_position}, vm::axis::z, 64, radius, xAxis, yAxis);
 
+    if (m_showTranslateArrows)
+    {
+      renderTranslateArrow(renderService, camera, HitArea::TranslateX, false);
+      renderTranslateArrow(renderService, camera, HitArea::TranslateY, false);
+      renderTranslateArrow(renderService, camera, HitArea::TranslateZ, false);
+    }
+
     renderService.setForegroundColor(pref(Preferences::HandleColor));
     renderService.renderHandle(vm::vec3f{m_position});
   }
@@ -303,11 +481,10 @@ void RotateHandle::Handle3D::renderHighlight(
   render::RenderBatch& renderBatch,
   RotateHandle::HitArea area) const
 {
-  if (const auto radius = float(majorRadius() * scalingFactor(renderContext.camera()));
-      radius > 0.0f)
+  const auto& camera = renderContext.camera();
+  if (const auto radius = float(majorRadius() * scalingFactor(camera)); radius > 0.0f)
   {
-    const auto [xAxis, yAxis, zAxis] =
-      computeAxes(m_position, renderContext.camera().position());
+    const auto [xAxis, yAxis, zAxis] = computeAxes(m_position, camera.position());
 
     auto renderService = render::RenderService{renderContext, renderBatch};
     renderService.setShowOccludedObjects();
@@ -341,6 +518,11 @@ void RotateHandle::Handle3D::renderHighlight(
       renderService.renderCircle(
         vm::vec3f{m_position}, vm::axis::z, 64, radius, xAxis, yAxis);
       break;
+    case HitArea::TranslateX:
+    case HitArea::TranslateY:
+    case HitArea::TranslateZ:
+      renderTranslateArrow(renderService, camera, area, true);
+      break;
     case HitArea::None:
       break;
       switchDefault();
@@ -367,10 +549,22 @@ mdl::Hit RotateHandle::Handle3D::pickRotateHandle(
   return mdl::Hit::NoHit;
 }
 
-RotateHandle::RotateHandle()
-  : m_handle2D{m_position}
-  , m_handle3D{m_position}
+RotateHandle::RotateHandle(const bool showTranslateArrows)
+  : m_showTranslateArrows{showTranslateArrows}
+  , m_handle2D{m_position, m_showTranslateArrows}
+  , m_handle3D{m_position, m_showTranslateArrows}
 {
+}
+
+bool RotateHandle::isRotationArea(const HitArea area)
+{
+  return area == HitArea::XAxis || area == HitArea::YAxis || area == HitArea::ZAxis;
+}
+
+bool RotateHandle::isTranslateArea(const HitArea area)
+{
+  return area == HitArea::TranslateX || area == HitArea::TranslateY
+         || area == HitArea::TranslateZ;
 }
 
 const vm::vec3d& RotateHandle::position() const
@@ -415,9 +609,17 @@ vm::vec3d RotateHandle::rotationAxis(const HitArea area) const
     return vm::vec3d{0, 0, 1};
   case HitArea::None:
   case HitArea::Center:
+  case HitArea::TranslateX:
+  case HitArea::TranslateY:
+  case HitArea::TranslateZ:
     return vm::vec3d{0, 0, 1};
     switchDefault();
   }
+}
+
+vm::vec3d RotateHandle::translationAxis(const HitArea area) const
+{
+  return translateAxisForArea(area);
 }
 
 void RotateHandle::renderHandle2D(

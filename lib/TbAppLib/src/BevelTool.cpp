@@ -19,6 +19,7 @@
 
 #include "ui/BevelTool.h"
 
+#include "base/Color.h"
 #include "base/Logger.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
@@ -32,6 +33,7 @@
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/Node.h"
 #include "mdl/NodeContents.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
@@ -46,9 +48,11 @@
 #include "render/RenderService.h"
 #include "ui/MapDocument.h"
 
+#include "kd/overload.h"
 #include "kd/result.h"
 
 #include "vm/distance.h"
+#include "vm/intersection.h"
 #include "vm/scalar.h"
 #include "vm/vec.h"
 
@@ -85,6 +89,86 @@ bool segmentsMatch(const vm::segment3d& lhs, const vm::segment3d& rhs)
              && vm::is_equal(lhs.end(), rhs.start(), Eps));
 }
 
+bool rayCouldHitBounds(
+  const vm::ray3d& pickRay,
+  const gl::Camera& camera,
+  const vm::bbox3d& bounds,
+  const double handleRadius)
+{
+  const auto center = bounds.center();
+  const auto halfDiag = vm::length(bounds.size()) * 0.5;
+  const auto farPoint =
+    vm::vec3f{center} + camera.direction() * static_cast<float>(halfDiag);
+  const auto maxScale = std::max(
+    static_cast<double>(camera.perspectiveScalingFactor(vm::vec3f{center})),
+    static_cast<double>(camera.perspectiveScalingFactor(farPoint)));
+  const auto pad = std::max(4.0, 2.5 * handleRadius * std::max(0.0, maxScale));
+  const auto expanded = bounds.expand(pad);
+  return expanded.contains(pickRay.origin)
+         || vm::intersect_ray_bbox(pickRay, expanded).has_value();
+}
+
+std::optional<double> pickSegmentWith2DFallback(
+  const vm::ray3d& pickRay,
+  const gl::Camera& camera,
+  const vm::segment3d& seg,
+  const double handleRadius)
+{
+  if (const auto rayDist = camera.pickLineSegmentHandle(pickRay, seg, handleRadius))
+  {
+    return rayDist;
+  }
+  if (camera.orthographicProjection())
+  {
+    const auto edgeVec = seg.end() - seg.start();
+    if (!vm::is_zero(edgeVec, 1e-6))
+    {
+      const auto edgeDir = vm::normalize(edgeVec);
+      if (std::abs(vm::dot(edgeDir, pickRay.direction)) > 0.99)
+      {
+        const double dStart = vm::dot(seg.start() - pickRay.origin, pickRay.direction);
+        const double dEnd = vm::dot(seg.end() - pickRay.origin, pickRay.direction);
+        const vm::vec3d closerEnd = dStart <= dEnd ? seg.start() : seg.end();
+        if (const auto ptDist = camera.pickPointHandle(pickRay, closerEnd, handleRadius))
+        {
+          // Slight tie-breaker so clicking a 2D corner picks the end-on edge over
+          // co-terminal horizontal edges meeting at the same screen point.
+          return std::max(0.0, *ptDist - 1e-2);
+        }
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+bool isEndOnIn2D(const render::RenderContext& renderContext, const vm::segment3d& seg)
+{
+  if (!renderContext.render2D())
+  {
+    return false;
+  }
+  const auto edgeVec = seg.end() - seg.start();
+  if (vm::is_zero(edgeVec, 1e-6))
+  {
+    return true;
+  }
+  const auto edgeDir = vm::normalize(edgeVec);
+  const auto camDir = vm::vec3d{renderContext.camera().direction()};
+  return std::abs(vm::dot(edgeDir, camDir)) > 0.99;
+}
+
+double effectiveBevelRadius(
+  const double radius, const bool snapToGrid, const double gridStep)
+{
+  if (!std::isfinite(radius) || radius <= 1e-4)
+  {
+    return 0.0;
+  }
+  const double step = std::max(1e-3, gridStep);
+  return snapToGrid ? std::max(step, std::round(radius / step) * step)
+                    : std::max(0.5, radius);
+}
+
 } // namespace
 
 const mdl::HitType::Type BevelTool::BrushEdgeHitType = mdl::HitType::freeType();
@@ -110,6 +194,10 @@ bool BevelTool::doActivate()
 {
   connectObservers();
   m_dragging = false;
+  m_dragSegments = MinSegments;
+  m_dragRadius = 0.0;
+  m_lastBevelAllSummary = {};
+  m_patchOuterEdgeCache.clear();
   clearPreview();
   pruneInvalidSelections();
   refreshViews();
@@ -120,6 +208,10 @@ bool BevelTool::doDeactivate()
 {
   m_notifierConnection.disconnect();
   m_dragging = false;
+  m_dragSegments = MinSegments;
+  m_dragRadius = 0.0;
+  m_lastBevelAllSummary = {};
+  m_patchOuterEdgeCache.clear();
   clearPreview();
   m_selectedBrushEdges.clear();
   m_selectedPatchEdges.clear();
@@ -153,7 +245,7 @@ void BevelTool::setSegments(const int segments)
   if (m_segments != clamped)
   {
     m_segments = clamped;
-    if (m_dragging || hasPreview())
+    if (!m_dragging && (hasPreview() || m_previewFailed))
     {
       updatePreview();
     }
@@ -173,7 +265,7 @@ void BevelTool::setRadius(const double radius)
   if (std::abs(m_radius - clamped) > 1e-6)
   {
     m_radius = clamped;
-    if (m_dragging || hasPreview())
+    if (!m_dragging && (hasPreview() || m_previewFailed))
     {
       updatePreview();
     }
@@ -192,7 +284,7 @@ void BevelTool::setSnapToGrid(const bool snapToGrid)
   if (m_snapToGrid != snapToGrid)
   {
     m_snapToGrid = snapToGrid;
-    if (m_dragging || hasPreview())
+    if (m_dragging || hasPreview() || m_previewFailed)
     {
       updatePreview();
     }
@@ -204,6 +296,58 @@ void BevelTool::setSnapToGrid(const bool snapToGrid)
 bool BevelTool::dragging() const
 {
   return m_dragging;
+}
+
+int BevelTool::dragSegments() const
+{
+  return m_dragSegments;
+}
+
+double BevelTool::dragRadius() const
+{
+  return m_dragRadius;
+}
+
+int BevelTool::activeSegments() const
+{
+  return m_dragging ? m_dragSegments : m_segments;
+}
+
+double BevelTool::activeRadius() const
+{
+  return m_dragging ? m_dragRadius : m_radius;
+}
+
+int BevelTool::previewSegments() const
+{
+  return hasPreview() ? m_previewSegments : activeSegments();
+}
+
+double BevelTool::previewRadius() const
+{
+  return hasPreview() ? m_previewRadius : activeRadius();
+}
+
+bool BevelTool::previewFailed() const
+{
+  return m_previewFailed;
+}
+
+size_t BevelTool::previewRevision() const
+{
+  return m_previewRevision;
+}
+
+bool BevelTool::hasUnlockedSelectedBrushes() const
+{
+  return std::ranges::any_of(
+    m_document.map().selection().brushes,
+    [](const auto* brushNode) { return brushNode && !brushNode->locked(); });
+}
+
+const BevelAllSummary& BevelTool::lastBevelAllSummary() const
+{
+  return m_lastBevelAllSummary;
 }
 
 bool BevelTool::hasSelectedEdges() const
@@ -272,6 +416,7 @@ void BevelTool::selectEdge(
     }
   }
 
+  m_hasPreviewCacheKey = false;
   selectionDidChangeNotifier();
   refreshViews();
 }
@@ -305,6 +450,7 @@ void BevelTool::selectPatchEdge(
     }
   }
 
+  m_hasPreviewCacheKey = false;
   selectionDidChangeNotifier();
   refreshViews();
 }
@@ -336,6 +482,7 @@ void BevelTool::selectEdges(
     }
   }
 
+  m_hasPreviewCacheKey = false;
   selectionDidChangeNotifier();
   refreshViews();
 }
@@ -368,11 +515,15 @@ std::optional<mdl::Hit> BevelTool::pickEdge(
     {
       continue;
     }
+    if (!rayCouldHitBounds(pickRay, camera, brushNode->logicalBounds(), handleRadius))
+    {
+      continue;
+    }
 
     for (const auto* edge : brushNode->brush().edges())
     {
       const vm::segment3d seg = edge->segment();
-      if (const auto rayDist = camera.pickLineSegmentHandle(pickRay, seg, handleRadius))
+      if (const auto rayDist = pickSegmentWith2DFallback(pickRay, camera, seg, handleRadius))
       {
         if (*rayDist < bestRayDist)
         {
@@ -394,13 +545,19 @@ std::optional<mdl::Hit> BevelTool::pickEdge(
     {
       continue;
     }
+    if (!rayCouldHitBounds(pickRay, camera, patchNode->logicalBounds(), handleRadius))
+    {
+      continue;
+    }
 
-    for (const auto& edgeInfo : mdl::openPatchOuterEdges(*patchNode))
+    for (const auto& edgeInfo : cachedPatchOuterEdges(*patchNode))
     {
       for (size_t i = 0u; i + 1u < edgeInfo.polyline.size(); ++i)
       {
         const vm::segment3d seg{edgeInfo.polyline[i], edgeInfo.polyline[i + 1u]};
-        if (const auto rayDist = camera.pickLineSegmentHandle(pickRay, seg, handleRadius))
+        if (
+          const auto rayDist =
+            pickSegmentWith2DFallback(pickRay, camera, seg, handleRadius))
         {
           if (*rayDist < bestRayDist)
           {
@@ -420,24 +577,42 @@ std::optional<mdl::Hit> BevelTool::pickEdge(
   return bestHit;
 }
 
-void BevelTool::beginDrag()
+void BevelTool::beginDrag(const int initialSegments, const double initialRadius)
 {
   m_dragging = true;
+  m_dragSegments = std::clamp(initialSegments, MinSegments, MaxSegments);
+  m_dragRadius = std::clamp(initialRadius, 0.0, 4096.0);
   clearPreview();
 }
 
 void BevelTool::updateDrag(const int segments, const double radius)
 {
-  m_segments = std::clamp(segments, MinSegments, MaxSegments);
-  m_radius = std::clamp(radius, 0.0, 4096.0);
-  updatePreview();
-  parametersDidChangeNotifier();
+  if (!m_dragging)
+  {
+    return;
+  }
+
+  const int clampedSegs = std::clamp(segments, MinSegments, MaxSegments);
+  const double clampedRad = std::clamp(radius, 0.0, 4096.0);
+  m_dragSegments = clampedSegs;
+  m_dragRadius = clampedRad;
+
+  const double step = gridStep();
+  const double effRad = effectiveBevelRadius(clampedRad, m_snapToGrid, step);
+  const bool samePreviewParams =
+    m_hasPreviewCacheKey && m_cachedPreviewSegments == clampedSegs
+    && std::abs(m_cachedPreviewRadius - effRad) <= 1e-6
+    && m_cachedPreviewSnap == m_snapToGrid
+    && std::abs(m_cachedPreviewGridStep - step) <= 1e-6;
+  if (!samePreviewParams)
+  {
+    updatePreview();
+  }
   refreshViews();
 }
 
-bool BevelTool::endDrag()
+bool BevelTool::commitPreview()
 {
-  m_dragging = false;
   if (!hasPreview())
   {
     clearPreview();
@@ -490,25 +665,279 @@ bool BevelTool::endDrag()
   return ok;
 }
 
+bool BevelTool::endDrag()
+{
+  if (!m_dragging)
+  {
+    return false;
+  }
+  m_dragging = false;
+  m_dragSegments = MinSegments;
+  m_dragRadius = 0.0;
+  return commitPreview();
+}
+
 void BevelTool::cancelDrag()
 {
   m_dragging = false;
+  m_dragSegments = MinSegments;
+  m_dragRadius = 0.0;
   clearPreview();
   refreshViews();
 }
 
+bool BevelTool::applyPreloadedBevelToEdge(const BevelBrushEdge& edge)
+{
+  auto& map = m_document.map();
+  const auto& selBrushes = map.selection().brushes;
+  if (
+    !edge.brushNode || std::ranges::find(selBrushes, edge.brushNode) == selBrushes.end()
+    || edge.brushNode->locked())
+  {
+    return false;
+  }
+
+  if (m_radius <= 1e-4)
+  {
+    map.logger().info()
+      << "Bevel: set a preloaded Radius > 0 before Shift+clicking an edge.";
+    return false;
+  }
+
+  auto res = mdl::bevelBrushEdges(
+    edge.brushNode->brush(),
+    {edge.segment},
+    m_segments,
+    m_radius,
+    m_snapToGrid,
+    gridStep(),
+    map.worldNode().mapFormat(),
+    map.worldBounds(),
+    pref(Preferences::UvLock));
+
+  return std::move(res).visit(kdl::overload(
+    [&](mdl::Brush beveledBrush) -> bool {
+      clearPreview();
+      auto transaction = mdl::Transaction{map, "Bevel Edge"};
+      const bool ok = mdl::updateNodeContents(
+        map,
+        "Bevel Edge",
+        {{edge.brushNode, mdl::NodeContents{std::move(beveledBrush)}}});
+      if (ok)
+      {
+        transaction.commit();
+        pruneInvalidSelections();
+      }
+      else
+      {
+        transaction.cancel();
+      }
+      refreshViews();
+      return ok;
+    },
+    [&](const Error& e) -> bool {
+      map.logger().warn() << "Bevel edge failed: " << e.msg;
+      return false;
+    }));
+}
+
+bool BevelTool::applyPreloadedBevelToPatchEdge(const BevelPatchEdge& edge)
+{
+  auto& map = m_document.map();
+  const auto& selPatches = map.selection().patches;
+  if (
+    !edge.patchNode || std::ranges::find(selPatches, edge.patchNode) == selPatches.end()
+    || edge.patchNode->locked())
+  {
+    return false;
+  }
+
+  if (m_radius <= 1e-4)
+  {
+    map.logger().info()
+      << "Bevel: set a preloaded Radius > 0 before Shift+clicking an edge.";
+    return false;
+  }
+
+  auto res = mdl::bevelPatchEdge(
+    edge.patchNode->patch(),
+    edge.side,
+    m_segments,
+    m_radius,
+    m_snapToGrid,
+    gridStep(),
+    map.worldBounds());
+
+  return std::move(res).visit(kdl::overload(
+    [&](mdl::BezierPatch beveledPatch) -> bool {
+      clearPreview();
+      auto transaction = mdl::Transaction{map, "Bevel Edge"};
+      const bool ok = mdl::updateNodeContents(
+        map,
+        "Bevel Edge",
+        {{edge.patchNode, mdl::NodeContents{std::move(beveledPatch)}}});
+      if (ok)
+      {
+        transaction.commit();
+        const auto erased = std::erase_if(m_selectedPatchEdges, [&](const auto& entry) {
+          return entry.patchNode == edge.patchNode && entry.side == edge.side;
+        });
+        if (erased > 0u)
+        {
+          selectionDidChangeNotifier();
+        }
+      }
+      else
+      {
+        transaction.cancel();
+      }
+      refreshViews();
+      return ok;
+    },
+    [&](const Error& e) -> bool {
+      map.logger().warn() << "Bevel patch edge failed: " << e.msg;
+      return false;
+    }));
+}
+
+bool BevelTool::bevelAllEdges()
+{
+  auto& map = m_document.map();
+  const auto& selection = map.selection();
+
+  BevelAllSummary summary;
+  if (m_radius <= 1e-4)
+  {
+    summary.message = "Set a Radius > 0 before beveling all edges.";
+    m_lastBevelAllSummary = summary;
+    map.logger().info() << "Bevel All Edges: " << summary.message;
+    parametersDidChangeNotifier();
+    return false;
+  }
+
+  const auto mapFormat = map.worldNode().mapFormat();
+  const auto& worldBounds = map.worldBounds();
+  const double step = gridStep();
+  const bool uvLock = pref(Preferences::UvLock);
+
+  std::vector<std::pair<mdl::Node*, mdl::NodeContents>> updates;
+  updates.reserve(selection.brushes.size());
+
+  for (auto* brushNode : selection.brushes)
+  {
+    if (!brushNode || brushNode->locked())
+    {
+      continue;
+    }
+    ++summary.brushCount;
+
+    auto res = mdl::bevelAllBrushEdges(
+      brushNode->brush(),
+      m_segments,
+      m_radius,
+      m_snapToGrid,
+      step,
+      mapFormat,
+      worldBounds,
+      uvLock);
+
+    if (res.brush)
+    {
+      ++summary.beveledCount;
+      if (res.status == mdl::BevelAllBrushStatus::Clamped)
+      {
+        ++summary.clampedCount;
+      }
+      updates.emplace_back(brushNode, mdl::NodeContents{std::move(*res.brush)});
+    }
+    else
+    {
+      ++summary.skippedCount;
+    }
+  }
+
+  if (summary.brushCount == 0u)
+  {
+    summary.message = "Select one or more unlocked brushes first.";
+    m_lastBevelAllSummary = summary;
+    map.logger().info() << "Bevel All Edges: " << summary.message;
+    parametersDidChangeNotifier();
+    return false;
+  }
+
+  clearPreview();
+
+  const bool hadUpdates = !updates.empty();
+  bool ok = false;
+  if (hadUpdates)
+  {
+    auto transaction = mdl::Transaction{map, "Bevel All Edges"};
+    ok = mdl::updateNodeContents(map, "Bevel All Edges", std::move(updates));
+    if (ok)
+    {
+      transaction.commit();
+      m_selectedBrushEdges.clear();
+      m_selectedPatchEdges.clear();
+      selectionDidChangeNotifier();
+    }
+    else
+    {
+      transaction.cancel();
+    }
+  }
+
+  if (ok)
+  {
+    const auto* brushWord = summary.beveledCount == 1u ? "brush" : "brushes";
+    summary.message = fmt::format(
+      "Beveled {} {} ({} reduced, {} skipped)",
+      summary.beveledCount,
+      brushWord,
+      summary.clampedCount,
+      summary.skippedCount);
+    if (summary.clampedCount > 0u || summary.skippedCount > 0u)
+    {
+      map.logger().warn() << "Bevel All Edges: " << summary.message;
+    }
+    else
+    {
+      map.logger().info() << "Bevel All Edges: " << summary.message;
+    }
+  }
+  else if (!hadUpdates)
+  {
+    summary.message = fmt::format(
+      "Beveled 0 brushes (0 reduced, {} skipped)", summary.skippedCount);
+    map.logger().warn() << "Bevel All Edges: " << summary.message;
+  }
+  else
+  {
+    summary.message = "Failed to apply Bevel All Edges.";
+    map.logger().warn() << "Bevel All Edges: " << summary.message;
+  }
+
+  m_lastBevelAllSummary = std::move(summary);
+  parametersDidChangeNotifier();
+  refreshViews();
+  return ok;
+}
+
 bool BevelTool::applyBevel()
 {
-  if (!hasSelectedEdges() || m_radius <= 0.0)
+  if (m_dragging || !hasSelectedEdges() || m_radius <= 1e-4)
   {
     return false;
   }
   updatePreview();
-  return endDrag();
+  return commitPreview();
 }
 
 bool BevelTool::cancel()
 {
+  if (!active())
+  {
+    return false;
+  }
   if (m_dragging)
   {
     cancelDrag();
@@ -553,13 +982,29 @@ void BevelTool::clearPreview()
   m_hasPeerPatches = false;
   m_previewBrushes.clear();
   m_previewPatches.clear();
+  m_previewSegments = MinSegments;
+  m_previewRadius = 0.0;
+  m_previewFailed = false;
+  m_hasPreviewCacheKey = false;
 }
 
 void BevelTool::updatePreview()
 {
   clearPreview();
+  ++m_previewRevision;
 
-  if (!hasSelectedEdges() || m_radius <= 1e-4)
+  const int segs = activeSegments();
+  const double rad = activeRadius();
+  const double step = gridStep();
+  const double effRad = effectiveBevelRadius(rad, m_snapToGrid, step);
+
+  m_hasPreviewCacheKey = true;
+  m_cachedPreviewSegments = segs;
+  m_cachedPreviewRadius = effRad;
+  m_cachedPreviewSnap = m_snapToGrid;
+  m_cachedPreviewGridStep = step;
+
+  if (!hasSelectedEdges() || effRad <= 1e-4)
   {
     return;
   }
@@ -567,8 +1012,11 @@ void BevelTool::updatePreview()
   const auto& map = m_document.map();
   const auto mapFormat = map.worldNode().mapFormat();
   const auto& worldBounds = map.worldBounds();
-  const double step = gridStep();
   const bool uvLock = pref(Preferences::UvLock);
+
+  bool hasBuiltBrush = false;
+  int builtBrushSegments = segs;
+  double builtBrushRadius = effRad;
 
   // Group brush edges per brush node
   std::unordered_map<mdl::BrushNode*, std::vector<vm::segment3d>> brushEdgeMap;
@@ -582,18 +1030,29 @@ void BevelTool::updatePreview()
 
   for (const auto& [brushNode, edges] : brushEdgeMap)
   {
-    mdl::bevelBrushEdges(
+    mdl::bevelBrushEdgesDetailed(
       brushNode->brush(),
       edges,
-      m_segments,
-      m_radius,
+      segs,
+      rad,
       m_snapToGrid,
       step,
       mapFormat,
       worldBounds,
       uvLock)
-      | kdl::transform([&](mdl::Brush beveledBrush) {
-          auto previewNode = std::make_unique<mdl::BrushNode>(std::move(beveledBrush));
+      | kdl::transform([&](mdl::BevelBrushResult result) {
+          if (!hasBuiltBrush)
+          {
+            builtBrushSegments = result.usedSegments;
+            builtBrushRadius = result.usedRadius;
+            hasBuiltBrush = true;
+          }
+          else
+          {
+            builtBrushSegments = std::min(builtBrushSegments, result.usedSegments);
+            builtBrushRadius = std::min(builtBrushRadius, result.usedRadius);
+          }
+          auto previewNode = std::make_unique<mdl::BrushNode>(std::move(result.brush));
           m_brushRenderer->addBrush(*previewNode);
           m_previewBrushes.emplace_back(brushNode, std::move(previewNode));
         })
@@ -617,7 +1076,7 @@ void BevelTool::updatePreview()
     for (const auto side : sides)
     {
       const auto res = mdl::bevelPatchEdge(
-        currentPatch, side, m_segments, m_radius, m_snapToGrid, step, worldBounds);
+        currentPatch, side, segs, rad, m_snapToGrid, step, worldBounds);
       if (res.is_success())
       {
         currentPatch = res.value();
@@ -632,12 +1091,27 @@ void BevelTool::updatePreview()
     }
   }
 
+  if (hasBuiltBrush)
+  {
+    m_previewSegments = builtBrushSegments;
+    m_previewRadius = builtBrushRadius;
+  }
+  else if (!m_previewPatches.empty())
+  {
+    m_previewSegments = segs;
+    m_previewRadius = effRad;
+  }
+  else
+  {
+    m_previewFailed = true;
+  }
+
   m_peerBrushRenderer->clear();
   m_peerPatchRenderer->clear();
   m_hasPeerBrushes = false;
   m_hasPeerPatches = false;
 
-  if (!m_previewBrushes.empty() || !m_previewPatches.empty())
+  if (hideOriginalSelectionForPreview())
   {
     std::unordered_set<const mdl::BrushNode*> beveledBrushes;
     for (const auto& [orig, prev] : m_previewBrushes)
@@ -744,6 +1218,10 @@ void BevelTool::render(
     {
       renderService.renderLine(
         vm::vec3f{entry.segment.start()}, vm::vec3f{entry.segment.end()});
+      if (isEndOnIn2D(renderContext, entry.segment))
+      {
+        renderService.renderHandle(vm::vec3f{entry.segment.center()});
+      }
     }
 
     for (const auto& entry : m_selectedPatchEdges)
@@ -752,7 +1230,7 @@ void BevelTool::render(
       {
         continue;
       }
-      for (const auto& edgeInfo : mdl::openPatchOuterEdges(*entry.patchNode))
+      for (const auto& edgeInfo : cachedPatchOuterEdges(*entry.patchNode))
       {
         if (edgeInfo.side == entry.side && edgeInfo.polyline.size() >= 2u)
         {
@@ -769,9 +1247,11 @@ void BevelTool::render(
 
     // Highlight hovered edge under cursor
     using namespace mdl::HitFilters;
-    if (const auto& hit = pickResult.first(type(BrushEdgeHitType | PatchEdgeHitType));
-        hit.isMatch())
+    if (
+      !m_dragging
+      && pickResult.first(type(BrushEdgeHitType | PatchEdgeHitType)).isMatch())
     {
+      const auto& hit = pickResult.first(type(BrushEdgeHitType | PatchEdgeHitType));
       renderService.setLineWidth(4.0f);
       renderService.setForegroundColor(pref(Preferences::SelectedHandleColor));
       if (hit.hasType(BrushEdgeHitType))
@@ -779,13 +1259,17 @@ void BevelTool::render(
         const auto& edgeData = hit.target<BevelBrushEdge>();
         renderService.renderLine(
           vm::vec3f{edgeData.segment.start()}, vm::vec3f{edgeData.segment.end()});
+        if (isEndOnIn2D(renderContext, edgeData.segment))
+        {
+          renderService.renderHandleHighlight(vm::vec3f{edgeData.segment.center()});
+        }
       }
       else if (hit.hasType(PatchEdgeHitType))
       {
         const auto& patchData = hit.target<BevelPatchEdge>();
         if (patchData.patchNode)
         {
-          for (const auto& edgeInfo : mdl::openPatchOuterEdges(*patchData.patchNode))
+          for (const auto& edgeInfo : cachedPatchOuterEdges(*patchData.patchNode))
           {
             if (edgeInfo.side == patchData.side && edgeInfo.polyline.size() >= 2u)
             {
@@ -803,16 +1287,36 @@ void BevelTool::render(
     }
   }
 
-  if (m_dragging || hasPreview())
+  if (!m_dragging && hasPreview())
   {
     renderService.setForegroundColor(pref(Preferences::InfoOverlayTextColor));
     renderService.setBackgroundColor(pref(Preferences::InfoOverlayBackgroundColor));
     renderService.renderHeadsUp(fmt::format(
-      "Bevel: {} segments | Radius: {:.1f} u{}",
-      m_segments,
-      m_radius,
+      "Bevel: {} steps | Radius: {:.1f} u{} | Drag edge to pull (Wheel = steps), "
+      "Shift+Click = apply preset",
+      previewSegments(),
+      previewRadius(),
       m_snapToGrid ? " [Grid]" : ""));
   }
+  else if (!m_dragging && m_previewFailed)
+  {
+    renderService.setForegroundColor(pref(Preferences::InfoOverlayTextColor));
+    renderService.setBackgroundColor(pref(Preferences::InfoOverlayBackgroundColor));
+    renderService.renderHeadsUp("Bevel: no bevel here");
+  }
+}
+
+const std::vector<mdl::PatchOuterEdgeInfo>& BevelTool::cachedPatchOuterEdges(
+  const mdl::PatchNode& patchNode) const
+{
+  const auto it = m_patchOuterEdgeCache.find(&patchNode);
+  if (it != m_patchOuterEdgeCache.end())
+  {
+    return it->second;
+  }
+  const auto inserted =
+    m_patchOuterEdgeCache.emplace(&patchNode, mdl::openPatchOuterEdges(patchNode)).first;
+  return inserted->second;
 }
 
 void BevelTool::connectObservers()
@@ -823,33 +1327,53 @@ void BevelTool::connectObservers()
     this, &BevelTool::selectionDidChange);
   m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
     this, &BevelTool::nodesWillBeRemoved);
+  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
+    this, &BevelTool::nodesDidChange);
 }
 
 void BevelTool::documentWasLoaded()
 {
   m_dragging = false;
+  m_dragSegments = MinSegments;
+  m_dragRadius = 0.0;
+  m_lastBevelAllSummary = {};
+  m_patchOuterEdgeCache.clear();
   clearSelection();
 }
 
 void BevelTool::selectionDidChange(const mdl::SelectionChange&)
 {
+  m_patchOuterEdgeCache.clear();
   if (!m_dragging)
   {
+    const bool hadStatus = !m_lastBevelAllSummary.message.empty();
+    m_lastBevelAllSummary = {};
     clearPreview();
     pruneInvalidSelections();
+    if (hadStatus)
+    {
+      parametersDidChangeNotifier();
+    }
     refreshViews();
   }
 }
 
 void BevelTool::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)
 {
+  m_patchOuterEdgeCache.clear();
   std::unordered_set<const mdl::Node*> removed{nodes.begin(), nodes.end()};
-  std::erase_if(m_selectedBrushEdges, [&](const auto& entry) {
-    return removed.contains(entry.brushNode);
+  const auto erasedBrushes = std::erase_if(m_selectedBrushEdges, [&](const auto& entry) {
+    return !entry.brushNode || removed.contains(entry.brushNode)
+           || entry.brushNode->isDescendantOf(nodes);
   });
-  std::erase_if(m_selectedPatchEdges, [&](const auto& entry) {
-    return removed.contains(entry.patchNode);
+  const auto erasedPatches = std::erase_if(m_selectedPatchEdges, [&](const auto& entry) {
+    return !entry.patchNode || removed.contains(entry.patchNode)
+           || entry.patchNode->isDescendantOf(nodes);
   });
+  if (erasedBrushes > 0u || erasedPatches > 0u)
+  {
+    selectionDidChangeNotifier();
+  }
   if (m_dragging)
   {
     cancelDrag();
@@ -857,7 +1381,56 @@ void BevelTool::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)
   else
   {
     clearPreview();
+    refreshViews();
   }
+}
+
+void BevelTool::nodesDidChange(const std::vector<mdl::Node*>& nodes)
+{
+  m_patchOuterEdgeCache.clear();
+  if (m_dragging)
+  {
+    cancelDrag();
+    pruneInvalidSelections();
+    return;
+  }
+
+  const bool hadPreview = hasPreview() || m_previewFailed;
+  if (!hasSelectedEdges() && !hadPreview)
+  {
+    return;
+  }
+
+  std::unordered_set<const mdl::Node*> changed{nodes.begin(), nodes.end()};
+  const auto affectsNode = [&](const mdl::Node* node) {
+    return !node || changed.contains(node) || node->isDescendantOf(nodes);
+  };
+
+  const bool affectsSelection =
+    std::ranges::any_of(
+      m_selectedBrushEdges,
+      [&](const auto& entry) { return affectsNode(entry.brushNode); })
+    || std::ranges::any_of(
+      m_selectedPatchEdges,
+      [&](const auto& entry) { return affectsNode(entry.patchNode); })
+    || std::ranges::any_of(
+      m_previewBrushes,
+      [&](const auto& entry) { return affectsNode(entry.first); })
+    || std::ranges::any_of(
+      m_previewPatches, [&](const auto& entry) { return affectsNode(entry.first); });
+
+  if (!affectsSelection)
+  {
+    return;
+  }
+
+  clearPreview();
+  pruneInvalidSelections();
+  if (hadPreview && hasSelectedEdges())
+  {
+    updatePreview();
+  }
+  refreshViews();
 }
 
 void BevelTool::pruneInvalidSelections()
@@ -868,16 +1441,21 @@ void BevelTool::pruneInvalidSelections()
   std::unordered_set<const mdl::PatchNode*> selPatches{
     selection.patches.begin(), selection.patches.end()};
 
-  const bool hadAny = hasSelectedEdges();
-  std::erase_if(m_selectedBrushEdges, [&](const auto& entry) {
+  const auto erasedBrushes = std::erase_if(m_selectedBrushEdges, [&](const auto& entry) {
     return !entry.brushNode || !selBrushes.contains(entry.brushNode)
            || !entry.brushNode->brush().hasEdge(entry.segment, 0.05);
   });
-  std::erase_if(m_selectedPatchEdges, [&](const auto& entry) {
-    return !entry.patchNode || !selPatches.contains(entry.patchNode);
+  const auto erasedPatches = std::erase_if(m_selectedPatchEdges, [&](const auto& entry) {
+    if (!entry.patchNode || !selPatches.contains(entry.patchNode))
+    {
+      return true;
+    }
+    const auto& outerEdges = cachedPatchOuterEdges(*entry.patchNode);
+    return std::ranges::none_of(
+      outerEdges, [&](const auto& info) { return info.side == entry.side; });
   });
 
-  if (hadAny)
+  if (erasedBrushes > 0u || erasedPatches > 0u)
   {
     selectionDidChangeNotifier();
   }

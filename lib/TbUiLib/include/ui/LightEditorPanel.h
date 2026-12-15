@@ -41,8 +41,11 @@ struct LightProperties;
 
 namespace tb::ui
 {
+class AppController;
+class LightPresetsPage;
 class MapDocument;
 class SignalDelayer;
+class TabBook;
 
 /**
  * The sidebar panel that edits id Tech 4 lights. It applies to games whose config sets
@@ -79,8 +82,14 @@ class LightEditorPanel : public SidebarPanel
 private:
   struct Controls;
 
+  AppController& m_appController;
   MapDocument& m_document;
   MapViewToolBox& m_toolBox;
+
+  QStackedWidget* m_rootStack = nullptr;
+  QLabel* m_noLightEditorLabel = nullptr;
+  TabBook* m_modeTabs = nullptr;
+  LightPresetsPage* m_presetsPage = nullptr;
 
   QStackedWidget* m_stack = nullptr;
   QLabel* m_messageLabel = nullptr;

@@ -52,11 +52,13 @@ class CompilationRun : public QObject
   Q_OBJECT
 private:
   CompilationRunner* m_currentRun{nullptr};
+  bool m_lastRunSucceeded{false};
 
 public:
   ~CompilationRun() override;
 
   bool running() const;
+  bool lastRunSucceeded() const;
   Result<void> run(
     const mdl::CompilationProfile& profile,
     const mdl::Map& map,

@@ -49,23 +49,40 @@
 
 #include "kd/contracts.h"
 
+#include <utility>
+
 namespace tb::ui
 {
 
 CompilationDialog::CompilationDialog(
   AppController& appController,
   MapDocument& document,
-  const gl::PerspectiveCamera& camera,
+  CameraProviderFn cameraProvider,
   QWidget* parent)
   : QDialog{parent}
   , m_appController{appController}
   , m_document{document}
-  , m_camera{camera}
+  , m_cameraProvider{std::move(cameraProvider)}
 {
+  contract_assert(static_cast<bool>(m_cameraProvider));
+
   createGui();
   setMinimumSize(600, 300);
   resize(800, 600);
   updateCompileButtons();
+}
+
+CompilationDialog::CompilationDialog(
+  AppController& appController,
+  MapDocument& document,
+  const gl::PerspectiveCamera& camera,
+  QWidget* parent)
+  : CompilationDialog{
+      appController,
+      document,
+      [&camera]() -> const gl::PerspectiveCamera& { return camera; },
+      parent}
+{
 }
 
 bool CompilationDialog::selectProfile(const mdl::CompilationProfile& profile)
@@ -84,6 +101,11 @@ void CompilationDialog::runSelectedProfile()
   {
     startCompilation(false);
   }
+}
+
+bool CompilationDialog::running() const
+{
+  return m_run.running();
 }
 
 void CompilationDialog::createGui()
@@ -204,6 +226,14 @@ void CompilationDialog::updateCompileButtons()
 
 void CompilationDialog::startCompilation(const bool test)
 {
+  if (const auto* mapWindow = qobject_cast<const MapWindow*>(parentWidget());
+      mapWindow && mapWindow->isQuickCompileRunning())
+  {
+    m_output->setText(
+      tr("Compilation aborted: Compile and Launch is already running."));
+    return;
+  }
+
   saveProfile();
 
   if (const auto saveRes = m_document.map().waitForPendingSaves(); !saveRes)
@@ -233,8 +263,9 @@ Result<void> CompilationDialog::runProfile(
   const mdl::CompilationProfile& profile, const bool test)
 {
   const auto& map = m_document.map();
-  return test ? m_run.test(profile, map, m_camera, m_output)
-              : m_run.run(profile, map, m_camera, m_output);
+  const auto& camera = m_cameraProvider();
+  return test ? m_run.test(profile, map, camera, m_output)
+              : m_run.run(profile, map, camera, m_output);
 }
 
 void CompilationDialog::stopCompilation()

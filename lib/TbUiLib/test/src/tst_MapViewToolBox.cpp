@@ -33,14 +33,18 @@
 #include "mdl/MapFixture.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/NodeHandleManager.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
 #include "ui/AssembleBrushTool.h"
 #include "ui/AssemblePatchTool.h"
 #include "ui/CatchConfig.h"
 #include "ui/ClipTool.h" // IWYU pragma: keep
 #include "ui/ControlPointTool.h"
+#include "ui/CurveShapeTool.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/EdgeTool.h"
+#include "ui/EdgeToolController.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
 #include "ui/GestureTracker.h"
@@ -52,6 +56,7 @@
 #include "ui/MarqueeSelectTool.h"
 #include "ui/MoveObjectsTool.h"
 #include "ui/RotateTool.h" // IWYU pragma: keep
+#include "ui/RotateToolController.h"
 #include "ui/ScaleTool.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
@@ -61,9 +66,13 @@
 
 #include "kd/result.h"
 
+#include "vm/approx.h"
 #include "vm/bbox.h"
+#include "vm/plane.h"
 #include "vm/ray.h"
+#include "vm/segment.h"
 #include "vm/vec.h"
+#include "vm/vec_io.h" // IWYU pragma: keep
 
 #include <functional>
 #include <memory>
@@ -138,7 +147,7 @@ TEST_CASE("MapViewToolBox")
       CHECK(handles.active());
       toolBox.toggleTool(lightVolumeTool);
 
-      // the clip tool needs selected brushes, the sweep tool selected faces
+      // the clip and sweep tools need selected brushes
       auto& map = document.map();
       auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
       auto* brushNode = new mdl::BrushNode{
@@ -149,10 +158,6 @@ TEST_CASE("MapViewToolBox")
         mdl::deselectAll(map);
         mdl::selectNodes(map, {brushNode});
       };
-      const auto selectFace = [&]() {
-        mdl::deselectAll(map);
-        mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, 0}});
-      };
       const auto selectNothing = [&]() { mdl::deselectAll(map); };
 
       for (const auto& [modalTool, select] :
@@ -160,14 +165,15 @@ TEST_CASE("MapViewToolBox")
              {&toolBox.rotateTool(), selectNothing},
              {&toolBox.scaleTool(), selectNothing},
              {&toolBox.shearTool(), selectNothing},
-             {&toolBox.sweepTool(), selectFace},
+             {&toolBox.sweepTool(), selectBrush},
              {&toolBox.vertexTool(), selectNothing},
              {&toolBox.edgeTool(), selectNothing},
              {&toolBox.faceTool(), selectNothing},
              {&toolBox.controlPointTool(), selectNothing},
              {&toolBox.clipTool(), selectBrush},
              {&toolBox.assembleBrushTool(), selectNothing},
-             {&toolBox.assemblePatchTool(), selectNothing}})
+             {&toolBox.assemblePatchTool(), selectNothing},
+             {&toolBox.curveShapeTool(), selectNothing}})
       {
         select();
         toolBox.toggleTool(*modalTool);
@@ -462,6 +468,186 @@ TEST_CASE("MapViewToolBox")
     toolBox.toggleAssembleBrushTool();
     CHECK_FALSE(toolBox.assemblePatchToolActive());
     CHECK(toolBox.assembleBrushToolActive());
+  }
+
+  SECTION("curveShapeTool exclusivity, editor context, tool page, and tool undo routing")
+  {
+    auto& map = document.map();
+    const auto* selectPage = toolPageLayout->currentWidget();
+    REQUIRE(selectPage != nullptr);
+
+    toolBox.toggleCurveShapeTool();
+    REQUIRE(toolBox.curveShapeToolActive());
+    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK_FALSE(toolBox.moveObjectsTool().active());
+    CHECK_FALSE(toolBox.extrudeTool().active());
+    CHECK(map.editorContext().blockSelection());
+
+    // Shows CurveShapeToolPage (neither empty page at index 0 nor resting Select page)
+    CHECK(toolPageLayout->currentIndex() != 0);
+    CHECK(toolPageLayout->currentWidget() != selectPage);
+
+    // Local undo/redo routing through MapViewToolBox
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(toolBox.curveShapeTool().addPoint({0.0, 0.0, 0.0}, xyPlane));
+    CHECK(toolBox.canUndoTool());
+    REQUIRE(toolBox.toolUndoCommandName() != nullptr);
+    REQUIRE(toolBox.undoTool());
+    CHECK(toolBox.curveShapeTool().points().empty());
+    CHECK(toolBox.canRedoTool());
+    REQUIRE(toolBox.redoTool());
+    CHECK(toolBox.curveShapeTool().points().size() == 1u);
+
+    // Exclusive with both group 1 (rotate) and group 2 (vertex)
+    toolBox.toggleTool(toolBox.vertexTool());
+    CHECK(toolBox.vertexToolActive());
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+    CHECK_FALSE(map.editorContext().blockSelection());
+
+    toolBox.toggleCurveShapeTool();
+    CHECK(toolBox.curveShapeToolActive());
+    CHECK_FALSE(toolBox.vertexToolActive());
+
+    toolBox.toggleTool(toolBox.rotateTool());
+    CHECK(toolBox.rotateToolActive());
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+  }
+
+  SECTION("rotateTool coexists with vertex, edge, and face tools")
+  {
+    auto& map = document.map();
+    auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "material")
+      | kdl::value()};
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode}}}).empty());
+    mdl::selectNodes(map, {brushNode});
+
+    auto chain = ToolChain{};
+    chain.append(std::make_unique<RotateToolController3D>(toolBox.rotateTool()));
+    chain.append(std::make_unique<EdgeToolController>(toolBox.edgeTool()));
+
+    SECTION("EdgeTool then RotateTool: coexistence and Esc order")
+    {
+      toolBox.toggleEdgeTool();
+      REQUIRE(toolBox.edgeToolActive());
+
+      const auto edge = mdl::EdgeHandle{vm::segment3d{{0, 0, 64}, {64, 0, 64}}};
+      map.nodeHandles().selectHandle<mdl::EdgeHandle>(edge);
+      toolBox.edgeTool().notifyToolHandleSelectionChanged();
+
+      toolBox.toggleRotateTool();
+      CHECK(toolBox.edgeToolActive());
+      CHECK(toolBox.rotateToolActive());
+      CHECK(map.nodeHandles().isHandleSelected<mdl::EdgeHandle>(edge));
+      CHECK(toolBox.rotateTool().componentMode() == RotateTool::ComponentMode::Edge);
+      CHECK(toolBox.rotateTool().hasVisibleHandle());
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{32, 0, 64}});
+
+      // First Esc closes only RotateTool; EdgeTool and its edge selection remain intact
+      CHECK(toolBox.cancel(chain));
+      CHECK_FALSE(toolBox.rotateToolActive());
+      CHECK(toolBox.edgeToolActive());
+      CHECK(map.nodeHandles().isHandleSelected<mdl::EdgeHandle>(edge));
+
+      // Second Esc deselects handles; EdgeTool stays active
+      CHECK(toolBox.cancel(chain));
+      CHECK(toolBox.edgeToolActive());
+      CHECK_FALSE(map.nodeHandles().anyHandleSelected<mdl::EdgeHandle>());
+
+      // Third Esc closes EdgeTool
+      CHECK(toolBox.cancel(chain));
+      CHECK_FALSE(toolBox.edgeToolActive());
+    }
+
+    SECTION("RotateTool then EdgeTool: first Esc and deactivateCurrentTool close RotateTool")
+    {
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.rotateToolActive());
+
+      toolBox.toggleEdgeTool();
+      CHECK(toolBox.rotateToolActive());
+      CHECK(toolBox.edgeToolActive());
+      CHECK(toolBox.rotateTool().componentMode() == RotateTool::ComponentMode::Edge);
+      CHECK_FALSE(toolBox.rotateTool().hasVisibleHandle());
+
+      const auto edge = mdl::EdgeHandle{vm::segment3d{{0, 0, 64}, {64, 0, 64}}};
+      map.nodeHandles().selectHandle<mdl::EdgeHandle>(edge);
+      toolBox.edgeTool().notifyToolHandleSelectionChanged();
+      CHECK(toolBox.rotateTool().hasVisibleHandle());
+
+      // First Esc closes RotateTool even though RotateTool was activated before EdgeTool
+      CHECK(toolBox.cancel(chain));
+      CHECK_FALSE(toolBox.rotateToolActive());
+      CHECK(toolBox.edgeToolActive());
+      CHECK(map.nodeHandles().isHandleSelected<mdl::EdgeHandle>(edge));
+
+      // Re-open RotateTool, then verify deactivateCurrentTool() also closes RotateTool first
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.rotateToolActive());
+      CHECK(toolBox.deactivateCurrentTool());
+      CHECK_FALSE(toolBox.rotateToolActive());
+      CHECK(toolBox.edgeToolActive());
+      CHECK(map.nodeHandles().isHandleSelected<mdl::EdgeHandle>(edge));
+    }
+
+    SECTION("FaceTool and VertexTool coexist with RotateTool")
+    {
+      toolBox.toggleFaceTool();
+      toolBox.toggleRotateTool();
+      CHECK(toolBox.faceToolActive());
+      CHECK(toolBox.rotateToolActive());
+      CHECK(toolBox.rotateTool().componentMode() == RotateTool::ComponentMode::Face);
+
+      // Switching from FaceTool to VertexTool keeps RotateTool active
+      toolBox.toggleVertexTool();
+      CHECK_FALSE(toolBox.faceToolActive());
+      CHECK(toolBox.vertexToolActive());
+      CHECK(toolBox.rotateToolActive());
+      CHECK(toolBox.rotateTool().componentMode() == RotateTool::ComponentMode::Vertex);
+    }
+
+    SECTION("scaleTool, shearTool, and sweepTool remain exclusive with edgeTool and faceTool")
+    {
+      toolBox.toggleEdgeTool();
+      REQUIRE(toolBox.edgeToolActive());
+
+      toolBox.toggleScaleTool();
+      CHECK(toolBox.scaleToolActive());
+      CHECK_FALSE(toolBox.edgeToolActive());
+
+      toolBox.toggleFaceTool();
+      CHECK(toolBox.faceToolActive());
+      CHECK_FALSE(toolBox.scaleToolActive());
+
+      toolBox.toggleShearTool();
+      CHECK(toolBox.shearToolActive());
+      CHECK_FALSE(toolBox.faceToolActive());
+
+      toolBox.toggleEdgeTool();
+      CHECK(toolBox.edgeToolActive());
+      CHECK_FALSE(toolBox.shearToolActive());
+
+      toolBox.toggleSweepTool();
+      CHECK(toolBox.sweepToolActive());
+      CHECK_FALSE(toolBox.edgeToolActive());
+
+      // sweepTool is also exclusive with vertexTool
+      toolBox.toggleVertexTool();
+      CHECK(toolBox.vertexToolActive());
+      CHECK_FALSE(toolBox.sweepToolActive());
+
+      toolBox.toggleSweepTool();
+      CHECK(toolBox.sweepToolActive());
+      CHECK_FALSE(toolBox.vertexToolActive());
+      toolBox.toggleSweepTool();
+      CHECK_FALSE(toolBox.sweepToolActive());
+
+      // face selection alone does not allow toggling Sweep
+      mdl::deselectAll(map);
+      mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, 0}});
+      CHECK_FALSE(toolBox.canToggleSweepTool());
+    }
   }
 }
 

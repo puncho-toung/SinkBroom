@@ -94,6 +94,7 @@ void EntityBrowser::createGui(AppController& appController)
   m_groupButton = new QPushButton{tr("Group")};
   m_groupButton->setToolTip(tr("Group entity definitions by category"));
   m_groupButton->setCheckable(true);
+  m_groupButton->setChecked(true);
   connect(m_groupButton, &QAbstractButton::clicked, this, [&]() {
     m_view->setGroup(m_groupButton->isChecked());
   });
@@ -106,7 +107,7 @@ void EntityBrowser::createGui(AppController& appController)
   });
 
   m_filterBox = createSearchBox();
-  connect(m_filterBox, &QLineEdit::textEdited, this, [&]() {
+  connect(m_filterBox, &QLineEdit::textChanged, this, [&]() {
     m_view->setFilterText(m_filterBox->text().toStdString());
   });
 

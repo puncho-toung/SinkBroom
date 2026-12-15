@@ -1046,6 +1046,12 @@ fogs/defaulted
             findMaterial(materialCollections, "test/some_shader");
           REQUIRE(shaderMaterial != nullptr);
           CHECK_FALSE(shaderMaterial->previewImageMissing());
+          CHECK(shaderMaterial->declFile() == "scripts/test.shader");
+
+          const auto* imageMaterial =
+            findMaterial(materialCollections, "test/editor_image");
+          REQUIRE(imageMaterial != nullptr);
+          CHECK(imageMaterial->declFile().empty());
         }
 
         SECTION("Shader overrides image of same name")
@@ -1376,6 +1382,7 @@ fogs/defaulted
     {
       CAPTURE(name);
       CHECK_FALSE(material(name).previewImageMissing());
+      CHECK(material(name).declFile() == "materials/tb_test.mtr");
     }
 
     REQUIRE(material("tb_test/dds").texture() != nullptr);

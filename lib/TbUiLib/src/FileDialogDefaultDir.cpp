@@ -46,6 +46,8 @@ QString fileDialogDirToString(const FileDialogDir dir)
     return "EntityDefinition";
   case FileDialogDir::GamePath:
     return "GamePath";
+  case FileDialogDir::LightPresets:
+    return "LightPresets";
     switchDefault();
   }
 }

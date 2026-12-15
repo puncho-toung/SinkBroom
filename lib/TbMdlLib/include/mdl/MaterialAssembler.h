@@ -103,6 +103,8 @@ struct MaterialAssemblerSpec
   std::array<img::ImageFilterParams, MaterialComponentSlotCount> filters;
   std::array<img::ChannelAdjustParams, RmaoChannelCount> rmaoChannels;
   std::array<std::filesystem::path, MaterialComponentSlotCount> sourcePaths;
+  std::string mtrFile; // .mtr filename under materials/ this material was loaded from or last saved to
+  std::filesystem::path loadedMtrPath; // full disk path loaded from or last saved to (empty if new)
 
   bool operator==(const MaterialAssemblerSpec&) const = default;
 };
@@ -133,6 +135,8 @@ struct MaterialAssemblerImages
 struct SavedMaterialResult
 {
   std::filesystem::path mtrPath;
+  std::optional<std::filesystem::path> movedFromMtrPath;
+  std::optional<std::filesystem::path> untouchedSourceMtrPath;
   std::string declPath; // e.g. "textures/crypt/walls/stone"
   std::vector<std::filesystem::path> writtenImagePaths;
 };
@@ -141,6 +145,8 @@ struct LoadedMaterialResult
 {
   MaterialAssemblerSpec spec;
   MaterialAssemblerImages images;
+  std::string loadedDeclPath; // exact decl name in the source file before normalization
+  std::string loadedDeclText; // exact decl slice from name line to closing brace
 };
 
 /**
@@ -191,6 +197,57 @@ std::string materialDeclPath(std::string_view folder, std::string_view name);
  * Both RBDOOM-3-BFG and TrenchBroom scan `materials/` non-recursively.
  */
 std::string materialMtrFilename(std::string_view folder, std::string_view name);
+
+/**
+ * Sanitizes a `.mtr` filename: keeps lowercase `[a-z0-9_-]` and appends `.mtr`.
+ * Refuses names containing folder separators (`/` or `\`), returning an empty string.
+ */
+std::string sanitizeMtrFileName(std::string_view raw);
+
+/**
+ * Lists the `*.mtr` filenames directly under `<modRoot>/materials/`, sorted ignoring case.
+ */
+std::vector<std::string> listMaterialMtrFiles(const std::filesystem::path& modRoot);
+
+/**
+ * Lists material declaration names in a `.mtr` text in file order, skipping non-material
+ * decls such as `table`, `skin`, and `particle`.
+ */
+std::vector<std::string> listMaterialDeclNames(std::string_view mtrText);
+
+/**
+ * Returns the exact text of the material decl named `declPath` (case-insensitive) in
+ * `mtrText` (from its name line to its closing brace), or nullopt when absent.
+ */
+std::optional<std::string> materialDeclText(
+  std::string_view mtrText, std::string_view declPath);
+
+/**
+ * Returns the trimmed lines of `existingDeclText` (omitting empty lines and lines that
+ * are only a brace) that occur nowhere in `newDeclText`, compared trimmed with runs of
+ * whitespace folded to one space and without regard to case.
+ */
+std::vector<std::string> materialDeclLinesLost(
+  std::string_view existingDeclText, std::string_view newDeclText);
+
+/**
+ * Replaces the material decl named `declPath` (case-insensitive) in place, or appends it
+ * after one empty line if absent. Every other byte of `mtrText` stays unchanged; inserted
+ * text uses the file's own line endings.
+ */
+std::string upsertMaterialDecl(
+  std::string_view mtrText, std::string_view declPath, std::string_view declText);
+
+/**
+ * Removes the material decl named `declPath` (case-insensitive) along with the empty line
+ * before it. Returns `mtrText` unchanged when the decl is not present.
+ */
+std::string removeMaterialDecl(std::string_view mtrText, std::string_view declPath);
+
+/**
+ * Returns true if `mtrText` contains only whitespace and comments (no decls left).
+ */
+bool mtrTextHasNoDecl(std::string_view mtrText);
 
 /**
  * Returns the relative texture path (without `.png` extension) for a suffixed image.
@@ -245,14 +302,19 @@ Result<img::Image> loadImageFromDiskPath(const std::filesystem::path& path);
 
 /**
  * Bakes all active component images (with filters applied and RMAO packed) into
- * auto-named PNG files under `<modRoot>/textures/<folder>/` and writes the `.mtr`
- * declaration flat under `<modRoot>/materials/<flat_name>.mtr`.
+ * auto-named PNG files under `<modRoot>/textures/<folder>/` and atomically upserts the
+ * `.mtr` declaration into `<modRoot>/materials/<mtrFileName>` (or the default flat
+ * filename when `mtrFileName` is empty). If `spec.loadedMtrPath` lies directly inside
+ * `<modRoot>/materials/` and names a different `.mtr` file, the decl is removed from that
+ * old file (atomically, or deleting the file if no decls remain). Files outside
+ * `<modRoot>/materials/` are never modified.
  * Never modifies external source files referenced in `spec.sourcePaths`.
  */
 Result<SavedMaterialResult> saveAssembledMaterial(
   const std::filesystem::path& modRoot,
   const MaterialAssemblerSpec& spec,
-  const MaterialAssemblerImages& images);
+  const MaterialAssemblerImages& images,
+  std::string mtrFileName = {});
 
 /**
  * Lists existing relative subfolders under `<modRoot>/textures/` (sorted, forward-slashed).
@@ -261,8 +323,13 @@ std::vector<std::string> listExistingMaterialFolders(const std::filesystem::path
 
 /**
  * Loads an existing `.mtr` file and its referenced textures back into a spec + image set.
+ * When `declName` is provided, loads that material decl; otherwise loads the first
+ * material decl in the file. Remembers the full path in `spec.loadedMtrPath`, and sets
+ * `spec.mtrFile` when the file lies directly inside `<modRoot>/materials/`.
  */
 Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
-  const std::filesystem::path& modRoot, const std::filesystem::path& mtrPath);
+  const std::filesystem::path& modRoot,
+  const std::filesystem::path& mtrPath,
+  std::optional<std::string> declName = std::nullopt);
 
 } // namespace tb::mdl

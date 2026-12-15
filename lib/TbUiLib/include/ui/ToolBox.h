@@ -116,7 +116,7 @@ public: // event handling
   void gestureRotate(const InputState& inputState);
   void endGesture(const InputState& inputState);
 
-  bool cancel(ToolChain& chain);
+  virtual bool cancel(ToolChain& chain);
 
 public: // tool management
   template <typename... T>
@@ -142,7 +142,7 @@ public: // tool management
   }
 
   void toggleTool(Tool& tool);
-  bool deactivateCurrentTool();
+  virtual bool deactivateCurrentTool();
   void deactivateAllTools();
   bool hasActiveModalTool() const;
 

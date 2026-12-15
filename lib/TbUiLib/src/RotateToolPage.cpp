@@ -69,6 +69,9 @@ void RotateToolPage::connectObservers()
     m_document.selectionDidChangeNotifier.connect([&](const auto&) { updateGui(); });
 
   m_notifierConnection +=
+    m_tool.targetDidChangeNotifier.connect([&]() { updateGui(); });
+
+  m_notifierConnection +=
     m_tool.rotationCenterDidChangeNotifier.connect([&](const auto& center) {
       m_recentlyUsedCentersList->setCurrentText(toString(center));
     });
@@ -109,16 +112,20 @@ void RotateToolPage::connectObservers()
 
 void RotateToolPage::createGui()
 {
+  const auto centerToolTip =
+    tr("Alt+drag the centre dot to move the pivot off a selected handle");
   auto* centerText = new QLabel{tr("Center")};
+  centerText->setToolTip(centerToolTip);
   m_recentlyUsedCentersList = new QComboBox{};
   m_recentlyUsedCentersList->setMinimumContentsLength(16);
   m_recentlyUsedCentersList->setEditable(true);
+  m_recentlyUsedCentersList->setToolTip(centerToolTip);
 
   m_resetCenterButton = new QPushButton{tr("Reset")};
   m_resetCenterButton->setToolTip(tr(
     "Reset the position of the rotate handle to the center of the current selection."));
 
-  auto* text1 = new QLabel{tr("Rotate objects")};
+  m_rotateLabel = new QLabel{tr("Rotate objects")};
   auto* text2 = new QLabel{tr("degs about")};
   auto* text3 = new QLabel{tr("axis")};
   m_angle = new SpinControl{this};
@@ -171,7 +178,7 @@ void RotateToolPage::createGui()
   layout->addSpacing(LayoutConstants::WideHMargin);
   layout->addWidget(new BorderLine{BorderLine::Direction::Vertical}, 0);
   layout->addSpacing(LayoutConstants::WideHMargin);
-  layout->addWidget(text1, 0, Qt::AlignVCenter);
+  layout->addWidget(m_rotateLabel, 0, Qt::AlignVCenter);
   layout->addSpacing(LayoutConstants::NarrowHMargin);
   layout->addWidget(m_angle, 0, Qt::AlignVCenter);
   layout->addSpacing(LayoutConstants::NarrowHMargin);
@@ -199,7 +206,23 @@ void RotateToolPage::updateGui()
   const auto& grid = map.grid();
   m_angle->setIncrements(vm::to_degrees(grid.angle()), 90.0, 1.0);
 
-  m_rotateButton->setEnabled(map.selection().hasNodes());
+  switch (m_tool.activeTargetKind())
+  {
+  case RotateTool::ComponentMode::Vertex:
+    m_rotateLabel->setText(tr("Rotate vertices"));
+    break;
+  case RotateTool::ComponentMode::Edge:
+    m_rotateLabel->setText(tr("Rotate edges"));
+    break;
+  case RotateTool::ComponentMode::Face:
+    m_rotateLabel->setText(tr("Rotate faces"));
+    break;
+  case RotateTool::ComponentMode::None:
+    m_rotateLabel->setText(tr("Rotate objects"));
+    break;
+  }
+
+  m_rotateButton->setEnabled(m_tool.hasTransformTarget());
 
   m_updateAnglePropertyAfterTransformCheckBox->setChecked(
     map.worldNode().entityPropertyConfig().updateAnglePropertyAfterTransform);
@@ -231,7 +254,7 @@ void RotateToolPage::rotateClicked()
   const auto axis = getAxis();
   const auto angle = vm::to_radians(m_angle->value());
 
-  rotateSelection(m_document.map(), center, axis, angle);
+  m_tool.applyFixedRotation(center, axis, angle);
 }
 
 void RotateToolPage::updateAnglePropertyAfterTransformClicked()

@@ -31,7 +31,8 @@ enum class FileDialogDir
   CompileTool,
   Engine,
   EntityDefinition,
-  GamePath
+  GamePath,
+  LightPresets
 };
 
 /**

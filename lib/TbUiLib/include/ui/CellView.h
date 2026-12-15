@@ -124,8 +124,11 @@ private:
   void scrollBy(int deltaY);
   bool updateTooltip(QHelpEvent* event);
 
-private:
+protected:
   QRect visibleRect() const;
+  const Group* groupTitleAt(Layout& layout, float x, float y) const;
+
+private:
   void renderContents(gl::Gl& gl) override;
   void setupGL(gl::Gl& gl);
 

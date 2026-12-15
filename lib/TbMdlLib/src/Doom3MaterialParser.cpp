@@ -767,6 +767,7 @@ void makeEngineDefaulted(Quake3Shader& shader)
   auto editorImage = std::move(shader.editorImage);
   // a fact about the decl's text, not about its contents
   const auto unterminated = shader.unterminated;
+  auto declFile = std::move(shader.declFile);
 
   // generated images such as _default are no preview images
   const auto& editorImageName = editorImage.native();
@@ -796,6 +797,7 @@ void makeEngineDefaulted(Quake3Shader& shader)
     .engineDefaulted = true,
     .referencedTables = {},
     .unterminated = unterminated,
+    .declFile = std::move(declFile),
   };
 }
 

@@ -32,6 +32,7 @@
 
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace tb
@@ -65,6 +66,13 @@ class MapDocument;
 
 using EntityGroupData = std::string;
 
+/**
+ * Returns whether an entity definition group is shown expanded in the entity browser.
+ * With an empty search, a group is open exactly when opened by hand. While searching,
+ * every group with matches is open unless closed during the active search.
+ */
+bool entityGroupOpen(bool filterActive, bool manuallyOpen, bool closedDuringSearch);
+
 struct EntityCellData
 {
   using EntityRenderer = gl::MaterialRenderer;
@@ -94,10 +102,13 @@ private:
   std::optional<el::ExpressionNode> m_defaultScaleModelExpression;
   vm::quatf m_rotation;
 
-  bool m_group = false;
+  bool m_group = true;
   bool m_hideUnused = false;
   mdl::EntityDefinitionSortOrder m_sortOrder;
   std::string m_filterText;
+  std::unordered_set<std::string> m_manuallyOpenGroups;
+  std::unordered_set<std::string> m_closedDuringSearchGroups;
+  std::vector<std::string> m_groupNames;
 
   NotifierConnection m_notifierConnection;
 
@@ -127,13 +138,18 @@ private:
   void addEntitiesToLayout(
     Layout& layout,
     const std::vector<const mdl::EntityDefinition*>& definitions,
-    const gl::FontDescriptor& font);
+    const gl::FontDescriptor& font,
+    const std::vector<std::string>& filterPatterns);
   void addEntityToLayout(
     Layout& layout,
     const mdl::EntityDefinition& definition,
-    const gl::FontDescriptor& font);
+    const gl::FontDescriptor& font,
+    const std::vector<std::string>& filterPatterns);
 
   void doClear() override;
+  void doLeftClick(Layout& layout, float x, float y) override;
+  void doLeftDoubleClick(Layout& layout, float x, float y) override;
+  void toggleGroup(const std::string& groupName);
   void doRender(gl::Gl& gl, Layout& layout, float y, float height) override;
   bool shouldRenderFocusIndicator() const override;
   const Color& getBackgroundColor() override;

@@ -46,6 +46,11 @@ bool CompilationRun::running() const
   return doIsRunning();
 }
 
+bool CompilationRun::lastRunSucceeded() const
+{
+  return m_lastRunSucceeded;
+}
+
 Result<void> CompilationRun::run(
   const mdl::CompilationProfile& profile,
   const mdl::Map& map,
@@ -89,6 +94,7 @@ Result<void> CompilationRun::run(
   contract_pre(!doIsRunning());
 
   cleanup();
+  m_lastRunSucceeded = false;
 
   return buildWorkDir(profile, map) | kdl::transform([&](const auto& workDir) {
            auto variables = CompilationVariables{map, workDir};
@@ -102,6 +108,7 @@ Result<void> CompilationRun::run(
              this,
              &CompilationRun::compilationStarted);
            connect(m_currentRun, &CompilationRunner::compilationEnded, this, [&]() {
+             m_lastRunSucceeded = m_currentRun != nullptr && m_currentRun->succeeded();
              cleanup();
              emit compilationEnded();
            });

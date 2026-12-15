@@ -287,21 +287,31 @@ public: // performing moves
                         });
 
     // Delesect all handles if any of the hit handles is not already selected.
+    auto selectionChanged = false;
     if (std::ranges::any_of(matchingHits, [&](const auto& hit) {
           return !handleManager().template isHandleSelected<HandleType>(
             hit.template target<HandleType>());
         }))
     {
       handleManager().template deselectAllHandles<HandleType>();
+      selectionChanged = true;
     }
 
     // Now select all of the hit handles.
     for (const auto& hit : matchingHits)
     {
-      handleManager().template selectHandle<HandleType>(
-        hit.template target<HandleType>());
+      const auto handle = hit.template target<HandleType>();
+      if (!handleManager().template isHandleSelected<HandleType>(handle))
+      {
+        handleManager().template selectHandle<HandleType>(handle);
+        selectionChanged = true;
+      }
     }
     refreshViews();
+    if (selectionChanged)
+    {
+      notifyToolHandleSelectionChanged();
+    }
 
     m_document.map().startTransaction(actionName(), mdl::TransactionScope::LongRunning);
 

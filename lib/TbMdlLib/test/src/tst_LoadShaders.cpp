@@ -143,6 +143,7 @@ TEST_CASE("LoadShaders")
         findShader(loadedShaders.shaders, "textures/test/duplicate");
       REQUIRE(duplicate != nullptr);
       CHECK(duplicate->editorImage == "textures/test/from_a.tga");
+      CHECK(duplicate->declFile == "scripts/a.shader");
 
       // names that differ only in case are the same name
       const auto* differentCase = findShader(loadedShaders.shaders, "textures/test/Case");
@@ -190,6 +191,7 @@ TEST_CASE("LoadShaders")
       // the files are read in sorted order, ignoring case, and the first definition wins
       const auto* duplicate = findShader(shaders, "textures/test/duplicate");
       REQUIRE(duplicate != nullptr);
+      CHECK(duplicate->declFile == "materials/a_first.mtr");
       CHECK(
         duplicate->previewImages
         == std::vector<std::filesystem::path>{"textures/test/editor_ed.tga"});
@@ -222,6 +224,7 @@ TEST_CASE("LoadShaders")
       const auto* tableUndeclared = findShader(shaders, "textures/test/table_undeclared");
       REQUIRE(tableUndeclared != nullptr);
       CHECK(tableUndeclared->engineDefaulted);
+      CHECK_FALSE(tableUndeclared->declFile.empty());
       CHECK(tableUndeclared->surfaceParms.contains("engine_defaulted"));
       CHECK(
         tableUndeclared->previewImages

@@ -19,6 +19,7 @@
 
 #include "ui/ToolBoxConnector.h"
 
+#include <QApplication>
 #include <QCursor>
 #include <QGuiApplication>
 
@@ -30,6 +31,7 @@
 
 #include "kd/contracts.h"
 
+#include <algorithm>
 #include <string>
 
 namespace tb::ui
@@ -310,13 +312,15 @@ void ToolBoxConnector::processEvent(const ScrollEvent& event)
 {
   updateModifierKeys();
   const auto scrollSource = getScrollSource(event);
+  const auto linesPerStep =
+    static_cast<float>(std::max(1, QApplication::wheelScrollLines()));
   if (event.axis == ScrollEvent::Axis::Horizontal)
   {
-    m_inputState.scroll(scrollSource, event.distance, 0.0f);
+    m_inputState.scroll(scrollSource, event.distance, 0.0f, linesPerStep);
   }
   else if (event.axis == ScrollEvent::Axis::Vertical)
   {
-    m_inputState.scroll(scrollSource, 0.0f, event.distance);
+    m_inputState.scroll(scrollSource, 0.0f, event.distance, linesPerStep);
   }
   m_toolBox->mouseScroll(*m_toolChain, m_inputState);
 

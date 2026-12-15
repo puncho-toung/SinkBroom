@@ -32,6 +32,8 @@
 
 #include <memory>
 #include <optional>
+#include <string>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -76,13 +78,23 @@ struct BevelPatchEdge
   mdl::PatchEdgeSide side = mdl::PatchEdgeSide::Top;
 };
 
+struct BevelAllSummary
+{
+  size_t brushCount = 0u;
+  size_t beveledCount = 0u;
+  size_t clampedCount = 0u;
+  size_t skippedCount = 0u;
+  std::string message;
+};
+
 /**
  * Bevel / Rounding tool for brushes and Bezier patches.
  *
- * Select one or more brush edges or patch outer edges, then hold LMB and drag:
- * - Right / Left adjusts bevel segment count (1..16)
- * - Up / Down adjusts bevel radius
- * Changes remain in preview until LMB release (deferred commit). Esc cancels cleanly.
+ * Drag any brush edge or patch outer edge across an adjacent face to pull the bevel
+ * interactively; steps scale automatically with arc length and can be nudged with the
+ * mouse wheel during the drag. Changes stay in preview until LMB release (Esc cancels).
+ * Segments and Radius hold the preloaded preset for Shift+Click quick-apply on a single
+ * edge or "Bevel All Edges" across selected brushes.
  */
 class BevelTool : public Tool
 {
@@ -99,9 +111,23 @@ private:
   double m_radius = 0.0;
   bool m_snapToGrid = true;
   bool m_dragging = false;
+  int m_dragSegments = MinSegments;
+  double m_dragRadius = 0.0;
+  int m_previewSegments = MinSegments;
+  double m_previewRadius = 0.0;
+  bool m_previewFailed = false;
+  bool m_hasPreviewCacheKey = false;
+  int m_cachedPreviewSegments = MinSegments;
+  double m_cachedPreviewRadius = 0.0;
+  bool m_cachedPreviewSnap = true;
+  double m_cachedPreviewGridStep = 0.0;
+  size_t m_previewRevision = 0u;
+  BevelAllSummary m_lastBevelAllSummary;
 
   std::vector<BevelBrushEdge> m_selectedBrushEdges;
   std::vector<BevelPatchEdge> m_selectedPatchEdges;
+  mutable std::unordered_map<const mdl::PatchNode*, std::vector<mdl::PatchOuterEdgeInfo>>
+    m_patchOuterEdgeCache;
 
   std::unique_ptr<render::BrushRenderer> m_brushRenderer;
   std::unique_ptr<render::PatchRenderer> m_patchRenderer;
@@ -142,6 +168,16 @@ public:
   void setSnapToGrid(bool snapToGrid);
 
   bool dragging() const;
+  int dragSegments() const;
+  double dragRadius() const;
+  int activeSegments() const;
+  double activeRadius() const;
+  int previewSegments() const;
+  double previewRadius() const;
+  bool previewFailed() const;
+  size_t previewRevision() const;
+  bool hasUnlockedSelectedBrushes() const;
+  const BevelAllSummary& lastBevelAllSummary() const;
   bool hasSelectedEdges() const;
   size_t selectedEdgeCount() const;
   const std::vector<BevelBrushEdge>& selectedBrushEdges() const;
@@ -162,10 +198,14 @@ public:
   std::optional<mdl::Hit> pickEdge(
     const vm::ray3d& pickRay, const gl::Camera& camera, double handleRadius) const;
 
-  void beginDrag();
+  void beginDrag(int initialSegments = MinSegments, double initialRadius = 0.0);
   void updateDrag(int segments, double radius);
   bool endDrag();
   void cancelDrag();
+
+  bool applyPreloadedBevelToEdge(const BevelBrushEdge& edge);
+  bool applyPreloadedBevelToPatchEdge(const BevelPatchEdge& edge);
+  bool bevelAllEdges();
 
   bool applyBevel();
   bool cancel();
@@ -181,10 +221,14 @@ public:
     const mdl::PickResult& pickResult) const;
 
 private:
+  bool commitPreview();
+  const std::vector<mdl::PatchOuterEdgeInfo>& cachedPatchOuterEdges(
+    const mdl::PatchNode& patchNode) const;
   void connectObservers();
   void documentWasLoaded();
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
   void pruneInvalidSelections();
 };
 

@@ -146,6 +146,9 @@ public:
   // centerScale/shear/rotate) or clamp flag (clamp/zeroclamp/alphazeroclamp).
   bool hasStageTransform = false;
   bool hasClampedStage = false;
+  // The script file this record was parsed from (e.g. "materials/base_wall.mtr"), set
+  // when loading shader files from disk.
+  std::filesystem::path declFile;
 
 public:
   Quake3ShaderStage& addStage();
@@ -164,7 +167,8 @@ public:
     previewImages,
     engineDefaulted,
     referencedTables,
-    unterminated);
+    unterminated,
+    declFile);
 };
 
 std::ostream& operator<<(std::ostream& lhs, Quake3ShaderStage::Lighting rhs);

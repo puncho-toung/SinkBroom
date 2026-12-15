@@ -276,7 +276,7 @@ bool ToolChain::cancel()
   {
     return false;
   }
-  if (m_tool->cancel())
+  if (m_tool->toolActive() && m_tool->cancel())
   {
     return true;
   }
