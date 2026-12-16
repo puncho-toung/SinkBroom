@@ -28,6 +28,7 @@
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
+#include "mdl/UvCoordSystem.h"
 #include "mdl/BrushGeometry.h"
 #include "mdl/BrushNode.h"
 #include "mdl/EditorContext.h"
@@ -898,7 +899,7 @@ void SweepTool::updatePreview()
     m_dragAcross,
     m_dragLift,
     m_steps,
-    0,
+    m_dragRollNotches,
     m_snapToGrid ? gridStep() : 0.0,
     m_dragRollAngle,
   };
@@ -994,11 +995,31 @@ void SweepTool::updatePreview()
         }
         else
         {
-          brushFace.setMaterialName(sourceMaterialName);
-          brushFace.setSurfaceAttributes(sourceFace.surfaceAttributes());
-          if (brushFace.setUvAttributes(sourceFace.uvAttributes()).is_error())
+          if (const auto snap = sourceFace.takeUvCoordSystemSnapshot())
           {
-            brushFace.copyAttributes(sourceFace);
+            if (
+              std::abs(
+                vm::dot(vm::normalize(brushFace.normal()), vm::normalize(sourceFace.normal())))
+              >= 1.0 - 1e-4)
+            {
+              brushFace.restoreUvCoordSystemSnapshot(*snap);
+              brushFace.copyAttributes(sourceFace);
+            }
+            else
+            {
+              brushFace.copyAttributes(sourceFace);
+              brushFace.copyUvCoordSystemFromFace(
+                *snap, sourceFace.uvAttributes(), sourceFace.boundary(), mdl::WrapStyle::Rotation);
+            }
+          }
+          else
+          {
+            brushFace.setMaterialName(sourceMaterialName);
+            brushFace.setSurfaceAttributes(sourceFace.surfaceAttributes());
+            if (brushFace.setUvAttributes(sourceFace.uvAttributes()).is_error())
+            {
+              brushFace.copyAttributes(sourceFace);
+            }
           }
           brushFace.setMaterial(sourceMaterial);
         }
@@ -1153,6 +1174,8 @@ void SweepTool::connectObservers()
     this, &SweepTool::materialCollectionsDidChange);
   m_notifierConnection +=
     m_document.gridDidChangeNotifier.connect(this, &SweepTool::gridDidChange);
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
+    [this]() { handleNodeStateChange(); });
 }
 
 void SweepTool::documentWasLoaded()

@@ -576,38 +576,12 @@ StairShapeResult makeSpiralStairs(
     const auto top = stairStepTop(bounds, params.stepHeight, i);
     const auto a0 = startAngle + sign * delta * double(i);
 
-    if (params.buildMode == StairBuildMode::HorizontalLayers)
+    if (
+      params.buildMode == StairBuildMode::HorizontalLayers
+      && params.shape != SpiralStepShape::RotatedBlocks)
     {
       const auto bottom =
         i == 0 ? bounds.min.z() : stairStepTop(bounds, params.stepHeight, i - 1);
-
-      if (params.shape == SpiralStepShape::RotatedBlocks)
-      {
-        const auto a1 = a0 + sign * delta;
-        const auto lo = std::min(a0, a1);
-        const auto hi = std::max(a0, a1);
-        const auto mid = (lo + hi) / 2.0;
-        const auto d = unit(mid);
-        const auto n = vm::vec2d{-d.y(), d.x()};
-        const auto halfWidth = std::min(
-          radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
-        const auto left = center + n * halfWidth;
-        const auto right = center - n * halfWidth;
-        const auto outer = std::min(
-          rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
-        const auto inner = std::max(0.0, params.innerRadius);
-        if (outer - inner < StairMinFeature)
-        {
-          ++result.dropped;
-          continue;
-        }
-        builder.add(
-          {right + d * inner, right + d * outer, left + d * outer, left + d * inner},
-          bottom,
-          top,
-          i);
-        continue;
-      }
 
       const auto sweep = std::min(TwoPi, double(numSteps - i) * delta);
       const auto a1 = a0 + sign * sweep;

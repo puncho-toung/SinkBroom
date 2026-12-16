@@ -244,12 +244,20 @@ Chain pointedSegmentalHalf(
   const auto mid = (start + apex) * 0.5;
   const auto inwardNormal = vm::vec2d{chord.y() / chordLen, -chord.x() / chordLen};
 
-  const auto bulge =
-    std::clamp(0.18 / std::clamp(sharpness, 0.5, 4.0), 0.04, 0.40 * chordLen);
+  const auto maxBulge =
+    chord.y() > 1e-6
+      ? std::max(0.01, 0.98 * (chordLen * chordLen - chordLen) / (2.0 * chord.y()))
+      : 0.40 * chordLen;
+  const auto bulge = std::clamp(
+    0.18 / std::clamp(sharpness, 0.5, 4.0), std::min(0.04, maxBulge), maxBulge);
   const auto radius = (chordLen * chordLen * 0.25 + bulge * bulge) / (2.0 * bulge);
   const auto center = mid + inwardNormal * (radius - bulge);
-  const auto startAngle = std::atan2(start.y() - center.y(), start.x() - center.x());
+  auto startAngle = std::atan2(start.y() - center.y(), start.x() - center.x());
   const auto endAngle = std::atan2(apex.y() - center.y(), apex.x() - center.x());
+  if (startAngle < endAngle)
+  {
+    startAngle += TwoPi;
+  }
 
   auto chain = Chain{vm::vec2d{-1.0, 0.0}};
   appendSegment(chain, start, perTurn >= 720 ? size_t{24} : size_t{1});
@@ -1641,7 +1649,10 @@ void buildUpperBandWithOptionalKeystone(
 
 Chain buildUnitHalf(const ArchProfile& profile, const size_t perTurn)
 {
-  const auto closingDeg = std::clamp(profile.closing, 0.0, 60.0);
+  const auto closingDeg =
+    (profile.shoulders > 1e-6 || std::abs(profile.rampant) > 1e-6)
+      ? 0.0
+      : std::clamp(profile.closing, 0.0, 60.0);
   const auto sharpness = std::clamp(profile.sharpness, 0.5, 4.0);
   const auto flatness = std::clamp(profile.flatness, 0.0, 100.0) / 100.0;
 
@@ -1731,20 +1742,19 @@ Chain buildUnitHalf(const ArchProfile& profile, const size_t perTurn)
     half = reverseOgeeHalf(-profile.ogee / 100.0, perTurn);
   }
 
+  const bool flatForDraping =
+    profile.baseCurve == ArchBaseCurve::Flat && profile.keel <= 1e-6
+    && std::abs(profile.ogee) <= 1e-6;
   if (profile.draping > 1e-6)
   {
     half = applyDraping(
-      half,
-      profile.baseCurve == ArchBaseCurve::Flat,
-      profile.draping / 100.0,
-      profile.drapeSteps,
-      perTurn);
+      half, flatForDraping, profile.draping / 100.0, profile.drapeSteps, perTurn);
   }
   if (profile.shoulders > 1e-6)
   {
     half = applyShoulders(
       half,
-      profile.baseCurve == ArchBaseCurve::Flat,
+      flatForDraping && profile.draping <= 1e-6,
       profile.shoulders / 100.0,
       perTurn);
   }
@@ -1989,25 +1999,64 @@ ArchShapePieces bandPieces(
   const auto rightLift = rampantShare < 0.0 ? -rampantShare * archHeight : 0.0;
 
   const auto fl = std::clamp(profile.florentine, 0.0, 100.0) / 100.0;
-  const auto outerHalf =
-    fl > 1e-6
-      ? pointedHalf(
-          1.0 + 1.5 * fl,
-          std::min(radians(std::clamp(profile.closing, 0.0, 60.0)), maxClosingAngle(1.0 + 1.5 * fl)),
-          perTurn)
-      : half;
-
-  const auto outerApexIndex = outerHalf.size() - 1;
-  auto outerRaw = fitProfile(outerHalf, cx, vMin, halfWidth, archHeight);
-  outerRaw = applyRampant(outerRaw, cx, vMin, halfWidth, archHeight, leftLift, rightLift);
+  const auto effectiveClosingDeg =
+    (profile.shoulders > 1e-6 || std::abs(profile.rampant) > 1e-6)
+      ? 0.0
+      : std::clamp(profile.closing, 0.0, 60.0);
   const auto outerClipBox =
     vm::bbox2d{box.min, vm::vec2d{box.max.x(), vMin + archHeight}};
-  const auto outerChain = snapToBox(std::move(outerRaw), outerClipBox);
-  const auto outerProtected =
-    (leftLift <= 1e-6 && rightLift <= 1e-6 && outerApexIndex < outerChain.size())
-      ? std::optional<vm::vec2d>{outerChain[outerApexIndex]}
-      : std::nullopt;
-  const auto outer = cleanChain(angledArchChain(outerChain, center), outerProtected);
+
+  const auto makeOuterAngled = [&](const Chain& unitHalf) {
+    const auto apexIdx = unitHalf.size() - 1;
+    auto raw = fitProfile(unitHalf, cx, vMin, halfWidth, archHeight);
+    raw = applyRampant(raw, cx, vMin, halfWidth, archHeight, leftLift, rightLift);
+    const auto snapped = snapToBox(std::move(raw), outerClipBox);
+    const auto prot =
+      (leftLift <= 1e-6 && rightLift <= 1e-6 && apexIdx < snapped.size())
+        ? std::optional<vm::vec2d>{snapped[apexIdx]}
+        : std::nullopt;
+    return cleanChain(angledArchChain(snapped, center), prot);
+  };
+
+  auto outer = makeOuterAngled(half);
+  if (fl > 1e-6)
+  {
+    const auto flHalf = pointedHalf(
+      1.0 + 1.5 * fl,
+      std::min(radians(effectiveClosingDeg), maxClosingAngle(1.0 + 1.5 * fl)),
+      perTurn);
+    const auto flOuter = makeOuterAngled(flHalf);
+    if (!flOuter.points.empty() && !outer.points.empty())
+    {
+      auto mergedAngles = std::vector<double>{};
+      mergedAngles.reserve(outer.angles.size() + flOuter.angles.size());
+      mergedAngles.insert(mergedAngles.end(), outer.angles.begin(), outer.angles.end());
+      mergedAngles.insert(
+        mergedAngles.end(), flOuter.angles.begin(), flOuter.angles.end());
+      std::ranges::sort(mergedAngles, std::greater<>{});
+      auto envChain = Chain{};
+      envChain.reserve(mergedAngles.size());
+      for (const auto a : mergedAngles)
+      {
+        if (
+          !envChain.empty()
+          && std::abs(std::atan2(envChain.back().y() - center.y(), envChain.back().x() - center.x()) - a)
+               <= AngleEpsilon)
+        {
+          continue;
+        }
+        const auto pA = evalChainAtAngle(outer, center, a);
+        const auto pB = evalChainAtAngle(flOuter, center, a);
+        envChain.push_back(distance2(pB, center) > distance2(pA, center) ? pB : pA);
+      }
+      const auto envSnapped = snapToBox(std::move(envChain), outerClipBox);
+      const auto envProt =
+        (leftLift <= 1e-6 && rightLift <= 1e-6)
+          ? std::optional<vm::vec2d>{evalChainAtAngle(flOuter, center, HalfPi)}
+          : std::nullopt;
+      outer = cleanChain(angledArchChain(envSnapped, center), envProt);
+    }
+  }
 
   const auto innerHalfWidth = halfWidth - t;
   const auto rawInnerHeight = archHeight - t;
@@ -2057,6 +2106,26 @@ ArchShapePieces bandPieces(
           : std::nullopt;
       inner = cleanChain(angledArchChain(innerChain, center), innerProtected);
     }
+
+    // Guarantee inner stays strictly inside outer along every ray (e.g. wide flat
+    // horseshoe/keyhole boxes or thin Florentine arches).
+    const auto minClearance = std::min(t, std::max(MinEdge, 0.25 * t));
+    if (minClearance > 1e-6 && outer.points.size() >= 2 && inner.points.size() >= 2)
+    {
+      for (size_t k = 0; k < inner.points.size(); ++k)
+      {
+        const auto angle = inner.angles[k];
+        const auto outPt = evalChainAtAngle(outer, center, angle);
+        const auto outDist = vm::length(outPt - center);
+        const auto inVec = inner.points[k] - center;
+        const auto inDist = vm::length(inVec);
+        const auto maxInDist = std::max(0.0, outDist - minClearance);
+        if (inDist > maxInDist && inDist > 1e-9)
+        {
+          inner.points[k] = center + inVec * (maxInDist / inDist);
+        }
+      }
+    }
   }
 
   auto result = ArchShapePieces{};
@@ -2089,17 +2158,13 @@ ArchShapePieces keyholePieces(
   const auto halfWidth = width * 0.5;
   const auto cx = box.min.x() + halfWidth;
   const auto vMin = box.min.y();
-  const auto vMax = box.max.y();
   const auto t = std::max(0.0, thickness);
 
-  const auto kRise = computeKeystoneRise(profile, height, t);
-  const auto archH = height - kRise;
-  const auto closingDeg =
-    std::clamp(profile.closing > 1.0 ? profile.closing : 45.0, 20.0, 60.0);
+  const auto closingDeg = std::clamp(profile.closing, 20.0, 60.0);
   const auto c = std::min(radians(closingDeg), maxClosingAngle(1.0));
 
   const auto jambH =
-    std::clamp(archH * 0.30, 0.0, std::max(0.0, archH - std::max(2.0, t)));
+    std::clamp(height * 0.28, 0.0, std::max(0.0, height - std::max(2.0, t)));
 
   auto headProfile = profile;
   headProfile.baseCurve = ArchBaseCurve::Round;
@@ -2116,8 +2181,16 @@ ArchShapePieces keyholePieces(
   const auto upperBox = vm::bbox2d{vm::vec2d{box.min.x(), neckY}, box.max};
   auto result = bandPieces(upperBox, thickness, perTurn, spandrel, headProfile);
 
+  const auto upperHeight = upperBox.size().y();
+  const auto upperKRise = computeKeystoneRise(headProfile, upperHeight, t);
+  const auto upperUseKeystone =
+    upperKRise >= MinEdge && upperBox.size().x() >= 4.0 && (upperHeight - upperKRise) >= 1.0;
+  const auto upperArchHeight = upperUseKeystone ? upperHeight - upperKRise : upperHeight;
+  const auto fl = std::clamp(headProfile.florentine, 0.0, 100.0) / 100.0;
+  const auto rawUpperInnerH = upperArchHeight - t;
+  const auto upperInnerH =
+    fl > 1e-6 ? rawUpperInnerH * (1.0 - 0.22 * fl) : rawUpperInnerH;
   const auto innerHalfW = halfWidth - t;
-  const auto upperInnerH = (vMax - kRise - neckY) - t;
   const auto cosC = std::cos(c);
 
   const auto addLowerRect = [&](const double x0, const double x1, const bool toSpandrel) {
@@ -2143,8 +2216,35 @@ ArchShapePieces keyholePieces(
     }
   };
 
-  const auto outerFootL = cx - halfWidth * cosC;
-  const auto outerFootR = cx + halfWidth * cosC;
+  // Align lower jamb bounds directly to the actual feet of bandPieces(upperBox) at y = neckY
+  double leftMinX = std::numeric_limits<double>::max();
+  double leftMaxX = std::numeric_limits<double>::lowest();
+  double rightMinX = std::numeric_limits<double>::max();
+  double rightMaxX = std::numeric_limits<double>::lowest();
+  for (const auto& poly : result.arch)
+  {
+    for (const auto& pt : poly)
+    {
+      if (std::abs(pt.y() - neckY) <= 1e-3)
+      {
+        if (pt.x() <= cx + 1e-6)
+        {
+          leftMinX = std::min(leftMinX, pt.x());
+          leftMaxX = std::max(leftMaxX, pt.x());
+        }
+        if (pt.x() >= cx - 1e-6)
+        {
+          rightMinX = std::min(rightMinX, pt.x());
+          rightMaxX = std::max(rightMaxX, pt.x());
+        }
+      }
+    }
+  }
+
+  const auto outerFootL =
+    leftMinX < leftMaxX ? std::clamp(leftMinX, box.min.x(), cx) : (cx - halfWidth * cosC);
+  const auto outerFootR =
+    rightMinX < rightMaxX ? std::clamp(rightMaxX, cx, box.max.x()) : (cx + halfWidth * cosC);
 
   if (innerHalfW < 1.0 || upperInnerH < 1.0)
   {
@@ -2158,11 +2258,16 @@ ArchShapePieces keyholePieces(
     return result;
   }
 
-  const auto slotHalfW = innerHalfW * cosC;
-  const auto innerFootL = cx - slotHalfW;
-  const auto innerFootR = cx + slotHalfW;
-  const auto jambOuterL = std::max(box.min.x(), std::min(outerFootL, innerFootL - t));
-  const auto jambOuterR = std::min(box.max.x(), std::max(outerFootR, innerFootR + t));
+  const auto innerFootL =
+    (leftMinX < leftMaxX && leftMaxX < cx - MinEdge * 0.5)
+      ? leftMaxX
+      : (cx - innerHalfW * cosC);
+  const auto innerFootR =
+    (rightMinX < rightMaxX && rightMinX > cx + MinEdge * 0.5)
+      ? rightMinX
+      : (cx + innerHalfW * cosC);
+  const auto jambOuterL = std::max(box.min.x(), std::min(outerFootL, innerFootL - MinEdge));
+  const auto jambOuterR = std::min(box.max.x(), std::max(outerFootR, innerFootR + MinEdge));
 
   addLowerRect(jambOuterL, innerFootL, false);
   addLowerRect(innerFootR, jambOuterR, false);
@@ -2418,9 +2523,13 @@ ArchShapePieces lintelPieces(
   const auto vMin = box.min.y();
   const auto vMax = box.max.y();
 
-  const auto beamDepth =
+  auto beamDepth =
     height >= 3.0 ? std::clamp(thickness, MinEdge, std::max(MinEdge, height * 0.35))
                   : std::clamp(thickness, MinEdge, height);
+  if (height - beamDepth < MinEdge)
+  {
+    beamDepth = height;
+  }
   auto postWidth = std::clamp(thickness, MinEdge, std::max(MinEdge, width * 0.25));
 
   auto flareLen = std::clamp(profile.flareLength, 0.0, width * 0.32);
@@ -2655,6 +2764,10 @@ ArchShapePieces lintelPieces(
   {
     addPost(xL0, xL1);
     addPost(xR0, xR1);
+  }
+  else if (beamBottom(xL0) - vMin >= MinEdge || beamBottom(xR0) - vMin >= MinEdge)
+  {
+    result.dropped += 2;
   }
 
   return result;
@@ -3018,6 +3131,57 @@ bool archProfileUsesSpandrel(const ArchProfile& profile)
 bool archProfileUsesThickness(const ArchProfile&)
 {
   return true;
+}
+
+bool archProfileUsesClosing(const ArchProfile& profile)
+{
+  if (
+    profile.baseCurve == ArchBaseCurve::MoonGate
+    || profile.baseCurve == ArchBaseCurve::FlaredLintel)
+  {
+    return false;
+  }
+  if (profile.shoulders > 1e-6 || std::abs(profile.rampant) > 1e-6)
+  {
+    return false;
+  }
+  if (profile.ogee < -1e-6)
+  {
+    return false;
+  }
+  return profile.baseCurve == ArchBaseCurve::Round
+         || profile.baseCurve == ArchBaseCurve::Pointed
+         || profile.baseCurve == ArchBaseCurve::Keyhole || profile.keel > 1e-6
+         || profile.ogee > 1e-6;
+}
+
+bool archProfileUsesBatteredJambs(const ArchProfile& profile)
+{
+  return profile.baseCurve == ArchBaseCurve::Round && profile.closing > 1e-6
+         && profile.keel <= 1e-6 && std::abs(profile.ogee) <= 1e-6
+         && profile.shoulders <= 1e-6 && std::abs(profile.rampant) <= 1e-6;
+}
+
+bool archProfileUsesSharpness(const ArchProfile& profile)
+{
+  return profile.baseCurve == ArchBaseCurve::Pointed && profile.keel <= 1e-6
+         && std::abs(profile.ogee) <= 1e-6;
+}
+
+bool archProfileUsesFlatness(const ArchProfile& profile)
+{
+  if (profile.keel > 1e-6 || profile.ogee < -1e-6)
+  {
+    return false;
+  }
+  if (profile.ogee > 1e-6)
+  {
+    return profile.baseCurve == ArchBaseCurve::Tudor;
+  }
+  return profile.baseCurve == ArchBaseCurve::Segmental
+         || profile.baseCurve == ArchBaseCurve::Basket
+         || profile.baseCurve == ArchBaseCurve::Tudor
+         || (profile.baseCurve == ArchBaseCurve::Pointed && profile.closing <= 1e-6);
 }
 
 size_t archSegmentsPerTurn(const CircleShape& circleShape)

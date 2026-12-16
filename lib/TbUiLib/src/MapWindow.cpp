@@ -133,6 +133,7 @@
 #include "ui/TwistTool.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LaunchGameEngineDialog.h"
+#include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapInspector.h"
 #include "ui/MapView2D.h"
@@ -153,6 +154,8 @@
 #include "ui/QuickCompileDialog.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
+#include "ui/RotateTool.h"
+#include "ui/ScaleTool.h"
 #include "ui/ReplaceMaterialDialog.h"
 #include "ui/SculptPaintPalette.h"
 #include "ui/SculptPaintTool.h"
@@ -2272,6 +2275,20 @@ void MapWindow::toolActivated(Tool& tool)
       activateWindow();
     }
     m_mapView->activateAndFocus();
+  }
+  else if (m_geometryToolsDock && m_geometryToolsDock->isVisible())
+  {
+    auto& tb = m_mapView->toolBox();
+    const bool isNonGeometryModalTool =
+      &tool == &tb.assembleBrushTool() || &tool == &tb.assemblePatchTool()
+      || &tool == &tb.sculptPaintTool() || &tool == &tb.clipTool()
+      || &tool == &tb.rotateTool() || &tool == &tb.scaleTool()
+      || &tool == &tb.vertexTool() || &tool == &tb.edgeTool()
+      || &tool == &tb.faceTool() || &tool == &tb.lightVolumeTool();
+    if (isNonGeometryModalTool)
+    {
+      m_geometryToolsDock->hideFromTool();
+    }
   }
   if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
   {
@@ -4610,11 +4627,16 @@ void MapWindow::toggleGeometryToolsPalette()
     }
     m_geometryToolsDock->show();
     m_geometryToolsDock->raise();
-    if (
-      m_mapView && !m_mapView->toolBox().anyGeometryToolActive()
-      && m_mapView->toolBox().canToggleShearTool())
+    if (m_mapView && !m_mapView->toolBox().anyGeometryToolActive())
     {
-      m_mapView->toolBox().toggleShearTool();
+      if (m_mapView->toolBox().canToggleShearTool())
+      {
+        m_mapView->toolBox().toggleShearTool();
+      }
+      else if (m_mapView->toolBox().canToggleInsetTool())
+      {
+        m_mapView->toolBox().toggleInsetTool();
+      }
     }
   }
   if (m_mapView && isVisible())

@@ -822,6 +822,80 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
       profile,
       false);
   }
+
+  SECTION("Carbon review regressions: pointedSegmental bulge, florentine envelope, wide flat horseshoe, and Shouldered+Keel/Ogee")
+  {
+    // pointedSegmentalHalf extreme sharpness/flatness stays strictly inside box
+    for (const auto [sharp, flat] :
+         std::vector<std::pair<double, double>>{{0.5, 100.0}, {0.6, 90.0}, {0.75, 80.0}})
+    {
+      auto profile = makeArchPresetProfile(ArchPreset::GothicPointedSegmental);
+      profile.sharpness = sharp;
+      profile.flatness = flat;
+      const auto box = vm::bbox2d{{0, 0}, {256, 256}};
+      const auto pieces = makeArchShapePieces(box, 16.0, 24, true, profile);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+      verify(
+        vm::bbox3d{{0, -32, 0}, {256, 32, 256}},
+        16.0,
+        EdgeAlignedCircle{16},
+        vm::axis::y,
+        true,
+        profile,
+        true);
+    }
+
+    // Florentine outer envelope on wide-haunch curves (Basket, Tudor, Shouldered) and thin wide Round
+    for (const auto preset : {ArchPreset::RoundThreeCentered, ArchPreset::GothicTudor, ArchPreset::RoundShouldered})
+    {
+      auto profile = makeArchPresetProfile(preset);
+      profile.florentine = 60.0;
+      const auto box = vm::bbox2d{{0, 0}, {128, 128}};
+      const auto pieces = makeArchShapePieces(box, 16.0, 24, true, profile);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+    }
+    {
+      auto thinFl = makeArchPresetProfile(ArchPreset::RoundFlorentine);
+      thinFl.florentine = 100.0;
+      const auto box = vm::bbox2d{{0, 0}, {1024, 128}};
+      const auto pieces = makeArchShapePieces(box, 1.0, 24, false, thinFl);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+    }
+
+    // Wide flat 512x48 horseshoe & keyhole boxes stay disjoint and inside box
+    {
+      auto hs = makeArchPresetProfile(ArchPreset::ArabicRoundedHorseshoe);
+      hs.closing = 60.0;
+      const auto box = vm::bbox2d{{0, 0}, {512, 48}};
+      const auto pieces = makeArchShapePieces(box, 16.0, 24, true, hs);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+    }
+    {
+      auto kh = makeArchPresetProfile(ArchPreset::ArabicKeyhole);
+      kh.closing = 45.0;
+      const auto box = vm::bbox2d{{0, 0}, {512, 48}};
+      const auto pieces = makeArchShapePieces(box, 28.0, 24, true, kh);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+    }
+
+    // Shouldered + Keel alters geometry rather than being overwritten by flat shoulder path
+    {
+      const auto box = vm::bbox2d{{0, 0}, {256, 256}};
+      const auto baseShouldered = makeArchPresetProfile(ArchPreset::RoundShouldered);
+      auto shoulderedKeel = baseShouldered;
+      shoulderedKeel.keel = 65.0;
+      const auto basePieces = makeArchShapePieces(box, 16.0, 24, false, baseShouldered);
+      const auto keelPieces = makeArchShapePieces(box, 16.0, 24, false, shoulderedKeel);
+      REQUIRE(!keelPieces.arch.empty());
+      checkPieces(keelPieces, box);
+      CHECK(basePieces.arch != keelPieces.arch);
+    }
+  }
 }
 
 } // namespace tb::mdl

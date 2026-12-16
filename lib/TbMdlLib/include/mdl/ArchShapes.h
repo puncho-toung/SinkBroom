@@ -157,6 +157,12 @@ bool archProfileUsesSpandrel(const ArchProfile& profile);
 /** Whether the band/post thickness applies to the given profile. */
 bool archProfileUsesThickness(const ArchProfile& profile);
 
+/** Predicates indicating which curve fine-tuning controls affect the given profile. */
+bool archProfileUsesClosing(const ArchProfile& profile);
+bool archProfileUsesBatteredJambs(const ArchProfile& profile);
+bool archProfileUsesSharpness(const ArchProfile& profile);
+bool archProfileUsesFlatness(const ArchProfile& profile);
+
 /** The number of curve segments per full turn that the given circle shape asks for. */
 size_t archSegmentsPerTurn(const CircleShape& circleShape);
 

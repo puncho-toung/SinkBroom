@@ -652,6 +652,14 @@ TEST_CASE("StairShapes.spiral")
             std::abs(totalBrushesVolume(vertBrushes) - totalBrushesVolume(horizBrushes))
             < 1.0);
         }
+        if (shape == SpiralStepShape::RotatedBlocks)
+        {
+          // Solid RotatedBlocks in HorizontalLayers mode must ground solidly (never float)
+          for (const auto& b : horizBrushes)
+          {
+            CHECK(std::abs(b.bounds().min.z() - box.min.z()) < 1e-6);
+          }
+        }
 
         for (size_t b = 0; b < floatBrushes.size(); ++b)
         {

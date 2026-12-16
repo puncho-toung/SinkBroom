@@ -690,7 +690,14 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
       int(stairDirectionToIndex(m_parameters.stairDirection())));
     stepLayoutComboBox->setCurrentIndex(
       stairStepLayoutToIndex(m_parameters.stairStepLayout()));
-    stepLayoutComboBox->setEnabled(!floating);
+    const bool rotatedBlocksSolid =
+      style == StairStyle::Spiral
+      && m_parameters.spiralStepShape() == SpiralStepShape::RotatedBlocks;
+    stepLayoutComboBox->setEnabled(!floating && !rotatedBlocksSolid);
+    stepLayoutComboBox->setToolTip(
+      rotatedBlocksSolid
+        ? tr("Rotated spiral blocks always build solid columns unless Free-Floating is enabled")
+        : tr("Choose whether solid stairs are built as Horizontal Layers or Vertical Columns"));
     floatingCheckBox->setChecked(floating);
 
     thicknessWidget->setVisible(floating);
@@ -952,17 +959,20 @@ DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
     flareLengthBox,
     tr("Cantilevered eave length on each side of the flared lintel"));
 
+  const auto applyPresetIndex = [this](const int index) {
+    const auto all = mdl::allArchPresets();
+    if (index >= 0 && size_t(index) < all.size())
+    {
+      m_parameters.setArchPreset(all[size_t(index)]);
+    }
+  };
+  connect(
+    presetComboBox, QOverload<int>::of(&QComboBox::activated), this, applyPresetIndex);
   connect(
     presetComboBox,
     QOverload<int>::of(&QComboBox::currentIndexChanged),
     this,
-    [this](const int index) {
-      const auto all = mdl::allArchPresets();
-      if (index >= 0 && size_t(index) < all.size())
-      {
-        m_parameters.setArchPreset(all[size_t(index)]);
-      }
-    });
+    applyPresetIndex);
 
   connect(
     thicknessBox,
@@ -1003,7 +1013,23 @@ DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
       });
   };
 
-  bindCount(lobesBox, &mdl::ArchProfile::lobes);
+  connect(
+    lobesBox,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this, lobesBox](const int value) {
+      auto profile = m_parameters.archProfile();
+      const int prev = int(profile.lobes);
+      int snapped = std::max(0, value);
+      if (snapped > 0 && snapped < 3)
+      {
+        snapped = prev < 3 ? 3 : 0;
+        const auto blocker = QSignalBlocker{lobesBox};
+        lobesBox->setValue(snapped);
+      }
+      profile.lobes = size_t(snapped);
+      m_parameters.setArchProfile(std::move(profile));
+    });
   bindDouble(lobeDepthBox, &mdl::ArchProfile::lobeDepth);
   bindDouble(shouldersBox, &mdl::ArchProfile::shoulders);
   bindDouble(drapingBox, &mdl::ArchProfile::draping);
@@ -1077,7 +1103,7 @@ DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
 
     closingBox->setValue(profile.closing);
     batteredJambsCheck->setChecked(profile.batteredJambs);
-    batteredJambsCheck->setEnabled(profile.closing > 0.0);
+    batteredJambsCheck->setEnabled(mdl::archProfileUsesBatteredJambs(profile));
     sharpnessBox->setValue(profile.sharpness);
     flatnessBox->setValue(profile.flatness);
     rampantBox->setValue(profile.rampant);
@@ -1103,10 +1129,11 @@ DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
     popupForm->setRowVisible(ogeeRow, isStandard);
     popupForm->setRowVisible(keystoneSizeRow, true);
 
-    popupForm->setRowVisible(closingRow, isStandard);
-    popupForm->setRowVisible(batteredJambsRow, isStandard);
-    popupForm->setRowVisible(sharpnessRow, isStandard);
-    popupForm->setRowVisible(flatnessRow, isStandard);
+    popupForm->setRowVisible(closingRow, mdl::archProfileUsesClosing(profile));
+    popupForm->setRowVisible(
+      batteredJambsRow, mdl::archProfileUsesBatteredJambs(profile));
+    popupForm->setRowVisible(sharpnessRow, mdl::archProfileUsesSharpness(profile));
+    popupForm->setRowVisible(flatnessRow, mdl::archProfileUsesFlatness(profile));
     popupForm->setRowVisible(rampantRow, isStandard);
     popupForm->setRowVisible(florentineRow, isStandard);
     popupForm->setRowVisible(sillHeightRow, isMoonGate);

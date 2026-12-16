@@ -582,13 +582,16 @@ TEST_CASE("SweepTool.FacePlaneAltLiftGrazingCacheAndNodeChanges")
     CHECK(tool.dragAcross() == Catch::Approx(64.0));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
 
-    // Moving up by 16 u on the plane through grabPoint with normal a updates lift only
+    // Moving up by 16 u on the plane through grabPoint with normal a starts lifting
+    // immediately from the curve top R = 64 (no 64 u dead zone), yielding lift = 80 (riser 16)
     auto liftMove = makeCamInput(frontCam, vm::vec3d{32, 0, 112});
     liftMove.mouseDown(MouseButtons::Left);
     liftMove.setModifierKeys(ModifierKeys::Alt);
     REQUIRE(tracker->update(liftMove));
     CHECK(tool.dragAcross() == Catch::Approx(64.0));
-    CHECK(tool.dragLift() == Catch::Approx(16.0));
+    CHECK(tool.dragLift() == Catch::Approx(80.0));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->riser == Catch::Approx(16.0));
 
     // Releasing Alt keeps lift and anchors across without jumping
     auto altRelease = liftMove;
@@ -596,14 +599,14 @@ TEST_CASE("SweepTool.FacePlaneAltLiftGrazingCacheAndNodeChanges")
     tracker->modifierKeyChange(altRelease);
     REQUIRE(tracker->update(altRelease));
     CHECK(tool.dragAcross() == Catch::Approx(64.0));
-    CHECK(tool.dragLift() == Catch::Approx(16.0));
+    CHECK(tool.dragLift() == Catch::Approx(80.0));
 
-    // Dragging +32 u further across updates across while keeping lift = 16
+    // Dragging +32 u further across updates across while keeping lift = 80
     auto acrossAgain = makeCamInput(frontCam, vm::vec3d{32, 160, 64});
     acrossAgain.mouseDown(MouseButtons::Left);
     REQUIRE(tracker->update(acrossAgain));
     CHECK(tool.dragAcross() == Catch::Approx(96.0));
-    CHECK(tool.dragLift() == Catch::Approx(16.0));
+    CHECK(tool.dragLift() == Catch::Approx(80.0));
 
     tracker->cancel();
   }

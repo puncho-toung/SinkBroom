@@ -1914,7 +1914,9 @@ void ActionManager::createToolsMenu()
     ActionContext::Any,
     KeySequence{"G"},
     [](auto& context) { context.mapWindow().toggleGeometryToolsPalette(); },
-    [](const auto& context) { return context.hasDocument(); },
+    [](const auto& context) {
+      return context.hasDocument() && !context.mapWindow().toolBox().dragging();
+    },
     [](const auto& context) {
       return context.hasDocument()
              && (context.mapWindow().geometryToolsPaletteVisible()

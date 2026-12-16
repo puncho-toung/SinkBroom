@@ -982,19 +982,25 @@ void BrushToolPalette::createGui()
         applyCircleMode(m_tool.extensionManager().parameters(), idx);
         emit requestMapViewFocus();
       });
+    const auto applyPresetIndex = [this](const int idx) {
+      const auto presets = mdl::allArchPresets();
+      if (idx >= 0 && static_cast<size_t>(idx) < presets.size())
+      {
+        m_tool.extensionManager().parameters().setArchPreset(
+          presets[static_cast<size_t>(idx)]);
+      }
+      emit requestMapViewFocus();
+    };
+    connect(
+      m_archPresetCombo,
+      QOverload<int>::of(&QComboBox::activated),
+      this,
+      applyPresetIndex);
     connect(
       m_archPresetCombo,
       QOverload<int>::of(&QComboBox::currentIndexChanged),
       this,
-      [this](const int idx) {
-        const auto presets = mdl::allArchPresets();
-        if (idx >= 0 && static_cast<size_t>(idx) < presets.size())
-        {
-          m_tool.extensionManager().parameters().setArchPreset(
-            presets[static_cast<size_t>(idx)]);
-        }
-        emit requestMapViewFocus();
-      });
+      applyPresetIndex);
     connect(
       m_archThicknessSpin,
       QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -1045,7 +1051,26 @@ void BrushToolPalette::createGui()
       emit requestMapViewFocus();
     });
     bindArchDouble(m_archKeystoneSizeSpin, &mdl::ArchProfile::keystoneSize);
-    bindArchCount(m_archLobesSpin, &mdl::ArchProfile::lobes);
+    connect(
+      m_archLobesSpin,
+      QOverload<int>::of(&QSpinBox::valueChanged),
+      this,
+      [this](const int val) {
+        auto& params = m_tool.extensionManager().parameters();
+        auto profile = params.archProfile();
+        const int prev = static_cast<int>(profile.lobes);
+        int snapped = std::max(0, val);
+        if (snapped > 0 && snapped < 3)
+        {
+          snapped = prev < 3 ? 3 : 0;
+          const QSignalBlocker blocker{m_archLobesSpin};
+          m_archLobesSpin->setValue(snapped);
+        }
+        profile.lobes = static_cast<size_t>(snapped);
+        params.setArchProfile(std::move(profile));
+      });
+    new SpinBoxFocusReturnFilter{
+      *m_archLobesSpin, [this]() { emit requestMapViewFocus(); }};
     bindArchDouble(m_archLobeDepthSpin, &mdl::ArchProfile::lobeDepth);
     bindArchDouble(m_archShouldersSpin, &mdl::ArchProfile::shoulders);
     bindArchDouble(m_archDrapingSpin, &mdl::ArchProfile::draping);
@@ -1320,7 +1345,7 @@ void BrushToolPalette::syncFromTool()
       m_archOgeeSpin->setValue(profile.ogee);
       m_archClosingSpin->setValue(profile.closing);
       m_archBatteredJambsCheck->setChecked(profile.batteredJambs);
-      m_archBatteredJambsCheck->setEnabled(profile.closing > 0.0);
+      m_archBatteredJambsCheck->setEnabled(mdl::archProfileUsesBatteredJambs(profile));
       m_archSharpnessSpin->setValue(profile.sharpness);
       m_archFlatnessSpin->setValue(profile.flatness);
       m_archRampantSpin->setValue(profile.rampant);
@@ -1342,9 +1367,10 @@ void BrushToolPalette::syncFromTool()
       m_archForm->setRowVisible(m_archDrapingRow, isStandard);
       m_archForm->setRowVisible(m_archKeelRow, isStandard);
       m_archForm->setRowVisible(m_archOgeeRow, isStandard);
-      m_archForm->setRowVisible(m_archClosingRow, isStandard);
-      m_archForm->setRowVisible(m_archSharpnessRow, isStandard);
-      m_archForm->setRowVisible(m_archFlatnessRow, isStandard);
+      m_archForm->setRowVisible(m_archClosingRow, mdl::archProfileUsesClosing(profile));
+      m_archForm->setRowVisible(
+        m_archSharpnessRow, mdl::archProfileUsesSharpness(profile));
+      m_archForm->setRowVisible(m_archFlatnessRow, mdl::archProfileUsesFlatness(profile));
       m_archForm->setRowVisible(m_archRampantRow, isStandard);
       m_archForm->setRowVisible(m_archFlorentineRow, isStandard);
       m_archForm->setRowVisible(m_archSillHeightRow, isMoonGate);
@@ -1371,7 +1397,14 @@ void BrushToolPalette::syncFromTool()
     m_stairDirCombo->setCurrentIndex(static_cast<int>(params.stairDirection()));
     m_stairStepLayoutCombo->setCurrentIndex(
       stairStepLayoutToIndex(params.stairStepLayout()));
-    m_stairStepLayoutCombo->setEnabled(!floating);
+    const bool rotatedBlocksSolid =
+      selectedStairStyle == StairStyle::Spiral
+      && params.spiralStepShape() == SpiralStepShape::RotatedBlocks;
+    m_stairStepLayoutCombo->setEnabled(!floating && !rotatedBlocksSolid);
+    m_stairStepLayoutCombo->setToolTip(
+      rotatedBlocksSolid
+        ? tr("Rotated spiral blocks always build solid columns unless Free-Floating is enabled")
+        : tr("Choose whether solid stairs are built as Horizontal Layers or Vertical Columns"));
     m_stairFloatingCheck->setChecked(floating);
 
     if (m_stairForm)

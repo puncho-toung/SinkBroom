@@ -2715,6 +2715,48 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
 
       tool.deactivate();
     }
+
+    SECTION("Inset/Subtract in Standard (Paraxial) format preserves exact rotated UV scale")
+    {
+      auto paraxialFixture = MapDocumentFixture{};
+      auto& paraxialDoc = paraxialFixture.create(mdl::MapFixtureConfig{
+        .mapFormat = mdl::MapFormat::Standard,
+      });
+      auto& pMap = paraxialDoc.map();
+      const auto pBuilder =
+        mdl::BrushBuilder{pMap.worldNode().mapFormat(), pMap.worldBounds()};
+
+      auto brush = pBuilder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 64}}, "stone")
+                   | kdl::value();
+      for (auto& face : brush.faces())
+      {
+        auto uv = face.uvAttributes();
+        uv.scale = vm::vec2f{0.25f, 0.75f};
+        uv.rotation = 30.0f;
+        REQUIRE(face.setUvAttributes(uv).is_success());
+      }
+      auto* brushNode = new mdl::BrushNode{std::move(brush)};
+      mdl::addNodes(pMap, {{&mdl::parentForNodes(pMap), {brushNode}}});
+      mdl::selectNodes(pMap, {brushNode});
+
+      InsetTool pTool{paraxialDoc};
+      REQUIRE(pTool.activate());
+      REQUIRE(pTool.setVolumeFromBounds(vm::bbox3d{{32, 32, 32}, {96, 96, 64}}));
+      REQUIRE(pTool.performInset());
+
+      const auto& resultBrushes = pMap.selection().brushes;
+      REQUIRE(!resultBrushes.empty());
+      for (const auto* frag : resultBrushes)
+      {
+        for (const auto& face : frag->brush().faces())
+        {
+          CHECK(face.uvAttributes().scale.x() == Catch::Approx(0.25f));
+          CHECK(face.uvAttributes().scale.y() == Catch::Approx(0.75f));
+          CHECK(face.uvAttributes().rotation == Catch::Approx(30.0f));
+        }
+      }
+      pTool.deactivate();
+    }
   }
 }
 

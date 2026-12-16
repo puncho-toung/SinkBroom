@@ -521,14 +521,17 @@ private:
 
   void anchorAltLiftOffset(const InputState& inputState)
   {
+    const double baseLift = (m_frame && m_frame->kind == mdl::EdgeSweepKind::Bend)
+                              ? std::max(m_lift, std::min(m_across, m_frame->reach))
+                              : m_lift;
     const auto planeN = verticalPlaneNormalForLift(inputState);
     if (const auto hit = intersectPlane(inputState, planeN, RelaxedMinDenom))
     {
-      m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
+      m_altLiftOffset = baseLift - vm::dot(*hit - m_grabPoint, m_frame->n);
     }
     else
     {
-      m_altLiftOffset = 0.0;
+      m_altLiftOffset = baseLift;
     }
   }
 
@@ -763,7 +766,9 @@ private:
         return;
       }
       m_lift = clampAndSnap(vm::dot(*hit - m_grabPoint, m_frame->n));
-      m_across = (m_lift > 0.0) ? m_frame->reach : 0.0;
+      m_across = (m_frame->kind == mdl::EdgeSweepKind::Bend)
+                   ? std::min(m_lift, m_frame->reach)
+                   : ((m_lift > 0.0) ? m_frame->reach : 0.0);
       break;
     }
     }

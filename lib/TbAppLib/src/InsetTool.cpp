@@ -44,6 +44,7 @@
 #include "mdl/PickResult.h"
 #include "mdl/Selection.h"
 #include "mdl/Transaction.h"
+#include "mdl/UvCoordSystem.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "render/BrushRenderer.h"
@@ -365,12 +366,17 @@ void preserveBrushAttributesAndScale(
       }
     }
 
+    fragFace.setMaterialName(refFace->materialName());
+    fragFace.setSurfaceAttributes(refFace->surfaceAttributes());
     fragFace.resetUvAxes();
-    fragFace.copyAttributes(*refFace);
-    const float targetRot = refFace->uvAttributes().rotation;
-    if (targetRot != 0.0f)
+    if (const auto snapshot = refFace->takeUvCoordSystemSnapshot())
     {
-      static_cast<void>(fragFace.rotateUv(targetRot));
+      fragFace.copyAttributes(*refFace);
+      fragFace.copyUvCoordSystemFromFace(
+        *snapshot, refFace->uvAttributes(), refFace->boundary(), mdl::WrapStyle::Projection);
+    }
+    else if (fragFace.setUvAttributes(refFace->uvAttributes()).is_error())
+    {
       fragFace.copyAttributes(*refFace);
     }
     if (refFace->material() != nullptr)
@@ -703,6 +709,10 @@ const std::optional<mdl::Brush>& InsetTool::volumeBrush() const
 
 void InsetTool::setVolumeBrush(mdl::Brush brush)
 {
+  for (auto& face : brush.faces())
+  {
+    face.unsetMaterial();
+  }
   *m_polyhedron = mdl::Polyhedron3{};
   m_volumeBrush = std::move(brush);
   rebuildPreviewNode();
@@ -1356,10 +1366,17 @@ bool InsetTool::performAutoTrim()
     newNodes.push_back(new mdl::BrushNode{std::move(*rearBrush)});
   }
 
+  const auto savedTrimFaceHandle = m_trimFaceHandle;
   auto transaction = mdl::Transaction{map, "Auto-Trim Face"};
   m_trimFaceHandle = std::nullopt;
   mdl::deselectAll(map);
-  mdl::addNodes(map, {{parent, newNodes}});
+  const auto addedNodes = mdl::addNodes(map, {{parent, newNodes}});
+  if (addedNodes.empty())
+  {
+    transaction.cancel();
+    m_trimFaceHandle = savedTrimFaceHandle;
+    return false;
+  }
   mdl::removeNodes(map, {origBrushNode});
   mdl::selectNodes(map, trimNodes);
   transaction.commit();
@@ -1658,6 +1675,8 @@ void InsetTool::connectObservers()
     this, &InsetTool::nodeStateDidChange);
   m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
     this, &InsetTool::nodeStateDidChange);
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
+    [this]() { nodeStateDidChange({}); });
 }
 
 void InsetTool::documentWasLoaded()

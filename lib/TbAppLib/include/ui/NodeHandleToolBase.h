@@ -751,6 +751,7 @@ private: // Observers and state management
         handleManager().template selectedHandleCount<HandleType>()
         != m_selectedHandleCountBeforeNodesChange)
       {
+        const auto notifying = kdl::set_temp{m_notifyingCommandHandleChange};
         notifyToolHandleSelectionChanged();
       }
     }

@@ -96,21 +96,6 @@ private:
   std::vector<vm::vec3d> m_dragInitialVertices;
   std::vector<vm::segment3d> m_dragInitialEdges;
   std::vector<vm::polygon3d> m_dragInitialFaces;
-  std::vector<std::pair<mdl::BrushNode*, size_t>> m_dragInitialBrushFaces;
-
-  struct RotationHandleRecord
-  {
-    std::vector<vm::vec3d> oldVertices;
-    std::vector<vm::segment3d> oldEdges;
-    std::vector<vm::polygon3d> oldFaces;
-    std::vector<std::pair<mdl::BrushNode*, size_t>> oldBrushFaces;
-    vm::mat4x4d transform = vm::mat4x4d::identity();
-  };
-  std::unordered_map<const mdl::Command*, RotationHandleRecord> m_rotationHandleRecords;
-  const mdl::Command* m_pendingRotationCommand = nullptr;
-  const mdl::Command* m_lastDragCommand = nullptr;
-  const mdl::Command* m_undoingRecordedRotation = nullptr;
-  const mdl::Command* m_redoingRecordedRotation = nullptr;
   bool m_restoringComponentSelection = false;
 
   NotifierConnection m_notifierConnection;
@@ -190,12 +175,6 @@ private:
   void onNodesDidChange();
   void onTransactionDone(bool isModification);
   void onTransactionUndone(bool isModification);
-  void onCommandDo(mdl::Command& command);
-  void onCommandDone(mdl::Command& command);
-  void onCommandDoFailed(mdl::Command& command);
-  void onCommandUndo(mdl::Command& command);
-  void onCommandUndone(mdl::Command& command);
-  void onCommandUndoFailed(mdl::Command& command);
   ComponentMode effectiveComponentMode() const;
 };
 

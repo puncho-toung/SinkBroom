@@ -1112,6 +1112,54 @@ TEST_CASE("RotateTool")
       tracker->cancel();
     }
   }
+
+  SECTION("Consecutive collated fixed rotations in V+R preserve handles cleanly across Undo and Redo")
+  {
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    auto vertexTool = VertexTool{document};
+    REQUIRE(vertexTool.activate());
+    tool.setComponentMode(RotateTool::ComponentMode::Vertex);
+
+    const auto pivot = vm::vec3d{0, 0, 0};
+    const auto selectedV = vm::vec3d{64, 0, 0};
+    map.nodeHandles().selectHandles<mdl::VertexHandle>(
+      std::vector{mdl::VertexHandle{selectedV}});
+    tool.setRotationCenter(pivot);
+    REQUIRE(map.nodeHandles().selectedHandles<mdl::VertexHandle>().size() == 1u);
+
+    // Two consecutive 90 deg rotations around pivot with collation enabled -> one undo step (180 deg)
+    map.setIsCommandCollationEnabled(true);
+    tool.applyFixedRotation(pivot, vm::vec3d{0, 0, 1}, vm::Cd::half_pi());
+    tool.applyFixedRotation(pivot, vm::vec3d{0, 0, 1}, vm::Cd::half_pi());
+
+    const auto afterTwo =
+      mdl::VertexHandle::getPositions(map.nodeHandles().selectedHandles<mdl::VertexHandle>());
+    REQUIRE(afterTwo.size() == 1u);
+    CHECK(vm::is_equal(afterTwo.front(), vm::vec3d{-64, 0, 0}, 1e-3));
+
+    // Undo restores original vertex handle at (64, 0, 0)
+    map.undoCommand();
+    const auto afterUndo =
+      mdl::VertexHandle::getPositions(map.nodeHandles().selectedHandles<mdl::VertexHandle>());
+    REQUIRE(afterUndo.size() == 1u);
+    CHECK(vm::is_equal(afterUndo.front(), selectedV, 1e-3));
+
+    // Redo restores final composed vertex handle at (-64, 0, 0)
+    map.redoCommand();
+    const auto afterRedo =
+      mdl::VertexHandle::getPositions(map.nodeHandles().selectedHandles<mdl::VertexHandle>());
+    REQUIRE(afterRedo.size() == 1u);
+    CHECK(vm::is_equal(afterRedo.front(), vm::vec3d{-64, 0, 0}, 1e-3));
+
+    vertexTool.deactivate();
+  }
 }
 
 

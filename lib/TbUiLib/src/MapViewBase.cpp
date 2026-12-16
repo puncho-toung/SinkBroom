@@ -920,6 +920,20 @@ void MapViewBase::rotate(const vm::rotation_axis axisSpec, const bool clockwise)
     const auto busy = MapDocument::ScopedBusy{m_document, allowCompact};
     rotateSelection(map, center, axis, angle, allowCompact);
   }
+  else if (!map.selection().hasNodes() && map.selection().hasBrushFaces())
+  {
+    const auto axis = rotationAxis(axisSpec, clockwise);
+    const auto angle = vm::Cd::half_pi();
+
+    auto sum = vm::vec3d{0, 0, 0};
+    for (const auto& faceHandle : map.selection().brushFaces)
+    {
+      sum = sum + faceHandle.face().center();
+    }
+    const auto center =
+      sum / static_cast<double>(map.selection().brushFaces.size());
+    mdl::rotateSelectedNodes(map, center, axis, angle, false);
+  }
 }
 
 vm::vec3d MapViewBase::rotationAxis(
