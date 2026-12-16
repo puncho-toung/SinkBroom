@@ -264,13 +264,14 @@ void ActionManager::createViewActions()
   });
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Perform inset"},
-    "Perform Inset",
+    "Perform Inset/Subtract",
     ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::InsetTool,
     KeySequence{"Return"},
     [](auto& context) { context.mapView().performInset(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().canPerformInset();
+             && (context.mapWindow().toolBox().insetTool().canPerformInset()
+                 || context.mapWindow().toolBox().insetTool().canPerformAutoTrim());
     },
   });
   addAction(Action{
@@ -521,7 +522,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Roll objects clockwise"},
     "Roll Clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Up"},
@@ -531,7 +532,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Roll objects counter-clockwise"},
     "Roll Counter-clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Down"},
@@ -541,7 +542,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Yaw objects clockwise"},
     "Yaw Clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Left"},
@@ -551,7 +552,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Yaw objects counter-clockwise"},
     "Yaw Counter-clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Right"},
@@ -561,7 +562,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Pitch objects clockwise"},
     "Pitch Clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgUp"},
@@ -571,7 +572,7 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Pitch objects counter-clockwise"},
     "Pitch Counter-clockwise",
-    ActionContext::AnyView | ActionContext::NodeSelection
+    ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgDown"},
@@ -1897,7 +1898,7 @@ void ActionManager::createToolsMenu()
     "Menu/Edit/Tools/Shear Tool",
     "Shear Tool",
     ActionContext::Any,
-    KeySequence{"G"},
+    KeySequence{},
     [](auto& context) { context.mapWindow().toolBox().toggleShearTool(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().toolBox().canToggleShearTool();
@@ -1911,7 +1912,7 @@ void ActionManager::createToolsMenu()
     "Menu/Edit/Tools/Geometry Tools",
     "Geometry Tools",
     ActionContext::Any,
-    KeySequence{},
+    KeySequence{"G"},
     [](auto& context) { context.mapWindow().toggleGeometryToolsPalette(); },
     [](const auto& context) { return context.hasDocument(); },
     [](const auto& context) {
@@ -1965,7 +1966,7 @@ void ActionManager::createToolsMenu()
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Inset Tool",
-    "Inset Tool",
+    "Inset/Subtract Tool",
     ActionContext::Any,
     KeySequence{},
     [](auto& context) { context.mapWindow().toolBox().toggleInsetTool(); },

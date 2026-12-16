@@ -2192,7 +2192,7 @@ void MapViewBase::showPopupMenuLater()
       [self]() { return self->m_toolBox.bendToolActive(); },
       [self]() { self->m_toolBox.toggleBendTool(); });
     addGeometryTool(
-      tr("Inset"),
+      tr("Inset/Subtract"),
       "InsetTool.svg",
       m_toolBox.canToggleInsetTool() || clickedIsBrush,
       m_toolBox.insetToolActive(),

@@ -938,10 +938,55 @@ Result<BezierPatch> insetPatchWithVolume(
       ? resamplePatch(patch, targetR, targetC)
       : patch;
 
-  std::vector<BezierPatch::Point> newPts = working.controlPoints();
-  bool anyMoved = false;
-  for (auto& pt : newPts)
+  const size_t rows = working.pointRowCount();
+  const size_t cols = working.pointColumnCount();
+  const auto& origPts = working.controlPoints();
+
+  // Measure original per-axis UV density (UV units per world unit) before recessing
+  vm::vec2d colUvSum{0.0, 0.0};
+  double colWorldSum = 0.0;
+  for (size_t r = 0u; r < rows; ++r)
   {
+    for (size_t c = 0u; c + 1u < cols; ++c)
+    {
+      const auto& a = origPts[r * cols + c];
+      const auto& b = origPts[r * cols + c + 1u];
+      const double dist = vm::distance(b.xyz(), a.xyz());
+      if (dist > 1e-4)
+      {
+        colUvSum = colUvSum + (vm::vec2d{b[3], b[4]} - vm::vec2d{a[3], a[4]});
+        colWorldSum += dist;
+      }
+    }
+  }
+  const vm::vec2d dUvPerWorldCol =
+    colWorldSum > 1e-4 ? (colUvSum / colWorldSum) : vm::vec2d{0.0, 0.0};
+
+  vm::vec2d rowUvSum{0.0, 0.0};
+  double rowWorldSum = 0.0;
+  for (size_t r = 0u; r + 1u < rows; ++r)
+  {
+    for (size_t c = 0u; c < cols; ++c)
+    {
+      const auto& a = origPts[r * cols + c];
+      const auto& b = origPts[(r + 1u) * cols + c];
+      const double dist = vm::distance(b.xyz(), a.xyz());
+      if (dist > 1e-4)
+      {
+        rowUvSum = rowUvSum + (vm::vec2d{b[3], b[4]} - vm::vec2d{a[3], a[4]});
+        rowWorldSum += dist;
+      }
+    }
+  }
+  const vm::vec2d dUvPerWorldRow =
+    rowWorldSum > 1e-4 ? (rowUvSum / rowWorldSum) : vm::vec2d{0.0, 0.0};
+
+  std::vector<BezierPatch::Point> newPts = origPts;
+  std::vector<bool> movedMask(rows * cols, false);
+  bool anyMoved = false;
+  for (size_t idx = 0u; idx < newPts.size(); ++idx)
+  {
+    auto& pt = newPts[idx];
     const vm::vec3d p = pt.xyz();
     const double w = vm::dot(p, patchN);
     if (w < volMinN - 1e-3 || w > volMaxN + std::max(16.0, gridStep))
@@ -979,6 +1024,7 @@ Result<BezierPatch> insetPatchWithVolume(
       if (vm::distance(target, p) > 1e-4)
       {
         pt = makePatchPoint(target, vm::vec2d{pt[3], pt[4]});
+        movedMask[idx] = true;
         anyMoved = true;
       }
     }
@@ -989,12 +1035,114 @@ Result<BezierPatch> insetPatchWithVolume(
     return Error{"Inset volume does not intersect patch"};
   }
 
-  return BezierPatch{
+  // Preserve original texel density along recessed walls while keeping non-recessed
+  // control points' UVs completely unchanged.
+  std::vector<vm::vec2d> uvOffsets(rows * cols, vm::vec2d{0.0, 0.0});
+  for (size_t r = 0u; r < rows; ++r)
+  {
+    size_t c = 0u;
+    while (c < cols)
+    {
+      if (!movedMask[r * cols + c])
+      {
+        ++c;
+        continue;
+      }
+      const size_t cStart = c;
+      while (c < cols && movedMask[r * cols + c])
+      {
+        ++c;
+      }
+      const size_t cEnd = c - 1u;
+
+      if (cStart > 0u && cEnd == cols - 1u)
+      {
+        const double oldSpan =
+          vm::distance(origPts[r * cols + cStart].xyz(), origPts[r * cols + cStart - 1u].xyz());
+        const double newSpan =
+          vm::distance(newPts[r * cols + cStart].xyz(), newPts[r * cols + cStart - 1u].xyz());
+        const double extra = std::max(0.0, newSpan - oldSpan);
+        for (size_t k = cStart; k <= cEnd; ++k)
+        {
+          uvOffsets[r * cols + k] = uvOffsets[r * cols + k] + dUvPerWorldCol * extra;
+        }
+      }
+      else if (cStart == 0u && cEnd + 1u < cols)
+      {
+        const double oldSpan =
+          vm::distance(origPts[r * cols + cEnd + 1u].xyz(), origPts[r * cols + cEnd].xyz());
+        const double newSpan =
+          vm::distance(newPts[r * cols + cEnd + 1u].xyz(), newPts[r * cols + cEnd].xyz());
+        const double extra = std::max(0.0, newSpan - oldSpan);
+        for (size_t k = cStart; k <= cEnd; ++k)
+        {
+          uvOffsets[r * cols + k] = uvOffsets[r * cols + k] - dUvPerWorldCol * extra;
+        }
+      }
+    }
+  }
+
+  for (size_t c = 0u; c < cols; ++c)
+  {
+    size_t r = 0u;
+    while (r < rows)
+    {
+      if (!movedMask[r * cols + c])
+      {
+        ++r;
+        continue;
+      }
+      const size_t rStart = r;
+      while (r < rows && movedMask[r * cols + c])
+      {
+        ++r;
+      }
+      const size_t rEnd = r - 1u;
+
+      if (rStart > 0u && rEnd == rows - 1u)
+      {
+        const double oldSpan =
+          vm::distance(origPts[rStart * cols + c].xyz(), origPts[(rStart - 1u) * cols + c].xyz());
+        const double newSpan =
+          vm::distance(newPts[rStart * cols + c].xyz(), newPts[(rStart - 1u) * cols + c].xyz());
+        const double extra = std::max(0.0, newSpan - oldSpan);
+        for (size_t k = rStart; k <= rEnd; ++k)
+        {
+          uvOffsets[k * cols + c] = uvOffsets[k * cols + c] + dUvPerWorldRow * extra;
+        }
+      }
+      else if (rStart == 0u && rEnd + 1u < rows)
+      {
+        const double oldSpan =
+          vm::distance(origPts[(rEnd + 1u) * cols + c].xyz(), origPts[rEnd * cols + c].xyz());
+        const double newSpan =
+          vm::distance(newPts[(rEnd + 1u) * cols + c].xyz(), newPts[rEnd * cols + c].xyz());
+        const double extra = std::max(0.0, newSpan - oldSpan);
+        for (size_t k = rStart; k <= rEnd; ++k)
+        {
+          uvOffsets[k * cols + c] = uvOffsets[k * cols + c] - dUvPerWorldRow * extra;
+        }
+      }
+    }
+  }
+
+  for (size_t idx = 0u; idx < newPts.size(); ++idx)
+  {
+    if (movedMask[idx])
+    {
+      const vm::vec2d uv = vm::vec2d{newPts[idx][3], newPts[idx][4]} + uvOffsets[idx];
+      newPts[idx] = makePatchPoint(newPts[idx].xyz(), uv);
+    }
+  }
+
+  auto result = BezierPatch{
     working.pointRowCount(),
     working.pointColumnCount(),
     std::move(newPts),
     working.materialName(),
     working.explicitSubdivisions()};
+  result.setMaterial(const_cast<gl::Material*>(patch.material()));
+  return result;
 }
 
 BezierPatch snapPatchControlPointsToGrid(const BezierPatch& patch, const double gridStep)

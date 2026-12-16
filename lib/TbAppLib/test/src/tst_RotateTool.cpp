@@ -25,6 +25,7 @@
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
+#include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h" // IWYU pragma: keep
 #include "mdl/CatchConfig.h"
 #include "mdl/Entity.h"
@@ -44,6 +45,8 @@
 #include "mdl/TransactionScope.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
+#include "ui/EdgeTool.h"
+#include "ui/FaceTool.h"
 #include "ui/GestureTracker.h"
 #include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
@@ -301,7 +304,7 @@ TEST_CASE("RotateTool")
     }
   }
 
-  SECTION("Ring drag on face: zero return, invalid angle denial, single undo, cancel")
+  SECTION("Ring drag on face: zero return, 90-degree whole-brush rotation, single undo, cancel")
   {
     const auto builder =
       mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
@@ -328,14 +331,10 @@ TEST_CASE("RotateTool")
     CHECK(tool.applyRotation({0, 0, 32}, {1, 0, 0}, 0.0));
     CHECK(brushNode->logicalBounds() == originalBounds);
 
-    CHECK(tool.applyRotation({0, 0, 32}, {1, 0, 0}, vm::to_radians(15.0)));
-    const auto validBounds = brushNode->logicalBounds();
-    CHECK(validBounds != originalBounds);
-
-    // 90-degree tilt around X pushes moved face vertices into the hull -> denied,
-    // leaving the 15-degree valid geometry on screen
-    CHECK_FALSE(tool.applyRotation({0, 0, 32}, {1, 0, 0}, vm::to_radians(90.0)));
-    CHECK(brushNode->logicalBounds() == validBounds);
+    // 90-degree tilt around X rotates the entire brush 90 degrees around face center (0, 0, 32)
+    CHECK(tool.applyRotation({0, 0, 32}, {1, 0, 0}, vm::Cd::half_pi()));
+    CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{-32, 0, 0}});
+    CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{32, 64, 64}});
 
     tool.commitRotation();
     map.undoCommand();
@@ -345,6 +344,167 @@ TEST_CASE("RotateTool")
     CHECK(tool.applyRotation({0, 0, 32}, {1, 0, 0}, vm::to_radians(15.0)));
     tool.cancelRotation();
     CHECK(brushNode->logicalBounds() == originalBounds);
+  }
+
+  SECTION("Rotating around selected vertex, edge, face, and shift-clicked brush face rotates whole brush and preserves component selection")
+  {
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    auto& handles = map.nodeHandles();
+    const auto originalBounds = brushNode->logicalBounds();
+
+    SECTION("Single vertex selected (V + R): rotates whole brush around vertex and preserves handle")
+    {
+      auto vertexTool = VertexTool{document};
+      REQUIRE(vertexTool.activate());
+      auto conn = NotifierConnection{};
+      conn += vertexTool.toolHandleSelectionChangedNotifier.connect([&](Tool&) {
+        tool.onComponentSelectionChanged(!vertexTool.isNotifyingCommandHandleChange());
+      });
+      tool.setComponentMode(RotateTool::ComponentMode::Vertex);
+
+      const auto pivotVertex = mdl::VertexHandle{vm::vec3d{0, 0, 0}};
+      handles.selectHandle<mdl::VertexHandle>(pivotVertex);
+      tool.onComponentSelectionChanged();
+      REQUIRE(tool.rotationCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+
+      tool.applyFixedRotation({0, 0, 0}, {0, 0, 1}, vm::Cd::half_pi());
+
+      // Pivot vertex (0,0,0) stays fixed; [0,64]x[0,64]x[0,64] rotates to [-64,0]x[0,64]x[0,64]
+      CHECK(brushNode->brush().hasVertex(vm::vec3d{0, 0, 0}));
+      CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{-64, 0, 0}});
+      CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{0, 64, 64}});
+      CHECK(handles.selectedHandleCount<mdl::VertexHandle>() == 1u);
+      CHECK(handles.isHandleSelected<mdl::VertexHandle>(pivotVertex));
+
+      // Consecutive rotation keeps swinging around the same vertex
+      tool.applyFixedRotation({0, 0, 0}, {0, 0, 1}, vm::Cd::half_pi());
+      CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{-64, -64, 0}});
+      CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{0, 0, 64}});
+      CHECK(handles.isHandleSelected<mdl::VertexHandle>(pivotVertex));
+
+      // Undo twice restores original brush and keeps vertex handle selected
+      map.undoCommand();
+      CHECK(handles.isHandleSelected<mdl::VertexHandle>(pivotVertex));
+      map.undoCommand();
+      CHECK(brushNode->logicalBounds() == originalBounds);
+      CHECK(handles.isHandleSelected<mdl::VertexHandle>(pivotVertex));
+
+      vertexTool.deactivate();
+    }
+
+    SECTION("Single edge selected (E + R): swings brush like a door around edge axis and rotates around perpendicular axis")
+    {
+      auto edgeTool = EdgeTool{document};
+      REQUIRE(edgeTool.activate());
+      auto conn = NotifierConnection{};
+      conn += edgeTool.toolHandleSelectionChangedNotifier.connect([&](Tool&) {
+        tool.onComponentSelectionChanged(!edgeTool.isNotifyingCommandHandleChange());
+      });
+      tool.setComponentMode(RotateTool::ComponentMode::Edge);
+
+      const auto hingeEdge = mdl::EdgeHandle{vm::segment3d{{0, 0, 0}, {0, 0, 64}}};
+      handles.selectHandle<mdl::EdgeHandle>(hingeEdge);
+      tool.onComponentSelectionChanged();
+      REQUIRE(tool.rotationCenter() == vm::approx{vm::vec3d{0, 0, 32}});
+
+      // Swing +90 deg around edge's own Z axis (door on a hinge)
+      tool.applyFixedRotation({0, 0, 32}, {0, 0, 1}, vm::Cd::half_pi());
+      CHECK(brushNode->brush().hasVertex(vm::vec3d{0, 0, 0}));
+      CHECK(brushNode->brush().hasVertex(vm::vec3d{0, 0, 64}));
+      CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{-64, 0, 0}});
+      CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{0, 64, 64}});
+      CHECK(handles.selectedHandleCount<mdl::EdgeHandle>() == 1u);
+      CHECK(handles.isHandleSelected<mdl::EdgeHandle>(hingeEdge));
+
+      // Rotate +90 deg around perpendicular X axis around edge midpoint (0, 0, 32)
+      tool.applyFixedRotation({0, 0, 32}, {1, 0, 0}, vm::Cd::half_pi());
+      CHECK(handles.selectedHandleCount<mdl::EdgeHandle>() == 1u);
+      const auto rotatedEdges =
+        mdl::EdgeHandle::getPositions(handles.selectedHandles<mdl::EdgeHandle>());
+      REQUIRE(rotatedEdges.size() == 1u);
+      CHECK(rotatedEdges.front().center() == vm::approx{vm::vec3d{0, 0, 32}});
+
+      // Undo twice restores original brush and original hinge edge selection
+      map.undoCommand();
+      map.undoCommand();
+      CHECK(brushNode->logicalBounds() == originalBounds);
+      CHECK(handles.isHandleSelected<mdl::EdgeHandle>(hingeEdge));
+
+      edgeTool.deactivate();
+    }
+
+    SECTION("Single face selected (F + R): 90-degree tilt rotates whole brush around face center and keeps face handle selected")
+    {
+      auto faceTool = FaceTool{document};
+      REQUIRE(faceTool.activate());
+      auto conn = NotifierConnection{};
+      conn += faceTool.toolHandleSelectionChangedNotifier.connect([&](Tool&) {
+        tool.onComponentSelectionChanged(!faceTool.isNotifyingCommandHandleChange());
+      });
+      tool.setComponentMode(RotateTool::ComponentMode::Face);
+
+      const auto topIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIndex.has_value());
+      const auto origTopPoly = brushNode->brush().face(*topIndex).polygon();
+      handles.selectHandle<mdl::FaceHandle>(mdl::FaceHandle{origTopPoly});
+      tool.onComponentSelectionChanged();
+      REQUIRE(tool.rotationCenter() == vm::approx{vm::vec3d{32, 32, 64}});
+
+      // Drag 90 deg around X tangent axis through top face center (32, 32, 64)
+      tool.beginRotation();
+      CHECK(tool.applyRotation({32, 32, 64}, {1, 0, 0}, vm::Cd::half_pi()));
+      tool.commitRotation();
+
+      CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{0, 32, 32}});
+      CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{64, 96, 96}});
+      CHECK(handles.selectedHandleCount<mdl::FaceHandle>() == 1u);
+      const auto rotatedFaces =
+        mdl::FaceHandle::getPositions(handles.selectedHandles<mdl::FaceHandle>());
+      REQUIRE(rotatedFaces.size() == 1u);
+      CHECK(rotatedFaces.front().center() == vm::approx{vm::vec3d{32, 32, 64}});
+
+      map.undoCommand();
+      CHECK(brushNode->logicalBounds() == originalBounds);
+      CHECK(handles.isHandleSelected<mdl::FaceHandle>(mdl::FaceHandle{origTopPoly}));
+
+      faceTool.deactivate();
+    }
+
+    SECTION("Shift-clicked BrushFace in R-only mode (ComponentMode::None): pivots at face center and rotates owning brush")
+    {
+      deselectAll(map);
+      const auto topIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIndex.has_value());
+      selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, *topIndex}});
+      tool.setComponentMode(RotateTool::ComponentMode::None);
+
+      CHECK(tool.hasTransformTarget());
+      CHECK(tool.hasVisibleHandle());
+      CHECK(tool.rotationCenter() == vm::approx{vm::vec3d{32, 32, 64}});
+
+      tool.applyFixedRotation({32, 32, 64}, {1, 0, 0}, vm::Cd::half_pi());
+      CHECK(brushNode->logicalBounds().min == vm::approx{vm::vec3d{0, 32, 32}});
+      CHECK(brushNode->logicalBounds().max == vm::approx{vm::vec3d{64, 96, 96}});
+      REQUIRE(map.selection().brushFaces.size() == 1u);
+      CHECK(map.selection().brushFaces.front().face().center() == vm::approx{vm::vec3d{32, 32, 64}});
+      CHECK(
+        map.selection().brushFaces.front().face().boundary().normal
+        == vm::approx{vm::vec3d{0, -1, 0}});
+
+      map.undoCommand();
+      CHECK(brushNode->logicalBounds() == originalBounds);
+      REQUIRE(map.selection().brushFaces.size() == 1u);
+      CHECK(
+        map.selection().brushFaces.front().face().boundary().normal
+        == vm::approx{vm::vec3d{0, 0, 1}});
+    }
   }
 
   SECTION("RotateHandle picking: translate arrows gated and 2D omits view-normal axis")

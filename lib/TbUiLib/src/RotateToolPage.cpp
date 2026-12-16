@@ -214,16 +214,19 @@ void RotateToolPage::updateGui()
   switch (m_tool.activeTargetKind())
   {
   case RotateTool::ComponentMode::Vertex:
-    m_rotateLabel->setText(tr("Rotate vertices"));
+    m_rotateLabel->setText(tr("Rotate around vertex"));
     break;
   case RotateTool::ComponentMode::Edge:
-    m_rotateLabel->setText(tr("Rotate edges"));
+    m_rotateLabel->setText(tr("Rotate around edge"));
     break;
   case RotateTool::ComponentMode::Face:
-    m_rotateLabel->setText(tr("Rotate faces"));
+    m_rotateLabel->setText(tr("Rotate around face"));
     break;
   case RotateTool::ComponentMode::None:
-    m_rotateLabel->setText(tr("Rotate objects"));
+    m_rotateLabel->setText(
+      !map.selection().hasNodes() && map.selection().hasBrushFaces()
+        ? tr("Rotate around face")
+        : tr("Rotate objects"));
     break;
   }
 

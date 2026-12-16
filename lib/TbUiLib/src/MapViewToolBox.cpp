@@ -509,7 +509,9 @@ void MapViewToolBox::removeLastClipPoint()
 bool MapViewToolBox::canToggleRotateTool() const
 {
   const auto& map = m_document.map();
-  return !dragging() && (rotateToolActive() || map.selection().hasNodes());
+  return !dragging()
+         && (rotateToolActive() || map.selection().hasNodes()
+             || map.selection().hasBrushFaces());
 }
 
 void MapViewToolBox::toggleRotateTool()

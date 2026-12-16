@@ -19,7 +19,9 @@
 
 #include "ui/RotateTool.h"
 
+#include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
+#include "mdl/Command.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/Grid.h"
@@ -33,6 +35,7 @@
 #include "mdl/PatchNode.h"
 #include "mdl/Selection.h"
 #include "mdl/TransactionScope.h"
+#include "mdl/UndoableCommand.h"
 #include "mdl/WorldNode.h"
 
 #include "base/Logger.h"
@@ -40,14 +43,18 @@
 #include "base/PreferenceManager.h"
 #include "prefs/Preferences.h"
 
+#include "kd/invoke.h"
 #include "kd/overload.h"
 
 #include "vm/bbox.h"
 #include "vm/constants.h"
+#include "vm/distance.h"
 #include "vm/mat_ext.h"
 #include "ui/MapDocument.h"
 #include "ui/RotateHandle.h"
 
+#include <algorithm>
+#include <limits>
 #include <string>
 
 namespace tb::ui
@@ -105,20 +112,9 @@ public:
   void cancel() override { m_tool.cancelTranslate(); }
 };
 
-std::string rotateTransactionName(const RotateTool::ComponentMode mode)
+std::string rotateTransactionName(const RotateTool::ComponentMode)
 {
-  switch (mode)
-  {
-  case RotateTool::ComponentMode::Vertex:
-    return "Rotate Vertices";
-  case RotateTool::ComponentMode::Edge:
-    return "Rotate Edges";
-  case RotateTool::ComponentMode::Face:
-    return "Rotate Faces";
-  case RotateTool::ComponentMode::None:
-    return "Rotate Objects";
-    switchDefault();
-  }
+  return "Rotate Objects";
 }
 
 std::string translateTransactionName(const RotateTool::ComponentMode mode)
@@ -184,6 +180,8 @@ RotateTool::RotateTool(MapDocument& document)
 bool RotateTool::doActivate()
 {
   m_notifierConnection.disconnect();
+  m_notifierConnection += m_document.documentWasLoadedNotifier.connect(
+    [this]() { m_rotationHandleRecords.clear(); });
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     [this](const auto&) { onSelectionDidChange(); });
   m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
@@ -196,6 +194,18 @@ bool RotateTool::doActivate()
     [this](const auto&, const auto, const bool isModification) {
       onTransactionUndone(isModification);
     });
+  m_notifierConnection += m_document.commandDoNotifier.connect(
+    [this](mdl::Command& command) { onCommandDo(command); });
+  m_notifierConnection += m_document.commandDoneNotifier.connect(
+    [this](mdl::Command& command) { onCommandDone(command); });
+  m_notifierConnection += m_document.commandDoFailedNotifier.connect(
+    [this](mdl::Command& command) { onCommandDoFailed(command); });
+  m_notifierConnection += m_document.commandUndoNotifier.connect(
+    [this](mdl::UndoableCommand& command) { onCommandUndo(command); });
+  m_notifierConnection += m_document.commandUndoneNotifier.connect(
+    [this](mdl::UndoableCommand& command) { onCommandUndone(command); });
+  m_notifierConnection += m_document.commandUndoFailedNotifier.connect(
+    [this](mdl::UndoableCommand& command) { onCommandUndoFailed(command); });
 
   m_pivotMovedManually = false;
   m_pivotShiftedByTranslate = false;
@@ -212,6 +222,12 @@ bool RotateTool::doDeactivate()
   m_pivotShiftedByTranslate = false;
   m_rotationCenterDirty = false;
   m_rotationCenterNotificationPending = false;
+  m_rotationHandleRecords.clear();
+  m_pendingRotationCommand = nullptr;
+  m_lastDragCommand = nullptr;
+  m_undoingRecordedRotation = nullptr;
+  m_redoingRecordedRotation = nullptr;
+  m_restoringComponentSelection = false;
   return true;
 }
 
@@ -240,7 +256,9 @@ void RotateTool::setComponentMode(const ComponentMode mode)
 
 void RotateTool::onComponentSelectionChanged(const bool resetManualPivot)
 {
-  if (!active() || m_dragging)
+  if (
+    !active() || m_dragging || m_restoringComponentSelection
+    || m_undoingRecordedRotation != nullptr || m_redoingRecordedRotation != nullptr)
   {
     return;
   }
@@ -283,7 +301,7 @@ bool RotateTool::hasTransformTarget() const
   case ComponentMode::Face:
     return nodeHandles.anyHandleSelected<mdl::FaceHandle>();
   case ComponentMode::None:
-    return map.selection().hasNodes();
+    return map.selection().hasNodes() || map.selection().hasBrushFaces();
     switchDefault();
   }
 }
@@ -359,6 +377,7 @@ double RotateTool::minorHandleRadius(const gl::Camera& camera) const
 void RotateTool::beginRotation()
 {
   ensureRotationCenterUpToDate();
+  captureComponentSelection();
 
   auto& map = m_document.map();
   map.startTransaction(
@@ -368,9 +387,9 @@ void RotateTool::beginRotation()
   m_lastValidAngle = 0.0;
   m_lastValidCenter = rotationCenter();
   m_lastValidAxis = vm::vec3d{0, 0, 1};
+  m_lastDragCommand = nullptr;
+  m_pendingRotationCommand = nullptr;
 
-  // stay live when vertex/edge/face handles are selected (a release rotates only those
-  // handles, so a whole-brush picture would misrepresent the drag and snap back).
   m_pictureMode = mdl::canUsePictureDrag(
     map, static_cast<size_t>(pref(Preferences::PictureDragThreshold)));
   m_pictureAngle = 0.0;
@@ -391,24 +410,49 @@ void RotateTool::commitRotation()
     // still-open transaction (compact undo via D16).
     map.endDragPreview();
     m_pictureMode = false;
-    if (
-      m_pictureAngle != 0.0
-      && !rotateSelection(map, m_pictureCenter, m_pictureAxis, m_pictureAngle, true))
+    if (m_pictureAngle != 0.0)
     {
-      // the rotation could not be applied (a brush would leave the world or become
-      // invalid): drop the drag instead of committing an empty transaction.
-      map.logger().warn()
-        << "Could not rotate selection cleanly at release (a brush would become invalid "
-           "or leave the world); drag reverted.";
-      map.cancelTransaction();
-      m_dragging = false;
-      refreshViews();
-      rotationCenterWasUsedNotifier(usedCenter);
-      return;
+      const auto M = vm::translation_matrix(m_pictureCenter)
+                     * vm::rotation_matrix(m_pictureAxis, m_pictureAngle)
+                     * vm::translation_matrix(-m_pictureCenter);
+      m_pendingRotationCommand = nullptr;
+      m_restoringComponentSelection = true;
+      const auto resetRestoring =
+        kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
+      if (!mdl::rotateSelectedNodes(
+            map, m_pictureCenter, m_pictureAxis, m_pictureAngle, true))
+      {
+        // the rotation could not be applied (a brush would leave the world or become
+        // invalid): drop the drag instead of committing an empty transaction.
+        map.logger().warn()
+          << "Could not rotate selection cleanly at release (a brush would become invalid "
+             "or leave the world); drag reverted.";
+        map.cancelTransaction();
+        restoreTransformedComponentSelection(vm::mat4x4d::identity());
+        m_dragging = false;
+        m_lastDragCommand = nullptr;
+        refreshViews();
+        rotationCenterWasUsedNotifier(usedCenter);
+        return;
+      }
+      if (
+        m_pendingRotationCommand != nullptr
+        && (!m_dragInitialVertices.empty() || !m_dragInitialEdges.empty()
+            || !m_dragInitialFaces.empty()))
+      {
+        m_rotationHandleRecords[m_pendingRotationCommand] = RotationHandleRecord{
+          m_dragInitialVertices,
+          m_dragInitialEdges,
+          m_dragInitialFaces,
+          m_dragInitialBrushFaces,
+          M};
+      }
+      restoreTransformedComponentSelection(M);
     }
   }
   map.commitTransaction();
   m_dragging = false;
+  m_lastDragCommand = nullptr;
   rotationCenterWasUsedNotifier(usedCenter);
   if (!hasTransformTarget())
   {
@@ -431,7 +475,16 @@ void RotateTool::cancelRotation()
     m_document.map().endDragPreview();
     m_pictureMode = false;
   }
+  if (m_lastDragCommand != nullptr)
+  {
+    m_rotationHandleRecords.erase(m_lastDragCommand);
+    m_lastDragCommand = nullptr;
+  }
+  m_restoringComponentSelection = true;
+  const auto resetRestoring =
+    kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
   m_document.map().cancelTransaction();
+  restoreTransformedComponentSelection(vm::mat4x4d::identity());
   m_dragging = false;
   refreshViews();
 }
@@ -460,6 +513,16 @@ bool RotateTool::applyRotation(
     return true;
   }
 
+  m_restoringComponentSelection = true;
+  const auto resetRestoring =
+    kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
+
+  if (m_lastDragCommand != nullptr)
+  {
+    m_rotationHandleRecords.erase(m_lastDragCommand);
+    m_lastDragCommand = nullptr;
+  }
+
   const auto normalizedAngle =
     angle > vm::Cd::pi()    ? angle - vm::Cd::two_pi()
     : angle < -vm::Cd::pi() ? angle + vm::Cd::two_pi()
@@ -467,22 +530,65 @@ bool RotateTool::applyRotation(
   if (vm::is_zero(normalizedAngle, vm::Cd::almost_zero()))
   {
     map.rollbackTransaction();
+    restoreTransformedComponentSelection(vm::mat4x4d::identity());
     m_lastValidAngle = 0.0;
     return true;
   }
 
   map.rollbackTransaction();
-  if (rotateSelection(map, center, axis, angle))
+  m_pendingRotationCommand = nullptr;
+  if (mdl::rotateSelectedNodes(map, center, axis, angle))
   {
+    const auto M = vm::translation_matrix(center) * vm::rotation_matrix(axis, angle)
+                   * vm::translation_matrix(-center);
     m_lastValidCenter = center;
     m_lastValidAxis = axis;
     m_lastValidAngle = angle;
+    if (
+      m_pendingRotationCommand != nullptr
+      && (!m_dragInitialVertices.empty() || !m_dragInitialEdges.empty()
+          || !m_dragInitialFaces.empty()))
+    {
+      m_rotationHandleRecords[m_pendingRotationCommand] = RotationHandleRecord{
+        m_dragInitialVertices,
+        m_dragInitialEdges,
+        m_dragInitialFaces,
+        m_dragInitialBrushFaces,
+        M};
+      m_lastDragCommand = m_pendingRotationCommand;
+    }
+    restoreTransformedComponentSelection(M);
     return true;
   }
 
   if (!vm::is_zero(m_lastValidAngle, vm::Cd::almost_zero()))
   {
-    rotateSelection(map, m_lastValidCenter, m_lastValidAxis, m_lastValidAngle);
+    m_pendingRotationCommand = nullptr;
+    if (mdl::rotateSelectedNodes(
+          map, m_lastValidCenter, m_lastValidAxis, m_lastValidAngle))
+    {
+      const auto lastM = vm::translation_matrix(m_lastValidCenter)
+                         * vm::rotation_matrix(m_lastValidAxis, m_lastValidAngle)
+                         * vm::translation_matrix(-m_lastValidCenter);
+      if (
+        m_pendingRotationCommand != nullptr
+        && (!m_dragInitialVertices.empty() || !m_dragInitialEdges.empty()
+            || !m_dragInitialFaces.empty()))
+      {
+        m_rotationHandleRecords[m_pendingRotationCommand] = RotationHandleRecord{
+          m_dragInitialVertices,
+          m_dragInitialEdges,
+          m_dragInitialFaces,
+          m_dragInitialBrushFaces,
+          lastM};
+        m_lastDragCommand = m_pendingRotationCommand;
+      }
+      restoreTransformedComponentSelection(lastM);
+    }
+  }
+  else
+  {
+    restoreTransformedComponentSelection(vm::mat4x4d::identity());
   }
   return false;
 }
@@ -495,14 +601,43 @@ void RotateTool::applyFixedRotation(
     return;
   }
 
+  captureComponentSelection();
   auto& map = m_document.map();
   const auto allowCompact =
-    effectiveComponentMode() == ComponentMode::None
+    effectiveComponentMode() == ComponentMode::None && map.selection().hasNodes()
     && map.selection().allBrushes().size()
          > static_cast<size_t>(pref(Preferences::PictureDragThreshold));
   const auto busy = MapDocument::ScopedBusy{m_document, allowCompact};
-  rotateSelection(map, center, axis, angle, allowCompact);
+
+  m_pendingRotationCommand = nullptr;
+  m_restoringComponentSelection = true;
+  const auto resetRestoring =
+    kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
+
+  if (mdl::rotateSelectedNodes(map, center, axis, angle, allowCompact))
+  {
+    const auto M = vm::translation_matrix(center) * vm::rotation_matrix(axis, angle)
+                   * vm::translation_matrix(-center);
+    if (
+      m_pendingRotationCommand != nullptr
+      && (!m_dragInitialVertices.empty() || !m_dragInitialEdges.empty()
+          || !m_dragInitialFaces.empty()))
+    {
+      m_rotationHandleRecords[m_pendingRotationCommand] = RotationHandleRecord{
+        m_dragInitialVertices,
+        m_dragInitialEdges,
+        m_dragInitialFaces,
+        m_dragInitialBrushFaces,
+        M};
+    }
+    restoreTransformedComponentSelection(M);
+    if (!m_pivotMovedManually)
+    {
+      m_rotationCenterDirty = true;
+    }
+  }
   rotationCenterWasUsedNotifier(center);
+  refreshViews();
 }
 
 void RotateTool::beginTranslate()
@@ -780,6 +915,15 @@ std::optional<vm::vec3d> RotateTool::computeDefaultRotationCenter() const
   }
 
   const auto& selection = map.selection();
+  if (!selection.hasNodes() && selection.hasBrushFaces())
+  {
+    auto sum = vm::vec3d{0, 0, 0};
+    for (const auto& faceHandle : selection.brushFaces)
+    {
+      sum = sum + faceHandle.face().center();
+    }
+    return sum / static_cast<double>(selection.brushFaces.size());
+  }
   if (selection.hasOnlyEntities() && selection.entities.size() == 1)
   {
     const auto& entityNode = *selection.entities.front();
@@ -844,9 +988,183 @@ void RotateTool::updateRotationCenter(const vm::vec3d& position)
   refreshViews();
 }
 
+void RotateTool::captureComponentSelection()
+{
+  const auto& map = m_document.map();
+  const auto& nodeHandles = map.nodeHandles();
+
+  m_dragInitialVertices =
+    mdl::VertexHandle::getPositions(nodeHandles.selectedHandles<mdl::VertexHandle>());
+  m_dragInitialEdges =
+    mdl::EdgeHandle::getPositions(nodeHandles.selectedHandles<mdl::EdgeHandle>());
+  m_dragInitialFaces =
+    mdl::FaceHandle::getPositions(nodeHandles.selectedHandles<mdl::FaceHandle>());
+
+  m_dragInitialBrushFaces.clear();
+  if (!map.selection().hasNodes() && map.selection().hasBrushFaces())
+  {
+    m_dragInitialBrushFaces.reserve(map.selection().brushFaces.size());
+    for (const auto& faceHandle : map.selection().brushFaces)
+    {
+      m_dragInitialBrushFaces.emplace_back(faceHandle.node(), faceHandle.faceIndex());
+    }
+  }
+}
+
+void RotateTool::restoreTransformedComponentSelection(const vm::mat4x4d& transform)
+{
+  restoreComponentHandlesFromSnapshot(
+    m_dragInitialVertices, m_dragInitialEdges, m_dragInitialFaces, transform);
+}
+
+void RotateTool::restoreComponentHandlesFromSnapshot(
+  const std::vector<vm::vec3d>& initialVertices,
+  const std::vector<vm::segment3d>& initialEdges,
+  const std::vector<vm::polygon3d>& initialFaces,
+  const vm::mat4x4d& transform)
+{
+  auto& map = m_document.map();
+  auto& nodeHandles = map.nodeHandles();
+  constexpr double Tol = 1e-2;
+
+  if (!initialVertices.empty() && nodeHandles.handleCount<mdl::VertexHandle>() > 0u)
+  {
+    std::vector<mdl::VertexHandle> matched;
+    matched.reserve(initialVertices.size());
+    for (const auto& v : initialVertices)
+    {
+      const vm::vec3d target = transform * v;
+      std::optional<mdl::VertexHandle> best;
+      double bestDist = Tol;
+      for (const auto& candidate : nodeHandles.allHandles<mdl::VertexHandle>())
+      {
+        const double d = vm::distance(candidate.position, target);
+        if (d < bestDist)
+        {
+          bestDist = d;
+          best = candidate;
+        }
+      }
+      if (best)
+      {
+        matched.push_back(*best);
+      }
+    }
+    if (!matched.empty())
+    {
+      nodeHandles.deselectAllHandles<mdl::VertexHandle>();
+      nodeHandles.selectHandles<mdl::VertexHandle>(matched);
+    }
+  }
+
+  if (!initialEdges.empty() && nodeHandles.handleCount<mdl::EdgeHandle>() > 0u)
+  {
+    std::vector<mdl::EdgeHandle> matched;
+    matched.reserve(initialEdges.size());
+    for (const auto& seg : initialEdges)
+    {
+      const vm::vec3d tStart = transform * seg.start();
+      const vm::vec3d tEnd = transform * seg.end();
+      std::optional<mdl::EdgeHandle> best;
+      double bestDist = Tol;
+      for (const auto& candidate : nodeHandles.allHandles<mdl::EdgeHandle>())
+      {
+        const double d1 = std::max(
+          vm::distance(candidate.position.start(), tStart),
+          vm::distance(candidate.position.end(), tEnd));
+        const double d2 = std::max(
+          vm::distance(candidate.position.start(), tEnd),
+          vm::distance(candidate.position.end(), tStart));
+        const double d = std::min(d1, d2);
+        if (d < bestDist)
+        {
+          bestDist = d;
+          best = candidate;
+        }
+      }
+      if (best)
+      {
+        matched.push_back(*best);
+      }
+    }
+    if (!matched.empty())
+    {
+      nodeHandles.deselectAllHandles<mdl::EdgeHandle>();
+      nodeHandles.selectHandles<mdl::EdgeHandle>(matched);
+    }
+  }
+
+  if (!initialFaces.empty() && nodeHandles.handleCount<mdl::FaceHandle>() > 0u)
+  {
+    std::vector<mdl::FaceHandle> matched;
+    matched.reserve(initialFaces.size());
+    for (const auto& poly : initialFaces)
+    {
+      const auto& origVerts = poly.vertices();
+      if (origVerts.empty())
+      {
+        continue;
+      }
+      std::vector<vm::vec3d> tVerts;
+      tVerts.reserve(origVerts.size());
+      for (const auto& v : origVerts)
+      {
+        tVerts.push_back(transform * v);
+      }
+      const vm::vec3d tCenter = transform * poly.center();
+
+      std::optional<mdl::FaceHandle> best;
+      double bestScore = Tol;
+      for (const auto& candidate : nodeHandles.allHandles<mdl::FaceHandle>())
+      {
+        const auto& candVerts = candidate.position.vertices();
+        if (candVerts.size() != tVerts.size())
+        {
+          continue;
+        }
+        const double centerDist = vm::distance(candidate.position.center(), tCenter);
+        if (centerDist >= Tol)
+        {
+          continue;
+        }
+        double maxVertDist = 0.0;
+        for (const auto& tv : tVerts)
+        {
+          double minD = std::numeric_limits<double>::max();
+          for (const auto& cv : candVerts)
+          {
+            minD = std::min(minD, vm::distance(cv, tv));
+          }
+          maxVertDist = std::max(maxVertDist, minD);
+          if (maxVertDist >= Tol)
+          {
+            break;
+          }
+        }
+        if (maxVertDist < bestScore)
+        {
+          bestScore = maxVertDist;
+          best = candidate;
+        }
+      }
+      if (best)
+      {
+        matched.push_back(*best);
+      }
+    }
+    if (!matched.empty())
+    {
+      nodeHandles.deselectAllHandles<mdl::FaceHandle>();
+      nodeHandles.selectHandles<mdl::FaceHandle>(matched);
+    }
+  }
+}
+
 void RotateTool::onSelectionDidChange()
 {
-  if (!active() || m_dragging)
+  if (
+    !active() || m_dragging || m_restoringComponentSelection
+    || m_undoingRecordedRotation != nullptr || m_redoingRecordedRotation != nullptr)
   {
     return;
   }
@@ -860,7 +1178,9 @@ void RotateTool::onSelectionDidChange()
 
 void RotateTool::onNodesDidChange()
 {
-  if (!active() || m_dragging)
+  if (
+    !active() || m_dragging || m_restoringComponentSelection
+    || m_undoingRecordedRotation != nullptr || m_redoingRecordedRotation != nullptr)
   {
     return;
   }
@@ -878,7 +1198,9 @@ void RotateTool::onNodesDidChange()
 
 void RotateTool::onTransactionDone(const bool)
 {
-  if (!active() || m_dragging)
+  if (
+    !active() || m_dragging || m_restoringComponentSelection
+    || m_undoingRecordedRotation != nullptr || m_redoingRecordedRotation != nullptr)
   {
     return;
   }
@@ -898,7 +1220,9 @@ void RotateTool::onTransactionDone(const bool)
 
 void RotateTool::onTransactionUndone(const bool isModification)
 {
-  if (!active() || m_dragging)
+  if (
+    !active() || m_dragging || m_restoringComponentSelection
+    || m_undoingRecordedRotation != nullptr || m_redoingRecordedRotation != nullptr)
   {
     return;
   }
@@ -913,6 +1237,109 @@ void RotateTool::onTransactionUndone(const bool isModification)
   else if (!m_document.map().isTransactionActive())
   {
     refreshViews();
+  }
+}
+
+void RotateTool::onCommandDo(mdl::Command& command)
+{
+  if (!active() || m_restoringComponentSelection)
+  {
+    return;
+  }
+  if (m_rotationHandleRecords.contains(&command))
+  {
+    m_redoingRecordedRotation = &command;
+  }
+}
+
+void RotateTool::onCommandDone(mdl::Command& command)
+{
+  if (!active())
+  {
+    return;
+  }
+  if (m_restoringComponentSelection)
+  {
+    m_pendingRotationCommand = &command;
+    return;
+  }
+  if (m_redoingRecordedRotation == &command)
+  {
+    m_redoingRecordedRotation = nullptr;
+    if (const auto it = m_rotationHandleRecords.find(&command);
+        it != m_rotationHandleRecords.end())
+    {
+      m_restoringComponentSelection = true;
+      const auto resetRestoring =
+        kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
+      restoreComponentHandlesFromSnapshot(
+        it->second.oldVertices,
+        it->second.oldEdges,
+        it->second.oldFaces,
+        it->second.transform);
+      if (!m_pivotMovedManually)
+      {
+        m_rotationCenterDirty = true;
+      }
+      refreshViews();
+    }
+  }
+}
+
+void RotateTool::onCommandDoFailed(mdl::Command& command)
+{
+  if (m_redoingRecordedRotation == &command)
+  {
+    m_redoingRecordedRotation = nullptr;
+  }
+}
+
+void RotateTool::onCommandUndo(mdl::Command& command)
+{
+  if (!active() || m_restoringComponentSelection)
+  {
+    return;
+  }
+  if (m_rotationHandleRecords.contains(&command))
+  {
+    m_undoingRecordedRotation = &command;
+  }
+}
+
+void RotateTool::onCommandUndone(mdl::Command& command)
+{
+  if (!active())
+  {
+    return;
+  }
+  if (m_undoingRecordedRotation == &command)
+  {
+    m_undoingRecordedRotation = nullptr;
+    if (const auto it = m_rotationHandleRecords.find(&command);
+        it != m_rotationHandleRecords.end())
+    {
+      m_restoringComponentSelection = true;
+      const auto resetRestoring =
+        kdl::invoke_later{[&]() { m_restoringComponentSelection = false; }};
+      restoreComponentHandlesFromSnapshot(
+        it->second.oldVertices,
+        it->second.oldEdges,
+        it->second.oldFaces,
+        vm::mat4x4d::identity());
+      if (!m_pivotMovedManually)
+      {
+        m_rotationCenterDirty = true;
+      }
+      refreshViews();
+    }
+  }
+}
+
+void RotateTool::onCommandUndoFailed(mdl::Command& command)
+{
+  if (m_undoingRecordedRotation == &command)
+  {
+    m_undoingRecordedRotation = nullptr;
   }
 }
 

@@ -69,6 +69,7 @@ private:
   std::unordered_map<Tool*, std::vector<Tool*>> m_suppressedTools;
 
   bool m_enabled = true;
+  const Tool* m_activatingTool = nullptr;
 
   NotifierConnection m_notifierConnection;
 
@@ -145,6 +146,7 @@ public: // tool management
   virtual bool deactivateCurrentTool();
   void deactivateAllTools();
   bool hasActiveModalTool() const;
+  const Tool* activatingTool() const;
 
   bool enabled() const;
   void enable();

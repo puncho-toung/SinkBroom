@@ -2422,4 +2422,300 @@ TEST_CASE("GeometryTools.BevelToolSpatialPickEdgeLargeSelection")
   tool.deactivate();
 }
 
+namespace
+{
+
+double computeBrushVolume(const mdl::Brush& brush)
+{
+  double volume = 0.0;
+  for (const auto& face : brush.faces())
+  {
+    const auto verts = face.vertexPositions();
+    if (verts.size() < 3u)
+    {
+      continue;
+    }
+    const auto& v0 = verts[0];
+    for (size_t i = 1u; i + 1u < verts.size(); ++i)
+    {
+      volume += vm::dot(v0, vm::cross(verts[i], verts[i + 1u])) / 6.0;
+    }
+  }
+  return std::abs(volume);
+}
+
+bool brushesOverlapInterior(const mdl::Brush& a, const mdl::Brush& b)
+{
+  if (!a.bounds().intersects(b.bounds()))
+  {
+    return false;
+  }
+  // Sample midpoint of every pair of vertices / center of intersection bbox
+  const vm::bbox3d inter{vm::max(a.bounds().min, b.bounds().min),
+                         vm::min(a.bounds().max, b.bounds().max)};
+  const vm::vec3d size = inter.size();
+  if (size.x() <= 1e-3 || size.y() <= 1e-3 || size.z() <= 1e-3)
+  {
+    return false;
+  }
+  const auto strictlyInside = [](const mdl::Brush& brush, const vm::vec3d& p) {
+    for (const auto& f : brush.faces())
+    {
+      if (f.boundary().point_distance(p) >= -1e-3)
+      {
+        return false;
+      }
+    }
+    return true;
+  };
+  for (int ix = 1; ix <= 3; ++ix)
+  {
+    for (int iy = 1; iy <= 3; ++iy)
+    {
+      for (int iz = 1; iz <= 3; ++iz)
+      {
+        const vm::vec3d sample{
+          inter.min.x() + size.x() * (static_cast<double>(ix) / 4.0),
+          inter.min.y() + size.y() * (static_cast<double>(iy) / 4.0),
+          inter.min.z() + size.z() * (static_cast<double>(iz) / 4.0)};
+        if (strictlyInside(a, sample) && strictlyInside(b, sample))
+        {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create(mdl::MapFixtureConfig{mdl::MapFormat::Valve});
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  SECTION("performInset preserves exact non-default texture scale on every face of every fragment")
+  {
+    const auto testScale = [&](const vm::vec2f customScale) {
+      mdl::Brush brush =
+        builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "brick")
+        | kdl::value();
+      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      {
+        auto uv = brush.face(i).uvAttributes();
+        uv.scale = customScale;
+        REQUIRE(brush.face(i).setUvAttributes(uv).is_success());
+      }
+
+      auto* wall = new mdl::BrushNode{std::move(brush)};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {wall}}});
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {wall});
+
+      InsetTool tool{document};
+      REQUIRE(tool.activate());
+      // Subtraction volume shares the front/top outer plane with wall to verify outer face
+      // attributes are never clobbered by the subtrahend's default scale.
+      REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 64}, {96, 96, 128}}));
+      REQUIRE(tool.performInset());
+
+      REQUIRE_FALSE(map.selection().brushes.empty());
+      for (const auto* fragNode : map.selection().brushes)
+      {
+        for (const auto& fragFace : fragNode->brush().faces())
+        {
+          CHECK(fragFace.materialName() == "brick");
+          CHECK(fragFace.uvAttributes().scale.x() == Catch::Approx(customScale.x()));
+          CHECK(fragFace.uvAttributes().scale.y() == Catch::Approx(customScale.y()));
+        }
+      }
+
+      tool.deactivate();
+      mdl::removeNodes(map, map.selection().nodes);
+    };
+
+    testScale(vm::vec2f{0.25f, 0.75f});
+    testScale(vm::vec2f{2.0f, 0.5f});
+  }
+
+  SECTION("performAutoTrim cuts 4 mitered trim pieces + center (full depth) and + rear (partial depth) preserving volume and texture scale")
+  {
+    const auto customScale = vm::vec2f{0.25f, 0.75f};
+    auto makeScaledBrush = [&]() {
+      mdl::Brush brush =
+        builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 64}}, "trim_stone")
+        | kdl::value();
+      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      {
+        auto uv = brush.face(i).uvAttributes();
+        uv.scale = customScale;
+        REQUIRE(brush.face(i).setUvAttributes(uv).is_success());
+      }
+      auto* node = new mdl::BrushNode{std::move(brush)};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {node}}});
+      return node;
+    };
+
+    SECTION("Full depth Auto-Trim")
+    {
+      auto* origNode = makeScaledBrush();
+      const double origVol = computeBrushVolume(origNode->brush());
+      const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIdx.has_value());
+
+      InsetTool tool{document};
+      REQUIRE(tool.activate());
+      CHECK_FALSE(tool.canPerformAutoTrim());
+
+      tool.setTrimWidth(16.0);
+      tool.setTrimFullDepth(true);
+      tool.setTrimFace(mdl::BrushFaceHandle{origNode, *topIdx});
+      CHECK(tool.canPerformAutoTrim());
+
+      // Too-wide trim collapses the 128x128 face
+      tool.setTrimWidth(64.0);
+      CHECK_FALSE(tool.canPerformAutoTrim());
+      tool.setTrimWidth(16.0);
+      REQUIRE(tool.canPerformAutoTrim());
+
+      // Enter / performInset delegates to performAutoTrim when no volume exists
+      REQUIRE(tool.performInset());
+      CHECK_FALSE(tool.hasTrimFace());
+
+      // 4 mitered trim pieces + 1 center piece = 5 total brushes
+      std::vector<mdl::BrushNode*> allBrushes;
+      for (auto* child : map.worldNode().defaultLayer()->children())
+      {
+        if (auto* b = dynamic_cast<mdl::BrushNode*>(child))
+        {
+          allBrushes.push_back(b);
+        }
+      }
+      REQUIRE(allBrushes.size() == 5u);
+      CHECK(map.selection().brushes.size() == 4u);
+
+      double totalVol = 0.0;
+      for (size_t i = 0u; i < allBrushes.size(); ++i)
+      {
+        totalVol += computeBrushVolume(allBrushes[i]->brush());
+        for (const auto& f : allBrushes[i]->brush().faces())
+        {
+          CHECK(f.uvAttributes().scale.x() == Catch::Approx(customScale.x()));
+          CHECK(f.uvAttributes().scale.y() == Catch::Approx(customScale.y()));
+        }
+        for (size_t j = i + 1u; j < allBrushes.size(); ++j)
+        {
+          CHECK_FALSE(brushesOverlapInterior(allBrushes[i]->brush(), allBrushes[j]->brush()));
+        }
+      }
+      CHECK(totalVol == Catch::Approx(origVol).margin(1.0));
+
+      // Verify the 4 selected trim pieces span the full 64u depth
+      for (const auto* trimNode : map.selection().brushes)
+      {
+        CHECK(trimNode->logicalBounds().min.z() == Catch::Approx(0.0));
+        CHECK(trimNode->logicalBounds().max.z() == Catch::Approx(64.0));
+      }
+
+      // Undo restores single original brush
+      REQUIRE(map.canUndoCommand());
+      map.undoCommand();
+      CHECK(map.worldNode().defaultLayer()->childCount() == 1u);
+      tool.deactivate();
+    }
+
+    SECTION("Partial depth Auto-Trim produces 4 trim + 1 center + 1 rear brush")
+    {
+      auto* origNode = makeScaledBrush();
+      const double origVol = computeBrushVolume(origNode->brush());
+      const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIdx.has_value());
+
+      InsetTool tool{document};
+      REQUIRE(tool.activate());
+      tool.setTrimWidth(16.0);
+      tool.setTrimFullDepth(false);
+      tool.setTrimDepth(16.0);
+      tool.setTrimFace(mdl::BrushFaceHandle{origNode, *topIdx});
+      REQUIRE(tool.canPerformAutoTrim());
+      REQUIRE(tool.performAutoTrim());
+
+      std::vector<mdl::BrushNode*> allBrushes;
+      for (auto* child : map.worldNode().defaultLayer()->children())
+      {
+        if (auto* b = dynamic_cast<mdl::BrushNode*>(child))
+        {
+          allBrushes.push_back(b);
+        }
+      }
+      REQUIRE(allBrushes.size() == 6u);
+      CHECK(map.selection().brushes.size() == 4u);
+
+      double totalVol = 0.0;
+      for (size_t i = 0u; i < allBrushes.size(); ++i)
+      {
+        totalVol += computeBrushVolume(allBrushes[i]->brush());
+        for (const auto& f : allBrushes[i]->brush().faces())
+        {
+          CHECK(f.uvAttributes().scale.x() == Catch::Approx(customScale.x()));
+          CHECK(f.uvAttributes().scale.y() == Catch::Approx(customScale.y()));
+        }
+        for (size_t j = i + 1u; j < allBrushes.size(); ++j)
+        {
+          CHECK_FALSE(brushesOverlapInterior(allBrushes[i]->brush(), allBrushes[j]->brush()));
+        }
+      }
+      CHECK(totalVol == Catch::Approx(origVol).margin(1.0));
+
+      for (const auto* trimNode : map.selection().brushes)
+      {
+        CHECK(trimNode->logicalBounds().min.z() == Catch::Approx(48.0));
+        CHECK(trimNode->logicalBounds().max.z() == Catch::Approx(64.0));
+      }
+      tool.deactivate();
+    }
+
+    SECTION("Shift+Click picks and toggles Auto-Trim face and node removal clears trim handle safely")
+    {
+      auto* origNode = makeScaledBrush();
+      const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIdx.has_value());
+
+      InsetTool tool{document};
+      REQUIRE(tool.activate());
+      InsetToolController3D controller{tool, document};
+
+      const vm::ray3d ray{vm::vec3d{64, 64, 128}, vm::vec3d{0, 0, -1}};
+      auto pickResult = mdl::PickResult::byDistance();
+      mdl::pick(map, ray, pickResult);
+
+      auto inputState = InputState{0.0f, 0.0f};
+      inputState.mouseDown(MouseButtons::Left);
+      inputState.setModifierKeys(ModifierKeys::Shift);
+      inputState.setPickResult(pickResult);
+
+      REQUIRE(controller.mouseClick(inputState));
+      REQUIRE(tool.hasTrimFace());
+      CHECK(tool.trimFaceHandle()->node() == origNode);
+      CHECK(tool.trimFaceHandle()->faceIndex() == *topIdx);
+
+      // Shift+Clicking same face toggles it off
+      REQUIRE(controller.mouseClick(inputState));
+      CHECK_FALSE(tool.hasTrimFace());
+
+      // Re-select and remove brush: handle must clear cleanly without dangling
+      REQUIRE(controller.mouseClick(inputState));
+      REQUIRE(tool.hasTrimFace());
+      mdl::removeNodes(map, {origNode});
+      CHECK_FALSE(tool.hasTrimFace());
+      CHECK_FALSE(tool.canPerformAutoTrim());
+
+      tool.deactivate();
+    }
+  }
+}
+
 } // namespace tb::ui

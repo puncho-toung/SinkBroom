@@ -25,6 +25,7 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Grid.h"
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
@@ -504,10 +505,40 @@ void InsetToolController::pick(const InputState& inputState, mdl::PickResult& pi
 
 bool InsetToolController::mouseClick(const InputState& inputState)
 {
-  if (
-    !inputState.mouseButtonsDown(MouseButtons::Left)
-    || !inputState.checkModifierKeys(
-      ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
+  if (!inputState.mouseButtonsDown(MouseButtons::Left))
+  {
+    return false;
+  }
+
+  // Shift+Left click on a brush face selects/toggles it as the Auto-Trim target
+  if (inputState.checkModifierKeys(
+        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::Yes))
+  {
+    using namespace mdl::HitFilters;
+    const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      const auto* node = faceHandle->node();
+      const auto& editorContext = m_document.map().editorContext();
+      if (node != nullptr && !node->locked() && editorContext.visible(*node))
+      {
+        if (m_tool.trimFaceHandle() == faceHandle)
+        {
+          m_tool.setTrimFace(std::nullopt);
+        }
+        else
+        {
+          m_tool.clearVolume();
+          m_tool.setTrimFace(*faceHandle);
+        }
+        return true;
+      }
+    }
+    return false;
+  }
+
+  if (!inputState.checkModifierKeys(
+        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
     return false;
   }
@@ -520,6 +551,10 @@ bool InsetToolController::mouseClick(const InputState& inputState)
 
   if (const auto pt = pickDrawPoint(inputState))
   {
+    if (m_tool.hasTrimFace())
+    {
+      m_tool.setTrimFace(std::nullopt);
+    }
     const auto oldPoly = m_tool.polyhedron();
     m_tool.commitPolyhedronChange(
       oldPoly,

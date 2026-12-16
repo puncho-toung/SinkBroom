@@ -19,6 +19,7 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QFocusEvent>
 #include <QLabel>
@@ -29,8 +30,10 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "base/NotifierConnection.h"
 #include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
 #include "mdl/EditorContext.h"
 #include "mdl/Map.h"
@@ -56,6 +59,7 @@
 #include "ui/MapDocumentFixture.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/PatchToolPalette.h"
+#include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/TwistTool.h"
 
@@ -203,6 +207,126 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(itNudge != actionManager.actionsMap().end());
     CHECK((itNudge->second.actionContext() & ActionContext::InsetTool) != 0);
     CHECK((itNudge->second.actionContext() & ActionContext::NoSelection) != 0);
+
+    // G shortcut lives on Geometry Tools (matching B parity), not Shear Tool
+    const auto itGeom = actionManager.actionsMap().find("Menu/Edit/Tools/Geometry Tools");
+    const auto itShear = actionManager.actionsMap().find("Menu/Edit/Tools/Shear Tool");
+    const auto itInset = actionManager.actionsMap().find("Menu/Edit/Tools/Inset Tool");
+    const auto itPerformInset =
+      actionManager.actionsMap().find("Controls/Map view/Perform inset");
+    REQUIRE(itGeom != actionManager.actionsMap().end());
+    REQUIRE(itShear != actionManager.actionsMap().end());
+    REQUIRE(itInset != actionManager.actionsMap().end());
+    REQUIRE(itPerformInset != actionManager.actionsMap().end());
+    CHECK(
+      itGeom->second.preference().defaultValue
+      == std::vector<KeySequence>{KeySequence{"G"}});
+    CHECK(
+      itShear->second.preference().defaultValue
+      == std::vector<KeySequence>{KeySequence{}});
+    CHECK(itInset->second.label() == "Inset/Subtract Tool");
+    CHECK(itPerformInset->second.label() == "Perform Inset/Subtract");
+    CHECK_FALSE(
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Shear)->toolTip().contains("(G)"));
+    CHECK(
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->text()
+      == "Inset/Subtract");
+  }
+
+  SECTION("ToolBox::activatingTool tracks incoming tool during geometry tool switches and resets on deactivation")
+  {
+    const Tool* seenActivatingDuringDeactivation = nullptr;
+    auto conn = NotifierConnection{};
+    conn += toolBox.toolDeactivatedNotifier.connect([&](Tool&) {
+      seenActivatingDuringDeactivation = toolBox.activatingTool();
+    });
+
+    CHECK(toolBox.activatingTool() == nullptr);
+    toolBox.toggleShearTool();
+    REQUIRE(toolBox.shearToolActive());
+    CHECK(toolBox.activatingTool() == nullptr);
+
+    // Switching from Shear to Bevel exposes &bevelTool during Shear deactivation
+    toolBox.toggleBevelTool();
+    REQUIRE(toolBox.bevelToolActive());
+    CHECK(seenActivatingDuringDeactivation == &toolBox.bevelTool());
+    CHECK(toolBox.activatingTool() == nullptr);
+
+    // Switching from Bevel to non-geometry tool exposes &assembleBrushTool
+    toolBox.toggleAssembleBrushTool();
+    REQUIRE(toolBox.assembleBrushToolActive());
+    CHECK(seenActivatingDuringDeactivation == &toolBox.assembleBrushTool());
+    CHECK(toolBox.activatingTool() == nullptr);
+
+    // Deactivating via deactivateCurrentTool leaves activatingTool() == nullptr
+    toolBox.toggleShearTool();
+    REQUIRE(toolBox.shearToolActive());
+    seenActivatingDuringDeactivation = &toolBox.shearTool();
+    CHECK(toolBox.deactivateCurrentTool());
+    CHECK(seenActivatingDuringDeactivation == nullptr);
+    CHECK(toolBox.activatingTool() == nullptr);
+  }
+
+  SECTION("Inset/Subtract Auto-Trim UI controls sync with InsetTool and trigger Auto-Trim")
+  {
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushNode});
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
+    REQUIRE(toolBox.insetToolActive());
+    CHECK(palette.currentPageIndex() == 6);
+
+    auto* autoTrimBtn = palette.findChild<QPushButton*>("autoTrimButton");
+    auto* presetCombo = palette.findChild<QComboBox*>("trimWidthPresetCombo");
+    auto* widthSpin = palette.findChild<QDoubleSpinBox*>("trimWidthSpin");
+    auto* fullDepthCheck = palette.findChild<QCheckBox*>("trimFullDepthCheck");
+    auto* depthSpin = palette.findChild<QDoubleSpinBox*>("trimDepthSpin");
+    REQUIRE(autoTrimBtn != nullptr);
+    REQUIRE(presetCombo != nullptr);
+    REQUIRE(widthSpin != nullptr);
+    REQUIRE(fullDepthCheck != nullptr);
+    REQUIRE(depthSpin != nullptr);
+
+    CHECK_FALSE(autoTrimBtn->isEnabled());
+    CHECK(presetCombo->currentText() == "16");
+    CHECK(widthSpin->value() == 16.0);
+    CHECK(fullDepthCheck->isChecked());
+    CHECK_FALSE(depthSpin->isEnabled());
+
+    // Preset dropdown syncs to InsetTool & spinbox
+    presetCombo->setCurrentText("8");
+    CHECK(toolBox.insetTool().trimWidth() == 8.0);
+    CHECK(widthSpin->value() == 8.0);
+
+    // Custom value via InsetTool switches dropdown to Custom
+    toolBox.insetTool().setTrimWidth(10.0);
+    CHECK(widthSpin->value() == 10.0);
+    CHECK(presetCombo->currentText() == "Custom");
+
+    // Full depth toggle enables/disables depth spinbox
+    fullDepthCheck->setChecked(false);
+    CHECK_FALSE(toolBox.insetTool().trimFullDepth());
+    CHECK(depthSpin->isEnabled());
+    depthSpin->setValue(24.0);
+    CHECK(toolBox.insetTool().trimDepth() == 24.0);
+
+    // Setting a valid trim face enables Auto-Trim; collapsing width disables it
+    const auto topIdx = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+    REQUIRE(topIdx.has_value());
+    toolBox.insetTool().setTrimFace(mdl::BrushFaceHandle{brushNode, *topIdx});
+    CHECK(autoTrimBtn->isEnabled());
+
+    // Brush is 64x64: trim width 32 collapses inner polygon
+    toolBox.insetTool().setTrimWidth(32.0);
+    CHECK_FALSE(autoTrimBtn->isEnabled());
+
+    // Restore valid width 8 and click Auto-Trim button
+    presetCombo->setCurrentText("8");
+    REQUIRE(autoTrimBtn->isEnabled());
+    autoTrimBtn->click();
+
+    CHECK_FALSE(toolBox.insetTool().hasTrimFace());
+    CHECK_FALSE(autoTrimBtn->isEnabled());
+    CHECK(map.selection().brushes.size() == 4u);
   }
 
   SECTION("Bevel buttons sync with edge selection, Sweep controls sync with SweepTool, and deactivateGeometryTools spares VertexTool")

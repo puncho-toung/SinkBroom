@@ -210,6 +210,14 @@ namespace tb::ui
 namespace
 {
 
+bool isGeometryTool(const MapViewToolBox& tb, const Tool* tool)
+{
+  return tool != nullptr
+         && (tool == &tb.shearTool() || tool == &tb.sweepTool()
+             || tool == &tb.bevelTool() || tool == &tb.twistTool()
+             || tool == &tb.bendTool() || tool == &tb.insetTool());
+}
+
 void showModelessDialog(QDialog* dialog)
 {
   // https://doc.qt.io/qt-5/qdialog.html#code-examples
@@ -2248,29 +2256,22 @@ void MapWindow::toolActivated(Tool& tool)
     }
     m_mapView->activateAndFocus();
   }
-  if (m_geometryToolsDock)
+  if (m_geometryToolsDock && isGeometryTool(m_mapView->toolBox(), &tool))
   {
-    const auto& tb = m_mapView->toolBox();
-    const bool isGeometryTool =
-      &tool == &tb.shearTool() || &tool == &tb.sweepTool() || &tool == &tb.bevelTool()
-      || &tool == &tb.twistTool() || &tool == &tb.bendTool() || &tool == &tb.insetTool();
-    if (isGeometryTool)
+    if (m_geometryToolsDock->isFloating() && !m_geometryDockPositioned)
     {
-      if (m_geometryToolsDock->isFloating() && !m_geometryDockPositioned)
-      {
-        m_geometryDockPositioned = true;
-        const auto topLeft = mapToGlobal(QPoint{
-          std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
-        m_geometryToolsDock->move(topLeft);
-      }
-      m_geometryToolsDock->show();
-      m_geometryToolsDock->raise();
-      if (isVisible())
-      {
-        activateWindow();
-      }
-      m_mapView->activateAndFocus();
+      m_geometryDockPositioned = true;
+      const auto topLeft = mapToGlobal(QPoint{
+        std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
+      m_geometryToolsDock->move(topLeft);
     }
+    m_geometryToolsDock->show();
+    m_geometryToolsDock->raise();
+    if (isVisible())
+    {
+      activateWindow();
+    }
+    m_mapView->activateAndFocus();
   }
   if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
   {
@@ -2315,6 +2316,12 @@ void MapWindow::toolDeactivated(Tool& tool)
   if (m_sculptPaintDock && &tool == &m_mapView->toolBox().sculptPaintTool())
   {
     m_sculptPaintDock->hideFromTool();
+  }
+  if (
+    m_geometryToolsDock && isGeometryTool(m_mapView->toolBox(), &tool)
+    && !isGeometryTool(m_mapView->toolBox(), m_mapView->toolBox().activatingTool()))
+  {
+    m_geometryToolsDock->hideFromTool();
   }
   if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
   {
@@ -4603,6 +4610,12 @@ void MapWindow::toggleGeometryToolsPalette()
     }
     m_geometryToolsDock->show();
     m_geometryToolsDock->raise();
+    if (
+      m_mapView && !m_mapView->toolBox().anyGeometryToolActive()
+      && m_mapView->toolBox().canToggleShearTool())
+    {
+      m_mapView->toolBox().toggleShearTool();
+    }
   }
   if (m_mapView && isVisible())
   {

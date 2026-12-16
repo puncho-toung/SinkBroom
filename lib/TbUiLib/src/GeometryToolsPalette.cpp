@@ -22,6 +22,7 @@
 #include <QAbstractSpinBox>
 #include <QCheckBox>
 #include <QCloseEvent>
+#include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QEvent>
 #include <QFormLayout>
@@ -70,7 +71,7 @@ struct GeometryToolSpec
 };
 
 constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
-  {GeometryToolsPalette::ToolSlot::Shear, "Shear", "ShearTool.svg", "Shear selected objects and patches (G)"},
+  {GeometryToolsPalette::ToolSlot::Shear, "Shear", "ShearTool.svg", "Shear selected objects and patches"},
   {GeometryToolsPalette::ToolSlot::Sweep,
    "Sweep",
    "SweepTool.svg",
@@ -88,7 +89,10 @@ constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
    "Click and hold any corner vertex or face center, then drag to twist around its "
    "orthogonal axis"},
   {GeometryToolsPalette::ToolSlot::Bend, "Bend", "BendTool.svg", "Click/box-select vertex or face handles, then use Arrow keys / PgUp / PgDn or drag to bend"},
-  {GeometryToolsPalette::ToolSlot::Inset, "Inset", "InsetTool.svg", "Draw and sculpt a transparent subtraction volume; Enter subtracts, Esc cancels"},
+  {GeometryToolsPalette::ToolSlot::Inset,
+   "Inset/Subtract",
+   "InsetTool.svg",
+   "Draw and sculpt a subtraction volume (Enter subtracts), or Shift+Click a brush face for Auto-Trim"},
 }};
 
 class SpinBoxFocusReturnFilter : public QObject
@@ -450,8 +454,8 @@ void GeometryToolsPalette::createGui()
     emit requestMapViewFocus();
   });
 
-  // Page 6: Inset
-  auto* insetPage = new QGroupBox{tr("Inset Subtract"), m_paramStack};
+  // Page 6: Inset/Subtract
+  auto* insetPage = new QGroupBox{tr("Inset/Subtract"), m_paramStack};
   auto* insetForm = new QFormLayout{insetPage};
   m_insetSnapCheck = new QCheckBox{tr("Snap to Grid"), insetPage};
   m_insetSnapCheck->setFocusPolicy(Qt::NoFocus);
@@ -463,15 +467,55 @@ void GeometryToolsPalette::createGui()
   auto* insetBtnRow = new QHBoxLayout{};
   insetBtnRow->addWidget(m_insetSubtractBtn);
   insetBtnRow->addWidget(m_insetClearBtn);
+
+  m_trimWidthPresetCombo = new QComboBox{insetPage};
+  m_trimWidthPresetCombo->setObjectName("trimWidthPresetCombo");
+  m_trimWidthPresetCombo->setFocusPolicy(Qt::NoFocus);
+  m_trimWidthPresetCombo->addItems({"4", "8", "12", "16", "24", "32", "64", "Custom"});
+  m_trimWidthPresetCombo->setCurrentText("16");
+
+  m_trimWidthSpin = new QDoubleSpinBox{insetPage};
+  m_trimWidthSpin->setObjectName("trimWidthSpin");
+  m_trimWidthSpin->setRange(1.0, 1024.0);
+  m_trimWidthSpin->setDecimals(0);
+  m_trimWidthSpin->setSingleStep(4.0);
+  m_trimWidthSpin->setValue(16.0);
+
+  auto* trimWidthRow = new QHBoxLayout{};
+  trimWidthRow->addWidget(m_trimWidthPresetCombo);
+  trimWidthRow->addWidget(m_trimWidthSpin);
+
+  m_trimFullDepthCheck = new QCheckBox{tr("Full Depth"), insetPage};
+  m_trimFullDepthCheck->setObjectName("trimFullDepthCheck");
+  m_trimFullDepthCheck->setFocusPolicy(Qt::NoFocus);
+  m_trimFullDepthCheck->setChecked(true);
+
+  m_trimDepthSpin = new QDoubleSpinBox{insetPage};
+  m_trimDepthSpin->setObjectName("trimDepthSpin");
+  m_trimDepthSpin->setRange(1.0, 1024.0);
+  m_trimDepthSpin->setDecimals(0);
+  m_trimDepthSpin->setSingleStep(4.0);
+  m_trimDepthSpin->setValue(16.0);
+  m_trimDepthSpin->setEnabled(false);
+
+  m_autoTrimBtn = new QPushButton{tr("Auto-Trim"), insetPage};
+  m_autoTrimBtn->setObjectName("autoTrimButton");
+  m_autoTrimBtn->setFocusPolicy(Qt::NoFocus);
+  m_autoTrimBtn->setEnabled(false);
+
   auto* insetHint = new QLabel{
     tr("Click/drag to draw a 2D shape (Ctrl+Z undoes vertices), Shift+Drag to extrude "
-       "volume, then drag faces, edges, or vertices (Alt+Drag moves volume). Press Enter "
-       "to subtract or Esc/exit tool to clear."),
+       "volume, then drag faces, edges, or vertices (Alt+Drag moves volume). Shift+Click "
+       "any brush face to set an Auto-Trim target, then click Auto-Trim or press Enter."),
     insetPage};
   insetHint->setWordWrap(true);
   insetForm->addRow(tr("Volume"), m_insetVolumeLabel);
   insetForm->addRow(m_insetSnapCheck);
   insetForm->addRow(insetBtnRow);
+  insetForm->addRow(tr("Trim Width"), trimWidthRow);
+  insetForm->addRow(m_trimFullDepthCheck);
+  insetForm->addRow(tr("Depth"), m_trimDepthSpin);
+  insetForm->addRow(m_autoTrimBtn);
   insetForm->addRow(insetHint);
   m_paramStack->addWidget(insetPage);
 
@@ -485,6 +529,39 @@ void GeometryToolsPalette::createGui()
   });
   connect(m_insetClearBtn, &QPushButton::clicked, this, [this]() {
     m_toolBox.insetTool().clearVolume();
+    emit requestMapViewFocus();
+  });
+  connect(
+    m_trimWidthPresetCombo,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    [this](const int idx) {
+      static constexpr std::array<double, 7> PresetWidths{
+        4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0};
+      if (idx >= 0 && static_cast<size_t>(idx) < PresetWidths.size())
+      {
+        m_toolBox.insetTool().setTrimWidth(PresetWidths[static_cast<size_t>(idx)]);
+        emit requestMapViewFocus();
+      }
+    });
+  connect(
+    m_trimWidthSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double val) { m_toolBox.insetTool().setTrimWidth(val); });
+  new SpinBoxFocusReturnFilter{*m_trimWidthSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_trimFullDepthCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.insetTool().setTrimFullDepth(checked);
+    emit requestMapViewFocus();
+  });
+  connect(
+    m_trimDepthSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double val) { m_toolBox.insetTool().setTrimDepth(val); });
+  new SpinBoxFocusReturnFilter{*m_trimDepthSpin, [this]() { emit requestMapViewFocus(); }};
+  connect(m_autoTrimBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.insetTool().performAutoTrim();
     emit requestMapViewFocus();
   });
 
@@ -642,6 +719,10 @@ void GeometryToolsPalette::syncFromTools()
 
   {
     const QSignalBlocker b1{m_insetSnapCheck};
+    const QSignalBlocker b2{m_trimWidthPresetCombo};
+    const QSignalBlocker b3{m_trimWidthSpin};
+    const QSignalBlocker b4{m_trimFullDepthCheck};
+    const QSignalBlocker b5{m_trimDepthSpin};
     const auto& inset = m_toolBox.insetTool();
     m_insetSnapCheck->setChecked(inset.snapToGrid());
     if (inset.hasVolume() && inset.volumeBrush())
@@ -661,12 +742,38 @@ void GeometryToolsPalette::syncFromTools()
       m_insetSubtractBtn->setEnabled(false);
       m_insetClearBtn->setEnabled(true);
     }
+    else if (inset.hasTrimFace())
+    {
+      m_insetVolumeLabel->setText(tr("Auto-Trim face selected"));
+      m_insetSubtractBtn->setEnabled(false);
+      m_insetClearBtn->setEnabled(true);
+    }
     else
     {
       m_insetVolumeLabel->setText(tr("No active volume"));
       m_insetSubtractBtn->setEnabled(false);
       m_insetClearBtn->setEnabled(false);
     }
+
+    const double trimW = inset.trimWidth();
+    m_trimWidthSpin->setValue(trimW);
+    static constexpr std::array<double, 7> PresetWidths{
+      4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0};
+    int matchedIdx = static_cast<int>(PresetWidths.size()); // "Custom"
+    for (size_t i = 0u; i < PresetWidths.size(); ++i)
+    {
+      if (vm::is_equal(trimW, PresetWidths[i], 1e-4))
+      {
+        matchedIdx = static_cast<int>(i);
+        break;
+      }
+    }
+    m_trimWidthPresetCombo->setCurrentIndex(matchedIdx);
+
+    m_trimFullDepthCheck->setChecked(inset.trimFullDepth());
+    m_trimDepthSpin->setValue(inset.trimDepth());
+    m_trimDepthSpin->setEnabled(!inset.trimFullDepth());
+    m_autoTrimBtn->setEnabled(inset.canPerformAutoTrim());
   }
 }
 

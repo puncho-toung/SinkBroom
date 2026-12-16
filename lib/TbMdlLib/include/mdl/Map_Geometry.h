@@ -52,6 +52,12 @@ bool rotateSelection(
   const vm::vec3d& axis,
   double angle,
   bool allowCompactUndo = false);
+bool rotateSelectedNodes(
+  Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& axis,
+  double angle,
+  bool allowCompactUndo = false);
 bool scaleSelection(
   Map& map,
   const vm::bbox3d& oldBBox,

@@ -24,11 +24,17 @@
 #include "ui/RotateHandleController.h"
 #include "ui/Tool.h"
 
+#include "vm/mat.h"
+#include "vm/polygon.h"
 #include "vm/scalar.h"
+#include "vm/segment.h"
 #include "vm/vec.h"
 
 #include <memory>
 #include <optional>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 namespace tb
 {
@@ -39,6 +45,8 @@ class Camera;
 
 namespace mdl
 {
+class BrushNode;
+class Command;
 class Grid;
 } // namespace mdl
 
@@ -84,6 +92,27 @@ private:
   vm::vec3d m_lastValidAxis;
   vm::vec3d m_translateStartCenter;
   vm::vec3d m_translateAccumDelta;
+
+  std::vector<vm::vec3d> m_dragInitialVertices;
+  std::vector<vm::segment3d> m_dragInitialEdges;
+  std::vector<vm::polygon3d> m_dragInitialFaces;
+  std::vector<std::pair<mdl::BrushNode*, size_t>> m_dragInitialBrushFaces;
+
+  struct RotationHandleRecord
+  {
+    std::vector<vm::vec3d> oldVertices;
+    std::vector<vm::segment3d> oldEdges;
+    std::vector<vm::polygon3d> oldFaces;
+    std::vector<std::pair<mdl::BrushNode*, size_t>> oldBrushFaces;
+    vm::mat4x4d transform = vm::mat4x4d::identity();
+  };
+  std::unordered_map<const mdl::Command*, RotationHandleRecord> m_rotationHandleRecords;
+  const mdl::Command* m_pendingRotationCommand = nullptr;
+  const mdl::Command* m_lastDragCommand = nullptr;
+  const mdl::Command* m_undoingRecordedRotation = nullptr;
+  const mdl::Command* m_redoingRecordedRotation = nullptr;
+  bool m_restoringComponentSelection = false;
+
   NotifierConnection m_notifierConnection;
 
 public:
@@ -150,10 +179,23 @@ private:
   void resolveRotationCenterIfDirty() const;
   void ensureRotationCenterUpToDate();
   void updateRotationCenter(const vm::vec3d& position);
+  void captureComponentSelection();
+  void restoreTransformedComponentSelection(const vm::mat4x4d& transform);
+  void restoreComponentHandlesFromSnapshot(
+    const std::vector<vm::vec3d>& initialVertices,
+    const std::vector<vm::segment3d>& initialEdges,
+    const std::vector<vm::polygon3d>& initialFaces,
+    const vm::mat4x4d& transform);
   void onSelectionDidChange();
   void onNodesDidChange();
   void onTransactionDone(bool isModification);
   void onTransactionUndone(bool isModification);
+  void onCommandDo(mdl::Command& command);
+  void onCommandDone(mdl::Command& command);
+  void onCommandDoFailed(mdl::Command& command);
+  void onCommandUndo(mdl::Command& command);
+  void onCommandUndone(mdl::Command& command);
+  void onCommandUndoFailed(mdl::Command& command);
   ComponentMode effectiveComponentMode() const;
 };
 

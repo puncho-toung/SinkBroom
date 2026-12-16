@@ -19,6 +19,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QLabel>
 #include <QPushButton>
 #include <QStackedLayout>
 #include <QWidget>
@@ -750,6 +751,49 @@ TEST_CASE("MapViewToolBox")
       CHECK_FALSE(resetButton->isEnabled());
       CHECK_FALSE(applyButton->isEnabled());
       CHECK(centerCombo->currentText().isEmpty());
+    }
+
+    SECTION("Shift-clicked brush face enables RotateTool and RotateToolPage labels match component pivot modes")
+    {
+      const auto hasLabelText = [](QWidget* page, const QString& text) {
+        for (auto* lbl : page->findChildren<QLabel*>())
+        {
+          if (lbl->text() == text)
+          {
+            return true;
+          }
+        }
+        return false;
+      };
+
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.rotateToolActive());
+      auto* rotatePage = qobject_cast<RotateToolPage*>(toolPageLayout->currentWidget());
+      REQUIRE(rotatePage != nullptr);
+      CHECK(hasLabelText(rotatePage, "Rotate objects"));
+
+      toolBox.toggleVertexTool();
+      CHECK(hasLabelText(rotatePage, "Rotate around vertex"));
+
+      toolBox.toggleEdgeTool();
+      CHECK(hasLabelText(rotatePage, "Rotate around edge"));
+
+      toolBox.toggleFaceTool();
+      CHECK(hasLabelText(rotatePage, "Rotate around face"));
+
+      toolBox.deactivateAllTools();
+      mdl::deselectAll(map);
+      const auto topIndex = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+      REQUIRE(topIndex.has_value());
+      mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, *topIndex}});
+
+      CHECK(toolBox.canToggleRotateTool());
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.rotateToolActive());
+      rotatePage = qobject_cast<RotateToolPage*>(toolPageLayout->currentWidget());
+      REQUIRE(rotatePage != nullptr);
+      CHECK(hasLabelText(rotatePage, "Rotate around face"));
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{32, 32, 64}});
     }
   }
 }

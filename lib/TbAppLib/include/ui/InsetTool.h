@@ -22,6 +22,7 @@
 #include "base/Notifier.h"
 #include "base/NotifierConnection.h"
 #include "mdl/Brush.h"
+#include "mdl/BrushFaceHandle.h"
 #include "mdl/Hit.h"
 #include "mdl/HitType.h"
 #include "mdl/Polyhedron3.h"
@@ -112,6 +113,11 @@ private:
   std::vector<HistoryEntry> m_undoStack;
   std::vector<HistoryEntry> m_redoStack;
 
+  std::optional<mdl::BrushFaceHandle> m_trimFaceHandle;
+  double m_trimWidth = 16.0;
+  bool m_trimFullDepth = true;
+  double m_trimDepth = 16.0;
+
   NotifierConnection m_notifierConnection;
 
 public:
@@ -174,6 +180,18 @@ public:
   bool performInset();
   bool cancel();
 
+  bool hasTrimFace() const;
+  const std::optional<mdl::BrushFaceHandle>& trimFaceHandle() const;
+  void setTrimFace(std::optional<mdl::BrushFaceHandle> faceHandle);
+  double trimWidth() const;
+  void setTrimWidth(double width);
+  bool trimFullDepth() const;
+  void setTrimFullDepth(bool fullDepth);
+  double trimDepth() const;
+  void setTrimDepth(double depth);
+  bool canPerformAutoTrim() const;
+  bool performAutoTrim();
+
   void render(
     render::RenderContext& renderContext,
     render::RenderBatch& renderBatch,
@@ -185,8 +203,13 @@ private:
   std::optional<mdl::Brush> buildBrushFromPolyhedron(
     const mdl::Polyhedron3& polyhedron) const;
   void rebuildPreviewNode();
+  bool isTrimFaceValid() const;
   void connectObservers();
   void documentWasLoaded();
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesWereRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodeStateDidChange(const std::vector<mdl::Node*>& nodes);
 };
 
 } // namespace ui

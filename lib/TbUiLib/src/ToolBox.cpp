@@ -30,6 +30,7 @@
 #include "ui/ToolController.h"
 
 #include "kd/contracts.h"
+#include "kd/invoke.h"
 #include "kd/ranges/contains.h"
 #include "kd/vector_utils.h"
 
@@ -325,6 +326,11 @@ bool ToolBox::hasActiveModalTool() const
   return !m_modalToolStack.empty();
 }
 
+const Tool* ToolBox::activatingTool() const
+{
+  return m_activatingTool;
+}
+
 bool ToolBox::enabled() const
 {
   return m_enabled;
@@ -372,6 +378,11 @@ void ToolBox::renderTools(
 
 void ToolBox::activateTool(Tool& tool)
 {
+  const auto* previousActivatingTool = m_activatingTool;
+  m_activatingTool = &tool;
+  const auto resetActivatingTool =
+    kdl::invoke_later{[&]() { m_activatingTool = previousActivatingTool; }};
+
   for (auto* excludedTool : excludedTools(tool))
   {
     if (excludedTool->active())

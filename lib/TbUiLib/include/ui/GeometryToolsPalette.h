@@ -28,6 +28,7 @@
 
 class QCheckBox;
 class QCloseEvent;
+class QComboBox;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
@@ -97,6 +98,11 @@ private:
   QLabel* m_insetVolumeLabel = nullptr;
   QPushButton* m_insetSubtractBtn = nullptr;
   QPushButton* m_insetClearBtn = nullptr;
+  QComboBox* m_trimWidthPresetCombo = nullptr;
+  QDoubleSpinBox* m_trimWidthSpin = nullptr;
+  QCheckBox* m_trimFullDepthCheck = nullptr;
+  QDoubleSpinBox* m_trimDepthSpin = nullptr;
+  QPushButton* m_autoTrimBtn = nullptr;
 
   bool m_syncPending = false;
   NotifierConnection m_notifierConnection;

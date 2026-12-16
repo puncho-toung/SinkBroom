@@ -311,89 +311,17 @@ std::unordered_set<std::string> collectLinkedBrushIdsInClosedGroups(
   return result;
 }
 
-} // namespace
-
-bool transformSelection(
+bool transformNodes(
   Map& map,
+  const std::vector<Node*>& sourceNodes,
   const std::string& commandName,
   const vm::mat4x4d& transformation,
   const bool allowCompactUndo)
 {
-  if (map.nodeHandles().anyHandleSelected<VertexHandle>())
-  {
-    const auto selectedVertexPositions =
-      VertexHandle::getPositions(map.nodeHandles().selectedHandles<VertexHandle>());
-    const auto vertexCommandName =
-      commandName == "Rotate Objects"
-        ? kdl::str_plural(
-            selectedVertexPositions.size(), "Rotate Brush Vertex", "Rotate Brush Vertices")
-      : commandName == "Translate Objects" ? std::string{}
-                                           : commandName;
-    const auto success =
-      transformVertices(map, selectedVertexPositions, transformation, vertexCommandName)
-        .success;
-    if (success)
-    {
-      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
-        if (map.nodeHandles().anyHandleSelected<VertexHandle>())
-        {
-          transformSelection(map, commandName, transformation, allowCompactUndo);
-        }
-      });
-    }
-    return success;
-  }
-  if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
-  {
-    const auto selectedEdgePositions =
-      EdgeHandle::getPositions(map.nodeHandles().selectedHandles<EdgeHandle>());
-    const auto edgeCommandName =
-      commandName == "Rotate Objects"
-        ? kdl::str_plural(
-            selectedEdgePositions.size(), "Rotate Brush Edge", "Rotate Brush Edges")
-      : commandName == "Translate Objects" ? std::string{}
-                                           : commandName;
-    const auto success =
-      transformEdges(map, selectedEdgePositions, transformation, edgeCommandName);
-    if (success)
-    {
-      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
-        if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
-        {
-          transformSelection(map, commandName, transformation, allowCompactUndo);
-        }
-      });
-    }
-    return success;
-  }
-  if (map.nodeHandles().anyHandleSelected<FaceHandle>())
-  {
-    const auto selectedFacePositions =
-      FaceHandle::getPositions(map.nodeHandles().selectedHandles<FaceHandle>());
-    const auto faceCommandName =
-      commandName == "Rotate Objects"
-        ? kdl::str_plural(
-            selectedFacePositions.size(), "Rotate Brush Face", "Rotate Brush Faces")
-      : commandName == "Translate Objects" ? std::string{}
-                                           : commandName;
-    const auto success =
-      transformFaces(map, selectedFacePositions, transformation, faceCommandName);
-    if (success)
-    {
-      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
-        if (map.nodeHandles().anyHandleSelected<FaceHandle>())
-        {
-          transformSelection(map, commandName, transformation, allowCompactUndo);
-        }
-      });
-    }
-    return success;
-  }
-
   auto nodesToTransform = std::vector<Node*>{};
   auto entitiesToTransform = std::unordered_map<EntityNodeBase*, size_t>{};
 
-  for (auto* node : map.selection().nodes)
+  for (auto* node : sourceNodes)
   {
     node->accept(kdl::overload(
       [&](
@@ -834,7 +762,7 @@ bool transformSelection(
           map,
           commandName,
           std::move(fullNodes),
-          collectContainingGroups(map.selection().nodes),
+          collectContainingGroups(sourceNodes),
           std::move(compactNodes),
           std::move(compactTransformNodes));
         if (updated && hotspotKeepFitted && dragInProgress)
@@ -862,6 +790,89 @@ bool transformSelection(
         return updated;
       })
     | kdl::value_or(false);
+}
+
+} // namespace
+
+bool transformSelection(
+  Map& map,
+  const std::string& commandName,
+  const vm::mat4x4d& transformation,
+  const bool allowCompactUndo)
+{
+  if (map.nodeHandles().anyHandleSelected<VertexHandle>())
+  {
+    const auto selectedVertexPositions =
+      VertexHandle::getPositions(map.nodeHandles().selectedHandles<VertexHandle>());
+    const auto vertexCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedVertexPositions.size(), "Rotate Brush Vertex", "Rotate Brush Vertices")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    const auto success =
+      transformVertices(map, selectedVertexPositions, transformation, vertexCommandName)
+        .success;
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<VertexHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
+  }
+  if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
+  {
+    const auto selectedEdgePositions =
+      EdgeHandle::getPositions(map.nodeHandles().selectedHandles<EdgeHandle>());
+    const auto edgeCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedEdgePositions.size(), "Rotate Brush Edge", "Rotate Brush Edges")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    const auto success =
+      transformEdges(map, selectedEdgePositions, transformation, edgeCommandName);
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
+  }
+  if (map.nodeHandles().anyHandleSelected<FaceHandle>())
+  {
+    const auto selectedFacePositions =
+      FaceHandle::getPositions(map.nodeHandles().selectedHandles<FaceHandle>());
+    const auto faceCommandName =
+      commandName == "Rotate Objects"
+        ? kdl::str_plural(
+            selectedFacePositions.size(), "Rotate Brush Face", "Rotate Brush Faces")
+      : commandName == "Translate Objects" ? std::string{}
+                                           : commandName;
+    const auto success =
+      transformFaces(map, selectedFacePositions, transformation, faceCommandName);
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<FaceHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
+  }
+
+  const auto success = transformNodes(
+    map, map.selection().nodes, commandName, transformation, allowCompactUndo);
 
   if (success)
   {
@@ -896,6 +907,116 @@ bool rotateSelection(
                               * vm::rotation_matrix(axis, angle)
                               * vm::translation_matrix(-center);
   return transformSelection(map, "Rotate Objects", transformation, allowCompactUndo);
+}
+
+bool rotateSelectedNodes(
+  mdl::Map& map,
+  const vm::vec3d& center,
+  const vm::vec3d& axis,
+  const double angle,
+  const bool allowCompactUndo)
+{
+  const auto transformation = vm::translation_matrix(center)
+                              * vm::rotation_matrix(axis, angle)
+                              * vm::translation_matrix(-center);
+
+  if (map.selection().hasNodes())
+  {
+    const auto success = transformNodes(
+      map, map.selection().nodes, "Rotate Objects", transformation, allowCompactUndo);
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, center, axis, angle, allowCompactUndo]() {
+        rotateSelectedNodes(map, center, axis, angle, allowCompactUndo);
+      });
+    }
+    return success;
+  }
+
+  if (map.selection().hasBrushFaces())
+  {
+    struct CapturedFace
+    {
+      BrushNode* node = nullptr;
+      vm::vec3d center;
+      vm::vec3d normal;
+    };
+
+    std::vector<Node*> targetNodes;
+    std::unordered_set<Node*> seenNodes;
+    std::vector<CapturedFace> capturedFaces;
+    capturedFaces.reserve(map.selection().brushFaces.size());
+    for (const auto& faceHandle : map.selection().brushFaces)
+    {
+      auto* node = faceHandle.node();
+      if (node == nullptr)
+      {
+        continue;
+      }
+      if (seenNodes.insert(node).second)
+      {
+        targetNodes.push_back(node);
+      }
+      const auto& face = faceHandle.face();
+      capturedFaces.push_back(CapturedFace{node, face.center(), face.boundary().normal});
+    }
+
+    if (targetNodes.empty())
+    {
+      return false;
+    }
+
+    auto transaction = Transaction{map, "Rotate Objects"};
+    deselectAll(map);
+    const auto success =
+      transformNodes(map, targetNodes, "Rotate Objects", transformation, allowCompactUndo);
+    if (!success)
+    {
+      transaction.cancel();
+      return false;
+    }
+
+    const auto linear = vm::strip_translation(transformation);
+    std::vector<BrushFaceHandle> rotatedFaces;
+    rotatedFaces.reserve(capturedFaces.size());
+    for (const auto& cf : capturedFaces)
+    {
+      const auto expectedCenter = transformation * cf.center;
+      const auto expectedNormal = vm::normalize(linear * cf.normal);
+      const auto& brush = cf.node->brush();
+      std::optional<size_t> bestIdx;
+      double bestDist = std::numeric_limits<double>::max();
+      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      {
+        const auto& face = brush.face(i);
+        if (vm::dot(face.boundary().normal, expectedNormal) > 0.99)
+        {
+          const double d = vm::distance(face.center(), expectedCenter);
+          if (d < bestDist)
+          {
+            bestDist = d;
+            bestIdx = i;
+          }
+        }
+      }
+      if (bestIdx)
+      {
+        rotatedFaces.emplace_back(cf.node, *bestIdx);
+      }
+    }
+    if (!rotatedFaces.empty())
+    {
+      selectBrushFaces(map, rotatedFaces);
+    }
+
+    transaction.commit();
+    map.pushRepeatableCommand([&map, center, axis, angle, allowCompactUndo]() {
+      rotateSelectedNodes(map, center, axis, angle, allowCompactUndo);
+    });
+    return true;
+  }
+
+  return false;
 }
 
 bool scaleSelection(
