@@ -17,6 +17,7 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
 #include <QSpinBox>
@@ -43,9 +44,10 @@
 namespace tb::ui
 {
 
-TEST_CASE("DrawShapeToolStairsExtensionPage.controlsPerStyle")
+TEST_CASE("DrawShapeToolStairsExtensionPage.orthogonalControls")
 {
   using StairStyle = DrawShapeToolParameters::StairStyle;
+  using StairStepLayout = DrawShapeToolParameters::StairStepLayout;
 
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -77,7 +79,7 @@ TEST_CASE("DrawShapeToolStairsExtensionPage.controlsPerStyle")
     return result;
   };
 
-  SECTION("each control has a tooltip")
+  SECTION("each labeled optional control has a tooltip")
   {
     for (const auto* name : controlNames)
     {
@@ -85,7 +87,6 @@ TEST_CASE("DrawShapeToolStairsExtensionPage.controlsPerStyle")
       REQUIRE(widget != nullptr);
       const auto children =
         widget->findChildren<QWidget*>(QString{}, Qt::FindDirectChildrenOnly);
-      // a label and its control
       CHECK(children.size() == 2);
       for (const auto* child : children)
       {
@@ -94,56 +95,69 @@ TEST_CASE("DrawShapeToolStairsExtensionPage.controlsPerStyle")
     }
   }
 
-  SECTION("only the controls of the chosen style are shown")
-  {
-    const auto expected = std::array{
-      std::pair{StairStyle::HorizontalLayers, std::vector<std::string>{}},
-      std::pair{StairStyle::VerticalColumns, std::vector<std::string>{}},
-      std::pair{StairStyle::Floating, std::vector<std::string>{"stairThickness"}},
-      std::pair{
-        StairStyle::Spiral,
-        std::vector<std::string>{
-          "spiralTurn", "spiralTurnDirection", "spiralStepShape", "spiralInnerRadius"}},
-      std::pair{StairStyle::Alien, std::vector<std::string>{"alienDepth", "alienSegments"}},
-    };
-
-    for (const auto& [style, names] : expected)
-    {
-      parameters.setStairStyle(style);
-      CHECK(visibleControls() == names);
-    }
-  }
-
-  SECTION("the style dropdown lists the presets in order and sets the style")
+  SECTION("style dropdown lists Square, Spiral, Alien and shows style-specific controls")
   {
     auto* styleComboBox = page.findChild<QComboBox*>("stairStyleComboBox");
+    auto* layoutComboBox = page.findChild<QComboBox*>("stairStepLayoutComboBox");
+    auto* floatingCheckBox = page.findChild<QCheckBox*>("stairFloatingCheckBox");
     REQUIRE(styleComboBox != nullptr);
-    REQUIRE(styleComboBox->count() == 5);
-    CHECK(styleComboBox->itemText(0) == "Horizontal Layers");
-    CHECK(styleComboBox->itemText(1) == "Vertical Columns");
-    CHECK(styleComboBox->itemText(2) == "Floating");
-    CHECK(styleComboBox->itemText(3) == "Spiral");
-    CHECK(styleComboBox->itemText(4) == "Alien");
+    REQUIRE(layoutComboBox != nullptr);
+    REQUIRE(floatingCheckBox != nullptr);
 
-    styleComboBox->setCurrentIndex(3);
+    REQUIRE(styleComboBox->count() == 3);
+    CHECK(styleComboBox->itemText(0) == "Square");
+    CHECK(styleComboBox->itemText(1) == "Spiral");
+    CHECK(styleComboBox->itemText(2) == "Alien");
+
+    REQUIRE(layoutComboBox->count() == 2);
+    CHECK(layoutComboBox->itemText(0) == "Horizontal Layers");
+    CHECK(layoutComboBox->itemText(1) == "Vertical Columns");
+    CHECK(layoutComboBox->isEnabled());
+    CHECK_FALSE(floatingCheckBox->isChecked());
+    CHECK(visibleControls().empty());
+
+    styleComboBox->setCurrentIndex(1);
     CHECK(parameters.stairStyle() == StairStyle::Spiral);
     CHECK(
       visibleControls()
       == std::vector<std::string>{
         "spiralTurn", "spiralTurnDirection", "spiralStepShape", "spiralInnerRadius"});
 
-    styleComboBox->setCurrentIndex(4);
-    CHECK(parameters.stairStyle() == StairStyle::Alien);
+    // Free-Floating works orthogonally on Spiral stairs and disables Layers
+    floatingCheckBox->setChecked(true);
+    CHECK(parameters.stairFloating());
+    CHECK_FALSE(layoutComboBox->isEnabled());
+    CHECK(
+      visibleControls()
+      == std::vector<std::string>{
+        "stairThickness",
+        "spiralTurn",
+        "spiralTurnDirection",
+        "spiralStepShape",
+        "spiralInnerRadius"});
 
+    // Switch to Alien while Free-Floating stays checked
     styleComboBox->setCurrentIndex(2);
-    CHECK(parameters.stairStyle() == StairStyle::Floating);
+    CHECK(parameters.stairStyle() == StairStyle::Alien);
+    CHECK(parameters.stairFloating());
+    CHECK_FALSE(layoutComboBox->isEnabled());
+    CHECK(
+      visibleControls()
+      == std::vector<std::string>{"stairThickness", "alienDepth", "alienSegments"});
 
-    styleComboBox->setCurrentIndex(1);
-    CHECK(parameters.stairStyle() == StairStyle::VerticalColumns);
-    CHECK(visibleControls().empty());
+    // Unchecking Free-Floating re-enables Layers and hides Thickness
+    floatingCheckBox->setChecked(false);
+    CHECK_FALSE(parameters.stairFloating());
+    CHECK(layoutComboBox->isEnabled());
+    CHECK(
+      visibleControls() == std::vector<std::string>{"alienDepth", "alienSegments"});
+
+    layoutComboBox->setCurrentIndex(1);
+    CHECK(parameters.stairStepLayout() == StairStepLayout::VerticalColumns);
 
     styleComboBox->setCurrentIndex(0);
-    CHECK(parameters.stairStyle() == StairStyle::HorizontalLayers);
+    CHECK(parameters.stairStyle() == StairStyle::Square);
+    CHECK(visibleControls().empty());
   }
 
   SECTION("the controls show and set the parameters")
@@ -200,9 +214,10 @@ TEST_CASE("DrawShapeToolStairsExtensionPage.controlsPerStyle")
   }
 }
 
-TEST_CASE("BrushToolPalette.stairPresetsAndControls")
+TEST_CASE("BrushToolPalette.stairOrthogonalControls")
 {
   using StairStyle = DrawShapeToolParameters::StairStyle;
+  using StairStepLayout = DrawShapeToolParameters::StairStepLayout;
 
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -213,6 +228,8 @@ TEST_CASE("BrushToolPalette.stairPresetsAndControls")
   palette.shapeButton(DrawShapeToolExtensionKind::Stairs)->click();
 
   auto* styleCombo = palette.findChild<QComboBox*>("stairStyleComboBox");
+  auto* layoutCombo = palette.findChild<QComboBox*>("stairStepLayoutComboBox");
+  auto* floatingCheck = palette.findChild<QCheckBox*>("stairFloatingCheckBox");
   auto* thicknessSpin = palette.findChild<QDoubleSpinBox*>("stairThickness");
   auto* turnSpin = palette.findChild<QDoubleSpinBox*>("spiralTurn");
   auto* turnDirCombo = palette.findChild<QComboBox*>("spiralTurnDirection");
@@ -221,6 +238,8 @@ TEST_CASE("BrushToolPalette.stairPresetsAndControls")
   auto* alienDepthSpin = palette.findChild<QDoubleSpinBox*>("alienDepth");
   auto* alienSegmentsSpin = palette.findChild<QSpinBox*>("alienSegments");
   REQUIRE(styleCombo != nullptr);
+  REQUIRE(layoutCombo != nullptr);
+  REQUIRE(floatingCheck != nullptr);
   REQUIRE(thicknessSpin != nullptr);
   REQUIRE(turnSpin != nullptr);
   REQUIRE(turnDirCombo != nullptr);
@@ -229,24 +248,28 @@ TEST_CASE("BrushToolPalette.stairPresetsAndControls")
   REQUIRE(alienDepthSpin != nullptr);
   REQUIRE(alienSegmentsSpin != nullptr);
 
-  REQUIRE(styleCombo->count() == 5);
-  CHECK(styleCombo->itemText(2) == "Floating");
-  CHECK(styleCombo->itemText(3) == "Spiral");
-  CHECK(styleCombo->itemText(4) == "Alien");
+  REQUIRE(styleCombo->count() == 3);
+  CHECK(styleCombo->itemText(0) == "Square");
+  CHECK(styleCombo->itemText(1) == "Spiral");
+  CHECK(styleCombo->itemText(2) == "Alien");
 
-  styleCombo->setCurrentIndex(2);
-  CHECK(parameters.stairStyle() == StairStyle::Floating);
-  CHECK(styleCombo->currentIndex() == 2);
+  REQUIRE(layoutCombo->count() == 2);
+  CHECK(layoutCombo->isEnabled());
+  CHECK(thicknessSpin->isHidden());
+
+  layoutCombo->setCurrentIndex(1);
+  CHECK(parameters.stairStepLayout() == StairStepLayout::VerticalColumns);
+
+  floatingCheck->setChecked(true);
+  CHECK(parameters.stairFloating());
+  CHECK_FALSE(layoutCombo->isEnabled());
   CHECK_FALSE(thicknessSpin->isHidden());
-  CHECK(turnSpin->isHidden());
-  CHECK(alienDepthSpin->isHidden());
   thicknessSpin->setValue(12.0);
   CHECK(parameters.stairThickness() == 12.0);
 
-  styleCombo->setCurrentIndex(3);
+  styleCombo->setCurrentIndex(1);
   CHECK(parameters.stairStyle() == StairStyle::Spiral);
-  CHECK(styleCombo->currentIndex() == 3);
-  CHECK(thicknessSpin->isHidden());
+  CHECK_FALSE(thicknessSpin->isHidden());
   CHECK_FALSE(turnSpin->isHidden());
   CHECK_FALSE(turnDirCombo->isHidden());
   CHECK_FALSE(stepShapeCombo->isHidden());
@@ -263,9 +286,9 @@ TEST_CASE("BrushToolPalette.stairPresetsAndControls")
     == DrawShapeToolParameters::SpiralStepShape::RotatedBlocks);
   CHECK(parameters.spiralInnerRadius() == 16.0);
 
-  styleCombo->setCurrentIndex(4);
+  styleCombo->setCurrentIndex(2);
   CHECK(parameters.stairStyle() == StairStyle::Alien);
-  CHECK(styleCombo->currentIndex() == 4);
+  CHECK_FALSE(thicknessSpin->isHidden());
   CHECK(turnSpin->isHidden());
   CHECK_FALSE(alienDepthSpin->isHidden());
   CHECK_FALSE(alienSegmentsSpin->isHidden());
@@ -273,6 +296,11 @@ TEST_CASE("BrushToolPalette.stairPresetsAndControls")
   alienSegmentsSpin->setValue(7);
   CHECK(parameters.alienDepth() == 40.0);
   CHECK(parameters.alienSegments() == 7u);
+
+  floatingCheck->setChecked(false);
+  CHECK_FALSE(parameters.stairFloating());
+  CHECK(layoutCombo->isEnabled());
+  CHECK(thicknessSpin->isHidden());
 }
 
 } // namespace tb::ui

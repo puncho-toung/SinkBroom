@@ -40,6 +40,7 @@ namespace
 {
 
 using StairStyle = DrawShapeToolParameters::StairStyle;
+using StairStepLayout = DrawShapeToolParameters::StairStepLayout;
 using StairDirection = DrawShapeToolParameters::StairDirection;
 using SpiralStepShape = DrawShapeToolParameters::SpiralStepShape;
 
@@ -81,7 +82,7 @@ std::set<double> topHeights(const std::vector<mdl::Brush>& brushes)
 
 } // namespace
 
-TEST_CASE("DrawShapeToolStairsExtension.newStyles")
+TEST_CASE("DrawShapeToolStairsExtension.orthogonalStylesAndModes")
 {
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -89,10 +90,11 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
   auto parameters = DrawShapeToolParameters{};
   parameters.setStepHeight(16.0);
 
-  SECTION("the existing styles do not change with the new parameters")
+  SECTION("solid square stairs do not change with spiral, alien, or floating thickness")
   {
     const auto bounds = vm::bbox3d{{-40, 8, 0}, {88, 72, 100}};
-    for (const auto style : {StairStyle::HorizontalLayers, StairStyle::VerticalColumns})
+    for (const auto layout :
+         {StairStepLayout::HorizontalLayers, StairStepLayout::VerticalColumns})
     {
       for (const auto direction :
            {StairDirection::PosX,
@@ -102,7 +104,9 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
       {
         auto fresh = DrawShapeToolParameters{};
         fresh.setStepHeight(16.0);
-        fresh.setStairStyle(style);
+        fresh.setStairStyle(StairStyle::Square);
+        fresh.setStairStepLayout(layout);
+        fresh.setStairFloating(false);
         fresh.setStairDirection(direction);
         fresh.setStairDragDirection(vm::vec3d{1, 1, 1});
         const auto before = extension.createBrushes(bounds, fresh);
@@ -125,42 +129,65 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
     }
   }
 
-  SECTION("each new style builds a flight inside the box")
+  SECTION("all 9 combinations of style x build mode build flights inside the box")
   {
     for (const auto& bounds :
          {vm::bbox3d{{0, 0, 0}, {128, 64, 64}},
           vm::bbox3d{{-256, -256, 0}, {256, 256, 512}},
           vm::bbox3d{{0, 0, 0}, {32, 32, 8}}})
     {
-      for (const auto style : {StairStyle::Floating, StairStyle::Spiral, StairStyle::Alien})
+      for (const auto style : {StairStyle::Square, StairStyle::Spiral, StairStyle::Alien})
       {
         parameters.setStairStyle(style);
-        const auto result = extension.createBrushes(bounds, parameters);
-        REQUIRE(result.is_success());
-        REQUIRE(!result.value().empty());
-        checkInside(result.value(), bounds);
+        for (const auto floating : {false, true})
+        {
+          parameters.setStairFloating(floating);
+          for (const auto layout :
+               {StairStepLayout::HorizontalLayers, StairStepLayout::VerticalColumns})
+          {
+            parameters.setStairStepLayout(layout);
+            const auto result = extension.createBrushes(bounds, parameters);
+            REQUIRE(result.is_success());
+            REQUIRE(!result.value().empty());
+            checkInside(result.value(), bounds);
 
-        const auto numSteps = size_t(std::ceil(bounds.size().z() / 16.0));
-        CHECK(topHeights(result.value()).size() == numSteps);
+            const auto numSteps = size_t(std::ceil(bounds.size().z() / 16.0));
+            CHECK(topHeights(result.value()).size() == numSteps);
+          }
+        }
       }
     }
   }
 
-  SECTION("floating steps are Thickness tall")
+  SECTION("floating steps are Thickness tall for Square, Spiral, and Alien styles")
   {
     const auto bounds = vm::bbox3d{{0, 0, 0}, {128, 64, 64}};
-    parameters.setStairStyle(StairStyle::Floating);
+    parameters.setStairFloating(true);
     parameters.setStairThickness(4.0);
-    const auto result = extension.createBrushes(bounds, parameters);
-    REQUIRE(result.is_success());
-    REQUIRE(result.value().size() == 4u);
+
+    parameters.setStairStyle(StairStyle::Square);
+    const auto squareResult = extension.createBrushes(bounds, parameters);
+    REQUIRE(squareResult.is_success());
+    REQUIRE(squareResult.value().size() == 4u);
     for (size_t i = 0; i < 4u; ++i)
     {
       CHECK(
-        result.value()[i].bounds()
+        squareResult.value()[i].bounds()
         == vm::bbox3d{
           {32.0 * double(i), 0.0, 16.0 * double(i + 1) - 4.0},
           {32.0 * double(i + 1), 64.0, 16.0 * double(i + 1)}});
+    }
+
+    for (const auto style : {StairStyle::Spiral, StairStyle::Alien})
+    {
+      parameters.setStairStyle(style);
+      const auto result = extension.createBrushes(bounds, parameters);
+      REQUIRE(result.is_success());
+      REQUIRE(!result.value().empty());
+      for (const auto& brush : result.value())
+      {
+        CHECK(std::abs(brush.bounds().size().z() - 4.0) < 1e-6);
+      }
     }
   }
 
@@ -168,6 +195,8 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
   {
     const auto bounds = vm::bbox3d{{0, 0, 0}, {256, 128, 64}};
     parameters.setStairStyle(StairStyle::Alien);
+    parameters.setStairStepLayout(StairStepLayout::VerticalColumns);
+    parameters.setStairFloating(false);
     parameters.setAlienDepth(40.0);
 
     parameters.setStairDragDirection(vm::vec3d{1, 1, 1});
@@ -177,7 +206,6 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
     REQUIRE(forward.is_success());
     REQUIRE(backward.is_success());
 
-    // mirror the footprints of one along X and compare them with the other
     const auto footprints = [](const std::vector<mdl::Brush>& brushes, const bool mirror) {
       auto result = std::multiset<std::vector<long>>{};
       for (const auto& brush : brushes)
@@ -202,7 +230,6 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
     CHECK(footprints(forward.value(), true) == footprints(backward.value(), false));
     CHECK(footprints(forward.value(), false) != footprints(backward.value(), false));
 
-    // the drag along the other axis does not matter for a flight along X
     parameters.setStairDragDirection(vm::vec3d{1, 0, 1});
     const auto sideways = extension.createBrushes(bounds, parameters);
     REQUIRE(sideways.is_success());
@@ -213,6 +240,9 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
   {
     auto parametersDidChange = Observer<>{parameters.parametersDidChangeNotifier};
 
+    parameters.setStairStyle(parameters.stairStyle());
+    parameters.setStairStepLayout(parameters.stairStepLayout());
+    parameters.setStairFloating(parameters.stairFloating());
     parameters.setStairThickness(parameters.stairThickness());
     parameters.setSpiralTurn(parameters.spiralTurn());
     parameters.setSpiralClockwise(parameters.spiralClockwise());
@@ -225,6 +255,9 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
     parameters.setStairDragDirection(vm::vec3d{0, 0, 0});
     CHECK(parametersDidChange.notifications.empty());
 
+    parameters.setStairStyle(StairStyle::Spiral);
+    parameters.setStairStepLayout(StairStepLayout::VerticalColumns);
+    parameters.setStairFloating(true);
     parameters.setStairThickness(12.0);
     parameters.setSpiralTurn(180.0);
     parameters.setSpiralClockwise(true);
@@ -232,12 +265,15 @@ TEST_CASE("DrawShapeToolStairsExtension.newStyles")
     parameters.setSpiralInnerRadius(8.0);
     parameters.setAlienDepth(10.0);
     parameters.setAlienSegments(6);
-    CHECK(parametersDidChange.notifications.size() == 7u);
+    CHECK(parametersDidChange.notifications.size() == 10u);
   }
 
   SECTION("defaults")
   {
     const auto defaults = DrawShapeToolParameters{};
+    CHECK(defaults.stairStyle() == StairStyle::Square);
+    CHECK(defaults.stairStepLayout() == StairStepLayout::HorizontalLayers);
+    CHECK_FALSE(defaults.stairFloating());
     CHECK(defaults.stairThickness() == 8.0);
     CHECK(defaults.spiralTurn() == 360.0);
     CHECK_FALSE(defaults.spiralClockwise());

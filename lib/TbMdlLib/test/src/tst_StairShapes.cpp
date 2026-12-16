@@ -251,6 +251,70 @@ TEST_CASE("StairShapes.stepCount")
   CHECK(stairStepTop(tallBox, 1.0, 16383u) == 16384.0);
 }
 
+double totalBrushesVolume(const std::vector<Brush>& brushes)
+{
+  auto total = 0.0;
+  for (const auto& brush : brushes)
+  {
+    total += polyhedronVolume(Polyhedron3{brush.vertexPositions()});
+  }
+  return total;
+}
+
+TEST_CASE("StairShapes.squareAllBuildModes")
+{
+  for (const auto& box : Boxes)
+  {
+    for (const auto direction : Directions)
+    {
+      for (const auto stepHeight : {8.0, 16.0, 40.0})
+      {
+        const auto horizRes = makeSquareStairs(
+          box,
+          SquareStairParams{stepHeight, direction, StairBuildMode::HorizontalLayers, 8.0});
+        const auto vertRes = makeSquareStairs(
+          box,
+          SquareStairParams{stepHeight, direction, StairBuildMode::VerticalColumns, 8.0});
+
+        const auto axis = axisOf(direction);
+        if (box.size()[axis] / double(horizRes.stepCount) < StairMinFeature)
+        {
+          CHECK(vertRes.brushes.empty());
+          continue;
+        }
+
+        CHECK(horizRes.dropped == 0u);
+        CHECK(vertRes.dropped == 0u);
+        const auto horizBrushes = checkStairs(horizRes, box, stepHeight, false);
+        const auto vertBrushes = checkStairs(vertRes, box, stepHeight, false);
+        CHECK(
+          std::abs(totalBrushesVolume(horizBrushes) - totalBrushesVolume(vertBrushes))
+          < 1e-2);
+
+        for (const auto thickness : {1.0, 8.0, 64.0})
+        {
+          const auto floatRes = makeSquareStairs(
+            box,
+            SquareStairParams{stepHeight, direction, StairBuildMode::Floating, thickness});
+          CHECK(floatRes.dropped == 0u);
+          CHECK(floatRes.brushes.size() == floatRes.stepCount);
+          const auto brushes = checkStairs(floatRes, box, stepHeight, false);
+          const auto tread = box.size()[axis] / double(floatRes.stepCount);
+          for (size_t b = 0; b < brushes.size(); ++b)
+          {
+            const auto& bounds = brushes[b].bounds();
+            const auto top = stairStepTop(box, stepHeight, floatRes.stepOfBrush[b]);
+            CHECK(
+              std::abs(bounds.min.z() - std::max(box.min.z(), top - thickness)) < 1e-6);
+            CHECK(std::abs(bounds.size()[axis] - tread) < 1e-6);
+            CHECK(std::abs(bounds.size()[1u - axis] - box.size()[1u - axis]) < 1e-6);
+          }
+        }
+      }
+    }
+  }
+}
+
 TEST_CASE("StairShapes.floating")
 {
   for (const auto& box : Boxes)
@@ -532,6 +596,114 @@ TEST_CASE("StairShapes.spiral")
       CHECK(alienRes.dropped == alienRes.stepCount);
     }
   }
+
+  SECTION("horizontal layers and floating build modes work cleanly on spiral stairs")
+  {
+    const auto box = vm::bbox3d{{-64, -64, 0}, {64, 64, 128}};
+    for (const auto shape :
+         {SpiralStepShape::BoxWedges,
+          SpiralStepShape::CircleWedges,
+          SpiralStepShape::RotatedBlocks})
+    {
+      for (const auto innerRadius : {0.0, 16.0})
+      {
+        const auto vertRes = makeSpiralStairs(
+          box,
+          SpiralStairParams{
+            16.0,
+            StairPlanDirection::PosX,
+            360.0,
+            false,
+            shape,
+            innerRadius,
+            StairBuildMode::VerticalColumns,
+            8.0});
+        const auto horizRes = makeSpiralStairs(
+          box,
+          SpiralStairParams{
+            16.0,
+            StairPlanDirection::PosX,
+            360.0,
+            false,
+            shape,
+            innerRadius,
+            StairBuildMode::HorizontalLayers,
+            8.0});
+        const auto floatRes = makeSpiralStairs(
+          box,
+          SpiralStairParams{
+            16.0,
+            StairPlanDirection::PosX,
+            360.0,
+            false,
+            shape,
+            innerRadius,
+            StairBuildMode::Floating,
+            8.0});
+
+        const auto allowOverlap = shape == SpiralStepShape::RotatedBlocks;
+        const auto vertBrushes = checkStairs(vertRes, box, 16.0, allowOverlap);
+        const auto horizBrushes = checkStairs(horizRes, box, 16.0, allowOverlap);
+        const auto floatBrushes = checkStairs(floatRes, box, 16.0, allowOverlap);
+
+        if (shape == SpiralStepShape::BoxWedges && innerRadius == 0.0)
+        {
+          CHECK(
+            std::abs(totalBrushesVolume(vertBrushes) - totalBrushesVolume(horizBrushes))
+            < 1.0);
+        }
+
+        for (size_t b = 0; b < floatBrushes.size(); ++b)
+        {
+          const auto top = stairStepTop(box, 16.0, floatRes.stepOfBrush[b]);
+          CHECK(std::abs(floatBrushes[b].bounds().min.z() - std::max(0.0, top - 8.0)) < 1e-6);
+        }
+      }
+    }
+
+    // Multi-turn floating spiral still clamps above lowerTurnTop so turns never intersect
+    const auto tallBox = vm::bbox3d{{-64, -64, 0}, {64, 64, 256}};
+    const auto multiFloat = makeSpiralStairs(
+      tallBox,
+      SpiralStairParams{
+        16.0,
+        StairPlanDirection::PosX,
+        720.0,
+        false,
+        SpiralStepShape::BoxWedges,
+        0.0,
+        StairBuildMode::Floating,
+        200.0});
+    CHECK(multiFloat.dropped == 0u);
+    checkStairs(multiFloat, tallBox, 16.0, false);
+
+    // Multi-turn horizontal layers spiral has zero overlap and exact volume parity
+    const auto multiVert = makeSpiralStairs(
+      tallBox,
+      SpiralStairParams{
+        16.0,
+        StairPlanDirection::PosX,
+        720.0,
+        false,
+        SpiralStepShape::BoxWedges,
+        0.0,
+        StairBuildMode::VerticalColumns,
+        8.0});
+    const auto multiHoriz = makeSpiralStairs(
+      tallBox,
+      SpiralStairParams{
+        16.0,
+        StairPlanDirection::PosX,
+        720.0,
+        false,
+        SpiralStepShape::BoxWedges,
+        0.0,
+        StairBuildMode::HorizontalLayers,
+        8.0});
+    const auto mvBrushes = checkStairs(multiVert, tallBox, 16.0, false);
+    const auto mhBrushes = checkStairs(multiHoriz, tallBox, 16.0, false);
+    CHECK(std::abs(totalBrushesVolume(mvBrushes) - totalBrushesVolume(mhBrushes)) < 1.0);
+  }
 }
 
 TEST_CASE("StairShapes.alien")
@@ -674,6 +846,49 @@ TEST_CASE("StairShapes.alien")
         for (const auto* edge : brush.edges())
         {
           CHECK(vm::length(edge->vector()) >= StairMinFeature - 1e-4);
+        }
+      }
+    }
+  }
+
+  SECTION("alien horizontal layers and floating modes preserve exact volume and zero overlap")
+  {
+    const auto box = vm::bbox3d{{0, 0, 0}, {256, 128, 128}};
+    for (const auto direction : Directions)
+    {
+      for (const auto tips : {true, false})
+      {
+        const auto vertRes = makeAlienStairs(
+          box,
+          AlienStairParams{
+            16.0, direction, 35.0, 6, tips, StairBuildMode::VerticalColumns, 8.0});
+        const auto horizRes = makeAlienStairs(
+          box,
+          AlienStairParams{
+            16.0, direction, 35.0, 6, tips, StairBuildMode::HorizontalLayers, 8.0});
+        const auto floatRes = makeAlienStairs(
+          box,
+          AlienStairParams{
+            16.0, direction, 35.0, 6, tips, StairBuildMode::Floating, 8.0});
+
+        CHECK(vertRes.dropped == 0u);
+        CHECK(horizRes.dropped == 0u);
+        CHECK(floatRes.dropped == 0u);
+        CHECK(horizRes.brushes.size() == vertRes.brushes.size());
+        CHECK(floatRes.brushes.size() == vertRes.brushes.size());
+
+        const auto vertBrushes = checkStairs(vertRes, box, 16.0, false);
+        const auto horizBrushes = checkStairs(horizRes, box, 16.0, false);
+        const auto floatBrushes = checkStairs(floatRes, box, 16.0, false);
+
+        CHECK(
+          std::abs(totalBrushesVolume(vertBrushes) - totalBrushesVolume(horizBrushes))
+          < 1e-2);
+
+        for (size_t b = 0; b < floatBrushes.size(); ++b)
+        {
+          const auto top = stairStepTop(box, 16.0, floatRes.stepOfBrush[b]);
+          CHECK(std::abs(floatBrushes[b].bounds().min.z() - std::max(0.0, top - 8.0)) < 1e-6);
         }
       }
     }

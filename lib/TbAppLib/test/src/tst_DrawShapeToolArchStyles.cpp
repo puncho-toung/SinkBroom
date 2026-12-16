@@ -35,6 +35,7 @@
 #include "kd/ranges/to.h"
 #include "kd/result.h"
 
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -42,7 +43,7 @@
 namespace tb::ui
 {
 
-TEST_CASE("DrawShapeToolArchExtension.styles")
+TEST_CASE("DrawShapeToolArchExtension.presetsAndModifiers")
 {
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -57,9 +58,10 @@ TEST_CASE("DrawShapeToolArchExtension.styles")
     map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
   const auto materialName = map.currentMaterialName();
 
-  CHECK(parameters.archProfile().shape == mdl::ArchShape::Round);
+  CHECK(parameters.archProfile().preset == mdl::ArchPreset::RoundSemicircular);
+  CHECK(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
 
-  SECTION("The Round style builds exactly the arch it built before")
+  SECTION("Unmodified Round Semicircular matches BrushBuilder::createArch bit-for-bit")
   {
     const auto bounds = vm::bbox3d{{-128, -32, 0}, {128, 32, 96}};
     for (const auto& circleShape : std::vector<mdl::CircleShape>{
@@ -96,43 +98,59 @@ TEST_CASE("DrawShapeToolArchExtension.styles")
     }
   }
 
-  SECTION("Every styled shape builds brushes")
+  SECTION("Every preset builds valid brushes via DrawShapeToolArchExtension")
   {
     const auto bounds = vm::bbox3d{{-128, -32, 0}, {128, 32, 192}};
-    for (const auto style :
-         {mdl::ArchStyle::Arabic, mdl::ArchStyle::Gothic, mdl::ArchStyle::Oriental})
+    for (const auto preset : mdl::allArchPresets())
     {
-      for (const auto shape : mdl::archShapes(style))
+      CAPTURE(std::string{mdl::archPresetDisplayName(preset)});
+      parameters.setArchPreset(preset);
+      parameters.setAxis(vm::axis::y);
+      parameters.setThickness(16.0);
+
+      parameters.setCreateSpandrel(false);
+      const auto plain = extension.createBrushes(bounds, parameters);
+      REQUIRE(plain.is_success());
+      CHECK(!plain.value().empty());
+
+      parameters.setCreateSpandrel(true);
+      const auto filled = extension.createBrushes(bounds, parameters);
+      REQUIRE(filled.is_success());
+      CHECK(!filled.value().empty());
+
+      if (!mdl::archProfileUsesSpandrel(parameters.archProfile()))
       {
-        CAPTURE(int(shape));
-        auto profile = parameters.archProfile();
-        profile.shape = shape;
-        parameters.setArchProfile(profile);
-        parameters.setAxis(vm::axis::y);
-        parameters.setThickness(16.0);
-
-        parameters.setCreateSpandrel(false);
-        const auto plain = extension.createBrushes(bounds, parameters);
-        REQUIRE(plain.is_success());
-        CHECK(!plain.value().empty());
-
-        parameters.setCreateSpandrel(true);
-        const auto filled = extension.createBrushes(bounds, parameters);
-        REQUIRE(filled.is_success());
-        if (mdl::archShapeUsesSpandrel(shape))
-        {
-          CHECK(filled.value().size() > plain.value().size());
-        }
-        else
-        {
-          CHECK(filled.value().size() == plain.value().size());
-        }
-
-        for (const auto& brush : filled.value())
-        {
-          CHECK(bounds.expand(1e-6).contains(brush.bounds()));
-        }
+        CHECK(filled.value().size() == plain.value().size());
       }
+      else
+      {
+        CHECK(filled.value().size() >= plain.value().size());
+      }
+
+      for (const auto& brush : filled.value())
+      {
+        CHECK(bounds.expand(1e-6).contains(brush.bounds()));
+      }
+    }
+  }
+
+  SECTION("Adding keystone to Round Semicircular switches off legacy fast path cleanly")
+  {
+    const auto bounds = vm::bbox3d{{-128, -32, 0}, {128, 32, 128}};
+    parameters.setArchPreset(mdl::ArchPreset::RoundSemicircular);
+    parameters.setAxis(vm::axis::y);
+    parameters.setThickness(16.0);
+    auto profile = parameters.archProfile();
+    profile.keystone = true;
+    parameters.setArchProfile(profile);
+
+    CHECK_FALSE(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
+    const auto result = extension.createBrushes(bounds, parameters);
+    REQUIRE(result.is_success());
+    CHECK(!result.value().empty());
+    for (const auto& brush : result.value())
+    {
+      CHECK(bounds.expand(1e-6).contains(brush.bounds()));
     }
   }
 }

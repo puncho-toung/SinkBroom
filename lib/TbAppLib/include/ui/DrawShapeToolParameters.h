@@ -39,11 +39,22 @@ public:
 
   enum class StairStyle
   {
-    HorizontalLayers,
-    VerticalColumns,
-    Floating,
+    Square,
     Spiral,
     Alien,
+  };
+
+  enum class StairStepLayout
+  {
+    HorizontalLayers,
+    VerticalColumns,
+  };
+
+  enum class SpiralStepShape
+  {
+    BoxWedges,
+    CircleWedges,
+    RotatedBlocks,
   };
 
 private:
@@ -60,7 +71,7 @@ private:
   // For arch shapes
   bool m_createSpandrel = false;
 
-  // For styled arch shapes (style, shape and the shape's own settings)
+  // For styled arch shapes (preset, base curve, modifiers, fine-tuning)
   mdl::ArchProfile m_archProfile;
 
   // For UV sphere
@@ -75,7 +86,17 @@ private:
   // For stair shapes
   double m_stepHeight = 16.0;
   StairDirection m_stairDirection = StairDirection::PosX;
-  StairStyle m_stairStyle = StairStyle::HorizontalLayers;
+  StairStyle m_stairStyle = StairStyle::Square;
+  StairStepLayout m_stairStepLayout = StairStepLayout::HorizontalLayers;
+  bool m_stairFloating = false;
+  double m_stairThickness = 8.0;
+  double m_spiralTurn = 360.0;
+  bool m_spiralClockwise = false;
+  SpiralStepShape m_spiralStepShape = SpiralStepShape::BoxWedges;
+  double m_spiralInnerRadius = 0.0;
+  double m_alienDepth = 25.0;
+  size_t m_alienSegments = 4;
+  vm::vec3d m_stairDragDirection = vm::vec3d{1, 1, 1};
 
 public:
   Notifier<> parametersDidChangeNotifier;
@@ -97,6 +118,7 @@ public:
 
   const mdl::ArchProfile& archProfile() const;
   void setArchProfile(mdl::ArchProfile archProfile);
+  void setArchPreset(mdl::ArchPreset preset);
 
   size_t numRings() const;
   void setNumRings(size_t numRings);
@@ -116,13 +138,11 @@ public:
   StairStyle stairStyle() const;
   void setStairStyle(StairStyle stairStyle);
 
-  // For the floating, spiral and alien stair styles
-  enum class SpiralStepShape
-  {
-    BoxWedges,
-    CircleWedges,
-    RotatedBlocks,
-  };
+  StairStepLayout stairStepLayout() const;
+  void setStairStepLayout(StairStepLayout stairStepLayout);
+
+  bool stairFloating() const;
+  void setStairFloating(bool stairFloating);
 
   double stairThickness() const;
   void setStairThickness(double stairThickness);
@@ -149,16 +169,6 @@ public:
   // draw shape controllers, not by a page control; does not notify.
   const vm::vec3d& stairDragDirection() const;
   void setStairDragDirection(const vm::vec3d& stairDragDirection);
-
-private:
-  double m_stairThickness = 8.0;
-  double m_spiralTurn = 360.0;
-  bool m_spiralClockwise = false;
-  SpiralStepShape m_spiralStepShape = SpiralStepShape::BoxWedges;
-  double m_spiralInnerRadius = 0.0;
-  double m_alienDepth = 25.0;
-  size_t m_alienSegments = 4;
-  vm::vec3d m_stairDragDirection = vm::vec3d{1, 1, 1};
 };
 
 } // namespace tb::ui

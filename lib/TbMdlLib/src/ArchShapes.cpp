@@ -28,6 +28,7 @@
 #include "vm/vec.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <iterator>
@@ -45,19 +46,17 @@ namespace
 /*
  * How the styled arches are built
  *
- * Every shape except the flared lintel is a band between two curves that are both
- * star-shaped about one centre point C: each ray from C meets each curve once. For an
- * arch C is the middle of the springing line and the curves run from the left foot
- * (angle pi) over the top to the right foot (angle 0); the moon gate is split into an
- * upper and a lower half about the centre of its circle. The band is cut along rays from
- * C through every vertex of both curves. Between two neighbouring rays each curve is a
- * single straight segment, so every piece is the intersection of a wedge with two
- * half-planes and therefore convex, and the pieces tile the band without overlapping.
- * Concave profiles (ogee reverse curves, cusps, horseshoe undercuts) need no special
- * case. Rung ends that would lie closer than half a unit are joined, neighbouring pieces
- * whose union is still convex are merged, and a piece that is still thinner than half a
- * unit is left out. The spandrel is the same construction between the outside of the
- * arch and the bounds.
+ * Standard arches are bands between an inner and outer curve that are star-shaped about
+ * a centre point C: each ray from C meets each curve once. The band is cut along rays
+ * from C through every vertex of both curves so every piece is convex and pairwise
+ * disjoint. When a proud keystone is enabled, the upper sector is split into three
+ * disjoint angular sectors (left wing, independent central keystone brush, right wing),
+ * with spandrels split cleanly around the keystone. Flat arches with no curve modifiers
+ * radiate splayed voussoirs from a virtual centre below the soffit atop vertical jambs.
+ * Keyhole arches compose a circular horseshoe above vertical lower jamb blocks. Moon
+ * gates sit flat on the floor with aligned inner/outer angular sampling and an optional
+ * raised sill curb. Flared lintels build a full Torii/Paifang post-and-lintel gateway
+ * with two supporting posts sharing exact edges with the underside of the flared beam.
  */
 
 using Chain = std::vector<vm::vec2d>;
@@ -65,6 +64,8 @@ using Polygon = std::vector<vm::vec2d>;
 
 constexpr double MinEdge = 0.5;
 constexpr double Pi = vm::Cd::pi();
+constexpr double HalfPi = vm::Cd::half_pi();
+constexpr double TwoPi = vm::Cd::two_pi();
 constexpr double AngleEpsilon = 1e-9;
 
 double cross2(const vm::vec2d& a, const vm::vec2d& b)
@@ -88,12 +89,9 @@ vm::vec2d polar(const vm::vec2d& center, const double radius, const double angle
     center.x() + radius * std::cos(angle), center.y() + radius * std::sin(angle)};
 }
 
-// Profiles are built for a half-width of 1 with the springing line at y = 0. An arc's
-// segment count follows the side count per full turn; arcs longer than a unit circle's
-// arc of the same angle get proportionally more segments.
 size_t arcSegments(const double sweep, const double radius, const size_t perTurn)
 {
-  const auto turns = std::abs(sweep) * std::max(1.0, radius) / vm::Cd::two_pi();
+  const auto turns = std::abs(sweep) * std::max(1.0, radius) / TwoPi;
   return std::max(size_t{1}, size_t(std::ceil(turns * double(perTurn) - 1e-6)));
 }
 
@@ -112,6 +110,22 @@ void appendArc(
   }
 }
 
+void appendSegment(
+  Chain& chain, const vm::vec2d& to, const size_t subdivisions = size_t{1})
+{
+  if (chain.empty())
+  {
+    chain.push_back(to);
+    return;
+  }
+  const auto from = chain.back();
+  const auto n = std::max(size_t{1}, subdivisions);
+  for (size_t i = 1; i <= n; ++i)
+  {
+    chain.push_back(from + (to - from) * (double(i) / double(n)));
+  }
+}
+
 vm::vec2d withX(const vm::vec2d& p, const double x)
 {
   return vm::vec2d{x, p.y()};
@@ -122,11 +136,17 @@ vm::vec2d withY(const vm::vec2d& p, const double y)
   return vm::vec2d{p.x(), y};
 }
 
+// The largest closing angle that keeps the feet of a two-centred arch of the given
+// radius a quarter of the half-width away from the middle.
+double maxClosingAngle(const double radius)
+{
+  return std::acos(std::clamp((radius - 0.75) / radius, -1.0, 1.0));
+}
+
 /*
  * The left half of a two-centred arch, from its foot to the apex at x = 0. Each side is
  * an arc of radius R whose widest point lies at x = -1. R = 1 is a half circle, larger
- * radii give a pointed arch. The arc continues closingAngle below its widest point
- * (horseshoe).
+ * radii give a pointed arch. The arc continues closingAngle below its widest point.
  */
 Chain pointedHalf(const double radius, const double closingAngle, const size_t perTurn)
 {
@@ -140,19 +160,125 @@ Chain pointedHalf(const double radius, const double closingAngle, const size_t p
   return chain;
 }
 
-// The largest closing angle that keeps the feet of a two-centred arch of the given
-// radius a quarter of the half-width away from the middle.
-double maxClosingAngle(const double radius)
+/*
+ * Regular Horseshoe: circular horseshoe upper curve whose lower flanks transition into
+ * straight inward-battered jambs down to y = 0.
+ */
+Chain batteredHorseshoeHalf(const double closingAngle, const size_t perTurn)
 {
-  return std::acos(std::clamp((radius - 0.75) / radius, -1.0, 1.0));
+  const auto c = std::min(closingAngle, maxClosingAngle(1.0));
+  if (c <= 1e-6)
+  {
+    return pointedHalf(1.0, 0.0, perTurn);
+  }
+
+  const auto center = vm::vec2d{0.0, std::sin(c)};
+  const auto midAngle = Pi + 0.45 * c;
+  const auto pMid = polar(center, 1.0, midAngle);
+  const auto footX = -std::clamp(std::cos(c) * 0.85, 0.25, 0.95);
+
+  auto chain = Chain{vm::vec2d{footX, 0.0}};
+  appendSegment(chain, pMid, perTurn >= 720 ? size_t{16} : size_t{1});
+  appendArc(chain, center, 1.0, midAngle, HalfPi, perTurn);
+  chain.back() = withX(chain.back(), 0.0);
+  return chain;
+}
+
+Chain flatUnitHalf(const size_t perTurn)
+{
+  const auto subs = perTurn >= 720 ? size_t{64} : size_t{1};
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendSegment(chain, vm::vec2d{-1.0, 1.0}, subs);
+  appendSegment(chain, vm::vec2d{0.0, 1.0}, subs);
+  return chain;
+}
+
+/*
+ * Shallow circular segmental arch sitting atop vertical jambs so the arch grounds
+ * cleanly on box.min.y(). flatness (0..1) lowers the sagitta and raises the jambs.
+ */
+Chain segmentalHalf(const double flatness, const size_t perTurn)
+{
+  const auto sag = 0.20 + 0.55 * (1.0 - std::clamp(flatness, 0.0, 1.0));
+  const auto jambH = 1.0 - sag;
+  const auto radius = (1.0 + sag * sag) / (2.0 * sag);
+  const auto center = vm::vec2d{0.0, 1.0 - radius};
+  const auto startAngle = std::atan2(jambH - center.y(), -1.0 - center.x());
+
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendSegment(chain, vm::vec2d{-1.0, jambH}, perTurn >= 720 ? size_t{24} : size_t{1});
+  appendArc(chain, center, radius, startAngle, HalfPi, perTurn);
+  chain.back() = vm::vec2d{0.0, 1.0};
+  return chain;
+}
+
+/*
+ * Pointed segmental arch: shallow two-centred pointed head sitting atop vertical jambs.
+ */
+Chain pointedSegmentalHalf(
+  const double sharpness, const double flatness, const size_t perTurn)
+{
+  const auto jambH = std::clamp(0.55 * flatness, 0.05, 0.70);
+  const auto start = vm::vec2d{-1.0, jambH};
+  const auto apex = vm::vec2d{0.0, 1.0};
+  const auto chord = apex - start;
+  const auto chordLen = vm::length(chord);
+  const auto mid = (start + apex) * 0.5;
+  const auto inwardNormal = vm::vec2d{chord.y() / chordLen, -chord.x() / chordLen};
+
+  const auto bulge =
+    std::clamp(0.18 / std::clamp(sharpness, 0.5, 4.0), 0.04, 0.40 * chordLen);
+  const auto radius = (chordLen * chordLen * 0.25 + bulge * bulge) / (2.0 * bulge);
+  const auto center = mid + inwardNormal * (radius - bulge);
+  const auto startAngle = std::atan2(start.y() - center.y(), start.x() - center.x());
+  const auto endAngle = std::atan2(apex.y() - center.y(), apex.x() - center.x());
+
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendSegment(chain, start, perTurn >= 720 ? size_t{24} : size_t{1});
+  appendArc(chain, center, radius, startAngle, endAngle, perTurn);
+  chain.back() = apex;
+  return chain;
+}
+
+/*
+ * Three-centred (Basket) arch and Pseudo Three-Centered arch (flatness high -> rounded
+ * corner fillets meeting a flat horizontal crown).
+ */
+Chain basketHalf(const double flatness, const size_t perTurn)
+{
+  const auto f = std::clamp(flatness, 0.0, 1.0);
+  if (f >= 0.78)
+  {
+    const auto stilt = 0.20 + 0.15 * (f - 0.78) / 0.22;
+    const auto r = 0.36 - 0.08 * (f - 0.78) / 0.22;
+    const auto c = vm::vec2d{-1.0 + r, stilt};
+    const auto topY = stilt + r;
+
+    auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+    appendSegment(chain, vm::vec2d{-1.0, stilt}, perTurn >= 720 ? size_t{16} : size_t{1});
+    appendArc(chain, c, r, Pi, HalfPi, perTurn);
+    appendSegment(chain, vm::vec2d{0.0, topY}, perTurn >= 720 ? size_t{32} : size_t{1});
+    return chain;
+  }
+
+  const auto r1 = 0.42 - 0.14 * f;
+  const auto alpha = radians(55.0 + 30.0 * f);
+  const auto c1 = vm::vec2d{-1.0 + r1, 0.0};
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendArc(chain, c1, r1, Pi, Pi - alpha, perTurn);
+
+  const auto p = chain.back();
+  const auto r2 = -p.x() / std::cos(alpha);
+  const auto c2 = vm::vec2d{0.0, p.y() - r2 * std::sin(alpha)};
+  appendArc(chain, c2, r2, Pi - alpha, HalfPi, perTurn);
+  chain.back() = withX(chain.back(), 0.0);
+  return chain;
 }
 
 /*
  * The left half of an ogee: a convex arc of radius r1 from the foot that turns
  * shoulderAngle, then a reverse (concave) arc of radius r2 that ends at the apex with a
- * vertical tangent, so that the two halves meet in a point. tipShare is the share of the
- * height taken by the reverse arc. swellAngle lets the lower arc continue below its
- * widest point, as in an onion arch.
+ * vertical tangent, so that the two halves meet in a point.
  */
 Chain ogeeHalf(
   const double swellAngle,
@@ -161,7 +287,7 @@ Chain ogeeHalf(
   const size_t perTurn)
 {
   const auto g = shoulderAngle;
-  const auto sum = 1.0 / (1.0 - std::cos(g)); // r1 + r2, so that the tip lands on x = 0
+  const auto sum = 1.0 / (1.0 - std::cos(g));
   const auto sb = std::sin(swellAngle);
   const auto sg = std::sin(g);
   const auto r2 = tipShare * sum * (sb + sg) / (sg + tipShare * sb);
@@ -184,10 +310,55 @@ double onionFootX(
 }
 
 /*
- * The left half of a four-centred (Tudor) arch: a tight haunch arc from the foot, then a
- * wide arc that meets the other half in a shallow point. flatness (0..1) turns the haunch
- * further towards horizontal and widens the upper arc, so higher flatness gives a flatter,
- * straighter crown.
+ * Reverse Ogee: concave lower haunches sweeping smoothly upward into a convex rounded
+ * crown with horizontal tangent at the apex.
+ */
+Chain reverseOgeeHalf(const double strength, const size_t perTurn)
+{
+  const auto s = std::clamp(strength, 0.01, 1.0);
+  const auto g = radians(35.0 + 35.0 * s);
+  const auto sinG = std::sin(g);
+  const auto cosG = std::cos(g);
+  const auto shift = 0.28 + 0.34 * s;
+  const auto r1 = shift / sinG;
+  const auto c1 = vm::vec2d{-1.0, r1};
+
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendArc(chain, c1, r1, -HalfPi, -HalfPi + g, perTurn);
+
+  const auto p = chain.back();
+  const auto r2 = -p.x() / sinG;
+  const auto c2 = vm::vec2d{0.0, p.y() - r2 * cosG};
+  appendArc(chain, c2, r2, HalfPi + g, HalfPi, perTurn);
+  chain.back() = withX(chain.back(), 0.0);
+  return chain;
+}
+
+/*
+ * Keel arch: convex lower circular haunch transitioning tangentially into straight
+ * converging keel slopes meeting at a sharp peak.
+ */
+Chain keelHalf(const double closingAngle, const double strength, const size_t perTurn)
+{
+  const auto k = std::clamp(strength, 0.01, 1.0);
+  const auto r = 1.0 - 0.50 * k;
+  const auto beta = radians(85.0 - 40.0 * k);
+  const auto maxC = std::acos(std::clamp((r - 0.75) / r, -1.0, 1.0));
+  const auto c = std::min(closingAngle, std::min(radians(60.0), maxC));
+
+  const auto center = vm::vec2d{-1.0 + r, r * std::sin(c)};
+  auto chain = Chain{withY(polar(center, r, Pi + c), 0.0)};
+  appendArc(chain, center, r, Pi + c, Pi - beta, perTurn);
+
+  const auto p = chain.back();
+  const auto apexY = p.y() + (-p.x()) / std::tan(beta);
+  appendSegment(chain, vm::vec2d{0.0, apexY}, perTurn >= 720 ? size_t{48} : size_t{1});
+  chain.back() = withX(chain.back(), 0.0);
+  return chain;
+}
+
+/*
+ * Four-centred (Tudor) and Pseudo Four-Centered arch.
  */
 Chain tudorHalf(const double flatness, const size_t perTurn)
 {
@@ -205,6 +376,185 @@ Chain tudorHalf(const double flatness, const size_t perTurn)
   const auto endAngle = std::acos(std::clamp(-c2.x() / r2, -1.0, 1.0));
   appendArc(chain, c2, r2, Pi - haunch, endAngle, perTurn);
   chain.back() = withX(chain.back(), 0.0);
+  return chain;
+}
+
+Chain parabolicHalf(const size_t perTurn)
+{
+  const auto n = std::max(size_t{2}, (perTurn + 3) / 4);
+  auto chain = Chain{};
+  chain.reserve(n + 1);
+  for (size_t i = 0; i <= n; ++i)
+  {
+    const auto a = HalfPi * double(i) / double(n);
+    const auto x = i == 0 ? -1.0 : (i == n ? 0.0 : -std::cos(a));
+    chain.emplace_back(x, 1.0 - x * x);
+  }
+  return chain;
+}
+
+Chain triangularHalf(const size_t perTurn)
+{
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendSegment(chain, vm::vec2d{0.0, 1.0}, perTurn >= 720 ? size_t{64} : size_t{1});
+  return chain;
+}
+
+Chain inflexedHalf(const size_t perTurn)
+{
+  const auto center = vm::vec2d{-1.0, 1.0};
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendArc(chain, center, 1.0, -HalfPi, 0.0, perTurn);
+  chain.back() = vm::vec2d{0.0, 1.0};
+  return chain;
+}
+
+Chain normalizeUnitHalf(Chain half)
+{
+  if (half.size() < 2)
+  {
+    return half;
+  }
+  const auto h = half.back().y();
+  if (h > 1e-9)
+  {
+    for (auto& p : half)
+    {
+      p = vm::vec2d{p.x(), p.y() / h};
+    }
+  }
+  half.front() = withY(half.front(), 0.0);
+  half.back() = vm::vec2d{0.0, 1.0};
+  return half;
+}
+
+/*
+ * Applies 1..3 concave curtain drapes along the flank. Preserves strictly increasing x
+ * and y (hence strictly decreasing polar angle about (0, 0)).
+ */
+Chain applyDraping(
+  const Chain& base,
+  const bool isFlat,
+  const double strength,
+  const size_t steps,
+  const size_t perTurn)
+{
+  const auto d = std::clamp(strength, 0.0, 1.0);
+  const auto nSteps = std::clamp(steps, size_t{1}, size_t{3});
+  const auto segsPerStep = std::max(size_t{3}, (perTurn + 3) / (4 * nSteps));
+  const auto power = 1.0 + 1.35 * d;
+
+  if (isFlat)
+  {
+    const auto lintelW = 0.14 + 0.26 * (1.0 - d);
+    auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+    for (size_t k = 0; k < nSteps; ++k)
+    {
+      const auto ax = -1.0 + (1.0 - lintelW) * double(k) / double(nSteps);
+      const auto ay = double(k) / double(nSteps);
+      const auto bx = -1.0 + (1.0 - lintelW) * double(k + 1) / double(nSteps);
+      const auto by = double(k + 1) / double(nSteps);
+
+      for (size_t i = 1; i <= segsPerStep; ++i)
+      {
+        const auto u = double(i) / double(segsPerStep);
+        const auto x = ax + (bx - ax) * (1.0 - std::pow(1.0 - u, power));
+        const auto y = ay + (by - ay) * std::pow(u, power);
+        chain.emplace_back(x, y);
+      }
+    }
+    appendSegment(chain, vm::vec2d{0.0, 1.0}, perTurn >= 720 ? size_t{24} : size_t{1});
+    return chain;
+  }
+
+  const auto norm = normalizeUnitHalf(base);
+  auto chain = Chain{norm.front()};
+  const auto sampleBase = [&](const double t) {
+    const auto idxF = std::clamp(t, 0.0, 1.0) * double(norm.size() - 1);
+    const auto i0 = size_t(std::floor(idxF));
+    const auto i1 = std::min(norm.size() - 1, i0 + 1);
+    const auto frac = idxF - double(i0);
+    return norm[i0] + (norm[i1] - norm[i0]) * frac;
+  };
+
+  for (size_t k = 0; k < nSteps; ++k)
+  {
+    const auto t0 = double(k) / double(nSteps);
+    const auto t1 = double(k + 1) / double(nSteps);
+    const auto a = sampleBase(t0);
+    const auto b = sampleBase(t1);
+    for (size_t i = 1; i <= segsPerStep; ++i)
+    {
+      const auto u = double(i) / double(segsPerStep);
+      const auto pBase = sampleBase(t0 + (t1 - t0) * u);
+      const auto dx = b.x() - a.x();
+      const auto dy = b.y() - a.y();
+      const auto pDrape = vm::vec2d{
+        a.x() + dx * (1.0 - std::pow(1.0 - u, power)),
+        a.y() + dy * std::pow(u, power)};
+      const auto p = pBase + (pDrape - pBase) * (0.85 * d);
+      chain.push_back(p);
+    }
+  }
+  chain.front() = withY(chain.front(), 0.0);
+  chain.back() = vm::vec2d{0.0, 1.0};
+  return chain;
+}
+
+/*
+ * Adds inward corbel/rounded shoulder brackets at the base. On Flat, creates the
+ * Caernarvon Shouldered Arch (vertical jamb -> concave corbel -> flat lintel).
+ */
+Chain applyShoulders(
+  const Chain& base, const bool isFlat, const double strength, const size_t perTurn)
+{
+  const auto s = std::clamp(strength, 0.0, 1.0);
+  const auto wS = 0.10 + 0.25 * s;
+  const auto segs = std::max(size_t{2}, (perTurn + 7) / 8);
+
+  if (isFlat)
+  {
+    const auto corbelH = 0.18 + 0.30 * s;
+    const auto stilt = 1.0 - corbelH;
+    auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+    appendSegment(chain, vm::vec2d{-1.0, stilt}, perTurn >= 720 ? size_t{24} : size_t{1});
+    // Concave quarter-ellipse corbel sweeping inward and upward from (-1, stilt) to (-1 + wS, 1.0)
+    for (size_t i = 1; i <= segs; ++i)
+    {
+      const auto phi = HalfPi * double(i) / double(segs);
+      const auto x = -1.0 + wS * std::sin(phi);
+      const auto y = stilt + corbelH * (1.0 - std::cos(phi));
+      chain.emplace_back(x, y);
+    }
+    chain.back() = vm::vec2d{-1.0 + wS, 1.0};
+    appendSegment(chain, vm::vec2d{0.0, 1.0}, perTurn >= 720 ? size_t{24} : size_t{1});
+    return chain;
+  }
+
+  const auto hS = 0.12 + 0.26 * s;
+  const auto stilt = 0.35 * hS;
+  const auto ry = hS - stilt;
+
+  auto chain = Chain{vm::vec2d{-1.0, 0.0}};
+  appendSegment(chain, vm::vec2d{-1.0, stilt}, perTurn >= 720 ? size_t{12} : size_t{1});
+  for (size_t i = 1; i <= segs; ++i)
+  {
+    const auto a = Pi - HalfPi * double(i) / double(segs);
+    chain.emplace_back(-1.0 + wS + wS * std::cos(a), stilt + ry * std::sin(a));
+  }
+  chain.back() = vm::vec2d{-1.0 + wS, hS};
+
+  const auto head = normalizeUnitHalf(base);
+  for (size_t i = 0; i < head.size(); ++i)
+  {
+    const auto mapped =
+      vm::vec2d{(1.0 - wS) * head[i].x(), hS + (1.0 - hS) * head[i].y()};
+    if (distance2(chain.back(), mapped) > 1e-9)
+    {
+      chain.push_back(mapped);
+    }
+  }
+  chain.back() = vm::vec2d{0.0, 1.0};
   return chain;
 }
 
@@ -239,6 +589,55 @@ Chain fitProfile(
   return chain;
 }
 
+/*
+ * Applies asymmetric left/right springing elevation (rampant) to a fitted chain,
+ * extending a vertical jamb leg down to vMin on the raised side so both feet ground
+ * cleanly on box.min.y().
+ */
+Chain applyRampant(
+  const Chain& sym,
+  const double cx,
+  const double vMin,
+  const double halfWidth,
+  const double height,
+  const double leftLift,
+  const double rightLift)
+{
+  if (leftLift <= 1e-6 && rightLift <= 1e-6)
+  {
+    return sym;
+  }
+  if (sym.size() < 2 || height <= 1e-9 || halfWidth <= 1e-9)
+  {
+    return sym;
+  }
+
+  const auto minX = cx - halfWidth;
+  const auto span = 2.0 * halfWidth;
+
+  auto result = Chain{};
+  result.reserve(sym.size() + 2);
+  if (leftLift > 1e-6)
+  {
+    result.emplace_back(sym.front().x(), vMin);
+  }
+  for (const auto& p : sym)
+  {
+    const auto tx = std::clamp((p.x() - minX) / span, 0.0, 1.0);
+    const auto yn = std::clamp((p.y() - vMin) / height, 0.0, 1.0);
+    const auto baseY = vMin + (1.0 - tx) * leftLift + tx * rightLift;
+    const auto y = baseY + (vMin + height - baseY) * yn;
+    result.emplace_back(p.x(), std::clamp(y, vMin, vMin + height));
+  }
+  if (rightLift > 1e-6)
+  {
+    result.emplace_back(sym.back().x(), vMin);
+  }
+  result.front() = withY(result.front(), vMin);
+  result.back() = withY(result.back(), vMin);
+  return result;
+}
+
 // A chain together with the angle of each of its points about the decomposition centre;
 // the angles fall strictly from the first point to the last.
 struct AngledChain
@@ -271,7 +670,6 @@ AngledChain cleanChain(
       {
         continue;
       }
-      // A protected point replaces the unprotected points it is too close to.
       while (!result.points.empty() && !keptProtected.back()
              && distance2(result.points.back(), p) < MinEdge)
       {
@@ -334,8 +732,65 @@ vm::vec2d rayHit(
   return a + (b - a) * s;
 }
 
-// Where a rung end lies: on a vertex of its curve, somewhere on one of its segments, or
-// moved off the curve (which only ever shrinks the region).
+vm::vec2d evalChainAtAngle(
+  const AngledChain& chain, const vm::vec2d& center, const double angle)
+{
+  if (chain.points.size() == 1)
+  {
+    return chain.points.front();
+  }
+  if (angle >= chain.angles.front() - AngleEpsilon)
+  {
+    return chain.points.front();
+  }
+  if (angle <= chain.angles.back() + AngleEpsilon)
+  {
+    return chain.points.back();
+  }
+  for (size_t k = 0; k + 1 < chain.points.size(); ++k)
+  {
+    if (std::abs(chain.angles[k] - angle) <= AngleEpsilon)
+    {
+      return chain.points[k];
+    }
+    if (chain.angles[k] > angle && angle > chain.angles[k + 1])
+    {
+      return rayHit(center, angle, chain.points[k], chain.points[k + 1]);
+    }
+  }
+  return chain.points.back();
+}
+
+// Extracts the sub-chain covering [aStart, aEnd] (with aStart > aEnd).
+AngledChain sliceAngledChain(
+  const AngledChain& chain,
+  const vm::vec2d& center,
+  const double aStart,
+  const double aEnd)
+{
+  if (chain.points.size() == 1)
+  {
+    return chain;
+  }
+
+  auto result = AngledChain{};
+  result.points.push_back(evalChainAtAngle(chain, center, aStart));
+  result.angles.push_back(aStart);
+
+  for (size_t k = 0; k < chain.points.size(); ++k)
+  {
+    if (chain.angles[k] < aStart - AngleEpsilon && chain.angles[k] > aEnd + AngleEpsilon)
+    {
+      result.points.push_back(chain.points[k]);
+      result.angles.push_back(chain.angles[k]);
+    }
+  }
+
+  result.points.push_back(evalChainAtAngle(chain, center, aEnd));
+  result.angles.push_back(aEnd);
+  return cleanChain(result);
+}
+
 enum class End
 {
   Vertex,
@@ -373,7 +828,6 @@ std::vector<Rung> makeRungs(
   {
     const auto ai = inner.angles[i];
     const auto ao = outer.angles[o];
-    // Both chains start and end on the same rays.
     if (
       std::abs(ai - ao) <= AngleEpsilon || (i == 0 && o == 0)
       || (i == nI - 1 && o == nO - 1))
@@ -404,16 +858,9 @@ std::vector<Rung> makeRungs(
   return rungs;
 }
 
-// Keeps every inner rung end inside the outer curve and joins rung ends closer than half
-// a unit, so that no piece gets an edge shorter than that. When keepOuterOnRay is set
-// (spandrels), an outer end is not slid off its ray onto a neighbour whose inner end did
-// not also join, so spandrel edges cannot cut into the arch.
 std::vector<Rung> tidyRungs(
   std::vector<Rung> rungs, const vm::vec2d& center, const bool keepOuterOnRay = false)
 {
-  // A rung whose ends coincide lies on both curves. A rung whose ends are too close or
-  // crossed is closed by moving its inner end onto its outer end, which only shrinks the
-  // region.
   const auto collapse = [&](Rung& r) {
     const auto d = distance2(r.inner, r.outer);
     if (d < 1e-9)
@@ -430,9 +877,6 @@ std::vector<Rung> tidyRungs(
     }
   };
 
-  // Slides a free end along its segment onto a close neighbouring end on the same
-  // curve. Two neighbouring ends on one curve share a segment unless one is a vertex,
-  // which then is that segment's end.
   const auto join = [](vm::vec2d& pPos, End& pEnd, vm::vec2d& rPos, End& rEnd) {
     if (rEnd == End::Free && pEnd != End::Fixed)
     {
@@ -501,7 +945,6 @@ double triangleArea(const vm::vec2d& a, const vm::vec2d& b, const vm::vec2d& c)
   return std::abs(cross2(b - a, c - a)) / 2.0;
 }
 
-// Removes repeated points and points that lie on the line through their neighbours.
 Polygon cleanPolygon(Polygon polygon)
 {
   auto changed = true;
@@ -558,8 +1001,7 @@ double minEdgeLength(const Polygon& polygon)
   return result;
 }
 
-// The smallest width of a convex polygon, measured across each of its edges.
-double thickness(const Polygon& polygon)
+double polygonThickness(const Polygon& polygon)
 {
   auto result = std::numeric_limits<double>::max();
   const auto n = polygon.size();
@@ -582,7 +1024,6 @@ double thickness(const Polygon& polygon)
   return result;
 }
 
-// Joins two convex polygons that share an edge if their union is convex.
 std::optional<Polygon> mergeConvex(const Polygon& a, const Polygon& b)
 {
   const auto na = a.size();
@@ -616,9 +1057,6 @@ std::optional<Polygon> mergeConvex(const Polygon& a, const Polygon& b)
   return std::nullopt;
 }
 
-// Removes edges shorter than MinEdge by dropping whichever endpoint loses less area.
-// Corners are only ever dropped, never moved, so the polygon stays convex and inside its
-// original boundary.
 Polygon removeShortEdges(Polygon polygon)
 {
   polygon = cleanPolygon(std::move(polygon));
@@ -651,12 +1089,30 @@ Polygon removeShortEdges(Polygon polygon)
   return polygon;
 }
 
-// Merges neighbours where the result stays convex and leaves out slivers.
+std::optional<Polygon> finalizeSinglePiece(Polygon piece, size_t& dropped)
+{
+  if (signedArea(piece) < 0.0)
+  {
+    std::reverse(piece.begin(), piece.end());
+  }
+  piece = cleanPolygon(std::move(piece));
+  if (piece.size() < 3)
+  {
+    return std::nullopt;
+  }
+  piece = removeShortEdges(std::move(piece));
+  if (
+    piece.size() < 3 || !isConvex(piece) || signedArea(piece) <= 0.0
+    || polygonThickness(piece) < MinEdge)
+  {
+    ++dropped;
+    return std::nullopt;
+  }
+  return piece;
+}
+
 std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
 {
-  // Avoid merging an entire high-sided solid arch into one huge polygon: on wide thin
-  // solid arches, Polyhedron3's cone faces across opposite feet fall within planeEpsilon
-  // of adjacent foot vertices and drop them. Still allow merging slivers under MinEdge.
   constexpr size_t MaxMergedVertices = 16;
 
   auto merged = std::vector<Polygon>{};
@@ -668,10 +1124,10 @@ std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
       if (auto m = mergeConvex(merged.back(), piece))
       {
         const auto isolatedSliver =
-          thickness(piece) < MinEdge
+          polygonThickness(piece) < MinEdge
           && (i + 1 == pieces.size() || !mergeConvex(piece, pieces[i + 1]));
         if (
-          m->size() <= MaxMergedVertices || thickness(merged.back()) < MinEdge
+          m->size() <= MaxMergedVertices || polygonThickness(merged.back()) < MinEdge
           || isolatedSliver)
         {
           merged.back() = std::move(*m);
@@ -691,7 +1147,7 @@ std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
       continue;
     }
     piece = removeShortEdges(std::move(piece));
-    if (piece.size() < 3 || signedArea(piece) <= 0.0 || thickness(piece) < MinEdge)
+    if (piece.size() < 3 || signedArea(piece) <= 0.0 || polygonThickness(piece) < MinEdge)
     {
       ++dropped;
       continue;
@@ -701,11 +1157,6 @@ std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
   return result;
 }
 
-// Drops shallow corners that lie nearer to their neighbours' chord than Polyhedron3's
-// convex-hull plane tolerance can separate cleanly, while leaving real corners of thin
-// pieces intact unless the piece itself is thinner than the hull's tolerance. Corners are
-// only ever dropped, never moved, so a piece can only shrink and stays convex and inside
-// its box.
 Polygon simplifyForBrush(Polygon polygon, const double depth)
 {
   if (polygon.size() < 3)
@@ -733,8 +1184,6 @@ Polygon simplifyForBrush(Polygon polygon, const double depth)
     return {};
   }
 
-  // Cosine of 45 degrees: obtuse corners turning less than 45 degrees (interior angle
-  // above 135 degrees) count as shallow curve corners for the 4x chord tolerance.
   constexpr double ShallowTurnCos = 0.7071067811865475;
 
   for (auto changed = true; changed && polygon.size() >= 3;)
@@ -820,15 +1269,13 @@ Polygon simplifyForBrush(Polygon polygon, const double depth)
 
   if (
     polygon.size() < 3 || signedArea(polygon) <= 0.0
-    || minEdgeLength(polygon) < MinEdge - 1e-9 || thickness(polygon) < thinTol)
+    || minEdgeLength(polygon) < MinEdge - 1e-9 || polygonThickness(polygon) < thinTol)
   {
     return {};
   }
   return polygon;
 }
 
-// Cuts the region between two curves that are star-shaped about center into convex
-// pieces along rays from center (see the comment at the top of this file).
 std::vector<Polygon> radialPieces(
   const AngledChain& inner,
   const AngledChain& outer,
@@ -859,8 +1306,6 @@ std::vector<Polygon> radialPieces(
       continue;
     }
 
-    // Only joined rung ends that left the ray can bend a quad; split it at its reflex
-    // corner into two triangles.
     const auto n = polygon.size();
     for (size_t r = 0; r < n; ++r)
     {
@@ -885,8 +1330,6 @@ std::vector<Polygon> radialPieces(
   return finishPieces(std::move(pieces), dropped);
 }
 
-// Snaps the points of the outside of an arch that come within half a unit of the sides or
-// the top of its box onto them, so that the spandrel gets no sliver there.
 Chain snapToBox(Chain chain, const vm::bbox2d& box)
 {
   for (size_t i = 1; i + 1 < chain.size(); ++i)
@@ -909,8 +1352,6 @@ Chain snapToBox(Chain chain, const vm::bbox2d& box)
   return chain;
 }
 
-// Snaps points of a closed outer curve (moon gate) that come within half a unit of any
-// side of its box onto that side, so that the spandrel gets no sliver or gap there.
 Chain snapClosedToBox(Chain chain, const vm::bbox2d& box)
 {
   for (auto& p : chain)
@@ -945,7 +1386,6 @@ Chain boxChain(const vm::bbox2d& box)
   };
 }
 
-// The arc-length parametrised point on a chain.
 struct ChainWalker
 {
   const Chain& chain;
@@ -981,18 +1421,13 @@ struct ChainWalker
   }
 };
 
-/*
- * Cuts lobes into a smooth intrados: the curve is divided into lobes of equal length and
- * each point is moved towards the centre by the depth of a circular scallop, which is
- * zero in the middle of a lobe and depthShare of the half lobe length at the cusps
- * between lobes. Moving towards the centre keeps the curve star-shaped about it.
- */
 Chain scallop(
   const Chain& base,
   const vm::vec2d& center,
   const size_t lobes,
   const double depthShare,
-  const size_t perTurn)
+  const size_t perTurn,
+  const bool clampEndsToCenterY = true)
 {
   const auto walker = ChainWalker{base};
   const auto lobeLength = walker.length() / double(lobes);
@@ -1023,73 +1458,478 @@ Chain scallop(
       chain.push_back(r > 0.0 ? p + (center - p) * (delta / r) : p);
     }
   }
-  chain.front() = withY(chain.front(), center.y());
-  chain.back() = withY(chain.back(), center.y());
+  if (clampEndsToCenterY)
+  {
+    chain.front() = withY(chain.front(), center.y());
+    chain.back() = withY(chain.back(), center.y());
+  }
+  else
+  {
+    chain.front() = base.front();
+    chain.back() = base.back();
+  }
   return chain;
 }
 
-struct BandProfile
+double computeKeystoneRise(
+  const ArchProfile& profile, const double height, const double t)
 {
-  Chain half;                // the smooth unit half profile (also the extrados)
-  size_t lobes = 0;          // lobes cut into the intrados, 0 for none
-  double lobeDepthShare = 0; // depth of the cusps as a share of a half lobe
-};
-
-BandProfile bandProfile(const ArchProfile& profile, const size_t perTurn)
-{
-  const auto pointedRadius = 2.0 * std::clamp(profile.sharpness, 0.5, 4.0);
-  const auto tipShare = std::clamp(profile.tipHeight, 10.0, 90.0) / 100.0;
-
-  switch (profile.shape)
+  if (!profile.keystone || height < 4.0)
   {
-  case ArchShape::Horseshoe:
-    return {pointedHalf(
-      1.0,
-      std::min(radians(std::clamp(profile.closing, 0.0, 60.0)), maxClosingAngle(1.0)),
-      perTurn)};
-  case ArchShape::PointedHorseshoe:
-    return {pointedHalf(
-      pointedRadius,
-      std::min(
-        radians(std::clamp(profile.closing, 0.0, 60.0)), maxClosingAngle(pointedRadius)),
-      perTurn)};
-  case ArchShape::Multifoil:
-    return {
-      pointedHalf(1.0, 0.0, perTurn),
-      std::clamp(profile.lobes, size_t{3}, size_t{15}),
-      0.7};
-  case ArchShape::Pointed:
-    return {pointedHalf(pointedRadius, 0.0, perTurn)};
-  case ArchShape::Ogee:
-    return {ogeeHalf(
-      0.0, radians(std::clamp(profile.ogeeBulge, 20.0, 90.0)), tipShare, perTurn)};
-  case ArchShape::Tudor:
-    return {tudorHalf(std::clamp(profile.tudorFlatness, 0.0, 100.0) / 100.0, perTurn)};
-  case ArchShape::Trefoil:
-    return {
-      pointedHalf(2.0, 0.0, perTurn),
-      3,
-      std::clamp(profile.lobeSize, 10.0, 100.0) / 100.0};
-  case ArchShape::Onion: {
-    const auto shoulder = radians(60.0);
-    auto swell = radians(std::clamp(profile.onionBulge, 0.0, 60.0));
+    return 0.0;
+  }
+  const auto kFrac = std::clamp(profile.keystoneSize, 5.0, 40.0) / 40.0;
+  const auto maxRise = std::min(std::max(2.0, t * 0.6), height * 0.25);
+  return std::clamp(height * (0.06 + 0.14 * kFrac), std::min(2.0, maxRise), maxRise);
+}
+
+/*
+ * Builds an upper arch band (from angle Pi to 0 about center) with an optional
+ * independent proud central keystone brush and cleanly split spandrels.
+ */
+void buildUpperBandWithOptionalKeystone(
+  ArchShapePieces& result,
+  const AngledChain& inner,
+  const AngledChain& outer,
+  const AngledChain& outerBox,
+  const vm::bbox2d& box,
+  const vm::vec2d& center,
+  const bool spandrel,
+  const ArchProfile& profile,
+  const bool useKeystone)
+{
+  if (!useKeystone)
+  {
+    for (auto& p : radialPieces(inner, outer, center, result.dropped))
+    {
+      result.arch.push_back(std::move(p));
+    }
+    if (spandrel)
+    {
+      for (auto& p : radialPieces(outer, outerBox, center, result.dropped, true))
+      {
+        result.spandrel.push_back(std::move(p));
+      }
+    }
+    return;
+  }
+
+  const auto topDy = box.max.y() - center.y();
+  const auto halfWidth = box.size().x() * 0.5;
+  if (topDy < MinEdge * 2.0 || halfWidth < MinEdge * 2.0)
+  {
+    for (auto& p : radialPieces(inner, outer, center, result.dropped))
+    {
+      result.arch.push_back(std::move(p));
+    }
+    if (spandrel)
+    {
+      for (auto& p : radialPieces(outer, outerBox, center, result.dropped, true))
+      {
+        result.spandrel.push_back(std::move(p));
+      }
+    }
+    return;
+  }
+
+  // Clamp halfAngle so rays from center reach y = box.max.y() strictly inside the box.
+  const auto maxBoxHalfAngle =
+    std::atan2(std::max(MinEdge, halfWidth - MinEdge), topDy);
+  const auto halfAngle = std::min(
+    std::clamp(radians(profile.keystoneSize * 0.5), 0.06, 0.35),
+    std::min(maxBoxHalfAngle, HalfPi - 0.15));
+
+  if (halfAngle <= 0.02 || 2.0 * topDy * std::tan(halfAngle) < MinEdge)
+  {
+    for (auto& p : radialPieces(inner, outer, center, result.dropped))
+    {
+      result.arch.push_back(std::move(p));
+    }
+    if (spandrel)
+    {
+      for (auto& p : radialPieces(outer, outerBox, center, result.dropped, true))
+      {
+        result.spandrel.push_back(std::move(p));
+      }
+    }
+    return;
+  }
+
+  const auto thetaL = HalfPi + halfAngle;
+  const auto thetaR = HalfPi - halfAngle;
+
+  // Left wing [Pi, thetaL]
+  const auto leftInner = sliceAngledChain(inner, center, Pi, thetaL);
+  const auto leftOuter = sliceAngledChain(outer, center, Pi, thetaL);
+  for (auto& p : radialPieces(leftInner, leftOuter, center, result.dropped))
+  {
+    result.arch.push_back(std::move(p));
+  }
+
+  // Right wing [thetaR, 0]
+  const auto rightInner = sliceAngledChain(inner, center, thetaR, 0.0);
+  const auto rightOuter = sliceAngledChain(outer, center, thetaR, 0.0);
+  for (auto& p : radialPieces(rightInner, rightOuter, center, result.dropped))
+  {
+    result.arch.push_back(std::move(p));
+  }
+
+  // Independent central proud keystone brush [thetaL, thetaR]
+  const auto dirL = vm::vec2d{std::cos(thetaL), std::sin(thetaL)};
+  const auto dirR = vm::vec2d{std::cos(thetaR), std::sin(thetaR)};
+  const auto pTopL = center + dirL * (topDy / dirL.y());
+  const auto pTopR = center + dirR * (topDy / dirR.y());
+
+  auto keystonePoly = Polygon{};
+  if (inner.points.size() == 1)
+  {
+    keystonePoly = Polygon{center, pTopR, pTopL};
+  }
+  else
+  {
+    const auto pIL = evalChainAtAngle(inner, center, thetaL);
+    const auto pIR = evalChainAtAngle(inner, center, thetaR);
+    keystonePoly = Polygon{pIL, pIR, pTopR, pTopL};
+  }
+  if (auto kPiece = finalizeSinglePiece(std::move(keystonePoly), result.dropped))
+  {
+    result.arch.push_back(std::move(*kPiece));
+  }
+
+  // Split spandrels [Pi, thetaL] and [thetaR, 0]
+  if (spandrel)
+  {
+    const auto leftBox = sliceAngledChain(outerBox, center, Pi, thetaL);
+    const auto rightBox = sliceAngledChain(outerBox, center, thetaR, 0.0);
+    for (auto& p : radialPieces(leftOuter, leftBox, center, result.dropped, true))
+    {
+      result.spandrel.push_back(std::move(p));
+    }
+    for (auto& p : radialPieces(rightOuter, rightBox, center, result.dropped, true))
+    {
+      result.spandrel.push_back(std::move(p));
+    }
+  }
+}
+
+Chain buildUnitHalf(const ArchProfile& profile, const size_t perTurn)
+{
+  const auto closingDeg = std::clamp(profile.closing, 0.0, 60.0);
+  const auto sharpness = std::clamp(profile.sharpness, 0.5, 4.0);
+  const auto flatness = std::clamp(profile.flatness, 0.0, 100.0) / 100.0;
+
+  auto half = Chain{};
+  switch (profile.baseCurve)
+  {
+  case ArchBaseCurve::Round:
+    if (closingDeg > 1e-6 && profile.batteredJambs)
+    {
+      half = batteredHorseshoeHalf(radians(closingDeg), perTurn);
+    }
+    else
+    {
+      half = pointedHalf(
+        1.0, std::min(radians(closingDeg), maxClosingAngle(1.0)), perTurn);
+    }
+    break;
+  case ArchBaseCurve::Flat:
+    half = flatUnitHalf(perTurn);
+    break;
+  case ArchBaseCurve::Segmental:
+    half = segmentalHalf(flatness, perTurn);
+    break;
+  case ArchBaseCurve::Basket:
+    half = basketHalf(flatness, perTurn);
+    break;
+  case ArchBaseCurve::Pointed: {
+    const auto pointedRadius = 2.0 * sharpness;
+    if (closingDeg > 1e-6)
+    {
+      half = pointedHalf(
+        pointedRadius,
+        std::min(radians(closingDeg), maxClosingAngle(pointedRadius)),
+        perTurn);
+    }
+    else if (flatness > 1e-3)
+    {
+      half = pointedSegmentalHalf(sharpness, flatness, perTurn);
+    }
+    else
+    {
+      half = pointedHalf(pointedRadius, 0.0, perTurn);
+    }
+    break;
+  }
+  case ArchBaseCurve::Tudor:
+    half = tudorHalf(flatness, perTurn);
+    break;
+  case ArchBaseCurve::Parabolic:
+    half = parabolicHalf(perTurn);
+    break;
+  case ArchBaseCurve::Triangular:
+    half = triangularHalf(perTurn);
+    break;
+  case ArchBaseCurve::Inflexed:
+    half = inflexedHalf(perTurn);
+    break;
+  case ArchBaseCurve::Keyhole:
+  case ArchBaseCurve::MoonGate:
+  case ArchBaseCurve::FlaredLintel:
+    half = pointedHalf(1.0, 0.0, perTurn);
+    break;
+  }
+
+  // Composable curve modifiers
+  if (profile.keel > 1e-6)
+  {
+    half = keelHalf(radians(closingDeg), profile.keel / 100.0, perTurn);
+  }
+  if (profile.ogee > 1e-6)
+  {
+    const auto og = std::clamp(profile.ogee, 0.0, 100.0) / 100.0;
+    const auto shoulder = radians(25.0 + 55.0 * og);
+    const auto tipShare =
+      profile.baseCurve == ArchBaseCurve::Tudor
+        ? std::clamp(0.35 + 0.30 * og - 0.20 * flatness, 0.15, 0.85)
+        : std::clamp(0.25 + 0.40 * og, 0.15, 0.85);
+    auto swell = radians(closingDeg);
     while (swell > 0.0 && onionFootX(swell, shoulder, tipShare) > -0.25)
     {
       swell = std::max(0.0, swell - radians(1.0));
     }
-    return {ogeeHalf(swell, shoulder, tipShare, perTurn)};
+    half = ogeeHalf(swell, shoulder, tipShare, perTurn);
   }
-  case ArchShape::Cusped:
-    return {
-      pointedHalf(2.0, 0.0, perTurn),
-      std::clamp(profile.cusps, size_t{2}, size_t{24}) + 1,
-      std::clamp(profile.cuspDepth, 10.0, 100.0) / 100.0};
-  case ArchShape::Round:
-  case ArchShape::MoonGate:
-  case ArchShape::FlaredLintel:
-    break;
+  else if (profile.ogee < -1e-6)
+  {
+    half = reverseOgeeHalf(-profile.ogee / 100.0, perTurn);
   }
-  return {};
+
+  if (profile.draping > 1e-6)
+  {
+    half = applyDraping(
+      half,
+      profile.baseCurve == ArchBaseCurve::Flat,
+      profile.draping / 100.0,
+      profile.drapeSteps,
+      perTurn);
+  }
+  if (profile.shoulders > 1e-6)
+  {
+    half = applyShoulders(
+      half,
+      profile.baseCurve == ArchBaseCurve::Flat,
+      profile.shoulders / 100.0,
+      perTurn);
+  }
+
+  return half;
+}
+
+bool flatUsesSplayedVoussoirs(const ArchProfile& profile)
+{
+  return profile.baseCurve == ArchBaseCurve::Flat && profile.lobes < 3
+         && std::abs(profile.shoulders) <= 1e-6 && std::abs(profile.draping) <= 1e-6
+         && std::abs(profile.keel) <= 1e-6 && std::abs(profile.ogee) <= 1e-6
+         && std::abs(profile.rampant) <= 1e-6 && std::abs(profile.florentine) <= 1e-6;
+}
+
+/*
+ * Flat arch with true radiating splayed masonry voussoirs, splayed skewbacks, and
+ * vertical jambs grounded on box.min.y(). Supports optional proud trapezoidal keystone.
+ */
+ArchShapePieces flatArchPieces(
+  const vm::bbox2d& box,
+  const double thickness,
+  const size_t perTurn,
+  const bool spandrel,
+  const ArchProfile& profile)
+{
+  auto result = ArchShapePieces{};
+  const auto width = box.size().x();
+  const auto height = box.size().y();
+  const auto halfWidth = width * 0.5;
+  const auto cx = box.min.x() + halfWidth;
+  const auto vMin = box.min.y();
+  const auto vMax = box.max.y();
+  const auto t = std::max(0.0, thickness);
+
+  const auto kRise = computeKeystoneRise(profile, height, t);
+  const auto hasKeystone = kRise >= MinEdge && width >= 4.0 && (height - kRise) >= 1.0;
+  const auto beamTopY = hasKeystone ? vMax - kRise : vMax;
+  const auto effH = beamTopY - vMin;
+
+  const auto beamBottomY = std::max(vMin, beamTopY - t);
+  const auto solid = (halfWidth - t < 1.0) || (beamBottomY <= vMin + MinEdge);
+  const auto jambW = solid ? 0.0 : std::min(t, halfWidth - 0.5);
+  const auto soffitY = solid ? vMin : beamBottomY;
+  const auto spanMinX = box.min.x() + jambW;
+  const auto spanMaxX = box.max.x() - jambW;
+  const auto spanW = spanMaxX - spanMinX;
+
+  const auto addPiece = [&](Polygon poly, const bool toSpandrel = false) {
+    if (auto p = finalizeSinglePiece(std::move(poly), result.dropped))
+    {
+      if (toSpandrel)
+      {
+        result.spandrel.push_back(std::move(*p));
+      }
+      else
+      {
+        result.arch.push_back(std::move(*p));
+      }
+    }
+  };
+
+  // Vertical jambs below soffit
+  if (!solid)
+  {
+    addPiece(
+      {vm::vec2d{box.min.x(), vMin},
+       vm::vec2d{spanMinX, vMin},
+       vm::vec2d{spanMinX, soffitY},
+       vm::vec2d{box.min.x(), soffitY}});
+    addPiece(
+      {vm::vec2d{spanMaxX, vMin},
+       vm::vec2d{box.max.x(), vMin},
+       vm::vec2d{box.max.x(), soffitY},
+       vm::vec2d{spanMaxX, soffitY}});
+  }
+
+  // Radiating splayed voussoirs from virtual centre below soffit
+  auto nVous = std::clamp(perTurn / 2, size_t{3}, size_t{32});
+  if (nVous % 2 == 0)
+  {
+    ++nVous;
+  }
+  while (nVous > 1 && spanW / double(nVous) < MinEdge * 1.5)
+  {
+    nVous = nVous > 3 ? nVous - 2 : size_t{1};
+  }
+
+  auto botX = std::vector<double>{};
+  if (hasKeystone && nVous >= 3)
+  {
+    const auto kFrac = std::clamp(profile.keystoneSize, 5.0, 40.0) / 100.0;
+    const auto kBotW = std::clamp(spanW * kFrac, MinEdge * 1.5, spanW * 0.45);
+    const auto sideCount = (nVous - 1) / 2;
+    const auto leftSpan = (cx - kBotW * 0.5) - spanMinX;
+    for (size_t i = 0; i <= sideCount; ++i)
+    {
+      botX.push_back(spanMinX + leftSpan * double(i) / double(sideCount));
+    }
+    const auto rightStart = cx + kBotW * 0.5;
+    const auto rightSpan = spanMaxX - rightStart;
+    for (size_t i = 0; i <= sideCount; ++i)
+    {
+      botX.push_back(rightStart + rightSpan * double(i) / double(sideCount));
+    }
+  }
+  else
+  {
+    for (size_t i = 0; i <= nVous; ++i)
+    {
+      botX.push_back(spanMinX + spanW * double(i) / double(nVous));
+    }
+  }
+
+  const auto vcY = soffitY - std::max(halfWidth, effH) * 1.6;
+  const auto rawScale = (beamTopY - vcY) / std::max(1e-6, soffitY - vcY);
+  const auto maxScale = solid ? 1.0 : (halfWidth / std::max(1e-6, halfWidth - jambW));
+  const auto effScale = std::min(rawScale, maxScale);
+
+  auto topX = std::vector<double>{};
+  topX.reserve(botX.size());
+  for (size_t i = 0; i < botX.size(); ++i)
+  {
+    auto tx = cx + (botX[i] - cx) * effScale;
+    if (solid && i == 0)
+    {
+      tx = box.min.x();
+    }
+    else if (solid && i + 1 == botX.size())
+    {
+      tx = box.max.x();
+    }
+    topX.push_back(std::clamp(tx, box.min.x(), box.max.x()));
+  }
+
+  // Snap nearly-touching outer skewbacks cleanly to box corners
+  if (!solid && topX.front() - box.min.x() < MinEdge)
+  {
+    topX.front() = box.min.x();
+  }
+  if (!solid && box.max.x() - topX.back() < MinEdge)
+  {
+    topX.back() = box.max.x();
+  }
+
+  // Left skewback
+  if (!solid)
+  {
+    addPiece(
+      {vm::vec2d{box.min.x(), soffitY},
+       vm::vec2d{botX.front(), soffitY},
+       vm::vec2d{topX.front(), beamTopY},
+       vm::vec2d{box.min.x(), beamTopY}});
+  }
+
+  const auto keyIdx = nVous / 2;
+  const auto keyScaleFactor =
+    hasKeystone ? (vMax - soffitY) / std::max(1e-6, beamTopY - soffitY) : 1.0;
+
+  for (size_t k = 0; k < nVous; ++k)
+  {
+    if (hasKeystone && k == keyIdx)
+    {
+      const auto kTopL = std::clamp(
+        botX[k] + (topX[k] - botX[k]) * keyScaleFactor, box.min.x(), box.max.x());
+      const auto kTopR = std::clamp(
+        botX[k + 1] + (topX[k + 1] - botX[k + 1]) * keyScaleFactor,
+        box.min.x(),
+        box.max.x());
+
+      addPiece(
+        {vm::vec2d{botX[k], soffitY},
+         vm::vec2d{botX[k + 1], soffitY},
+         vm::vec2d{kTopR, vMax},
+         vm::vec2d{kTopL, vMax}});
+
+      if (spandrel)
+      {
+        addPiece(
+          {vm::vec2d{box.min.x(), beamTopY},
+           vm::vec2d{topX[k], beamTopY},
+           vm::vec2d{kTopL, vMax},
+           vm::vec2d{box.min.x(), vMax}},
+          true);
+        addPiece(
+          {vm::vec2d{topX[k + 1], beamTopY},
+           vm::vec2d{box.max.x(), beamTopY},
+           vm::vec2d{box.max.x(), vMax},
+           vm::vec2d{kTopR, vMax}},
+          true);
+      }
+      continue;
+    }
+
+    addPiece(
+      {vm::vec2d{botX[k], soffitY},
+       vm::vec2d{botX[k + 1], soffitY},
+       vm::vec2d{topX[k + 1], beamTopY},
+       vm::vec2d{topX[k], beamTopY}});
+  }
+
+  // Right skewback
+  if (!solid)
+  {
+    addPiece(
+      {vm::vec2d{botX.back(), soffitY},
+       vm::vec2d{box.max.x(), soffitY},
+       vm::vec2d{box.max.x(), beamTopY},
+       vm::vec2d{topX.back(), beamTopY}});
+  }
+
+  return result;
 }
 
 ArchShapePieces bandPieces(
@@ -1099,8 +1939,8 @@ ArchShapePieces bandPieces(
   const bool spandrel,
   const ArchProfile& profile)
 {
-  const auto band = bandProfile(profile, perTurn);
-  if (band.half.size() < 2)
+  const auto half = buildUnitHalf(profile, perTurn);
+  if (half.size() < 2)
   {
     return {};
   }
@@ -1110,51 +1950,205 @@ ArchShapePieces bandPieces(
   const auto cx = box.min.x() + halfWidth;
   const auto vMin = box.min.y();
   const auto center = vm::vec2d{cx, vMin};
-
-  const auto apexIndex = band.half.size() - 1;
-  const auto outerChain =
-    snapToBox(fitProfile(band.half, cx, vMin, halfWidth, height), box);
-  const auto outer =
-    cleanChain(angledArchChain(outerChain, center), outerChain[apexIndex]);
-
   const auto t = std::max(0.0, thickness);
+
+  const auto kRise = computeKeystoneRise(profile, height, t);
+  const auto useKeystone =
+    kRise >= MinEdge && box.size().x() >= 4.0 && (height - kRise) >= 1.0;
+  const auto archHeight = useKeystone ? height - kRise : height;
+
+  const auto rampantShare = std::clamp(profile.rampant, -50.0, 50.0) / 100.0;
+  const auto leftLift = rampantShare > 0.0 ? rampantShare * archHeight : 0.0;
+  const auto rightLift = rampantShare < 0.0 ? -rampantShare * archHeight : 0.0;
+
+  const auto fl = std::clamp(profile.florentine, 0.0, 100.0) / 100.0;
+  const auto outerHalf =
+    fl > 1e-6
+      ? pointedHalf(
+          1.0 + 1.5 * fl,
+          std::min(radians(std::clamp(profile.closing, 0.0, 60.0)), maxClosingAngle(1.0 + 1.5 * fl)),
+          perTurn)
+      : half;
+
+  const auto outerApexIndex = outerHalf.size() - 1;
+  auto outerRaw = fitProfile(outerHalf, cx, vMin, halfWidth, archHeight);
+  outerRaw = applyRampant(outerRaw, cx, vMin, halfWidth, archHeight, leftLift, rightLift);
+  const auto outerClipBox =
+    vm::bbox2d{box.min, vm::vec2d{box.max.x(), vMin + archHeight}};
+  const auto outerChain = snapToBox(std::move(outerRaw), outerClipBox);
+  const auto outerProtected =
+    (leftLift <= 1e-6 && rightLift <= 1e-6 && outerApexIndex < outerChain.size())
+      ? std::optional<vm::vec2d>{outerChain[outerApexIndex]}
+      : std::nullopt;
+  const auto outer = cleanChain(angledArchChain(outerChain, center), outerProtected);
+
   const auto innerHalfWidth = halfWidth - t;
-  const auto innerHeight = height - t;
+  const auto rawInnerHeight = archHeight - t;
+  const auto innerHeight =
+    fl > 1e-6 ? rawInnerHeight * (1.0 - 0.22 * fl) : rawInnerHeight;
 
   auto inner = pointChain(center);
   if (innerHalfWidth >= 1.0 && innerHeight >= 1.0)
   {
-    if (band.lobes > 0)
+    const auto innerLeftLift = std::min(leftLift, innerHeight * 0.5);
+    const auto innerRightLift = std::min(rightLift, innerHeight * 0.5);
+
+    if (profile.lobes >= 3)
     {
-      // Scallop a finely sampled base so that the lobes follow the curve closely.
-      const auto dense = bandProfile(profile, 720).half;
-      const auto base = fitProfile(dense, cx, vMin, innerHalfWidth, innerHeight);
-      auto lobed = scallop(base, center, band.lobes, band.lobeDepthShare, perTurn);
-      inner = cleanChain(angledArchChain(
-        lobed.empty() ? fitProfile(band.half, cx, vMin, innerHalfWidth, innerHeight)
-                      : std::move(lobed),
-        center));
+      const auto dense = buildUnitHalf(profile, 720);
+      auto base = fitProfile(dense, cx, vMin, innerHalfWidth, innerHeight);
+      base =
+        applyRampant(base, cx, vMin, innerHalfWidth, innerHeight, innerLeftLift, innerRightLift);
+      auto lobed = scallop(
+        base,
+        center,
+        std::clamp(profile.lobes, size_t{3}, size_t{24}),
+        std::clamp(profile.lobeDepth, 10.0, 100.0) / 100.0,
+        perTurn);
+      if (lobed.empty())
+      {
+        auto fallback = fitProfile(half, cx, vMin, innerHalfWidth, innerHeight);
+        fallback = applyRampant(
+          fallback, cx, vMin, innerHalfWidth, innerHeight, innerLeftLift, innerRightLift);
+        inner = cleanChain(angledArchChain(fallback, center));
+      }
+      else
+      {
+        inner = cleanChain(angledArchChain(std::move(lobed), center));
+      }
     }
     else
     {
-      const auto innerChain =
-        fitProfile(band.half, cx, vMin, innerHalfWidth, innerHeight);
-      inner = cleanChain(angledArchChain(innerChain, center), innerChain[apexIndex]);
+      const auto innerApexIndex = half.size() - 1;
+      auto innerChain = fitProfile(half, cx, vMin, innerHalfWidth, innerHeight);
+      innerChain = applyRampant(
+        innerChain, cx, vMin, innerHalfWidth, innerHeight, innerLeftLift, innerRightLift);
+      const auto innerProtected =
+        (innerLeftLift <= 1e-6 && innerRightLift <= 1e-6
+         && innerApexIndex < innerChain.size())
+          ? std::optional<vm::vec2d>{innerChain[innerApexIndex]}
+          : std::nullopt;
+      inner = cleanChain(angledArchChain(innerChain, center), innerProtected);
     }
   }
 
   auto result = ArchShapePieces{};
-  result.arch = radialPieces(inner, outer, center, result.dropped);
-  if (spandrel)
-  {
-    result.spandrel = radialPieces(
-      outer, angledArchChain(boxChain(box), center), center, result.dropped, true);
-  }
+  buildUpperBandWithOptionalKeystone(
+    result,
+    inner,
+    outer,
+    angledArchChain(boxChain(box), center),
+    box,
+    center,
+    spandrel,
+    profile,
+    useKeystone);
   return result;
 }
 
-// Splits a closed counter-clockwise chain that is star-shaped about center into its upper
-// half (angles pi down to 0) and its lower half (0 down to -pi).
+/*
+ * Keyhole arch: >220 deg circular horseshoe head above neckY sitting cleanly atop
+ * narrower vertical lower jamb blocks down to box.min.y().
+ */
+ArchShapePieces keyholePieces(
+  const vm::bbox2d& box,
+  const double thickness,
+  const size_t perTurn,
+  const bool spandrel,
+  const ArchProfile& profile)
+{
+  const auto width = box.size().x();
+  const auto height = box.size().y();
+  const auto halfWidth = width * 0.5;
+  const auto cx = box.min.x() + halfWidth;
+  const auto vMin = box.min.y();
+  const auto vMax = box.max.y();
+  const auto t = std::max(0.0, thickness);
+
+  const auto kRise = computeKeystoneRise(profile, height, t);
+  const auto archH = height - kRise;
+  const auto closingDeg =
+    std::clamp(profile.closing > 1.0 ? profile.closing : 45.0, 20.0, 60.0);
+  const auto c = std::min(radians(closingDeg), maxClosingAngle(1.0));
+
+  const auto jambH =
+    std::clamp(archH * 0.30, 0.0, std::max(0.0, archH - std::max(2.0, t)));
+
+  auto headProfile = profile;
+  headProfile.baseCurve = ArchBaseCurve::Round;
+  headProfile.closing = closingDeg;
+  headProfile.batteredJambs = false;
+  headProfile.rampant = 0.0;
+
+  if (jambH < MinEdge)
+  {
+    return bandPieces(box, thickness, perTurn, spandrel, headProfile);
+  }
+
+  const auto neckY = vMin + jambH;
+  const auto upperBox = vm::bbox2d{vm::vec2d{box.min.x(), neckY}, box.max};
+  auto result = bandPieces(upperBox, thickness, perTurn, spandrel, headProfile);
+
+  const auto innerHalfW = halfWidth - t;
+  const auto upperInnerH = (vMax - kRise - neckY) - t;
+  const auto cosC = std::cos(c);
+
+  const auto addLowerRect = [&](const double x0, const double x1, const bool toSpandrel) {
+    if (x1 - x0 < MinEdge || neckY - vMin < MinEdge)
+    {
+      return;
+    }
+    auto poly = Polygon{
+      vm::vec2d{x0, vMin},
+      vm::vec2d{x1, vMin},
+      vm::vec2d{x1, neckY},
+      vm::vec2d{x0, neckY}};
+    if (auto p = finalizeSinglePiece(std::move(poly), result.dropped))
+    {
+      if (toSpandrel)
+      {
+        result.spandrel.push_back(std::move(*p));
+      }
+      else
+      {
+        result.arch.push_back(std::move(*p));
+      }
+    }
+  };
+
+  const auto outerFootL = cx - halfWidth * cosC;
+  const auto outerFootR = cx + halfWidth * cosC;
+
+  if (innerHalfW < 1.0 || upperInnerH < 1.0)
+  {
+    // Solid keyhole
+    addLowerRect(outerFootL, outerFootR, false);
+    if (spandrel)
+    {
+      addLowerRect(box.min.x(), outerFootL, true);
+      addLowerRect(outerFootR, box.max.x(), true);
+    }
+    return result;
+  }
+
+  const auto slotHalfW = innerHalfW * cosC;
+  const auto innerFootL = cx - slotHalfW;
+  const auto innerFootR = cx + slotHalfW;
+  const auto jambOuterL = std::max(box.min.x(), std::min(outerFootL, innerFootL - t));
+  const auto jambOuterR = std::min(box.max.x(), std::max(outerFootR, innerFootR + t));
+
+  addLowerRect(jambOuterL, innerFootL, false);
+  addLowerRect(innerFootR, jambOuterR, false);
+
+  if (spandrel)
+  {
+    addLowerRect(box.min.x(), jambOuterL, true);
+    addLowerRect(jambOuterR, box.max.x(), true);
+  }
+
+  return result;
+}
+
 std::pair<AngledChain, AngledChain> splitClosedChain(
   const Chain& closed, const vm::vec2d& center)
 {
@@ -1232,17 +2226,54 @@ std::pair<AngledChain, AngledChain> splitClosedChain(
   return {cleanChain(upper), cleanChain(lower)};
 }
 
-Chain ellipse(const vm::vec2d& center, const double a, const double b, const size_t n)
+/*
+ * Builds a closed CCW ellipse clipped flat from below at y = clipY, using aligned phase
+ * phi = 2*pi*k / n so outer and inner rings share exact ray angles.
+ */
+Chain clippedEllipse(
+  const vm::vec2d& center,
+  const double rx,
+  const double ry,
+  const double clipY,
+  const size_t n)
 {
-  auto chain = Chain{};
+  const auto q = (center.y() - clipY) / ry;
+  if (q >= 1.0 - 1e-9)
+  {
+    // Entire ellipse lies above clipY
+    auto chain = Chain{};
+    chain.reserve(n);
+    for (size_t k = 0; k < n; ++k)
+    {
+      const auto phi = TwoPi * double(k) / double(n);
+      chain.emplace_back(center.x() + rx * std::cos(phi), center.y() + ry * std::sin(phi));
+    }
+    return chain;
+  }
+
+  const auto alpha = std::asin(std::clamp(q, -0.999, 0.999));
+  const auto rightFoot = vm::vec2d{center.x() + rx * std::cos(alpha), clipY};
+  const auto leftFoot = vm::vec2d{center.x() - rx * std::cos(alpha), clipY};
+
+  auto chain = Chain{rightFoot};
   for (size_t k = 0; k < n; ++k)
   {
-    const auto phi = vm::Cd::two_pi() * double(k) / double(n);
-    chain.emplace_back(center.x() + a * std::cos(phi), center.y() + b * std::sin(phi));
+    const auto phi = TwoPi * double(k) / double(n);
+    const auto y = center.y() + ry * std::sin(phi);
+    if (y > clipY + 1e-6)
+    {
+      chain.emplace_back(center.x() + rx * std::cos(phi), y);
+    }
   }
+  chain.push_back(leftFoot);
   return chain;
 }
 
+/*
+ * Redesigned Moon Gate: flat-bottomed circular portal sitting flat on box.min.y().
+ * sillHeight == 0 gives a flush walk-through opening right down to the floor;
+ * sillHeight > 0 adds a raised flat curb step; Spandrel fills the rectangular wall frame.
+ */
 ArchShapePieces moonGatePieces(
   const vm::bbox2d& box,
   const double thickness,
@@ -1250,48 +2281,81 @@ ArchShapePieces moonGatePieces(
   const bool spandrel,
   const ArchProfile& profile)
 {
-  const auto center = box.center();
-  const auto a = box.size().x() / 2.0;
-  const auto b = box.size().y() / 2.0;
+  const auto halfWidth = box.size().x() * 0.5;
+  const auto height = box.size().y();
+  const auto cx = box.min.x() + halfWidth;
+  const auto vMin = box.min.y();
   const auto n = std::max(size_t{4}, perTurn);
-
-  const auto outer =
-    splitClosedChain(snapClosedToBox(ellipse(center, a, b, n), box), center);
-
   const auto t = std::max(0.0, thickness);
-  const auto ai = a - t;
-  const auto bi = b - t;
+
+  const auto kRise = computeKeystoneRise(profile, height, t);
+  const auto useKeystone =
+    kRise >= MinEdge && box.size().x() >= 4.0 && (height - kRise) >= 1.0;
+  const auto effH = useKeystone ? height - kRise : height;
+
+  const auto rx = halfWidth;
+  const auto ry =
+    std::clamp(0.56 * effH + 0.5 * std::min(t, 0.25 * effH), 0.52 * effH, 0.65 * effH);
+  const auto cy = vMin + effH - ry;
+  const auto center = vm::vec2d{cx, cy};
+
+  const auto outerClipBox =
+    vm::bbox2d{box.min, vm::vec2d{box.max.x(), vMin + effH}};
+  const auto outer = splitClosedChain(
+    snapClosedToBox(clippedEllipse(center, rx, ry, vMin, n), outerClipBox), center);
+
+  const auto rxIn = rx - t;
+  const auto ryIn = ry - t;
+  const auto maxSill = std::max(0.0, std::min(0.45 * effH, (cy - vMin) - 1.0));
+  const auto sillH = std::clamp(profile.sillHeight, 0.0, maxSill);
+  const auto sillY = vMin + sillH;
 
   auto innerUpper = pointChain(center);
   auto innerLower = pointChain(center);
-  if (ai >= 1.0 && bi >= 1.0)
+  if (rxIn >= 1.0 && ryIn >= 1.0 && (cy + ryIn) > sillY + 1.0)
   {
-    // The opening is the inner circle with its bottom cut off flat by the sill.
-    const auto sill = std::clamp(profile.sillHeight, 0.0, 0.8 * bi);
-    const auto q = (bi - sill) / bi;
-    const auto alpha = std::asin(std::clamp(q, 0.0, 1.0));
-    const auto sillY = center.y() - bi * q;
-
-    auto opening = Chain{vm::vec2d{center.x() + ai * std::cos(alpha), sillY}};
-    for (size_t k = 0; k < n; ++k)
+    auto opening = clippedEllipse(center, rxIn, ryIn, sillY, n);
+    if (profile.lobes >= 3)
     {
-      const auto phi = -Pi / 2.0 + vm::Cd::two_pi() * double(k) / double(n);
-      if (phi > -alpha + 1e-9 && phi < Pi + alpha - 1e-9)
+      // Scallop the circular arc from left foot over top to right foot
+      auto denseArc = clippedEllipse(center, rxIn, ryIn, sillY, 720);
+      // denseArc starts at rightFoot, goes CCW to leftFoot; reverse for left->right
+      std::reverse(denseArc.begin(), denseArc.end());
+      auto lobed = scallop(
+        denseArc,
+        center,
+        std::clamp(profile.lobes, size_t{3}, size_t{24}),
+        std::clamp(profile.lobeDepth, 10.0, 100.0) / 100.0,
+        perTurn,
+        false);
+      if (!lobed.empty())
       {
-        opening.emplace_back(
-          center.x() + ai * std::cos(phi), center.y() + bi * std::sin(phi));
+        std::reverse(lobed.begin(), lobed.end());
+        opening = std::move(lobed);
       }
     }
-    opening.emplace_back(center.x() - ai * std::cos(alpha), sillY);
-
     std::tie(innerUpper, innerLower) = splitClosedChain(opening, center);
   }
 
+  const auto bounds = splitClosedChain(
+    {box.min,
+     vm::vec2d{box.max.x(), box.min.y()},
+     box.max,
+     vm::vec2d{box.min.x(), box.max.y()}},
+    center);
+
   auto result = ArchShapePieces{};
-  for (auto& piece : radialPieces(innerUpper, outer.first, center, result.dropped))
-  {
-    result.arch.push_back(std::move(piece));
-  }
+  buildUpperBandWithOptionalKeystone(
+    result,
+    innerUpper,
+    outer.first,
+    bounds.first,
+    box,
+    center,
+    spandrel,
+    profile,
+    useKeystone);
+
   for (auto& piece : radialPieces(innerLower, outer.second, center, result.dropped))
   {
     result.arch.push_back(std::move(piece));
@@ -1299,17 +2363,6 @@ ArchShapePieces moonGatePieces(
 
   if (spandrel)
   {
-    const auto bounds = splitClosedChain(
-      {box.min,
-       vm::vec2d{box.max.x(), box.min.y()},
-       box.max,
-       vm::vec2d{box.min.x(), box.max.y()}},
-      center);
-    for (auto& piece :
-         radialPieces(outer.first, bounds.first, center, result.dropped, true))
-    {
-      result.spandrel.push_back(std::move(piece));
-    }
     for (auto& piece :
          radialPieces(outer.second, bounds.second, center, result.dropped, true))
     {
@@ -1320,95 +2373,263 @@ ArchShapePieces moonGatePieces(
 }
 
 /*
- * A flat beam across the top of the box whose ends sweep up to the top corners. The top
- * of the beam is flat in the middle and rises along a parabola over the flare length at
- * each end; the beam keeps its depth measured vertically.
+ * Redesigned Flared Lintel: full Torii / Paifang post-and-lintel gateway strictly inside
+ * box. thickness controls both beam depth and supporting post width. Beam segments are
+ * split at the exact post boundaries so each post shares an exact edge with the underside
+ * of the lintel beam (zero gap, zero overlap).
  */
 ArchShapePieces lintelPieces(
-  const vm::bbox2d& box, const size_t perTurn, const ArchProfile& profile)
+  const vm::bbox2d& box,
+  const double thickness,
+  const size_t perTurn,
+  const ArchProfile& profile)
 {
-  const auto halfWidth = box.size().x() / 2.0;
+  auto result = ArchShapePieces{};
+  const auto width = box.size().x();
   const auto height = box.size().y();
-  const auto depth = std::clamp(profile.beamDepth, MinEdge, height);
-  auto flareLength = std::clamp(profile.flareLength, 0.0, halfWidth);
-  if (flareLength < 1.0)
+  const auto cx = box.center().x();
+  const auto vMin = box.min.y();
+  const auto vMax = box.max.y();
+
+  const auto beamDepth =
+    height >= 3.0 ? std::clamp(thickness, MinEdge, std::max(MinEdge, height * 0.35))
+                  : std::clamp(thickness, MinEdge, height);
+  auto postWidth = std::clamp(thickness, MinEdge, std::max(MinEdge, width * 0.25));
+
+  auto flareLen = std::clamp(profile.flareLength, 0.0, width * 0.32);
+  if (flareLen < 1.0)
   {
-    flareLength = 0.0;
+    flareLen = 0.0;
   }
-  else if (halfWidth - flareLength < MinEdge / 2.0)
-  {
-    flareLength = halfWidth;
-  }
-  // The flare rises at most twice its length, and not so steeply that the slanted beam
-  // becomes thinner than MinEdge across its perpendicular width.
+
   const auto maxSlope =
-    std::sqrt(std::max(0.0, (depth / MinEdge) * (depth / MinEdge) - 1.0));
-  const auto flareHeight =
-    flareLength > 0.0
+    std::sqrt(std::max(0.0, (beamDepth / MinEdge) * (beamDepth / MinEdge) - 1.0));
+  const auto maxFlareH = std::max(0.0, height - beamDepth - std::min(4.0, height * 0.25));
+  const auto flareH =
+    flareLen > 0.0
       ? std::clamp(
           profile.flareHeight,
           0.0,
-          std::min(std::min(height - depth, 2.0 * flareLength), 0.5 * flareLength * maxSlope))
+          std::min({maxFlareH, 2.0 * flareLen, 0.5 * flareLen * maxSlope}))
       : 0.0;
 
-  const auto topMid = box.max.y() - flareHeight;
-  const auto segments =
-    flareHeight > 0.0
-      ? std::max(
-          size_t{1},
-          std::min(
-            std::clamp((perTurn + 3) / 4, size_t{2}, size_t{32}), size_t(flareLength)))
-      : size_t{1};
+  // Optional central keystone plaque
+  const auto hasKeystone =
+    profile.keystone && width >= 4.0 && height >= 4.0 && (height - beamDepth) >= 1.0;
+  const auto extraKeyRise =
+    hasKeystone && flareH < MinEdge ? computeKeystoneRise(profile, height, beamDepth) : 0.0;
+  const auto topMid = vMax - std::max(flareH, extraKeyRise);
 
-  const auto top = [&](const double u) { return topMid + flareHeight * u * u; };
-  const auto quad =
-    [&](const double x0, const double t0, const double x1, const double t1) {
-      return Polygon{
-        vm::vec2d{x0, t0 - depth},
-        vm::vec2d{x1, t1 - depth},
-        vm::vec2d{x1, t1},
-        vm::vec2d{x0, t0},
-      };
-    };
-
-  auto pieces = std::vector<Polygon>{};
-  if (flareLength > 0.0)
+  // Position supporting posts inset from outer eave tips so flared eaves overhang cleanly
+  auto postInset = std::clamp(flareLen * 0.7, 0.0, width * 0.28);
+  const auto minOpening = width >= 4.0 ? std::max(2.0, width * 0.20) : width * 0.25;
+  if (2.0 * (postInset + postWidth) > width - minOpening)
   {
-    for (size_t j = segments; j > 0; --j)
+    postInset = std::max(0.0, 0.5 * (width - minOpening) - postWidth);
+  }
+  if (2.0 * postWidth > width - minOpening)
+  {
+    postWidth = std::max(MinEdge, 0.5 * (width - minOpening));
+  }
+  if (postInset > 0.0 && postInset < MinEdge)
+  {
+    postInset = 0.0;
+  }
+
+  const auto xL0 = box.min.x() + postInset;
+  const auto xL1 = xL0 + postWidth;
+  const auto xR1 = box.max.x() - postInset;
+  const auto xR0 = xR1 - postWidth;
+
+  const auto beamTop = [&](const double x) {
+    if (flareLen > 0.0 && flareH > 0.0)
     {
-      const auto u0 = double(j) / double(segments);
-      const auto u1 = double(j - 1) / double(segments);
-      pieces.push_back(quad(
-        box.min.x() + flareLength * (1.0 - u0),
-        top(u0),
-        box.min.x() + flareLength * (1.0 - u1),
-        top(u1)));
+      if (x < box.min.x() + flareLen)
+      {
+        const auto u = (box.min.x() + flareLen - x) / flareLen;
+        return topMid + flareH * u * u;
+      }
+      if (x > box.max.x() - flareLen)
+      {
+        const auto u = (x - (box.max.x() - flareLen)) / flareLen;
+        return topMid + flareH * u * u;
+      }
+    }
+    return topMid;
+  };
+  const auto beamBottom = [&](const double x) { return beamTop(x) - beamDepth; };
+
+  const auto clearOpening = xR0 - xL1;
+  const auto kHalfW =
+    hasKeystone && clearOpening >= MinEdge * 3.0
+      ? std::clamp(
+          clearOpening * (profile.keystoneSize / 200.0),
+          MinEdge * 0.75,
+          clearOpening * 0.35)
+      : 0.0;
+  const auto xK0 = cx - kHalfW;
+  const auto xK1 = cx + kHalfW;
+  const auto useKeyPlaque = kHalfW >= MinEdge * 0.5 && (xK0 - xL1) >= MinEdge
+                            && (xR0 - xK1) >= MinEdge && (vMax - topMid) >= MinEdge;
+
+  // Build mandatory split X coordinates (box ends, posts, optional keystone plaque)
+  auto requiredXs = std::vector<double>{box.min.x(), box.max.x()};
+  if (xL1 - xL0 >= MinEdge && xR1 - xR0 >= MinEdge && xR0 - xL1 >= MinEdge)
+  {
+    requiredXs.push_back(xL0);
+    requiredXs.push_back(xL1);
+    requiredXs.push_back(xR0);
+    requiredXs.push_back(xR1);
+  }
+  if (useKeyPlaque)
+  {
+    requiredXs.push_back(xK0);
+    requiredXs.push_back(xK1);
+  }
+  std::ranges::sort(requiredXs);
+  {
+    auto dedup = std::vector<double>{};
+    for (const auto x : requiredXs)
+    {
+      if (dedup.empty() || x - dedup.back() > 1e-6)
+      {
+        dedup.push_back(x);
+      }
+    }
+    requiredXs = std::move(dedup);
+  }
+
+  // Add parabolic flare sample points outside the post top spans [xL0, xL1] and [xR0, xR1]
+  // so each post meets one single beam segment along an exact shared edge.
+  auto allXs = requiredXs;
+  const auto nearRequired = [&](const double x) {
+    for (const auto rx : requiredXs)
+    {
+      if (std::abs(x - rx) < MinEdge)
+      {
+        return true;
+      }
+    }
+    return false;
+  };
+  const auto insidePostSpan = [&](const double x) {
+    return (x > xL0 + 1e-6 && x < xL1 - 1e-6) || (x > xR0 + 1e-6 && x < xR1 - 1e-6);
+  };
+
+  if (flareLen > 0.0 && flareH > 0.0)
+  {
+    const auto segs = std::max(
+      size_t{1},
+      std::min(std::clamp((perTurn + 3) / 4, size_t{2}, size_t{32}), size_t(flareLen)));
+    for (size_t j = 0; j <= segs; ++j)
+    {
+      const auto dx = flareLen * double(j) / double(segs);
+      const auto xLeft = box.min.x() + dx;
+      const auto xRight = box.max.x() - dx;
+      if (!nearRequired(xLeft) && !insidePostSpan(xLeft))
+      {
+        allXs.push_back(xLeft);
+      }
+      if (!nearRequired(xRight) && !insidePostSpan(xRight))
+      {
+        allXs.push_back(xRight);
+      }
+    }
+  }
+  std::ranges::sort(allXs);
+
+  auto xs = std::vector<double>{};
+  for (const auto x : allXs)
+  {
+    if (xs.empty())
+    {
+      xs.push_back(x);
+      continue;
+    }
+    const auto isReq = std::ranges::any_of(
+      requiredXs, [&](const double r) { return std::abs(r - x) < 1e-6; });
+    if (x - xs.back() >= MinEdge - 1e-9)
+    {
+      xs.push_back(x);
+    }
+    else if (isReq)
+    {
+      // Replace non-required sample that came too close to a required split
+      const auto prevReq = std::ranges::any_of(
+        requiredXs, [&](const double r) { return std::abs(r - xs.back()) < 1e-6; });
+      if (!prevReq)
+      {
+        xs.back() = x;
+      }
     }
   }
 
-  const auto midMin = box.min.x() + flareLength;
-  const auto midMax = box.max.x() - flareLength;
-  if (midMax - midMin > 1e-9)
+  // Emit lintel beam quads
+  auto beamPieces = std::vector<Polygon>{};
+  auto plaquePiece = std::optional<Polygon>{};
+  for (size_t k = 0; k + 1 < xs.size(); ++k)
   {
-    pieces.push_back(quad(midMin, topMid, midMax, topMid));
-  }
-
-  if (flareLength > 0.0)
-  {
-    for (size_t j = 0; j < segments; ++j)
+    const auto x0 = xs[k];
+    const auto x1 = xs[k + 1];
+    if (x1 - x0 < MinEdge - 1e-9)
     {
-      const auto u0 = double(j) / double(segments);
-      const auto u1 = double(j + 1) / double(segments);
-      pieces.push_back(quad(
-        box.max.x() - flareLength * (1.0 - u0),
-        top(u0),
-        box.max.x() - flareLength * (1.0 - u1),
-        top(u1)));
+      continue;
+    }
+    const auto isPlaque =
+      useKeyPlaque && std::abs(x0 - xK0) < 1e-6 && std::abs(x1 - xK1) < 1e-6;
+    const auto t0 = isPlaque ? vMax : beamTop(x0);
+    const auto t1 = isPlaque ? vMax : beamTop(x1);
+    const auto b0 = beamBottom(x0);
+    const auto b1 = beamBottom(x1);
+    auto quad = Polygon{
+      vm::vec2d{x0, b0},
+      vm::vec2d{x1, b1},
+      vm::vec2d{x1, t1},
+      vm::vec2d{x0, t0}};
+    if (isPlaque)
+    {
+      plaquePiece = finalizeSinglePiece(std::move(quad), result.dropped);
+    }
+    else
+    {
+      beamPieces.push_back(std::move(quad));
     }
   }
 
-  auto result = ArchShapePieces{};
-  result.arch = finishPieces(std::move(pieces), result.dropped);
+  result.arch = finishPieces(std::move(beamPieces), result.dropped);
+  if (plaquePiece)
+  {
+    result.arch.push_back(std::move(*plaquePiece));
+  }
+
+  // Emit supporting posts (Left & Right) grounded on box.min.y() and sharing exact edges
+  // with the beam segments directly above [xL0, xL1] and [xR0, xR1].
+  const auto addPost = [&](const double px0, const double px1) {
+    const auto top0 = beamBottom(px0);
+    const auto top1 = beamBottom(px1);
+    if (
+      px1 - px0 < MinEdge - 1e-9 || top0 - vMin < MinEdge - 1e-9
+      || top1 - vMin < MinEdge - 1e-9)
+    {
+      return;
+    }
+    auto post = Polygon{
+      vm::vec2d{px0, vMin},
+      vm::vec2d{px1, vMin},
+      vm::vec2d{px1, top1},
+      vm::vec2d{px0, top0}};
+    if (auto p = finalizeSinglePiece(std::move(post), result.dropped))
+    {
+      result.arch.push_back(std::move(*p));
+    }
+  };
+
+  if (xL1 - xL0 >= MinEdge && xR1 - xR0 >= MinEdge && xR0 - xL1 >= MinEdge)
+  {
+    addPost(xL0, xL1);
+    addPost(xR0, xR1);
+  }
+
   return result;
 }
 
@@ -1419,7 +2640,6 @@ struct ArchAxes
   size_t vertical;
 };
 
-// The same layout as BrushBuilder::createArch: arches rise along world Z where possible.
 ArchAxes archAxes(const vm::axis::type axis)
 {
   switch (axis)
@@ -1442,64 +2662,335 @@ vm::vec3d archPoint(const ArchAxes& axes, const vm::vec2d& p, const double w)
   return result;
 }
 
+constexpr auto AllArchPresets = std::array{
+  ArchPreset::RoundSemicircular,
+  ArchPreset::RoundFlat,
+  ArchPreset::RoundSegmental,
+  ArchPreset::RoundThreeCentered,
+  ArchPreset::RoundPseudoThreeCentered,
+  ArchPreset::RoundFlorentine,
+  ArchPreset::RoundParabolic,
+  ArchPreset::RoundRampant,
+  ArchPreset::RoundTriangular,
+  ArchPreset::RoundShouldered,
+  ArchPreset::ArabicRoundedHorseshoe,
+  ArchPreset::ArabicRegularHorseshoe,
+  ArchPreset::ArabicPointedHorseshoe,
+  ArchPreset::ArabicKeyhole,
+  ArchPreset::ArabicKeel,
+  ArchPreset::ArabicMultifoil,
+  ArchPreset::ArabicCinquefoil,
+  ArchPreset::GothicPointed,
+  ArchPreset::GothicAcute,
+  ArchPreset::GothicDepressed,
+  ArchPreset::GothicPointedSegmental,
+  ArchPreset::GothicTudor,
+  ArchPreset::GothicPseudoFourCentered,
+  ArchPreset::GothicOgee,
+  ArchPreset::GothicOgeeFourCentered,
+  ArchPreset::GothicReverseOgee,
+  ArchPreset::GothicInflexed,
+  ArchPreset::GothicDraped,
+  ArchPreset::GothicSteppedDraped,
+  ArchPreset::GothicRoundTrefoil,
+  ArchPreset::GothicPointedTrefoil,
+  ArchPreset::GothicPointedCinquefoil,
+  ArchPreset::OrientalArch,
+  ArchPreset::OrientalOnion,
+  ArchPreset::OrientalCusped,
+  ArchPreset::OrientalMoonGate,
+  ArchPreset::OrientalFlaredLintel,
+};
+
 } // namespace
 
-ArchStyle archStyle(const ArchShape shape)
+std::span<const ArchPreset> allArchPresets()
 {
-  switch (shape)
+  return AllArchPresets;
+}
+
+std::string_view archPresetDisplayName(const ArchPreset preset)
+{
+  switch (preset)
   {
-  case ArchShape::Round:
-    return ArchStyle::Round;
-  case ArchShape::Horseshoe:
-  case ArchShape::PointedHorseshoe:
-  case ArchShape::Multifoil:
-    return ArchStyle::Arabic;
-  case ArchShape::Pointed:
-  case ArchShape::Ogee:
-  case ArchShape::Tudor:
-  case ArchShape::Trefoil:
-    return ArchStyle::Gothic;
-  case ArchShape::Onion:
-  case ArchShape::Cusped:
-  case ArchShape::MoonGate:
-  case ArchShape::FlaredLintel:
-    return ArchStyle::Oriental;
+  case ArchPreset::RoundSemicircular:
+    return "Round: Semicircular";
+  case ArchPreset::RoundFlat:
+    return "Round: Flat";
+  case ArchPreset::RoundSegmental:
+    return "Round: Segmental";
+  case ArchPreset::RoundThreeCentered:
+    return "Round: Three-Centered (Basket)";
+  case ArchPreset::RoundPseudoThreeCentered:
+    return "Round: Pseudo Three-Centered";
+  case ArchPreset::RoundFlorentine:
+    return "Round: Florentine";
+  case ArchPreset::RoundParabolic:
+    return "Round: Parabolic";
+  case ArchPreset::RoundRampant:
+    return "Round: Rampant";
+  case ArchPreset::RoundTriangular:
+    return "Round: Triangular";
+  case ArchPreset::RoundShouldered:
+    return "Round: Shouldered";
+  case ArchPreset::ArabicRoundedHorseshoe:
+    return "Arabic: Horseshoe (Rounded)";
+  case ArchPreset::ArabicRegularHorseshoe:
+    return "Arabic: Regular Horseshoe";
+  case ArchPreset::ArabicPointedHorseshoe:
+    return "Arabic: Pointed Horseshoe";
+  case ArchPreset::ArabicKeyhole:
+    return "Arabic: Keyhole";
+  case ArchPreset::ArabicKeel:
+    return "Arabic: Keel";
+  case ArchPreset::ArabicMultifoil:
+    return "Arabic: Multifoil";
+  case ArchPreset::ArabicCinquefoil:
+    return "Arabic: Cinquefoil";
+  case ArchPreset::GothicPointed:
+    return "Gothic: Pointed (Equilateral)";
+  case ArchPreset::GothicAcute:
+    return "Gothic: Acute (Lancet)";
+  case ArchPreset::GothicDepressed:
+    return "Gothic: Depressed (Drop)";
+  case ArchPreset::GothicPointedSegmental:
+    return "Gothic: Pointed Segmental";
+  case ArchPreset::GothicTudor:
+    return "Gothic: Four-Centered (Tudor)";
+  case ArchPreset::GothicPseudoFourCentered:
+    return "Gothic: Pseudo Four-Centered";
+  case ArchPreset::GothicOgee:
+    return "Gothic: Ogee (Three-Centered)";
+  case ArchPreset::GothicOgeeFourCentered:
+    return "Gothic: Ogee (Four-Centered)";
+  case ArchPreset::GothicReverseOgee:
+    return "Gothic: Reverse Ogee";
+  case ArchPreset::GothicInflexed:
+    return "Gothic: Inflexed";
+  case ArchPreset::GothicDraped:
+    return "Gothic: Draped";
+  case ArchPreset::GothicSteppedDraped:
+    return "Gothic: Stepped Draped";
+  case ArchPreset::GothicRoundTrefoil:
+    return "Gothic: Round Trefoil";
+  case ArchPreset::GothicPointedTrefoil:
+    return "Gothic: Pointed Trefoil";
+  case ArchPreset::GothicPointedCinquefoil:
+    return "Gothic: Pointed Cinquefoil";
+  case ArchPreset::OrientalArch:
+    return "Oriental: Arch";
+  case ArchPreset::OrientalOnion:
+    return "Oriental: Onion";
+  case ArchPreset::OrientalCusped:
+    return "Oriental: Cusped";
+  case ArchPreset::OrientalMoonGate:
+    return "Oriental: Moon Gate";
+  case ArchPreset::OrientalFlaredLintel:
+    return "Oriental: Flared Lintel";
   }
-  return ArchStyle::Round;
+  return "Round: Semicircular";
 }
 
-const std::vector<ArchShape>& archShapes(const ArchStyle style)
+ArchProfile makeArchPresetProfile(const ArchPreset preset)
 {
-  static const auto round = std::vector<ArchShape>{ArchShape::Round};
-  static const auto arabic = std::vector<ArchShape>{
-    ArchShape::Horseshoe, ArchShape::PointedHorseshoe, ArchShape::Multifoil};
-  static const auto gothic = std::vector<ArchShape>{
-    ArchShape::Pointed, ArchShape::Ogee, ArchShape::Tudor, ArchShape::Trefoil};
-  static const auto oriental = std::vector<ArchShape>{
-    ArchShape::Onion, ArchShape::Cusped, ArchShape::MoonGate, ArchShape::FlaredLintel};
+  auto profile = ArchProfile{};
+  profile.preset = preset;
 
-  switch (style)
+  switch (preset)
   {
-  case ArchStyle::Round:
-    return round;
-  case ArchStyle::Arabic:
-    return arabic;
-  case ArchStyle::Gothic:
-    return gothic;
-  case ArchStyle::Oriental:
-    return oriental;
+  case ArchPreset::RoundSemicircular:
+    profile.baseCurve = ArchBaseCurve::Round;
+    break;
+  case ArchPreset::RoundFlat:
+    profile.baseCurve = ArchBaseCurve::Flat;
+    break;
+  case ArchPreset::RoundSegmental:
+    profile.baseCurve = ArchBaseCurve::Segmental;
+    profile.flatness = 60.0;
+    break;
+  case ArchPreset::RoundThreeCentered:
+    profile.baseCurve = ArchBaseCurve::Basket;
+    profile.flatness = 25.0;
+    break;
+  case ArchPreset::RoundPseudoThreeCentered:
+    profile.baseCurve = ArchBaseCurve::Basket;
+    profile.flatness = 85.0;
+    break;
+  case ArchPreset::RoundFlorentine:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.florentine = 60.0;
+    break;
+  case ArchPreset::RoundParabolic:
+    profile.baseCurve = ArchBaseCurve::Parabolic;
+    break;
+  case ArchPreset::RoundRampant:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.rampant = 35.0;
+    break;
+  case ArchPreset::RoundTriangular:
+    profile.baseCurve = ArchBaseCurve::Triangular;
+    break;
+  case ArchPreset::RoundShouldered:
+    profile.baseCurve = ArchBaseCurve::Flat;
+    profile.shoulders = 55.0;
+    break;
+  case ArchPreset::ArabicRoundedHorseshoe:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.closing = 35.0;
+    profile.batteredJambs = false;
+    break;
+  case ArchPreset::ArabicRegularHorseshoe:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.closing = 35.0;
+    profile.batteredJambs = true;
+    break;
+  case ArchPreset::ArabicPointedHorseshoe:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.closing = 30.0;
+    profile.sharpness = 1.25;
+    profile.flatness = 0.0;
+    break;
+  case ArchPreset::ArabicKeyhole:
+    profile.baseCurve = ArchBaseCurve::Keyhole;
+    profile.closing = 45.0;
+    break;
+  case ArchPreset::ArabicKeel:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.keel = 75.0;
+    break;
+  case ArchPreset::ArabicMultifoil:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.lobes = 7;
+    profile.lobeDepth = 65.0;
+    break;
+  case ArchPreset::ArabicCinquefoil:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.lobes = 5;
+    profile.lobeDepth = 65.0;
+    break;
+  case ArchPreset::GothicPointed:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 1.0;
+    profile.flatness = 0.0;
+    break;
+  case ArchPreset::GothicAcute:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 2.0;
+    profile.flatness = 0.0;
+    break;
+  case ArchPreset::GothicDepressed:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 0.65;
+    profile.flatness = 0.0;
+    break;
+  case ArchPreset::GothicPointedSegmental:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 1.2;
+    profile.flatness = 55.0;
+    break;
+  case ArchPreset::GothicTudor:
+    profile.baseCurve = ArchBaseCurve::Tudor;
+    profile.flatness = 35.0;
+    break;
+  case ArchPreset::GothicPseudoFourCentered:
+    profile.baseCurve = ArchBaseCurve::Tudor;
+    profile.flatness = 90.0;
+    break;
+  case ArchPreset::GothicOgee:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.ogee = 65.0;
+    profile.flatness = 25.0;
+    break;
+  case ArchPreset::GothicOgeeFourCentered:
+    profile.baseCurve = ArchBaseCurve::Tudor;
+    profile.ogee = 75.0;
+    profile.flatness = 55.0;
+    break;
+  case ArchPreset::GothicReverseOgee:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.ogee = -65.0;
+    break;
+  case ArchPreset::GothicInflexed:
+    profile.baseCurve = ArchBaseCurve::Inflexed;
+    break;
+  case ArchPreset::GothicDraped:
+    profile.baseCurve = ArchBaseCurve::Flat;
+    profile.draping = 65.0;
+    profile.drapeSteps = 1;
+    break;
+  case ArchPreset::GothicSteppedDraped:
+    profile.baseCurve = ArchBaseCurve::Flat;
+    profile.draping = 65.0;
+    profile.drapeSteps = 2;
+    break;
+  case ArchPreset::GothicRoundTrefoil:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.lobes = 3;
+    profile.lobeDepth = 65.0;
+    break;
+  case ArchPreset::GothicPointedTrefoil:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 1.0;
+    profile.flatness = 0.0;
+    profile.lobes = 3;
+    profile.lobeDepth = 65.0;
+    break;
+  case ArchPreset::GothicPointedCinquefoil:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 1.0;
+    profile.flatness = 0.0;
+    profile.lobes = 5;
+    profile.lobeDepth = 65.0;
+    break;
+  case ArchPreset::OrientalArch:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.keel = 65.0;
+    profile.closing = 15.0;
+    profile.flatness = 0.0;
+    break;
+  case ArchPreset::OrientalOnion:
+    profile.baseCurve = ArchBaseCurve::Round;
+    profile.ogee = 75.0;
+    profile.closing = 35.0;
+    break;
+  case ArchPreset::OrientalCusped:
+    profile.baseCurve = ArchBaseCurve::Pointed;
+    profile.sharpness = 1.0;
+    profile.flatness = 0.0;
+    profile.lobes = 9;
+    profile.lobeDepth = 50.0;
+    break;
+  case ArchPreset::OrientalMoonGate:
+    profile.baseCurve = ArchBaseCurve::MoonGate;
+    profile.sillHeight = 0.0;
+    break;
+  case ArchPreset::OrientalFlaredLintel:
+    profile.baseCurve = ArchBaseCurve::FlaredLintel;
+    profile.flareHeight = 16.0;
+    profile.flareLength = 48.0;
+    break;
   }
-  return round;
+
+  return profile;
 }
 
-bool archShapeUsesThickness(const ArchShape shape)
+bool archProfileUsesLegacyRoundFastPath(const ArchProfile& profile)
 {
-  return shape != ArchShape::FlaredLintel;
+  return profile.baseCurve == ArchBaseCurve::Round && profile.lobes < 3
+         && std::abs(profile.shoulders) <= 1e-6 && std::abs(profile.draping) <= 1e-6
+         && std::abs(profile.keel) <= 1e-6 && std::abs(profile.ogee) <= 1e-6
+         && !profile.keystone && std::abs(profile.closing) <= 1e-6
+         && std::abs(profile.rampant) <= 1e-6 && std::abs(profile.florentine) <= 1e-6;
 }
 
-bool archShapeUsesSpandrel(const ArchShape shape)
+bool archProfileUsesSpandrel(const ArchProfile& profile)
 {
-  return shape != ArchShape::FlaredLintel;
+  return profile.baseCurve != ArchBaseCurve::FlaredLintel;
+}
+
+bool archProfileUsesThickness(const ArchProfile&)
+{
+  return true;
 }
 
 size_t archSegmentsPerTurn(const CircleShape& circleShape)
@@ -1528,23 +3019,28 @@ ArchShapePieces makeArchShapePieces(
   }
 
   const auto perTurn = std::clamp(segmentsPerTurn, size_t{3}, size_t{256});
-  switch (profile.shape)
+  switch (profile.baseCurve)
   {
-  case ArchShape::Round:
-    return {};
-  case ArchShape::MoonGate:
+  case ArchBaseCurve::MoonGate:
     return moonGatePieces(box, thickness, perTurn, spandrel, profile);
-  case ArchShape::FlaredLintel:
-    return lintelPieces(box, perTurn, profile);
-  case ArchShape::Horseshoe:
-  case ArchShape::PointedHorseshoe:
-  case ArchShape::Multifoil:
-  case ArchShape::Pointed:
-  case ArchShape::Ogee:
-  case ArchShape::Tudor:
-  case ArchShape::Trefoil:
-  case ArchShape::Onion:
-  case ArchShape::Cusped:
+  case ArchBaseCurve::FlaredLintel:
+    return lintelPieces(box, thickness, perTurn, profile);
+  case ArchBaseCurve::Keyhole:
+    return keyholePieces(box, thickness, perTurn, spandrel, profile);
+  case ArchBaseCurve::Flat:
+    if (flatUsesSplayedVoussoirs(profile))
+    {
+      return flatArchPieces(box, thickness, perTurn, spandrel, profile);
+    }
+    break;
+  case ArchBaseCurve::Round:
+  case ArchBaseCurve::Segmental:
+  case ArchBaseCurve::Basket:
+  case ArchBaseCurve::Pointed:
+  case ArchBaseCurve::Tudor:
+  case ArchBaseCurve::Parabolic:
+  case ArchBaseCurve::Triangular:
+  case ArchBaseCurve::Inflexed:
     break;
   }
   return bandPieces(box, thickness, perTurn, spandrel, profile);

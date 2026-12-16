@@ -392,8 +392,8 @@ double stairStepTop(const vm::bbox3d& bounds, const double stepHeight, const siz
     bounds.min.z() + sanitizeStepHeight(stepHeight) * double(i + 1), bounds.max.z());
 }
 
-StairShapeResult makeFloatingStairs(
-  const vm::bbox3d& bounds, const FloatingStairParams& params)
+StairShapeResult makeSquareStairs(
+  const vm::bbox3d& bounds, const SquareStairParams& params)
 {
   auto result = StairShapeResult{};
   auto builder = Builder{result};
@@ -415,26 +415,61 @@ StairShapeResult makeFloatingStairs(
   {
     auto min = vm::vec2d{bounds.min.x(), bounds.min.y()};
     auto max = vm::vec2d{bounds.max.x(), bounds.max.y()};
-    if (positive)
+    const auto top = stairStepTop(bounds, params.stepHeight, i);
+    auto bottom = bounds.min.z();
+
+    if (params.buildMode == StairBuildMode::HorizontalLayers)
     {
-      min[axis] = bounds.min[axis] + treadDepth * double(i);
-      max[axis] = i + 1 == numSteps ? bounds.max[axis]
-                                    : bounds.min[axis] + treadDepth * double(i + 1);
+      bottom = i == 0 ? bounds.min.z() : stairStepTop(bounds, params.stepHeight, i - 1);
+      if (positive)
+      {
+        min[axis] = bounds.min[axis] + treadDepth * double(i);
+        max[axis] = bounds.max[axis];
+      }
+      else
+      {
+        min[axis] = bounds.min[axis];
+        max[axis] = bounds.max[axis] - treadDepth * double(i);
+      }
     }
     else
     {
-      max[axis] = bounds.max[axis] - treadDepth * double(i);
-      min[axis] = i + 1 == numSteps ? bounds.min[axis]
-                                    : bounds.max[axis] - treadDepth * double(i + 1);
+      if (positive)
+      {
+        min[axis] = bounds.min[axis] + treadDepth * double(i);
+        max[axis] = i + 1 == numSteps ? bounds.max[axis]
+                                      : bounds.min[axis] + treadDepth * double(i + 1);
+      }
+      else
+      {
+        max[axis] = bounds.max[axis] - treadDepth * double(i);
+        min[axis] = i + 1 == numSteps ? bounds.min[axis]
+                                      : bounds.max[axis] - treadDepth * double(i + 1);
+      }
+
+      if (params.buildMode == StairBuildMode::Floating)
+      {
+        bottom = std::max(bounds.min.z(), top - thickness);
+      }
     }
 
-    const auto top = stairStepTop(bounds, params.stepHeight, i);
-    const auto bottom = std::max(bounds.min.z(), top - thickness);
     builder.add(
       {min, vm::vec2d{max.x(), min.y()}, max, vm::vec2d{min.x(), max.y()}}, bottom, top, i);
   }
 
   return result;
+}
+
+StairShapeResult makeFloatingStairs(
+  const vm::bbox3d& bounds, const FloatingStairParams& params)
+{
+  return makeSquareStairs(
+    bounds,
+    SquareStairParams{
+      params.stepHeight,
+      params.direction,
+      StairBuildMode::Floating,
+      params.thickness});
 }
 
 StairShapeResult makeSpiralStairs(
@@ -454,7 +489,10 @@ StairShapeResult makeSpiralStairs(
   const auto rectMin = vm::vec2d{bounds.min.x(), bounds.min.y()};
   const auto rectMax = vm::vec2d{bounds.max.x(), bounds.max.y()};
   const auto rect = Polygon{
-    rectMin, vm::vec2d{rectMax.x(), rectMin.y()}, rectMax, vm::vec2d{rectMin.x(), rectMax.y()}};
+    rectMin,
+    vm::vec2d{rectMax.x(), rectMin.y()},
+    rectMax,
+    vm::vec2d{rectMin.x(), rectMax.y()}};
   const auto center = (rectMin + rectMax) / 2.0;
   const auto halfX = (rectMax.x() - rectMin.x()) / 2.0;
   const auto halfY = (rectMax.y() - rectMin.y()) / 2.0;
@@ -468,6 +506,7 @@ StairShapeResult makeSpiralStairs(
   const auto startAngle = directionAngle(params.direction);
   const auto innerRadius =
     std::clamp(params.innerRadius, 0.0, std::max(0.0, radius - StairMinFeature));
+  const auto thickness = std::max(StairMinFeature, params.thickness);
 
   const auto ellipsePoint = [&](const double angle) {
     const auto d = unit(angle);
@@ -478,58 +517,15 @@ StairShapeResult makeSpiralStairs(
     return center + d * r;
   };
 
-  const auto overlapOffsetMin = std::max(1.0, std::floor(TwoPi / delta) - 1.0);
-  for (size_t i = 0; i < numSteps; ++i)
-  {
-    const auto top = stairStepTop(bounds, params.stepHeight, i);
-    auto bottom = bounds.min.z();
-    if (overlapOffsetMin <= double(i))
-    {
-      const auto offsetMin = size_t(overlapOffsetMin);
-      const auto offsetMax = std::min(i, offsetMin + size_t{3});
-      for (size_t offset = offsetMin; offset <= offsetMax; ++offset)
-      {
-        const auto j = i - offset;
-        if (sectorsOverlap(i, j, delta))
-        {
-          bottom = std::max(bottom, stairStepTop(bounds, params.stepHeight, j));
-        }
-      }
-    }
-
-    const auto a0 = startAngle + sign * delta * double(i);
-    const auto a1 = a0 + sign * delta;
-    const auto lo = std::min(a0, a1);
-    const auto hi = std::max(a0, a1);
-
-    if (params.shape == SpiralStepShape::RotatedBlocks)
-    {
-      const auto mid = (lo + hi) / 2.0;
-      const auto d = unit(mid);
-      const auto n = vm::vec2d{-d.y(), d.x()};
-      const auto halfWidth =
-        std::min(radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
-      const auto left = center + n * halfWidth;
-      const auto right = center - n * halfWidth;
-      const auto outer =
-        std::min(rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
-      const auto inner = std::max(0.0, params.innerRadius);
-      if (outer - inner < StairMinFeature)
-      {
-        ++result.dropped;
-        continue;
-      }
-      builder.add(
-        {right + d * inner, right + d * outer, left + d * outer, left + d * inner},
-        bottom,
-        top,
-        i);
-      continue;
-    }
-
-    // split the step into convex pieces of at most a quarter turn
+  const auto emitWedges = [&](
+                            const double lo,
+                            const double hi,
+                            const double maxChunk,
+                            const double bottom,
+                            const double top,
+                            const size_t step) {
     const auto numPieces =
-      std::max(size_t{1}, size_t(std::ceil((hi - lo) / vm::Cd::half_pi() - 1e-9)));
+      std::max(size_t{1}, size_t(std::ceil((hi - lo) / maxChunk - 1e-9)));
     for (size_t k = 0; k < numPieces; ++k)
     {
       const auto b0 = lo + (hi - lo) * double(k) / double(numPieces);
@@ -565,8 +561,112 @@ StairShapeResult makeSpiralStairs(
         }
         poly = clipToRect(poly, rectMin, rectMax);
       }
-      builder.add(poly, bottom, top, i);
+      builder.add(poly, bottom, top, step);
     }
+  };
+
+  const auto overlapOffsetMin = std::max(1.0, std::floor(TwoPi / delta) - 1.0);
+  const auto layerMaxChunk =
+    innerRadius > 0.0
+      ? std::min(vm::Cd::half_pi(), std::max(delta, vm::Cd::pi() / 6.0))
+      : vm::Cd::half_pi();
+
+  for (size_t i = 0; i < numSteps; ++i)
+  {
+    const auto top = stairStepTop(bounds, params.stepHeight, i);
+    const auto a0 = startAngle + sign * delta * double(i);
+
+    if (params.buildMode == StairBuildMode::HorizontalLayers)
+    {
+      const auto bottom =
+        i == 0 ? bounds.min.z() : stairStepTop(bounds, params.stepHeight, i - 1);
+
+      if (params.shape == SpiralStepShape::RotatedBlocks)
+      {
+        const auto a1 = a0 + sign * delta;
+        const auto lo = std::min(a0, a1);
+        const auto hi = std::max(a0, a1);
+        const auto mid = (lo + hi) / 2.0;
+        const auto d = unit(mid);
+        const auto n = vm::vec2d{-d.y(), d.x()};
+        const auto halfWidth = std::min(
+          radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
+        const auto left = center + n * halfWidth;
+        const auto right = center - n * halfWidth;
+        const auto outer = std::min(
+          rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
+        const auto inner = std::max(0.0, params.innerRadius);
+        if (outer - inner < StairMinFeature)
+        {
+          ++result.dropped;
+          continue;
+        }
+        builder.add(
+          {right + d * inner, right + d * outer, left + d * outer, left + d * inner},
+          bottom,
+          top,
+          i);
+        continue;
+      }
+
+      const auto sweep = std::min(TwoPi, double(numSteps - i) * delta);
+      const auto a1 = a0 + sign * sweep;
+      const auto lo = std::min(a0, a1);
+      const auto hi = std::max(a0, a1);
+      emitWedges(lo, hi, layerMaxChunk, bottom, top, i);
+      continue;
+    }
+
+    auto lowerTurnTop = bounds.min.z();
+    if (overlapOffsetMin <= double(i))
+    {
+      const auto offsetMin = size_t(overlapOffsetMin);
+      const auto offsetMax = std::min(i, offsetMin + size_t{3});
+      for (size_t offset = offsetMin; offset <= offsetMax; ++offset)
+      {
+        const auto j = i - offset;
+        if (sectorsOverlap(i, j, delta))
+        {
+          lowerTurnTop =
+            std::max(lowerTurnTop, stairStepTop(bounds, params.stepHeight, j));
+        }
+      }
+    }
+
+    const auto bottom = params.buildMode == StairBuildMode::Floating
+                          ? std::max(lowerTurnTop, top - thickness)
+                          : lowerTurnTop;
+
+    const auto a1 = a0 + sign * delta;
+    const auto lo = std::min(a0, a1);
+    const auto hi = std::max(a0, a1);
+
+    if (params.shape == SpiralStepShape::RotatedBlocks)
+    {
+      const auto mid = (lo + hi) / 2.0;
+      const auto d = unit(mid);
+      const auto n = vm::vec2d{-d.y(), d.x()};
+      const auto halfWidth = std::min(
+        radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
+      const auto left = center + n * halfWidth;
+      const auto right = center - n * halfWidth;
+      const auto outer =
+        std::min(rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
+      const auto inner = std::max(0.0, params.innerRadius);
+      if (outer - inner < StairMinFeature)
+      {
+        ++result.dropped;
+        continue;
+      }
+      builder.add(
+        {right + d * inner, right + d * outer, left + d * outer, left + d * inner},
+        bottom,
+        top,
+        i);
+      continue;
+    }
+
+    emitWedges(lo, hi, vm::Cd::half_pi(), bottom, top, i);
   }
 
   return result;
@@ -620,7 +720,8 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
     auto minTread = treadDepth;
     for (size_t j = 0; numSegments > 1 && j < numSegments; ++j)
     {
-      const auto phi0 = -vm::Cd::half_pi() + vm::Cd::pi() * double(j) / double(numSegments);
+      const auto phi0 =
+        -vm::Cd::half_pi() + vm::Cd::pi() * double(j) / double(numSegments);
       const auto phi1 =
         -vm::Cd::half_pi() + vm::Cd::pi() * double(j + 1) / double(numSegments);
       const auto dx = halfWidth * std::abs(std::sin(phi1) - std::sin(phi0));
@@ -663,11 +764,14 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
   }
 
   const auto tread = (length - depth) / double(numSteps);
+  const auto thickness = std::max(StairMinFeature, params.thickness);
 
   const auto toPlan = [&](const double u, const double q) {
     auto p = vm::vec2d{};
-    p[lateral] =
-      std::clamp(bounds.min[lateral] + (u + 1.0) * halfWidth, bounds.min[lateral], bounds.max[lateral]);
+    p[lateral] = std::clamp(
+      bounds.min[lateral] + (u + 1.0) * halfWidth,
+      bounds.min[lateral],
+      bounds.max[lateral]);
     p[axis] = std::clamp(
       tipsPositive ? bounds.min[axis] + q : bounds.max[axis] - q,
       bounds.min[axis],
@@ -675,10 +779,49 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
     return p;
   };
 
+  if (params.buildMode == StairBuildMode::HorizontalLayers)
+  {
+    for (size_t s = 0; s < numSteps; ++s)
+    {
+      const auto bottom =
+        s == 0 ? bounds.min.z() : stairStepTop(bounds, params.stepHeight, s - 1);
+      const auto top = stairStepTop(bounds, params.stepHeight, s);
+
+      const auto gStart = risePositive == tipsPositive ? tread * double(s) : 0.0;
+      const auto gEnd =
+        risePositive == tipsPositive
+          ? length - depth
+          : (s == 0 ? length - depth : tread * double(numSteps - s));
+
+      if (gEnd <= gStart + 1e-9)
+      {
+        result.dropped += numSegments;
+        continue;
+      }
+
+      for (size_t j = 0; j < numSegments; ++j)
+      {
+        builder.add(
+          {toPlan(cu[j], gStart + cf[j]),
+           toPlan(cu[j + 1], gStart + cf[j + 1]),
+           toPlan(cu[j + 1], gEnd + cf[j + 1]),
+           toPlan(cu[j], gEnd + cf[j])},
+          bottom,
+          top,
+          s);
+      }
+    }
+
+    return result;
+  }
+
   for (size_t k = 0; k < numSteps; ++k)
   {
     const auto step = risePositive == tipsPositive ? k : numSteps - 1 - k;
     const auto top = stairStepTop(bounds, params.stepHeight, step);
+    const auto bottom = params.buildMode == StairBuildMode::Floating
+                          ? std::max(bounds.min.z(), top - thickness)
+                          : bounds.min.z();
     const auto g0 = tread * double(k);
     const auto g1 = k + 1 == numSteps ? length - depth : tread * double(k + 1);
     for (size_t j = 0; j < numSegments; ++j)
@@ -688,7 +831,7 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
          toPlan(cu[j + 1], g0 + cf[j + 1]),
          toPlan(cu[j + 1], g1 + cf[j + 1]),
          toPlan(cu[j], g1 + cf[j])},
-        bounds.min.z(),
+        bottom,
         top,
         step);
     }

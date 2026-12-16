@@ -22,7 +22,6 @@
 #include <QDoubleSpinBox>
 #include <QLabel>
 #include <QSpinBox>
-#include <QStringList>
 #include <QToolButton>
 #include <QWidget>
 
@@ -37,31 +36,29 @@
 #include "ui/DrawShapeToolParameters.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
+#include "ui/PopupButton.h"
 
-#include <map>
-#include <set>
-#include <string>
-#include <vector>
+#include <algorithm>
 
 #include <catch2/catch_test_macros.hpp>
 
 namespace tb::ui
 {
 
-TEST_CASE("DrawShapeToolArchShapeExtensionPage.styleAndShapeControls")
+TEST_CASE("DrawShapeToolArchShapeExtensionPage.presetAndOptionsPopupControls")
 {
-  using mdl::ArchShape;
-
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
   auto parameters = DrawShapeToolParameters{};
   auto page = DrawShapeToolArchShapeExtensionPage{document, parameters};
   parameters.parametersDidChangeNotifier();
 
-  auto* styleComboBox = page.findChild<QComboBox*>("archStyleComboBox");
-  auto* shapeComboBox = page.findChild<QComboBox*>("archShapeComboBox");
-  REQUIRE(styleComboBox);
-  REQUIRE(shapeComboBox);
+  auto* presetComboBox = page.findChild<QComboBox*>("archPresetComboBox");
+  auto* keystoneCheckBox = page.findChild<QCheckBox*>("archKeystone");
+  auto* optionsButton = page.findChild<PopupButton*>("archOptionsButton");
+  REQUIRE(presetComboBox != nullptr);
+  REQUIRE(keystoneCheckBox != nullptr);
+  REQUIRE(optionsButton != nullptr);
 
   auto* spandrelCheckBox = static_cast<QCheckBox*>(nullptr);
   for (auto* checkBox : page.findChildren<QCheckBox*>())
@@ -79,161 +76,132 @@ TEST_CASE("DrawShapeToolArchShapeExtensionPage.styleAndShapeControls")
       thicknessLabel = label;
     }
   }
-  REQUIRE(spandrelCheckBox);
-  REQUIRE(thicknessLabel);
+  REQUIRE(spandrelCheckBox != nullptr);
+  REQUIRE(thicknessLabel != nullptr);
 
-  const auto optionNames = std::vector<std::string>{
-    "archClosing",
-    "archSharpness",
-    "archLobes",
-    "archOgeeBulge",
-    "archOnionBulge",
-    "archTipHeight",
-    "archFlatness",
-    "archLobeSize",
-    "archCusps",
-    "archCuspDepth",
-    "archSillHeight",
-    "archBeamDepth",
-    "archFlareHeight",
-    "archFlareLength",
-  };
+  const auto presets = mdl::allArchPresets();
 
-  const auto shown = [&](const std::string& name) {
-    auto* widget = page.findChild<QWidget*>(QString::fromStdString(name));
-    REQUIRE(widget);
-    return !widget->isHidden();
-  };
-
-  const auto shownOptions = [&]() {
-    auto result = std::set<std::string>{};
-    for (const auto& name : optionNames)
-    {
-      if (shown(name))
-      {
-        result.insert(name);
-      }
-    }
-    return result;
-  };
-
-  const auto shapeItems = [&]() {
-    auto result = QStringList{};
-    for (int i = 0; i < shapeComboBox->count(); ++i)
-    {
-      result << shapeComboBox->itemText(i);
-    }
-    return result;
-  };
-
-  SECTION("Round shows only the controls it had before")
+  SECTION("Single preset dropdown lists all cultural presets in order")
   {
-    CHECK(styleComboBox->currentIndex() == 0);
-    CHECK(styleComboBox->count() == 4);
-    CHECK_FALSE(shown("archShape"));
-    CHECK(shownOptions().empty());
+    REQUIRE(presetComboBox->count() == int(presets.size()));
+    CHECK(presetComboBox->currentIndex() == 0);
+    CHECK(presetComboBox->itemText(0) == "Round: Semicircular");
+
+    for (size_t i = 0; i < presets.size(); ++i)
+    {
+      const auto expectedName = mdl::archPresetDisplayName(presets[i]);
+      CHECK(
+        presetComboBox->itemText(int(i))
+        == QString::fromUtf8(
+          expectedName.data(), static_cast<qsizetype>(expectedName.size())));
+    }
+  }
+
+  SECTION("Selecting presets updates profile and contextual visibility")
+  {
+    auto* lobesSpin = page.findChild<QSpinBox*>("archLobes");
+    auto* shouldersSpin = page.findChild<QDoubleSpinBox*>("archShoulders");
+    auto* drapingSpin = page.findChild<QDoubleSpinBox*>("archDraping");
+    auto* drapeStepsSpin = page.findChild<QSpinBox*>("archDrapeSteps");
+    auto* keelSpin = page.findChild<QDoubleSpinBox*>("archKeel");
+    auto* ogeeSpin = page.findChild<QDoubleSpinBox*>("archOgee");
+    auto* keystoneSizeSpin = page.findChild<QDoubleSpinBox*>("archKeystoneSize");
+    auto* sillSpin = page.findChild<QDoubleSpinBox*>("archSillHeight");
+    auto* flareHSpin = page.findChild<QDoubleSpinBox*>("archFlareHeight");
+    auto* flareLSpin = page.findChild<QDoubleSpinBox*>("archFlareLength");
+    REQUIRE(lobesSpin != nullptr);
+    REQUIRE(shouldersSpin != nullptr);
+    REQUIRE(drapingSpin != nullptr);
+    REQUIRE(drapeStepsSpin != nullptr);
+    REQUIRE(keelSpin != nullptr);
+    REQUIRE(ogeeSpin != nullptr);
+    REQUIRE(keystoneSizeSpin != nullptr);
+    REQUIRE(sillSpin != nullptr);
+    REQUIRE(flareHSpin != nullptr);
+    REQUIRE(flareLSpin != nullptr);
+
+    // Selecting Moon Gate shows sill height and keeps Spandrel + Thickness visible
+    const auto moonIdx = int(
+      std::ranges::find(presets, mdl::ArchPreset::OrientalMoonGate) - presets.begin());
+    presetComboBox->setCurrentIndex(moonIdx);
+    CHECK(parameters.archProfile().preset == mdl::ArchPreset::OrientalMoonGate);
+    CHECK(parameters.archProfile().baseCurve == mdl::ArchBaseCurve::MoonGate);
+    CHECK(parameters.archProfile().sillHeight == 0.0);
     CHECK_FALSE(spandrelCheckBox->isHidden());
     CHECK_FALSE(thicknessLabel->isHidden());
+    CHECK_FALSE(sillSpin->isHidden());
+    CHECK(flareHSpin->isHidden());
+
+    // Selecting Flared Lintel hides Spandrel ONLY, keeps Thickness visible!
+    const auto lintelIdx = int(
+      std::ranges::find(presets, mdl::ArchPreset::OrientalFlaredLintel) - presets.begin());
+    presetComboBox->setCurrentIndex(lintelIdx);
+    CHECK(parameters.archProfile().preset == mdl::ArchPreset::OrientalFlaredLintel);
+    CHECK(parameters.archProfile().baseCurve == mdl::ArchBaseCurve::FlaredLintel);
+    CHECK(spandrelCheckBox->isHidden());
+    CHECK_FALSE(thicknessLabel->isHidden());
+    CHECK_FALSE(flareHSpin->isHidden());
+    CHECK_FALSE(flareLSpin->isHidden());
+    CHECK(sillSpin->isHidden());
+
+    // Returning to Round Semicircular restores standard modifiers
+    presetComboBox->setCurrentIndex(0);
+    CHECK(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
+    CHECK_FALSE(spandrelCheckBox->isHidden());
+    CHECK_FALSE(shouldersSpin->isHidden());
+    CHECK_FALSE(ogeeSpin->isHidden());
   }
 
-  SECTION("Each style lists its shapes")
+  SECTION("Options popup modifiers mutate ArchProfile bidirectionally")
   {
-    styleComboBox->setCurrentIndex(1);
-    CHECK(parameters.archProfile().shape == ArchShape::Horseshoe);
-    CHECK(shown("archShape"));
-    CHECK(shapeItems() == QStringList{"Horseshoe", "Pointed horseshoe", "Multifoil"});
+    auto* lobesSpin = page.findChild<QSpinBox*>("archLobes");
+    auto* lobeDepthSpin = page.findChild<QDoubleSpinBox*>("archLobeDepth");
+    auto* shouldersSpin = page.findChild<QDoubleSpinBox*>("archShoulders");
+    auto* drapingSpin = page.findChild<QDoubleSpinBox*>("archDraping");
+    auto* drapeStepsSpin = page.findChild<QSpinBox*>("archDrapeSteps");
+    auto* keelSpin = page.findChild<QDoubleSpinBox*>("archKeel");
+    auto* ogeeSpin = page.findChild<QDoubleSpinBox*>("archOgee");
+    auto* keystoneSizeSpin = page.findChild<QDoubleSpinBox*>("archKeystoneSize");
+    auto* sharpnessSpin = page.findChild<QDoubleSpinBox*>("archSharpness");
+    REQUIRE(lobesSpin != nullptr);
+    REQUIRE(lobeDepthSpin != nullptr);
+    REQUIRE(shouldersSpin != nullptr);
+    REQUIRE(drapingSpin != nullptr);
+    REQUIRE(drapeStepsSpin != nullptr);
+    REQUIRE(keelSpin != nullptr);
+    REQUIRE(ogeeSpin != nullptr);
+    REQUIRE(keystoneSizeSpin != nullptr);
+    REQUIRE(sharpnessSpin != nullptr);
 
-    styleComboBox->setCurrentIndex(2);
-    CHECK(parameters.archProfile().shape == ArchShape::Pointed);
-    CHECK(
-      shapeItems() == QStringList{"Pointed", "Ogee", "Tudor (four-centred)", "Trefoil"});
+    keystoneCheckBox->setChecked(true);
+    CHECK(parameters.archProfile().keystone);
+    CHECK(keystoneSizeSpin->isEnabled());
+    keystoneSizeSpin->setValue(24.0);
+    CHECK(parameters.archProfile().keystoneSize == 24.0);
 
-    styleComboBox->setCurrentIndex(3);
-    CHECK(parameters.archProfile().shape == ArchShape::Onion);
-    CHECK(
-      shapeItems()
-      == QStringList{"Onion (ogee)", "Cusped (scalloped)", "Moon gate", "Flared lintel"});
+    lobesSpin->setValue(5);
+    CHECK(parameters.archProfile().lobes == 5u);
+    CHECK(lobeDepthSpin->isEnabled());
+    lobeDepthSpin->setValue(75.0);
+    CHECK(parameters.archProfile().lobeDepth == 75.0);
 
-    shapeComboBox->setCurrentIndex(2);
-    CHECK(parameters.archProfile().shape == ArchShape::MoonGate);
-    CHECK(shapeComboBox->currentIndex() == 2);
+    shouldersSpin->setValue(45.0);
+    CHECK(parameters.archProfile().shoulders == 45.0);
 
-    styleComboBox->setCurrentIndex(0);
-    CHECK(parameters.archProfile().shape == ArchShape::Round);
-    CHECK_FALSE(shown("archShape"));
-  }
+    drapingSpin->setValue(60.0);
+    CHECK(parameters.archProfile().draping == 60.0);
+    CHECK(drapeStepsSpin->isEnabled());
+    drapeStepsSpin->setValue(2);
+    CHECK(parameters.archProfile().drapeSteps == 2u);
 
-  SECTION("Each shape shows its own controls")
-  {
-    using Names = std::set<std::string>;
-    const auto expected = std::map<ArchShape, Names>{
-      {ArchShape::Horseshoe, Names{"archClosing"}},
-      {ArchShape::PointedHorseshoe, Names{"archClosing", "archSharpness"}},
-      {ArchShape::Multifoil, Names{"archLobes"}},
-      {ArchShape::Pointed, Names{"archSharpness"}},
-      {ArchShape::Ogee, Names{"archOgeeBulge", "archTipHeight"}},
-      {ArchShape::Tudor, Names{"archFlatness"}},
-      {ArchShape::Trefoil, Names{"archLobeSize"}},
-      {ArchShape::Onion, Names{"archOnionBulge", "archTipHeight"}},
-      {ArchShape::Cusped, Names{"archCusps", "archCuspDepth"}},
-      {ArchShape::MoonGate, Names{"archSillHeight"}},
-      {ArchShape::FlaredLintel,
-       Names{"archBeamDepth", "archFlareHeight", "archFlareLength"}},
-    };
+    keelSpin->setValue(55.0);
+    CHECK(parameters.archProfile().keel == 55.0);
 
-    for (const auto& [shape, names] : expected)
-    {
-      CAPTURE(int(shape));
-      auto profile = parameters.archProfile();
-      profile.shape = shape;
-      parameters.setArchProfile(profile);
+    ogeeSpin->setValue(-50.0);
+    CHECK(parameters.archProfile().ogee == -50.0);
 
-      CHECK(styleComboBox->currentIndex() == int(mdl::archStyle(shape)));
-      CHECK(shown("archShape"));
-      CHECK(shownOptions() == names);
-
-      const auto lintel = shape == ArchShape::FlaredLintel;
-      CHECK(spandrelCheckBox->isHidden() == lintel);
-      CHECK(thicknessLabel->isHidden() == lintel);
-    }
-  }
-
-  SECTION("The controls change the parameters and follow them")
-  {
-    auto profile = parameters.archProfile();
-    profile.shape = ArchShape::Cusped;
-    parameters.setArchProfile(profile);
-
-    auto* cuspsBox = page.findChild<QWidget*>("archCusps")->findChild<QSpinBox*>();
-    auto* depthBox =
-      page.findChild<QWidget*>("archCuspDepth")->findChild<QDoubleSpinBox*>();
-    REQUIRE(cuspsBox);
-    REQUIRE(depthBox);
-    CHECK(cuspsBox->value() == 8);
-    CHECK(depthBox->value() == 40.0);
-
-    cuspsBox->setValue(12);
-    depthBox->setValue(75.0);
-    CHECK(parameters.archProfile().cusps == 12u);
-    CHECK(parameters.archProfile().cuspDepth == 75.0);
-
-    profile = parameters.archProfile();
-    profile.cusps = 5;
-    parameters.setArchProfile(profile);
-    CHECK(cuspsBox->value() == 5);
-  }
-
-  SECTION("Sharpness allows 0.50 as advertised by its tooltip")
-  {
-    auto profile = parameters.archProfile();
-    profile.shape = ArchShape::Pointed;
-    parameters.setArchProfile(profile);
-
-    auto* sharpnessBox =
-      page.findChild<QWidget*>("archSharpness")->findChild<QDoubleSpinBox*>();
-    REQUIRE(sharpnessBox);
-    CHECK(sharpnessBox->minimum() == 0.50);
-    sharpnessBox->setValue(0.50);
+    CHECK(sharpnessSpin->minimum() == 0.50);
+    sharpnessSpin->setValue(0.50);
     CHECK(parameters.archProfile().sharpness == 0.50);
   }
 }
@@ -255,8 +223,6 @@ TEST_CASE("DrawShapeToolExtensionPages.archThicknessNotClampedByCylinderPage")
   {
     if (box->maximum() == 1024.0 && box->minimum() == 1.0 && box->decimals() == 2)
     {
-      // The shared Thickness spinbox has default QDoubleSpinBox decimals (2) and no
-      // objectName, whereas styled arch options sit inside named wrapper widgets.
       if (box->parentWidget() == archPage)
       {
         archThicknessBox = box;
@@ -275,10 +241,8 @@ TEST_CASE("DrawShapeToolExtensionPages.archThicknessNotClampedByCylinderPage")
   CHECK(notifyCount == 1u);
 }
 
-TEST_CASE("BrushToolPalette.archStyleAndShapeControls")
+TEST_CASE("BrushToolPalette.archPresetAndModifierControls")
 {
-  using mdl::ArchShape;
-
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
   auto tool = AssembleBrushTool{document};
@@ -287,36 +251,92 @@ TEST_CASE("BrushToolPalette.archStyleAndShapeControls")
 
   palette.shapeButton(DrawShapeToolExtensionKind::Arch)->click();
 
-  auto* styleCombo = palette.findChild<QComboBox*>("archStyleComboBox");
-  auto* shapeCombo = palette.findChild<QComboBox*>("archShapeComboBox");
+  auto* presetCombo = palette.findChild<QComboBox*>("archPresetComboBox");
+  auto* keystoneCheck = palette.findChild<QCheckBox*>("archKeystone");
+  auto* keystoneSizeSpin = palette.findChild<QDoubleSpinBox*>("archKeystoneSize");
+  auto* lobesSpin = palette.findChild<QSpinBox*>("archLobes");
+  auto* lobeDepthSpin = palette.findChild<QDoubleSpinBox*>("archLobeDepth");
+  auto* shouldersSpin = palette.findChild<QDoubleSpinBox*>("archShoulders");
+  auto* drapingSpin = palette.findChild<QDoubleSpinBox*>("archDraping");
+  auto* drapeStepsSpin = palette.findChild<QSpinBox*>("archDrapeSteps");
+  auto* keelSpin = palette.findChild<QDoubleSpinBox*>("archKeel");
+  auto* ogeeSpin = palette.findChild<QDoubleSpinBox*>("archOgee");
   auto* sharpnessSpin = palette.findChild<QDoubleSpinBox*>("archSharpness");
-  auto* beamDepthSpin = palette.findChild<QDoubleSpinBox*>("archBeamDepth");
-  REQUIRE(styleCombo != nullptr);
-  REQUIRE(shapeCombo != nullptr);
+  auto* sillSpin = palette.findChild<QDoubleSpinBox*>("archSillHeight");
+  auto* flareHSpin = palette.findChild<QDoubleSpinBox*>("archFlareHeight");
+  auto* flareLSpin = palette.findChild<QDoubleSpinBox*>("archFlareLength");
+
+  REQUIRE(presetCombo != nullptr);
+  REQUIRE(keystoneCheck != nullptr);
+  REQUIRE(keystoneSizeSpin != nullptr);
+  REQUIRE(lobesSpin != nullptr);
+  REQUIRE(lobeDepthSpin != nullptr);
+  REQUIRE(shouldersSpin != nullptr);
+  REQUIRE(drapingSpin != nullptr);
+  REQUIRE(drapeStepsSpin != nullptr);
+  REQUIRE(keelSpin != nullptr);
+  REQUIRE(ogeeSpin != nullptr);
   REQUIRE(sharpnessSpin != nullptr);
-  REQUIRE(beamDepthSpin != nullptr);
+  REQUIRE(sillSpin != nullptr);
+  REQUIRE(flareHSpin != nullptr);
+  REQUIRE(flareLSpin != nullptr);
 
-  CHECK(styleCombo->count() == 4);
-  CHECK(shapeCombo->isHidden());
+  const auto presets = mdl::allArchPresets();
+  CHECK(presetCombo->count() == int(presets.size()));
 
-  styleCombo->setCurrentIndex(2); // Gothic
-  CHECK(parameters.archProfile().shape == ArchShape::Pointed);
-  CHECK_FALSE(shapeCombo->isHidden());
+  // Select Gothic Pointed
+  const auto pointedIdx =
+    int(std::ranges::find(presets, mdl::ArchPreset::GothicPointed) - presets.begin());
+  presetCombo->setCurrentIndex(pointedIdx);
+  CHECK(parameters.archProfile().preset == mdl::ArchPreset::GothicPointed);
   CHECK_FALSE(sharpnessSpin->isHidden());
-  CHECK(beamDepthSpin->isHidden());
-  CHECK(sharpnessSpin->minimum() == 0.50);
+  CHECK(sillSpin->isHidden());
+  CHECK(flareHSpin->isHidden());
 
+  keystoneCheck->setChecked(true);
+  keystoneSizeSpin->setValue(20.0);
+  lobesSpin->setValue(7);
+  lobeDepthSpin->setValue(70.0);
+  shouldersSpin->setValue(30.0);
+  drapingSpin->setValue(40.0);
+  drapeStepsSpin->setValue(2);
+  keelSpin->setValue(50.0);
+  ogeeSpin->setValue(-60.0);
   sharpnessSpin->setValue(0.50);
+
+  CHECK(parameters.archProfile().keystone);
+  CHECK(parameters.archProfile().keystoneSize == 20.0);
+  CHECK(parameters.archProfile().lobes == 7u);
+  CHECK(parameters.archProfile().lobeDepth == 70.0);
+  CHECK(parameters.archProfile().shoulders == 30.0);
+  CHECK(parameters.archProfile().draping == 40.0);
+  CHECK(parameters.archProfile().drapeSteps == 2u);
+  CHECK(parameters.archProfile().keel == 50.0);
+  CHECK(parameters.archProfile().ogee == -60.0);
   CHECK(parameters.archProfile().sharpness == 0.50);
 
-  styleCombo->setCurrentIndex(3); // Oriental
-  shapeCombo->setCurrentIndex(3); // Flared lintel
-  CHECK(parameters.archProfile().shape == ArchShape::FlaredLintel);
-  CHECK_FALSE(beamDepthSpin->isHidden());
-  CHECK(sharpnessSpin->isHidden());
+  // Select Moon Gate
+  const auto moonIdx =
+    int(std::ranges::find(presets, mdl::ArchPreset::OrientalMoonGate) - presets.begin());
+  presetCombo->setCurrentIndex(moonIdx);
+  CHECK(parameters.archProfile().baseCurve == mdl::ArchBaseCurve::MoonGate);
+  CHECK_FALSE(sillSpin->isHidden());
+  CHECK(flareHSpin->isHidden());
+  sillSpin->setValue(16.0);
+  CHECK(parameters.archProfile().sillHeight == 16.0);
 
-  beamDepthSpin->setValue(24.0);
-  CHECK(parameters.archProfile().beamDepth == 24.0);
+  // Select Flared Lintel
+  const auto lintelIdx = int(
+    std::ranges::find(presets, mdl::ArchPreset::OrientalFlaredLintel) - presets.begin());
+  presetCombo->setCurrentIndex(lintelIdx);
+  CHECK(parameters.archProfile().baseCurve == mdl::ArchBaseCurve::FlaredLintel);
+  CHECK_FALSE(flareHSpin->isHidden());
+  CHECK_FALSE(flareLSpin->isHidden());
+  CHECK(sillSpin->isHidden());
+  flareHSpin->setValue(24.0);
+  flareLSpin->setValue(56.0);
+  CHECK(parameters.archProfile().flareHeight == 24.0);
+  CHECK(parameters.archProfile().flareLength == 56.0);
 }
 
 } // namespace tb::ui

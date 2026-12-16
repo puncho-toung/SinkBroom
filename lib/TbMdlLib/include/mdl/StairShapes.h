@@ -29,7 +29,7 @@ namespace tb::mdl
 {
 
 /**
- * A direction in the floor plane: for the floating and alien stairs the direction in
+ * A direction in the floor plane: for the square and alien stairs the direction in
  * which the flight rises, for the spiral stairs the side of the middle on which the
  * lowest step starts.
  */
@@ -39,6 +39,14 @@ enum class StairPlanDirection
   NegX,
   PosY,
   NegY,
+};
+
+/** How each stair flight is decomposed vertically into brushes. */
+enum class StairBuildMode
+{
+  HorizontalLayers,
+  VerticalColumns,
+  Floating,
 };
 
 /** The shape of a spiral stair step seen from above. */
@@ -63,6 +71,14 @@ struct StairShapeResult
   size_t dropped = 0; // pieces left out because they would be degenerate
 };
 
+struct SquareStairParams
+{
+  double stepHeight = 16.0;
+  StairPlanDirection direction = StairPlanDirection::PosX;
+  StairBuildMode buildMode = StairBuildMode::HorizontalLayers;
+  double thickness = 8.0; // height of each floating slab
+};
+
 struct FloatingStairParams
 {
   double stepHeight = 16.0;
@@ -78,6 +94,8 @@ struct SpiralStairParams
   bool clockwise = false; // seen from above
   SpiralStepShape shape = SpiralStepShape::BoxWedges;
   double innerRadius = 0.0;
+  StairBuildMode buildMode = StairBuildMode::VerticalColumns;
+  double thickness = 8.0; // height of each floating slab
 };
 
 struct AlienStairParams
@@ -87,6 +105,8 @@ struct AlienStairParams
   double depthPercent = 25.0; // depth of the C as a percentage of the box length
   size_t segments = 4;        // straight pieces of the C
   bool tipsTowardPositive = true; // the C's tips point toward + along the stair axis
+  StairBuildMode buildMode = StairBuildMode::VerticalColumns;
+  double thickness = 8.0; // height of each floating slab
 };
 
 /** The number of steps for the given box and step height, as the existing styles. */
@@ -94,6 +114,9 @@ size_t stairStepCount(const vm::bbox3d& bounds, double stepHeight);
 
 /** The top of step i (0 = lowest), as the existing styles. */
 double stairStepTop(const vm::bbox3d& bounds, double stepHeight, size_t i);
+
+StairShapeResult makeSquareStairs(
+  const vm::bbox3d& bounds, const SquareStairParams& params);
 
 StairShapeResult makeFloatingStairs(
   const vm::bbox3d& bounds, const FloatingStairParams& params);

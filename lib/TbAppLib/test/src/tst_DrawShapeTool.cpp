@@ -454,7 +454,8 @@ TEST_CASE("DrawShapeTool")
       const auto stairsIndex = indexOfExtensionNamed(tool.extensionManager(), "Stairs");
       REQUIRE(tool.extensionManager().setCurrentExtensionIndex(stairsIndex));
       tool.extensionManager().parameters().setStairStyle(
-        DrawShapeToolParameters::StairStyle::Floating);
+        DrawShapeToolParameters::StairStyle::Square);
+      tool.extensionManager().parameters().setStairFloating(true);
       tool.extensionManager().parameters().setStepHeight(8.0);
 
       tool.extensionManager().applyParametersNotifier();
@@ -466,7 +467,8 @@ TEST_CASE("DrawShapeTool")
       auto assembleTool = AssembleBrushTool{document};
       assembleTool.setShapeKind(DrawShapeToolExtensionKind::Stairs);
       assembleTool.extensionManager().parameters().setStairStyle(
-        DrawShapeToolParameters::StairStyle::Floating);
+        DrawShapeToolParameters::StairStyle::Square);
+      assembleTool.extensionManager().parameters().setStairFloating(true);
       assembleTool.extensionManager().parameters().setStepHeight(8.0);
       CHECK_FALSE(assembleTool.applyShapeToSelection());
       CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{thinBrush});
@@ -484,9 +486,7 @@ TEST_CASE("DrawShapeTool")
       const auto archIndex = indexOfExtensionNamed(tool.extensionManager(), "Arch");
       REQUIRE(tool.extensionManager().setCurrentExtensionIndex(archIndex));
       tool.extensionManager().parameters().setAxis(vm::axis::y);
-      auto profile = tool.extensionManager().parameters().archProfile();
-      profile.shape = mdl::ArchShape::Pointed;
-      tool.extensionManager().parameters().setArchProfile(profile);
+      tool.extensionManager().parameters().setArchPreset(mdl::ArchPreset::GothicPointed);
 
       tool.extensionManager().applyParametersNotifier();
       CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{narrowBrush});
@@ -630,7 +630,8 @@ TEST_CASE("DrawShapeTool")
     const auto stairsIndex = indexOfExtensionNamed(tool.extensionManager(), "Stairs");
     REQUIRE(tool.extensionManager().setCurrentExtensionIndex(stairsIndex));
     tool.extensionManager().parameters().setStairStyle(
-      DrawShapeToolParameters::StairStyle::Floating);
+      DrawShapeToolParameters::StairStyle::Square);
+    tool.extensionManager().parameters().setStairFloating(true);
     tool.extensionManager().parameters().setStepHeight(1.0);
 
     // Repeated preview updates during a drag must not log
@@ -659,7 +660,8 @@ TEST_CASE("DrawShapeTool")
     auto assembleTool = AssembleBrushTool{document};
     assembleTool.setShapeKind(DrawShapeToolExtensionKind::Stairs);
     assembleTool.extensionManager().parameters().setStairStyle(
-      DrawShapeToolParameters::StairStyle::Floating);
+      DrawShapeToolParameters::StairStyle::Square);
+    assembleTool.extensionManager().parameters().setStairFloating(true);
     assembleTool.extensionManager().parameters().setStepHeight(1.0);
     CHECK_FALSE(assembleTool.applyShapeToSelection());
     REQUIRE(captureLogger.messages.size() == 1u);
@@ -670,6 +672,9 @@ TEST_CASE("DrawShapeTool")
     captureLogger.messages.clear();
     tool.extensionManager().parameters().setStairStyle(
       DrawShapeToolParameters::StairStyle::Spiral);
+    tool.extensionManager().parameters().setStairStepLayout(
+      DrawShapeToolParameters::StairStepLayout::VerticalColumns);
+    tool.extensionManager().parameters().setStairFloating(false);
     tool.extensionManager().parameters().setStepHeight(16.0);
     tool.extensionManager().parameters().setSpiralTurn(180.0);
     tool.extensionManager().parameters().setSpiralStepShape(
@@ -689,7 +694,8 @@ TEST_CASE("DrawShapeTool")
     // Cancelling a pending Stage-2 volume does not log
     captureLogger.messages.clear();
     tool.extensionManager().parameters().setStairStyle(
-      DrawShapeToolParameters::StairStyle::Floating);
+      DrawShapeToolParameters::StairStyle::Square);
+    tool.extensionManager().parameters().setStairFloating(true);
     tool.extensionManager().parameters().setStepHeight(1.0);
     auto draft = makeShapeVolumeDraft(
       vm::bbox3d{{0, 0, 0}, {16, 16, 0}},
@@ -750,8 +756,7 @@ TEST_CASE("DrawShapeTool")
     tool.extensionManager().parameters().setCircleShape(mdl::EdgeAlignedCircle{24});
     tool.extensionManager().parameters().setThickness(1.0);
     tool.extensionManager().parameters().setCreateSpandrel(false);
-    auto profile = tool.extensionManager().parameters().archProfile();
-    profile.shape = mdl::ArchShape::Pointed;
+    auto profile = mdl::makeArchPresetProfile(mdl::ArchPreset::GothicPointed);
     profile.sharpness = 1.0;
     tool.extensionManager().parameters().setArchProfile(profile);
 
@@ -814,9 +819,8 @@ TEST_CASE("DrawShapeTool")
     CHECK(captureLogger.messages.empty());
 
     // A clean styled arch with no dropped pieces logs nothing on creation
-    auto lintelProfile = mdl::ArchProfile{};
-    lintelProfile.shape = mdl::ArchShape::FlaredLintel;
-    tool.extensionManager().parameters().setArchProfile(lintelProfile);
+    tool.extensionManager().parameters().setArchPreset(
+      mdl::ArchPreset::OrientalFlaredLintel);
     tool.update(vm::bbox3d{{0, 0, 0}, {128, 64, 128}});
     tool.createBrushes(tool.groupNameForCreatedBrushes());
     CHECK(captureLogger.messages.empty());

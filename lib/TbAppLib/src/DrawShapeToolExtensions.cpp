@@ -112,7 +112,7 @@ std::string formatMissingStepsWarning(
     }
     switch (parameters.stairStyle())
     {
-    case DrawShapeToolParameters::StairStyle::Floating:
+    case DrawShapeToolParameters::StairStyle::Square:
       return size[stairDirectionToAxis(parameters.stairDirection())] / double(stepCount)
                  < mdl::StairMinFeature - 1e-9
                ? "the step treads would be narrower than 0.5 units"
@@ -131,9 +131,6 @@ std::string formatMissingStepsWarning(
                  < mdl::StairMinFeature - 1e-9
                ? "the step treads would be narrower than 0.5 units"
                : "the step pieces would be narrower than 0.5 units";
-    case DrawShapeToolParameters::StairStyle::HorizontalLayers:
-    case DrawShapeToolParameters::StairStyle::VerticalColumns:
-      break;
     }
     return "the steps would be smaller than 0.5 units";
   }();
@@ -188,8 +185,8 @@ std::string formatDroppedArchPiecesWarning(
 }
 
 /**
- * Builds the floating, spiral and alien stair styles. A piece that cannot become a
- * valid brush is left out instead of failing the whole shape.
+ * Builds the floating square, spiral, and alien stair shapes. A piece that cannot become
+ * a valid brush is left out instead of failing the whole shape.
  */
 std::vector<mdl::Brush> createStairShapeBrushes(
   const mdl::BrushBuilder& builder,
@@ -199,14 +196,21 @@ std::vector<mdl::Brush> createStairShapeBrushes(
   std::string& warning)
 {
   const auto direction = toStairPlanDirection(parameters.stairDirection());
+  const auto buildMode =
+    parameters.stairFloating()
+      ? mdl::StairBuildMode::Floating
+      : (parameters.stairStepLayout()
+             == DrawShapeToolParameters::StairStepLayout::HorizontalLayers
+           ? mdl::StairBuildMode::HorizontalLayers
+           : mdl::StairBuildMode::VerticalColumns);
   const auto shape = [&]() {
     switch (parameters.stairStyle())
     {
-    case DrawShapeToolParameters::StairStyle::Floating:
-      return mdl::makeFloatingStairs(
+    case DrawShapeToolParameters::StairStyle::Square:
+      return mdl::makeSquareStairs(
         bounds,
-        mdl::FloatingStairParams{
-          parameters.stepHeight(), direction, parameters.stairThickness()});
+        mdl::SquareStairParams{
+          parameters.stepHeight(), direction, buildMode, parameters.stairThickness()});
     case DrawShapeToolParameters::StairStyle::Spiral:
       return mdl::makeSpiralStairs(
         bounds,
@@ -216,7 +220,9 @@ std::vector<mdl::Brush> createStairShapeBrushes(
           parameters.spiralTurn(),
           parameters.spiralClockwise(),
           toSpiralStepShape(parameters.spiralStepShape()),
-          parameters.spiralInnerRadius()});
+          parameters.spiralInnerRadius(),
+          buildMode,
+          parameters.stairThickness()});
     case DrawShapeToolParameters::StairStyle::Alien: {
       const auto axis = stairDirectionToAxis(parameters.stairDirection());
       return mdl::makeAlienStairs(
@@ -226,11 +232,10 @@ std::vector<mdl::Brush> createStairShapeBrushes(
           direction,
           parameters.alienDepth(),
           parameters.alienSegments(),
-          parameters.stairDragDirection()[axis] > 0.5});
+          parameters.stairDragDirection()[axis] > 0.5,
+          buildMode,
+          parameters.stairThickness()});
     }
-    case DrawShapeToolParameters::StairStyle::HorizontalLayers:
-    case DrawShapeToolParameters::StairStyle::VerticalColumns:
-      break;
     }
     return mdl::StairShapeResult{};
   }();
@@ -534,10 +539,11 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
   const auto numSteps = mdl::stairStepCount(bounds, stepHeight);
   const auto treadDepth = size[axis] / double(numSteps);
   const auto stairStyle = parameters.stairStyle();
+  const auto stairStepLayout = parameters.stairStepLayout();
 
   if (
-    stairStyle != DrawShapeToolParameters::StairStyle::HorizontalLayers
-    && stairStyle != DrawShapeToolParameters::StairStyle::VerticalColumns)
+    stairStyle != DrawShapeToolParameters::StairStyle::Square
+    || parameters.stairFloating())
   {
     return createStairShapeBrushes(
       builder, bounds, parameters, materialName, m_lastWarning);
@@ -550,7 +556,7 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
            const auto stepBottom =
              i == 0u ? bounds.min.z() : mdl::stairStepTop(bounds, stepHeight, i - 1u);
            const auto stepTop = mdl::stairStepTop(bounds, stepHeight, i);
-           if (stairStyle == DrawShapeToolParameters::StairStyle::HorizontalLayers)
+           if (stairStepLayout == DrawShapeToolParameters::StairStepLayout::HorizontalLayers)
            {
              auto stepBounds = bounds;
              stepBounds.min[vm::axis::z] = stepBottom;
@@ -627,9 +633,10 @@ Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
   const auto& circleShape = parameters.circleShape();
   const auto axis = parameters.axis();
 
-  // The styled shapes have their own builder; the round arch below stays as it was.
+  // The styled/modified arches have their own builder; unmodified Round Semicircular
+  // keeps the legacy BrushBuilder::createArch fast path.
   if (const auto& profile = parameters.archProfile();
-      profile.shape != mdl::ArchShape::Round)
+      !mdl::archProfileUsesLegacyRoundFastPath(profile))
   {
     auto dropped = size_t{0};
     auto result = mdl::createArchShapeBrushes(

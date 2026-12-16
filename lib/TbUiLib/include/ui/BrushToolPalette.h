@@ -29,7 +29,6 @@
 #include <array>
 #include <filesystem>
 #include <optional>
-#include <vector>
 
 class QCheckBox;
 class QCloseEvent;
@@ -63,35 +62,50 @@ private:
   QCheckBox* m_groupCheck = nullptr;
   QPushButton* m_applyButton = nullptr;
 
-  struct ArchDoubleOption
-  {
-    double mdl::ArchProfile::* member;
-    std::vector<mdl::ArchShape> shapes;
-    QDoubleSpinBox* spin = nullptr;
-    int row = -1;
-  };
-  struct ArchCountOption
-  {
-    size_t mdl::ArchProfile::* member;
-    std::vector<mdl::ArchShape> shapes;
-    QSpinBox* spin = nullptr;
-    int row = -1;
-  };
-
   // Per-shape parameter widgets synced with AssembleBrushTool::extensionManager()
   QFormLayout* m_archForm = nullptr;
   QComboBox* m_archAxisCombo = nullptr;
   QSpinBox* m_archSidesSpin = nullptr;
   QComboBox* m_archCircleModeCombo = nullptr;
-  QComboBox* m_archStyleCombo = nullptr;
-  QComboBox* m_archShapeCombo = nullptr;
-  int m_archShapeRow = -1;
-  std::vector<ArchDoubleOption> m_archDoubleOptions;
-  std::vector<ArchCountOption> m_archCountOptions;
+  QComboBox* m_archPresetCombo = nullptr;
   QDoubleSpinBox* m_archThicknessSpin = nullptr;
   int m_archThicknessRow = -1;
   QCheckBox* m_archSpandrelCheck = nullptr;
   int m_archSpandrelRow = -1;
+
+  // Arch modifiers & fine-tuning
+  QCheckBox* m_archKeystoneCheck = nullptr;
+  QDoubleSpinBox* m_archKeystoneSizeSpin = nullptr;
+  int m_archKeystoneRow = -1;
+  QSpinBox* m_archLobesSpin = nullptr;
+  QDoubleSpinBox* m_archLobeDepthSpin = nullptr;
+  int m_archLobesRow = -1;
+  QDoubleSpinBox* m_archShouldersSpin = nullptr;
+  int m_archShouldersRow = -1;
+  QDoubleSpinBox* m_archDrapingSpin = nullptr;
+  QSpinBox* m_archDrapeStepsSpin = nullptr;
+  int m_archDrapingRow = -1;
+  QDoubleSpinBox* m_archKeelSpin = nullptr;
+  int m_archKeelRow = -1;
+  QDoubleSpinBox* m_archOgeeSpin = nullptr;
+  int m_archOgeeRow = -1;
+  QDoubleSpinBox* m_archClosingSpin = nullptr;
+  QCheckBox* m_archBatteredJambsCheck = nullptr;
+  int m_archClosingRow = -1;
+  QDoubleSpinBox* m_archSharpnessSpin = nullptr;
+  int m_archSharpnessRow = -1;
+  QDoubleSpinBox* m_archFlatnessSpin = nullptr;
+  int m_archFlatnessRow = -1;
+  QDoubleSpinBox* m_archRampantSpin = nullptr;
+  int m_archRampantRow = -1;
+  QDoubleSpinBox* m_archFlorentineSpin = nullptr;
+  int m_archFlorentineRow = -1;
+  QDoubleSpinBox* m_archSillHeightSpin = nullptr;
+  int m_archSillHeightRow = -1;
+  QDoubleSpinBox* m_archFlareHeightSpin = nullptr;
+  int m_archFlareHeightRow = -1;
+  QDoubleSpinBox* m_archFlareLengthSpin = nullptr;
+  int m_archFlareLengthRow = -1;
 
   QComboBox* m_cylAxisCombo = nullptr;
   QSpinBox* m_cylSidesSpin = nullptr;
@@ -109,9 +123,11 @@ private:
   QSpinBox* m_uvSphereRingsSpin = nullptr;
 
   QFormLayout* m_stairForm = nullptr;
+  QComboBox* m_stairStyleCombo = nullptr;
   QDoubleSpinBox* m_stairStepHeightSpin = nullptr;
   QComboBox* m_stairDirCombo = nullptr;
-  QComboBox* m_stairStyleCombo = nullptr;
+  QComboBox* m_stairStepLayoutCombo = nullptr;
+  QCheckBox* m_stairFloatingCheck = nullptr;
   QDoubleSpinBox* m_stairThicknessSpin = nullptr;
   int m_stairThicknessRow = -1;
   QDoubleSpinBox* m_spiralTurnSpin = nullptr;

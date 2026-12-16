@@ -24,6 +24,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QSignalBlocker>
 #include <QSpinBox>
@@ -35,12 +36,14 @@
 #include "ui/DrawShapeToolExtension.h"
 #include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/DrawShapeToolParameters.h"
+#include "ui/PopupButton.h"
 #include "ui/ViewConstants.h"
 
 #include "kd/ranges/to.h"
 
 #include <algorithm>
 #include <array>
+#include <iterator>
 #include <ranges>
 
 namespace tb::ui
@@ -81,9 +84,7 @@ StairDirection indexToStairDirection(const size_t index)
 using StairStyle = DrawShapeToolParameters::StairStyle;
 
 constexpr auto StairStyles = std::array{
-  StairStyle::HorizontalLayers,
-  StairStyle::VerticalColumns,
-  StairStyle::Floating,
+  StairStyle::Square,
   StairStyle::Spiral,
   StairStyle::Alien,
 };
@@ -97,6 +98,19 @@ int stairStyleToIndex(const StairStyle style)
 StairStyle indexToStairStyle(const int index)
 {
   return StairStyles[std::min(size_t(std::max(index, 0)), StairStyles.size() - 1u)];
+}
+
+using StairStepLayout = DrawShapeToolParameters::StairStepLayout;
+
+int stairStepLayoutToIndex(const StairStepLayout layout)
+{
+  return layout == StairStepLayout::VerticalColumns ? 1 : 0;
+}
+
+StairStepLayout indexToStairStepLayout(const int index)
+{
+  return index == 1 ? StairStepLayout::VerticalColumns
+                    : StairStepLayout::HorizontalLayers;
 }
 
 using SpiralStepShape = DrawShapeToolParameters::SpiralStepShape;
@@ -137,6 +151,27 @@ QWidget* makeLabeledControl(
   widget->setObjectName(objectName);
   widget->setLayout(layout);
   return widget;
+}
+
+int addPopupRow(
+  QFormLayout& form,
+  QWidget* parent,
+  const QString& labelText,
+  QWidget* field,
+  const QString& toolTip)
+{
+  auto* label = new QLabel{labelText, parent};
+  label->setToolTip(toolTip);
+  field->setToolTip(toolTip);
+  form.addRow(label, field);
+  return form.rowCount() - 1;
+}
+
+int archPresetToIndex(const mdl::ArchPreset preset)
+{
+  const auto presets = mdl::allArchPresets();
+  const auto it = std::ranges::find(presets, preset);
+  return it != presets.end() ? int(std::distance(presets.begin(), it)) : 0;
 }
 
 DrawShapeToolExtensionPage* createExtensionPage(
@@ -188,8 +223,10 @@ DrawShapeToolAxisAlignedShapeExtensionPage::DrawShapeToolAxisAlignedShapeExtensi
   addWidget(axisLabel);
   addWidget(axisComboBox);
 
-  m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect(
-    [=, this]() { axisComboBox->setCurrentIndex(int(m_parameters.axis())); });
+  m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    const auto b = QSignalBlocker{axisComboBox};
+    axisComboBox->setCurrentIndex(int(m_parameters.axis()));
+  });
 }
 
 DrawShapeToolCircularShapeExtensionPage::DrawShapeToolCircularShapeExtensionPage(
@@ -279,6 +316,12 @@ DrawShapeToolCircularShapeExtensionPage::DrawShapeToolCircularShapeExtensionPage
   addWidget(scalableCircleButton);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    const auto b1 = QSignalBlocker{numSidesBox};
+    const auto b2 = QSignalBlocker{precisionBox};
+    const auto b3 = QSignalBlocker{edgeAlignedCircleButton};
+    const auto b4 = QSignalBlocker{vertexAlignedCircleButton};
+    const auto b5 = QSignalBlocker{scalableCircleButton};
+
     std::visit(
       kdl::overload(
         [&](const mdl::EdgeAlignedCircle& circleShape) {
@@ -366,8 +409,10 @@ DrawShapeToolIcoSphereShapeExtensionPage::DrawShapeToolIcoSphereShapeExtensionPa
   addWidget(accuracyBox);
   addApplyButton(document);
 
-  m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect(
-    [=, this]() { accuracyBox->setValue(int(m_parameters.accuracy())); });
+  m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    const auto b = QSignalBlocker{accuracyBox};
+    accuracyBox->setValue(int(m_parameters.accuracy()));
+  });
 }
 
 DrawShapeToolUvSphereShapeExtensionPage::DrawShapeToolUvSphereShapeExtensionPage(
@@ -398,6 +443,7 @@ DrawShapeToolUvSphereShapeExtensionPage::DrawShapeToolUvSphereShapeExtensionPage
   addApplyButton(document);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    const auto b = QSignalBlocker{numRingsBox};
     numRingsWidget->setVisible(
       !std::holds_alternative<mdl::ScalableCircle>(m_parameters.circleShape()));
     numRingsBox->setValue(int(m_parameters.numRings()));
@@ -426,6 +472,7 @@ DrawShapeToolQuadSphereShapeExtensionPage::DrawShapeToolQuadSphereShapeExtension
   addApplyButton(document);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
+    const auto b = QSignalBlocker{subdivisionsBox};
     subdivisionsBox->setValue(int(m_parameters.quadSphereSubdivisions()));
   });
 }
@@ -435,6 +482,13 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   : DrawShapeToolExtensionPage{parent}
   , m_parameters{parameters}
 {
+  auto* styleLabel = new QLabel{tr("Style: ")};
+  auto* styleComboBox = new QComboBox{};
+  styleComboBox->addItems({tr("Square"), tr("Spiral"), tr("Alien")});
+  styleComboBox->setObjectName("stairStyleComboBox");
+  styleComboBox->setToolTip(tr("Plan-view stair shape"));
+  styleLabel->setToolTip(styleComboBox->toolTip());
+
   auto* stepHeightLabel = new QLabel{tr("Step Height: ")};
   auto* stepHeightBox = new QDoubleSpinBox{};
   stepHeightBox->setRange(1.0, 1024.0);
@@ -444,15 +498,19 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   auto* directionComboBox = new QComboBox{};
   directionComboBox->addItems({tr("+X"), tr("-X"), tr("+Y"), tr("-Y")});
 
-  auto* styleLabel = new QLabel{tr("Style: ")};
-  auto* styleComboBox = new QComboBox{};
-  styleComboBox->addItems(
-    {tr("Horizontal Layers"),
-     tr("Vertical Columns"),
-     tr("Floating"),
-     tr("Spiral"),
-     tr("Alien")});
-  styleComboBox->setObjectName("stairStyleComboBox");
+  auto* stepLayoutLabel = new QLabel{tr("Layers: ")};
+  auto* stepLayoutComboBox = new QComboBox{};
+  stepLayoutComboBox->addItems({tr("Horizontal Layers"), tr("Vertical Columns")});
+  stepLayoutComboBox->setObjectName("stairStepLayoutComboBox");
+  stepLayoutComboBox->setToolTip(
+    tr("How solid stairs are decomposed into brushes (disabled when Free-Floating is "
+       "checked)"));
+  stepLayoutLabel->setToolTip(stepLayoutComboBox->toolTip());
+
+  auto* floatingCheckBox = new QCheckBox{tr("Free-Floating")};
+  floatingCheckBox->setObjectName("stairFloatingCheckBox");
+  floatingCheckBox->setToolTip(
+    tr("Build each step as an independent floating slab of the specified thickness"));
 
   auto* thicknessBox = new QDoubleSpinBox{};
   thicknessBox->setRange(1.0, 1024.0);
@@ -522,6 +580,12 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
     tr("How many straight pieces the C of each step is made of"));
 
   connect(
+    styleComboBox,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    [&](const auto index) { m_parameters.setStairStyle(indexToStairStyle(index)); });
+
+  connect(
     stepHeightBox,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
     this,
@@ -536,10 +600,16 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
     });
 
   connect(
-    styleComboBox,
+    stepLayoutComboBox,
     QOverload<int>::of(&QComboBox::currentIndexChanged),
     this,
-    [&](const auto index) { m_parameters.setStairStyle(indexToStairStyle(index)); });
+    [&](const auto index) {
+      m_parameters.setStairStepLayout(indexToStairStepLayout(index));
+    });
+
+  connect(floatingCheckBox, &QCheckBox::toggled, this, [&](const auto floating) {
+    m_parameters.setStairFloating(floating);
+  });
 
   connect(
     thicknessBox,
@@ -579,12 +649,15 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
     this,
     [&](const auto segments) { m_parameters.setAlienSegments(size_t(segments)); });
 
+  addWidget(styleLabel);
+  addWidget(styleComboBox);
   addWidget(stepHeightLabel);
   addWidget(stepHeightBox);
   addWidget(directionLabel);
   addWidget(directionComboBox);
-  addWidget(styleLabel);
-  addWidget(styleComboBox);
+  addWidget(stepLayoutLabel);
+  addWidget(stepLayoutComboBox);
+  addWidget(floatingCheckBox);
   addWidget(thicknessWidget);
   addWidget(turnWidget);
   addWidget(turnDirectionWidget);
@@ -595,24 +668,32 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   addApplyButton(document);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
-    const auto b1 = QSignalBlocker{stepHeightBox};
-    const auto b2 = QSignalBlocker{directionComboBox};
-    const auto b3 = QSignalBlocker{styleComboBox};
-    const auto b4 = QSignalBlocker{thicknessBox};
-    const auto b5 = QSignalBlocker{turnBox};
-    const auto b6 = QSignalBlocker{turnDirectionComboBox};
-    const auto b7 = QSignalBlocker{stepShapeComboBox};
-    const auto b8 = QSignalBlocker{innerRadiusBox};
-    const auto b9 = QSignalBlocker{alienDepthBox};
-    const auto b10 = QSignalBlocker{alienSegmentsBox};
-
-    const auto direction = m_parameters.stairDirection();
-    stepHeightBox->setValue(std::max(1.0, std::abs(m_parameters.stepHeight())));
-    directionComboBox->setCurrentIndex(int(stairDirectionToIndex(direction)));
-    styleComboBox->setCurrentIndex(stairStyleToIndex(m_parameters.stairStyle()));
+    const auto b1 = QSignalBlocker{styleComboBox};
+    const auto b2 = QSignalBlocker{stepHeightBox};
+    const auto b3 = QSignalBlocker{directionComboBox};
+    const auto b4 = QSignalBlocker{stepLayoutComboBox};
+    const auto b5 = QSignalBlocker{floatingCheckBox};
+    const auto b6 = QSignalBlocker{thicknessBox};
+    const auto b7 = QSignalBlocker{turnBox};
+    const auto b8 = QSignalBlocker{turnDirectionComboBox};
+    const auto b9 = QSignalBlocker{stepShapeComboBox};
+    const auto b10 = QSignalBlocker{innerRadiusBox};
+    const auto b11 = QSignalBlocker{alienDepthBox};
+    const auto b12 = QSignalBlocker{alienSegmentsBox};
 
     const auto style = m_parameters.stairStyle();
-    thicknessWidget->setVisible(style == StairStyle::Floating);
+    const auto floating = m_parameters.stairFloating();
+
+    styleComboBox->setCurrentIndex(stairStyleToIndex(style));
+    stepHeightBox->setValue(std::max(1.0, std::abs(m_parameters.stepHeight())));
+    directionComboBox->setCurrentIndex(
+      int(stairDirectionToIndex(m_parameters.stairDirection())));
+    stepLayoutComboBox->setCurrentIndex(
+      stairStepLayoutToIndex(m_parameters.stairStepLayout()));
+    stepLayoutComboBox->setEnabled(!floating);
+    floatingCheckBox->setChecked(floating);
+
+    thicknessWidget->setVisible(floating);
     turnWidget->setVisible(style == StairStyle::Spiral);
     turnDirectionWidget->setVisible(style == StairStyle::Spiral);
     stepShapeWidget->setVisible(style == StairStyle::Spiral);
@@ -631,151 +712,275 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   });
 }
 
-namespace
-{
-
-QString archShapeName(const mdl::ArchShape shape)
-{
-  switch (shape)
-  {
-  case mdl::ArchShape::Round:
-    return QObject::tr("Round");
-  case mdl::ArchShape::Horseshoe:
-    return QObject::tr("Horseshoe");
-  case mdl::ArchShape::PointedHorseshoe:
-    return QObject::tr("Pointed horseshoe");
-  case mdl::ArchShape::Multifoil:
-    return QObject::tr("Multifoil");
-  case mdl::ArchShape::Pointed:
-    return QObject::tr("Pointed");
-  case mdl::ArchShape::Ogee:
-    return QObject::tr("Ogee");
-  case mdl::ArchShape::Tudor:
-    return QObject::tr("Tudor (four-centred)");
-  case mdl::ArchShape::Trefoil:
-    return QObject::tr("Trefoil");
-  case mdl::ArchShape::Onion:
-    return QObject::tr("Onion (ogee)");
-  case mdl::ArchShape::Cusped:
-    return QObject::tr("Cusped (scalloped)");
-  case mdl::ArchShape::MoonGate:
-    return QObject::tr("Moon gate");
-  case mdl::ArchShape::FlaredLintel:
-    return QObject::tr("Flared lintel");
-  }
-  return {};
-}
-
-// A label and its field in one widget, so that both can be shown and hidden together.
-QWidget* makeArchOption(
-  const QString& label, QWidget* field, const QString& toolTip, const QString& name)
-{
-  auto* labelWidget = new QLabel{label};
-  labelWidget->setToolTip(toolTip);
-  field->setToolTip(toolTip);
-
-  auto* layout = new QHBoxLayout{};
-  layout->setContentsMargins(QMargins{});
-  layout->setSpacing(LayoutConstants::MediumHMargin);
-  layout->addWidget(labelWidget);
-  layout->addWidget(field);
-
-  auto* widget = new QWidget{};
-  widget->setObjectName(name);
-  widget->setLayout(layout);
-  return widget;
-}
-
-} // namespace
-
 DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
   MapDocument& document, DrawShapeToolParameters& parameters, QWidget* parent)
   : DrawShapeToolCircularShapeExtensionPage{parameters, parent}
   , m_parameters{parameters}
 {
-  using mdl::ArchShape;
+  const auto presets = mdl::allArchPresets();
 
-  auto* styleLabel = new QLabel{tr("Style: ")};
-  auto* styleComboBox = new QComboBox{};
-  styleComboBox->setObjectName("archStyleComboBox");
-  styleComboBox->addItems({tr("Round"), tr("Arabic"), tr("Gothic"), tr("Oriental")});
-  styleComboBox->setToolTip(tr("The style of the arch; Round is the plain arch"));
-  styleLabel->setToolTip(styleComboBox->toolTip());
-
-  auto* shapeComboBox = new QComboBox{};
-  shapeComboBox->setObjectName("archShapeComboBox");
-  auto* shapeWidget = makeArchOption(
-    tr("Shape: "), shapeComboBox, tr("The shape of the arch in its style"), "archShape");
-
-  connect(
-    styleComboBox,
-    QOverload<int>::of(&QComboBox::currentIndexChanged),
-    this,
-    [this](const int index) {
-      const auto style = mdl::ArchStyle(std::clamp(index, 0, 3));
-      auto profile = m_parameters.archProfile();
-      if (mdl::archStyle(profile.shape) != style)
-      {
-        profile.shape = mdl::archShapes(style).front();
-        m_parameters.setArchProfile(profile);
-      }
-    });
-  connect(
-    shapeComboBox,
-    QOverload<int>::of(&QComboBox::currentIndexChanged),
-    this,
-    [this](const int index) {
-      auto profile = m_parameters.archProfile();
-      const auto& shapes = mdl::archShapes(mdl::archStyle(profile.shape));
-      if (index >= 0 && size_t(index) < shapes.size())
-      {
-        profile.shape = shapes[size_t(index)];
-        m_parameters.setArchProfile(profile);
-      }
-    });
-
-  addWidget(styleLabel);
-  addWidget(styleComboBox);
-  addWidget(shapeWidget);
-
-  // The settings of the styled shapes; each is shown only for the shapes it applies to.
-  struct DoubleOption
+  auto* presetLabel = new QLabel{tr("Preset: ")};
+  auto* presetComboBox = new QComboBox{};
+  presetComboBox->setObjectName("archPresetComboBox");
+  presetComboBox->setToolTip(tr("Select an architectural arch preset"));
+  presetLabel->setToolTip(presetComboBox->toolTip());
+  for (const auto preset : presets)
   {
-    double mdl::ArchProfile::* member;
-    std::vector<ArchShape> shapes;
-    QWidget* widget;
-    QDoubleSpinBox* box;
-  };
-  struct CountOption
-  {
-    size_t mdl::ArchProfile::* member;
-    std::vector<ArchShape> shapes;
-    QWidget* widget;
-    QSpinBox* box;
-  };
+    const auto name = mdl::archPresetDisplayName(preset);
+    presetComboBox->addItem(
+      QString::fromUtf8(name.data(), static_cast<qsizetype>(name.size())));
+  }
+
+  auto* thicknessLabel = new QLabel{tr("Thickness: ")};
+  auto* thicknessBox = new QDoubleSpinBox{};
+  thicknessBox->setRange(1.0, 1024.0);
+
+  auto* spandrelCheckBox = new QCheckBox{tr("Spandrel")};
+  auto* keystoneCheckBox = new QCheckBox{tr("Keystone")};
+  keystoneCheckBox->setObjectName("archKeystone");
+  keystoneCheckBox->setToolTip(
+    tr("Add an independent proud central keystone brush at the crown"));
+
+  // Compact Options... popup button holding all composable modifiers and fine-tuning
+  auto* optionsButton = new PopupButton{tr("Options...")};
+  optionsButton->setObjectName("archOptionsButton");
+  auto* popupWindow = optionsButton->GetPopupWindow();
+  auto* popupForm = new QFormLayout{popupWindow};
+  popupForm->setContentsMargins(
+    LayoutConstants::WideHMargin,
+    LayoutConstants::WideVMargin,
+    LayoutConstants::WideHMargin,
+    LayoutConstants::WideVMargin);
+  popupForm->setHorizontalSpacing(LayoutConstants::WideHMargin);
+  popupForm->setVerticalSpacing(LayoutConstants::NarrowVMargin);
 
   const auto degree = QString{QChar{0x00B0}};
-  auto doubleOptions = std::vector<DoubleOption>{};
-  auto countOptions = std::vector<CountOption>{};
 
-  const auto addDouble = [&](
-                           const QString& label,
-                           const QString& toolTip,
-                           const QString& name,
-                           const double min,
-                           const double max,
-                           const double step,
-                           const int decimals,
-                           const QString& suffix,
-                           double mdl::ArchProfile::* member,
-                           std::vector<ArchShape> shapes) {
-    auto* box = new QDoubleSpinBox{};
-    box->setRange(min, max);
-    box->setSingleStep(step);
-    box->setDecimals(decimals);
-    box->setSuffix(suffix);
-    auto* widget = makeArchOption(label, box, toolTip, name);
+  auto* lobesBox = new QSpinBox{popupWindow};
+  lobesBox->setObjectName("archLobes");
+  lobesBox->setRange(0, 24);
+  lobesBox->setSpecialValueText(tr("Off"));
+  const int lobesRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Lobes:"),
+    lobesBox,
+    tr("Number of cusped lobes along the intrados (0 = off, 3 = trefoil, 5 = "
+       "cinquefoil, 7+ = multifoil)"));
 
+  auto* lobeDepthBox = new QDoubleSpinBox{popupWindow};
+  lobeDepthBox->setObjectName("archLobeDepth");
+  lobeDepthBox->setRange(10.0, 100.0);
+  lobeDepthBox->setDecimals(0);
+  lobeDepthBox->setSuffix(tr("%"));
+  const int lobeDepthRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Lobe Depth:"),
+    lobeDepthBox,
+    tr("How deep each scalloped lobe cuts into the opening"));
+
+  auto* shouldersBox = new QDoubleSpinBox{popupWindow};
+  shouldersBox->setObjectName("archShoulders");
+  shouldersBox->setRange(0.0, 100.0);
+  shouldersBox->setDecimals(0);
+  shouldersBox->setSuffix(tr("%"));
+  const int shouldersRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Shoulders:"),
+    shouldersBox,
+    tr("Inward corbel/rounded shoulder brackets at the springing"));
+
+  auto* drapingBox = new QDoubleSpinBox{popupWindow};
+  drapingBox->setObjectName("archDraping");
+  drapingBox->setRange(0.0, 100.0);
+  drapingBox->setDecimals(0);
+  drapingBox->setSuffix(tr("%"));
+  const int drapingRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Draping:"),
+    drapingBox,
+    tr("Concave curtain drape sweeping along the flanks"));
+
+  auto* drapeStepsBox = new QSpinBox{popupWindow};
+  drapeStepsBox->setObjectName("archDrapeSteps");
+  drapeStepsBox->setRange(1, 3);
+  const int drapeStepsRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Drape Steps:"),
+    drapeStepsBox,
+    tr("Number of stepped curtain drapes per side (1 = Draped, 2 = Stepped Draped)"));
+
+  auto* keelBox = new QDoubleSpinBox{popupWindow};
+  keelBox->setObjectName("archKeel");
+  keelBox->setRange(0.0, 100.0);
+  keelBox->setDecimals(0);
+  keelBox->setSuffix(tr("%"));
+  const int keelRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Keel:"),
+    keelBox,
+    tr("Lower convex haunch transitioning into straight converging keel slopes"));
+
+  auto* ogeeBox = new QDoubleSpinBox{popupWindow};
+  ogeeBox->setObjectName("archOgee");
+  ogeeBox->setRange(-100.0, 100.0);
+  ogeeBox->setDecimals(0);
+  ogeeBox->setSuffix(tr("%"));
+  const int ogeeRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Ogee:"),
+    ogeeBox,
+    tr("Positive = Ogee, Negative = Reverse Ogee"));
+
+  auto* keystoneSizeBox = new QDoubleSpinBox{popupWindow};
+  keystoneSizeBox->setObjectName("archKeystoneSize");
+  keystoneSizeBox->setRange(5.0, 40.0);
+  keystoneSizeBox->setDecimals(0);
+  keystoneSizeBox->setSuffix(tr("%"));
+  const int keystoneSizeRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Keystone Size:"),
+    keystoneSizeBox,
+    tr("Angular width and proud crown rise of the central keystone"));
+
+  auto* closingBox = new QDoubleSpinBox{popupWindow};
+  closingBox->setObjectName("archClosing");
+  closingBox->setRange(0.0, 60.0);
+  closingBox->setDecimals(0);
+  closingBox->setSuffix(degree);
+  const int closingRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Closing:"),
+    closingBox,
+    tr("Horseshoe undercut angle below the widest point"));
+
+  auto* batteredJambsCheck = new QCheckBox{tr("Battered Jambs"), popupWindow};
+  batteredJambsCheck->setObjectName("archBatteredJambs");
+  const int batteredJambsRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    QString{},
+    batteredJambsCheck,
+    tr("Slope horseshoe lower jambs inward (Regular Horseshoe) instead of rounding back"));
+
+  auto* sharpnessBox = new QDoubleSpinBox{popupWindow};
+  sharpnessBox->setObjectName("archSharpness");
+  sharpnessBox->setRange(0.50, 3.00);
+  sharpnessBox->setSingleStep(0.05);
+  sharpnessBox->setDecimals(2);
+  const int sharpnessRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Sharpness:"),
+    sharpnessBox,
+    tr("Pointed arch radius share: < 0.8 Depressed, 1.0 Equilateral, 2.0+ Acute/Lancet"));
+
+  auto* flatnessBox = new QDoubleSpinBox{popupWindow};
+  flatnessBox->setObjectName("archFlatness");
+  flatnessBox->setRange(0.0, 100.0);
+  flatnessBox->setDecimals(0);
+  flatnessBox->setSuffix(tr("%"));
+  const int flatnessRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Flatness:"),
+    flatnessBox,
+    tr("Basket/Tudor crown flatness or Segmental sagitta flattening"));
+
+  auto* rampantBox = new QDoubleSpinBox{popupWindow};
+  rampantBox->setObjectName("archRampant");
+  rampantBox->setRange(-50.0, 50.0);
+  rampantBox->setDecimals(0);
+  rampantBox->setSuffix(tr("%"));
+  const int rampantRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Rampant:"),
+    rampantBox,
+    tr("Asymmetric left/right springing elevation"));
+
+  auto* florentineBox = new QDoubleSpinBox{popupWindow};
+  florentineBox->setObjectName("archFlorentine");
+  florentineBox->setRange(0.0, 100.0);
+  florentineBox->setDecimals(0);
+  florentineBox->setSuffix(tr("%"));
+  const int florentineRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Florentine:"),
+    florentineBox,
+    tr("Pointed outer extrados rising above a rounded intrados"));
+
+  auto* sillHeightBox = new QDoubleSpinBox{popupWindow};
+  sillHeightBox->setObjectName("archSillHeight");
+  sillHeightBox->setRange(0.0, 1024.0);
+  sillHeightBox->setDecimals(2);
+  const int sillHeightRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Sill Height:"),
+    sillHeightBox,
+    tr("Height of the flat curb step at the bottom of the Moon Gate (0 = flush walk-through)"));
+
+  auto* flareHeightBox = new QDoubleSpinBox{popupWindow};
+  flareHeightBox->setObjectName("archFlareHeight");
+  flareHeightBox->setRange(0.0, 1024.0);
+  flareHeightBox->setDecimals(2);
+  const int flareHeightRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Flare Height:"),
+    flareHeightBox,
+    tr("Upward eave rise at the cantilevered tips of the flared lintel"));
+
+  auto* flareLengthBox = new QDoubleSpinBox{popupWindow};
+  flareLengthBox->setObjectName("archFlareLength");
+  flareLengthBox->setRange(0.0, 1024.0);
+  flareLengthBox->setDecimals(2);
+  const int flareLengthRow = addPopupRow(
+    *popupForm,
+    popupWindow,
+    tr("Flare Length:"),
+    flareLengthBox,
+    tr("Cantilevered eave length on each side of the flared lintel"));
+
+  connect(
+    presetComboBox,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    [this](const int index) {
+      const auto all = mdl::allArchPresets();
+      if (index >= 0 && size_t(index) < all.size())
+      {
+        m_parameters.setArchPreset(all[size_t(index)]);
+      }
+    });
+
+  connect(
+    thicknessBox,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double thickness) { m_parameters.setThickness(thickness); });
+
+  connect(spandrelCheckBox, &QCheckBox::toggled, this, [this](const bool createSpandrel) {
+    m_parameters.setCreateSpandrel(createSpandrel);
+  });
+
+  connect(keystoneCheckBox, &QCheckBox::toggled, this, [this](const bool checked) {
+    auto profile = m_parameters.archProfile();
+    profile.keystone = checked;
+    m_parameters.setArchProfile(std::move(profile));
+  });
+
+  const auto bindDouble = [&](QDoubleSpinBox* box, double mdl::ArchProfile::* member) {
     connect(
       box,
       QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -783,270 +988,130 @@ DrawShapeToolArchShapeExtensionPage::DrawShapeToolArchShapeExtensionPage(
       [this, member](const double value) {
         auto profile = m_parameters.archProfile();
         profile.*member = value;
-        m_parameters.setArchProfile(profile);
+        m_parameters.setArchProfile(std::move(profile));
       });
-
-    addWidget(widget);
-    doubleOptions.push_back({member, std::move(shapes), widget, box});
   };
-
-  const auto addCount = [&](
-                          const QString& label,
-                          const QString& toolTip,
-                          const QString& name,
-                          const int min,
-                          const int max,
-                          size_t mdl::ArchProfile::* member,
-                          std::vector<ArchShape> shapes) {
-    auto* box = new QSpinBox{};
-    box->setRange(min, max);
-    auto* widget = makeArchOption(label, box, toolTip, name);
-
+  const auto bindCount = [&](QSpinBox* box, size_t mdl::ArchProfile::* member) {
     connect(
       box,
       QOverload<int>::of(&QSpinBox::valueChanged),
       this,
       [this, member](const int value) {
         auto profile = m_parameters.archProfile();
-        profile.*member = size_t(value);
-        m_parameters.setArchProfile(profile);
+        profile.*member = size_t(std::max(0, value));
+        m_parameters.setArchProfile(std::move(profile));
       });
-
-    addWidget(widget);
-    countOptions.push_back({member, std::move(shapes), widget, box});
   };
 
-  addDouble(
-    tr("Closing: "),
-    tr("How far the curve continues below its widest point, closing in towards the "
-       "feet; 0%1 is a half circle")
-      .arg(degree),
-    "archClosing",
-    0.0,
-    60.0,
-    1.0,
-    0,
-    degree,
-    &mdl::ArchProfile::closing,
-    {ArchShape::Horseshoe, ArchShape::PointedHorseshoe});
-  addDouble(
-    tr("Sharpness: "),
-    tr("The radius of each side's arc as a share of the span: 0.5 is round, below 1 a "
-       "low drop arch, 1 equilateral, above 1 a tall lancet"),
-    "archSharpness",
-    0.50,
-    4.0,
-    0.05,
-    2,
-    QString{},
-    &mdl::ArchProfile::sharpness,
-    {ArchShape::Pointed, ArchShape::PointedHorseshoe});
-  addCount(
-    tr("Lobes: "),
-    tr("The number of lobes cut into the inside of the arch"),
-    "archLobes",
-    3,
-    15,
-    &mdl::ArchProfile::lobes,
-    {ArchShape::Multifoil});
-  addDouble(
-    tr("Bulge: "),
-    tr("How far the lower curve turns before the reverse curve begins: 90%1 gives "
-       "a full rounded shoulder, less a slimmer, straighter arch")
-      .arg(degree),
-    "archOgeeBulge",
-    20.0,
-    90.0,
-    1.0,
-    0,
-    degree,
-    &mdl::ArchProfile::ogeeBulge,
-    {ArchShape::Ogee});
-  addDouble(
-    tr("Bulge: "),
-    tr("How far the sides swell out beyond the feet, as the angle the curve continues "
-       "below its widest point"),
-    "archOnionBulge",
-    0.0,
-    60.0,
-    1.0,
-    0,
-    degree,
-    &mdl::ArchProfile::onionBulge,
-    {ArchShape::Onion});
-  addDouble(
-    tr("Tip height: "),
-    tr("The share of the arch's height taken by the reverse curves that form the tip"),
-    "archTipHeight",
-    10.0,
-    90.0,
-    1.0,
-    0,
-    tr("%"),
-    &mdl::ArchProfile::tipHeight,
-    {ArchShape::Ogee, ArchShape::Onion});
-  addDouble(
-    tr("Flatness: "),
-    tr("How flat the middle of the arch is: at 0% the halves meet almost smoothly, at "
-       "100% the middle is nearly straight"),
-    "archFlatness",
-    0.0,
-    100.0,
-    1.0,
-    0,
-    tr("%"),
-    &mdl::ArchProfile::tudorFlatness,
-    {ArchShape::Tudor});
-  addDouble(
-    tr("Lobe size: "),
-    tr("How round the three lobes are: at 100% each is a half circle with sharp cusps "
-       "between them, less gives shallower lobes"),
-    "archLobeSize",
-    10.0,
-    100.0,
-    1.0,
-    0,
-    tr("%"),
-    &mdl::ArchProfile::lobeSize,
-    {ArchShape::Trefoil});
-  addCount(
-    tr("Cusps: "),
-    tr("The number of cusps (points) along the inside of the arch; there is one more "
-       "lobe than cusps"),
-    "archCusps",
-    2,
-    24,
-    &mdl::ArchProfile::cusps,
-    {ArchShape::Cusped});
-  addDouble(
-    tr("Cusp depth: "),
-    tr("How far the cusps reach into the opening: at 100% each lobe is a half circle"),
-    "archCuspDepth",
-    10.0,
-    100.0,
-    1.0,
-    0,
-    tr("%"),
-    &mdl::ArchProfile::cuspDepth,
-    {ArchShape::Cusped});
-  addDouble(
-    tr("Sill height: "),
-    tr("How far up the bottom of the round opening is cut off flat, in units (at most "
-       "80% of the opening's half height)"),
-    "archSillHeight",
-    0.0,
-    1024.0,
-    1.0,
-    2,
-    QString{},
-    &mdl::ArchProfile::sillHeight,
-    {ArchShape::MoonGate});
-  addDouble(
-    tr("Beam depth: "),
-    tr("The height of the beam, in units"),
-    "archBeamDepth",
-    1.0,
-    1024.0,
-    1.0,
-    2,
-    QString{},
-    &mdl::ArchProfile::beamDepth,
-    {ArchShape::FlaredLintel});
-  addDouble(
-    tr("Flare height: "),
-    tr("How far the ends of the beam sweep up above its middle, in units"),
-    "archFlareHeight",
-    0.0,
-    1024.0,
-    1.0,
-    2,
-    QString{},
-    &mdl::ArchProfile::flareHeight,
-    {ArchShape::FlaredLintel});
-  addDouble(
-    tr("Flare length: "),
-    tr("How far in from each end of the beam the upward sweep begins, in units"),
-    "archFlareLength",
-    1.0,
-    1024.0,
-    1.0,
-    2,
-    QString{},
-    &mdl::ArchProfile::flareLength,
-    {ArchShape::FlaredLintel});
-
-  auto* spandrelCheckBox = new QCheckBox{tr("Spandrel")};
-
-  auto* thicknessLabel = new QLabel{tr("Thickness: ")};
-  auto* thicknessBox = new QDoubleSpinBox{};
-  thicknessBox->setRange(1, 1024);
-
-  connect(spandrelCheckBox, &QCheckBox::toggled, this, [&](const auto createSpandrel) {
-    m_parameters.setCreateSpandrel(createSpandrel);
+  bindCount(lobesBox, &mdl::ArchProfile::lobes);
+  bindDouble(lobeDepthBox, &mdl::ArchProfile::lobeDepth);
+  bindDouble(shouldersBox, &mdl::ArchProfile::shoulders);
+  bindDouble(drapingBox, &mdl::ArchProfile::draping);
+  bindCount(drapeStepsBox, &mdl::ArchProfile::drapeSteps);
+  bindDouble(keelBox, &mdl::ArchProfile::keel);
+  bindDouble(ogeeBox, &mdl::ArchProfile::ogee);
+  bindDouble(keystoneSizeBox, &mdl::ArchProfile::keystoneSize);
+  bindDouble(closingBox, &mdl::ArchProfile::closing);
+  connect(batteredJambsCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    auto profile = m_parameters.archProfile();
+    profile.batteredJambs = checked;
+    m_parameters.setArchProfile(std::move(profile));
   });
-  connect(
-    thicknessBox,
-    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
-    this,
-    [&](const auto thickness) { m_parameters.setThickness(thickness); });
+  bindDouble(sharpnessBox, &mdl::ArchProfile::sharpness);
+  bindDouble(flatnessBox, &mdl::ArchProfile::flatness);
+  bindDouble(rampantBox, &mdl::ArchProfile::rampant);
+  bindDouble(florentineBox, &mdl::ArchProfile::florentine);
+  bindDouble(sillHeightBox, &mdl::ArchProfile::sillHeight);
+  bindDouble(flareHeightBox, &mdl::ArchProfile::flareHeight);
+  bindDouble(flareLengthBox, &mdl::ArchProfile::flareLength);
 
-  addWidget(spandrelCheckBox);
+  addWidget(presetLabel);
+  addWidget(presetComboBox);
   addWidget(thicknessLabel);
   addWidget(thicknessBox);
+  addWidget(spandrelCheckBox);
+  addWidget(keystoneCheckBox);
+  addWidget(optionsButton);
   addApplyButton(document);
 
   m_notifierConnection += m_parameters.parametersDidChangeNotifier.connect([=, this]() {
-    {
-      const auto b1 = QSignalBlocker{spandrelCheckBox};
-      const auto b2 = QSignalBlocker{thicknessBox};
-      spandrelCheckBox->setChecked(m_parameters.createSpandrel());
-      thicknessBox->setValue(m_parameters.thickness());
-    }
+    const auto bPreset = QSignalBlocker{presetComboBox};
+    const auto bThick = QSignalBlocker{thicknessBox};
+    const auto bSpandrel = QSignalBlocker{spandrelCheckBox};
+    const auto bKeystone = QSignalBlocker{keystoneCheckBox};
+    const auto bLobes = QSignalBlocker{lobesBox};
+    const auto bLobeDepth = QSignalBlocker{lobeDepthBox};
+    const auto bShoulders = QSignalBlocker{shouldersBox};
+    const auto bDraping = QSignalBlocker{drapingBox};
+    const auto bDrapeSteps = QSignalBlocker{drapeStepsBox};
+    const auto bKeel = QSignalBlocker{keelBox};
+    const auto bOgee = QSignalBlocker{ogeeBox};
+    const auto bKeySize = QSignalBlocker{keystoneSizeBox};
+    const auto bClosing = QSignalBlocker{closingBox};
+    const auto bBattered = QSignalBlocker{batteredJambsCheck};
+    const auto bSharp = QSignalBlocker{sharpnessBox};
+    const auto bFlat = QSignalBlocker{flatnessBox};
+    const auto bRamp = QSignalBlocker{rampantBox};
+    const auto bFlor = QSignalBlocker{florentineBox};
+    const auto bSill = QSignalBlocker{sillHeightBox};
+    const auto bFlareH = QSignalBlocker{flareHeightBox};
+    const auto bFlareL = QSignalBlocker{flareLengthBox};
 
-    const auto profile = m_parameters.archProfile();
-    const auto style = mdl::archStyle(profile.shape);
-    const auto& shapes = mdl::archShapes(style);
+    const auto& profile = m_parameters.archProfile();
+    presetComboBox->setCurrentIndex(archPresetToIndex(profile.preset));
+    thicknessBox->setValue(m_parameters.thickness());
+    spandrelCheckBox->setChecked(m_parameters.createSpandrel());
+    keystoneCheckBox->setChecked(profile.keystone);
 
-    {
-      const auto blocker = QSignalBlocker{styleComboBox};
-      styleComboBox->setCurrentIndex(int(style));
-    }
-    {
-      const auto blocker = QSignalBlocker{shapeComboBox};
-      if (
-        shapeComboBox->property("archStyle").toInt() != int(style)
-        || shapeComboBox->count() != int(shapes.size()))
-      {
-        shapeComboBox->clear();
-        for (const auto shape : shapes)
-        {
-          shapeComboBox->addItem(archShapeName(shape));
-        }
-        shapeComboBox->setProperty("archStyle", int(style));
-      }
-      const auto it = std::ranges::find(shapes, profile.shape);
-      shapeComboBox->setCurrentIndex(int(std::distance(shapes.begin(), it)));
-    }
-    shapeWidget->setVisible(style != mdl::ArchStyle::Round);
+    lobesBox->setValue(int(profile.lobes));
+    lobeDepthBox->setValue(profile.lobeDepth);
+    lobeDepthBox->setEnabled(profile.lobes >= 3);
+    shouldersBox->setValue(profile.shoulders);
+    drapingBox->setValue(profile.draping);
+    drapeStepsBox->setValue(int(profile.drapeSteps));
+    drapeStepsBox->setEnabled(profile.draping > 0.0);
+    keelBox->setValue(profile.keel);
+    ogeeBox->setValue(profile.ogee);
+    keystoneSizeBox->setValue(profile.keystoneSize);
+    keystoneSizeBox->setEnabled(profile.keystone);
 
-    for (const auto& option : doubleOptions)
-    {
-      option.widget->setVisible(
-        std::ranges::find(option.shapes, profile.shape) != option.shapes.end());
-      const auto blocker = QSignalBlocker{option.box};
-      option.box->setValue(profile.*(option.member));
-    }
-    for (const auto& option : countOptions)
-    {
-      option.widget->setVisible(
-        std::ranges::find(option.shapes, profile.shape) != option.shapes.end());
-      const auto blocker = QSignalBlocker{option.box};
-      option.box->setValue(int(profile.*(option.member)));
-    }
+    closingBox->setValue(profile.closing);
+    batteredJambsCheck->setChecked(profile.batteredJambs);
+    batteredJambsCheck->setEnabled(profile.closing > 0.0);
+    sharpnessBox->setValue(profile.sharpness);
+    flatnessBox->setValue(profile.flatness);
+    rampantBox->setValue(profile.rampant);
+    florentineBox->setValue(profile.florentine);
+    sillHeightBox->setValue(profile.sillHeight);
+    flareHeightBox->setValue(profile.flareHeight);
+    flareLengthBox->setValue(profile.flareLength);
 
-    spandrelCheckBox->setVisible(mdl::archShapeUsesSpandrel(profile.shape));
-    thicknessLabel->setVisible(mdl::archShapeUsesThickness(profile.shape));
-    thicknessBox->setVisible(mdl::archShapeUsesThickness(profile.shape));
+    const bool isMoonGate = profile.baseCurve == mdl::ArchBaseCurve::MoonGate;
+    const bool isFlaredLintel = profile.baseCurve == mdl::ArchBaseCurve::FlaredLintel;
+    const bool isStandard = !isMoonGate && !isFlaredLintel;
+
+    spandrelCheckBox->setVisible(mdl::archProfileUsesSpandrel(profile));
+    thicknessLabel->setVisible(mdl::archProfileUsesThickness(profile));
+    thicknessBox->setVisible(mdl::archProfileUsesThickness(profile));
+
+    popupForm->setRowVisible(lobesRow, !isFlaredLintel);
+    popupForm->setRowVisible(lobeDepthRow, !isFlaredLintel);
+    popupForm->setRowVisible(shouldersRow, isStandard);
+    popupForm->setRowVisible(drapingRow, isStandard);
+    popupForm->setRowVisible(drapeStepsRow, isStandard);
+    popupForm->setRowVisible(keelRow, isStandard);
+    popupForm->setRowVisible(ogeeRow, isStandard);
+    popupForm->setRowVisible(keystoneSizeRow, true);
+
+    popupForm->setRowVisible(closingRow, isStandard);
+    popupForm->setRowVisible(batteredJambsRow, isStandard);
+    popupForm->setRowVisible(sharpnessRow, isStandard);
+    popupForm->setRowVisible(flatnessRow, isStandard);
+    popupForm->setRowVisible(rampantRow, isStandard);
+    popupForm->setRowVisible(florentineRow, isStandard);
+    popupForm->setRowVisible(sillHeightRow, isMoonGate);
+    popupForm->setRowVisible(flareHeightRow, isFlaredLintel);
+    popupForm->setRowVisible(flareLengthRow, isFlaredLintel);
   });
 }
 

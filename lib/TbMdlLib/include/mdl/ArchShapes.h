@@ -27,7 +27,9 @@
 #include "vm/vec.h"
 
 #include <cstddef>
+#include <span>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace tb::mdl
@@ -35,71 +37,125 @@ namespace tb::mdl
 class Brush;
 class BrushBuilder;
 
-/** The architectural style the arch shape tool builds. Round is the plain arch. */
-enum class ArchStyle
+/** The underlying geometric curve family for an arch profile. */
+enum class ArchBaseCurve
 {
   Round,
-  Arabic,
-  Gothic,
-  Oriental,
-};
-
-/** The arch profiles, grouped by style in the order the editor lists them. */
-enum class ArchShape
-{
-  Round,
-  // Arabic
-  Horseshoe,
-  PointedHorseshoe,
-  Multifoil,
-  // Gothic
+  Flat,
+  Segmental,
+  Basket,
   Pointed,
-  Ogee,
   Tudor,
-  Trefoil,
-  // Oriental
-  Onion,
-  Cusped,
+  Parabolic,
+  Triangular,
+  Inflexed,
+  Keyhole,
   MoonGate,
   FlaredLintel,
 };
 
+/** Cultural-style prefixed presets for the single Arch preset dropdown. */
+enum class ArchPreset
+{
+  // Round
+  RoundSemicircular,
+  RoundFlat,
+  RoundSegmental,
+  RoundThreeCentered,
+  RoundPseudoThreeCentered,
+  RoundFlorentine,
+  RoundParabolic,
+  RoundRampant,
+  RoundTriangular,
+  RoundShouldered,
+  // Arabic
+  ArabicRoundedHorseshoe,
+  ArabicRegularHorseshoe,
+  ArabicPointedHorseshoe,
+  ArabicKeyhole,
+  ArabicKeel,
+  ArabicMultifoil,
+  ArabicCinquefoil,
+  // Gothic
+  GothicPointed,
+  GothicAcute,
+  GothicDepressed,
+  GothicPointedSegmental,
+  GothicTudor,
+  GothicPseudoFourCentered,
+  GothicOgee,
+  GothicOgeeFourCentered,
+  GothicReverseOgee,
+  GothicInflexed,
+  GothicDraped,
+  GothicSteppedDraped,
+  GothicRoundTrefoil,
+  GothicPointedTrefoil,
+  GothicPointedCinquefoil,
+  // Oriental
+  OrientalArch,
+  OrientalOnion,
+  OrientalCusped,
+  OrientalMoonGate,
+  OrientalFlaredLintel,
+};
+
 /**
- * The settings of the styled arch shapes. Each shape reads only its own fields; the
- * angles are in degrees, the shares in percent and the lengths in units.
+ * Unified parametric arch profile supporting composable modifiers (lobes, shoulders,
+ * draping, keel, ogee, keystone) plus curve fine-tuning and special topologies.
  */
 struct ArchProfile
 {
-  ArchShape shape = ArchShape::Round;
+  ArchPreset preset = ArchPreset::RoundSemicircular;
+  ArchBaseCurve baseCurve = ArchBaseCurve::Round;
 
-  double closing = 30.0;       // Horseshoe, Pointed horseshoe: degrees below the widest
-  double sharpness = 1.0;      // Pointed, Pointed horseshoe: arc radius / span
-  size_t lobes = 5;            // Multifoil
-  double ogeeBulge = 60.0;     // Ogee: degrees the lower curve turns
-  double tipHeight = 50.0;     // Ogee, Onion: share of the height in the reverse curve
-  double tudorFlatness = 50.0; // Tudor: percent
-  double lobeSize = 60.0;      // Trefoil: percent of a half circle
-  double onionBulge = 25.0;    // Onion: degrees the swell continues below the widest
-  size_t cusps = 8;            // Cusped
-  double cuspDepth = 40.0;     // Cusped: percent of a half circle
-  double sillHeight = 16.0;    // Moon gate: units
-  double beamDepth = 16.0;     // Flared lintel: units
-  double flareHeight = 16.0;   // Flared lintel: units
-  double flareLength = 64.0;   // Flared lintel: units
+  // 6 primary adjustable modifiers
+  size_t lobes = 0;           // 0 = off, 3..24 (trefoil=3, cinquefoil=5, multifoil=7..24)
+  double lobeDepth = 50.0;    // 10..100%
+  double shoulders = 0.0;     // 0..100% inward corbel/rounded shoulder bracket
+  double draping = 0.0;       // 0..100% concave curtain drape
+  size_t drapeSteps = 1;      // 1..3 (1 = Draped, 2 = Stepped Draped)
+  double keel = 0.0;          // 0..100% lower convex haunch -> straight keel peak
+  double ogee = 0.0;          // -100..+100% (+ = Ogee S-curve, - = Reverse Ogee)
+  bool keystone = false;      // proud central crown voussoir brush
+  double keystoneSize = 16.0; // 5..40% angular width & proud rise
+
+  // Base curve fine-tuning
+  double closing = 0.0;       // 0..60 deg horseshoe undercut
+  bool batteredJambs = false; // Regular Horseshoe (inward-sloped) vs Rounded Horseshoe (vertical)
+  double sharpness = 1.0;     // 0.50..3.00 (Depressed <0.8, Equilateral 1.0, Acute/Lancet 2.0+)
+  double flatness = 35.0;     // 0..100% (Basket/Tudor flatness, Segmental sagitta)
+  double rampant = 0.0;       // -50..+50% asymmetric left/right springing elevation
+  double florentine = 0.0;    // 0..100% pointed outer extrados over round intrados
+
+  // Special topology controls
+  double sillHeight = 0.0;   // 0..1024 (MoonGate: 0 = flush walk-through)
+  double flareHeight = 16.0; // 0..1024 (FlaredLintel eave tip rise)
+  double flareLength = 48.0; // 0..1024 (FlaredLintel eave cantilever length)
 
   bool operator==(const ArchProfile&) const = default;
 };
 
-ArchStyle archStyle(ArchShape shape);
+/** All presets in dropdown order. */
+std::span<const ArchPreset> allArchPresets();
 
-/** The shapes of the given style in the order the editor lists them. */
-const std::vector<ArchShape>& archShapes(ArchStyle style);
+/** Cultural-style prefixed display name for the given preset. */
+std::string_view archPresetDisplayName(ArchPreset preset);
 
-/** Whether the band thickness applies to the given shape. */
-bool archShapeUsesThickness(ArchShape shape);
+/** Builds the default ArchProfile for the given preset. */
+ArchProfile makeArchPresetProfile(ArchPreset preset);
+
+/**
+ * True only for an unmodified semicircular round arch, which preserves the bit-exact
+ * BrushBuilder::createArch fast path.
+ */
+bool archProfileUsesLegacyRoundFastPath(const ArchProfile& profile);
 
 /** Whether the spandrel (the fill between the arch and its bounds) applies. */
-bool archShapeUsesSpandrel(ArchShape shape);
+bool archProfileUsesSpandrel(const ArchProfile& profile);
+
+/** Whether the band/post thickness applies to the given profile. */
+bool archProfileUsesThickness(const ArchProfile& profile);
 
 /** The number of curve segments per full turn that the given circle shape asks for. */
 size_t archSegmentsPerTurn(const CircleShape& circleShape);
@@ -117,7 +173,6 @@ struct ArchShapePieces
  * Builds the cross-section of a styled arch that fills the given box. The box's x is the
  * span and its y the vertical direction; the arch springs from the bottom of the box.
  * Every piece is convex, no two overlap and none has an edge shorter than half a unit.
- * The Round shape is not built here (see BrushBuilder::createArch); it yields nothing.
  */
 ArchShapePieces makeArchShapePieces(
   const vm::bbox2d& box,

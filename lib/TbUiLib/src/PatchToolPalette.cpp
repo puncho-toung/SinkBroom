@@ -501,10 +501,13 @@ void PatchToolPalette::createGui()
       QOverload<int>::of(&QComboBox::currentIndexChanged),
       this,
       [this](const int idx) {
-        const auto style =
-          idx == 1 ? DrawShapeToolParameters::StairStyle::VerticalColumns
-                   : DrawShapeToolParameters::StairStyle::HorizontalLayers;
-        m_tool.extensionManager().parameters().setStairStyle(style);
+        const auto layout =
+          idx == 1 ? DrawShapeToolParameters::StairStepLayout::VerticalColumns
+                   : DrawShapeToolParameters::StairStepLayout::HorizontalLayers;
+        auto& params = m_tool.extensionManager().parameters();
+        params.setStairStyle(DrawShapeToolParameters::StairStyle::Square);
+        params.setStairFloating(false);
+        params.setStairStepLayout(layout);
       });
   }
 
@@ -632,7 +635,9 @@ void PatchToolPalette::syncFromTool()
     m_stairStepHeightSpin->setValue(std::max(1.0, std::abs(params.stepHeight())));
     m_stairDirCombo->setCurrentIndex(static_cast<int>(params.stairDirection()));
     m_stairStyleCombo->setCurrentIndex(
-      params.stairStyle() == DrawShapeToolParameters::StairStyle::VerticalColumns ? 1 : 0);
+      params.stairStepLayout() == DrawShapeToolParameters::StairStepLayout::VerticalColumns
+        ? 1
+        : 0);
   }
   if (m_uvSphereAxisCombo)
   {

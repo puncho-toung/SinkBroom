@@ -477,7 +477,10 @@ TEST_CASE("DrawShapeToolStairsExtension")
 
     SECTION("HorizontalLayers")
     {
-      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::HorizontalLayers);
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Square);
+      parameters.setStairStepLayout(
+        DrawShapeToolParameters::StairStepLayout::HorizontalLayers);
+      parameters.setStairFloating(false);
 
       SECTION("+X")
       {
@@ -542,7 +545,10 @@ TEST_CASE("DrawShapeToolStairsExtension")
 
     SECTION("VerticalColumns")
     {
-      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Square);
+      parameters.setStairStepLayout(
+        DrawShapeToolParameters::StairStepLayout::VerticalColumns);
+      parameters.setStairFloating(false);
 
       SECTION("+X")
       {
@@ -663,8 +669,11 @@ TEST_CASE("DrawShapeToolParameters")
     REQUIRE(parameters.accuracy() == 1);
     REQUIRE(parameters.stepHeight() == 16.0);
     REQUIRE(parameters.stairDirection() == DrawShapeToolParameters::StairDirection::PosX);
+    REQUIRE(parameters.stairStyle() == DrawShapeToolParameters::StairStyle::Square);
     REQUIRE(
-      parameters.stairStyle() == DrawShapeToolParameters::StairStyle::HorizontalLayers);
+      parameters.stairStepLayout()
+      == DrawShapeToolParameters::StairStepLayout::HorizontalLayers);
+    REQUIRE(parameters.stairFloating() == false);
   }
 
   SECTION("Axis modifications")
@@ -823,20 +832,37 @@ TEST_CASE("DrawShapeToolParameters")
     CHECK(parametersDidChange.notifications.size() == 2u);
   }
 
-  SECTION("StairStyle modifications")
+  SECTION("StairStyle, StairStepLayout, and StairFloating modifications")
   {
     auto parametersDidChange = Observer<>{parameters.parametersDidChangeNotifier};
 
-    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::HorizontalLayers);
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Square);
     CHECK(parametersDidChange.notifications.empty());
 
-    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
-    REQUIRE(
-      parameters.stairStyle() == DrawShapeToolParameters::StairStyle::VerticalColumns);
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Spiral);
+    REQUIRE(parameters.stairStyle() == DrawShapeToolParameters::StairStyle::Spiral);
     CHECK(parametersDidChange.notifications.size() == 1u);
 
-    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::VerticalColumns);
+    parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Spiral);
     CHECK(parametersDidChange.notifications.size() == 1u);
+
+    parameters.setStairStepLayout(
+      DrawShapeToolParameters::StairStepLayout::HorizontalLayers);
+    CHECK(parametersDidChange.notifications.size() == 1u);
+
+    parameters.setStairStepLayout(
+      DrawShapeToolParameters::StairStepLayout::VerticalColumns);
+    REQUIRE(
+      parameters.stairStepLayout()
+      == DrawShapeToolParameters::StairStepLayout::VerticalColumns);
+    CHECK(parametersDidChange.notifications.size() == 2u);
+
+    parameters.setStairFloating(false);
+    CHECK(parametersDidChange.notifications.size() == 2u);
+
+    parameters.setStairFloating(true);
+    REQUIRE(parameters.stairFloating());
+    CHECK(parametersDidChange.notifications.size() == 3u);
   }
 
   SECTION("CircleShape modifications")

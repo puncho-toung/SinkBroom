@@ -106,6 +106,11 @@ void DrawShapeToolParameters::setArchProfile(mdl::ArchProfile archProfile)
   }
 }
 
+void DrawShapeToolParameters::setArchPreset(const mdl::ArchPreset preset)
+{
+  setArchProfile(mdl::makeArchPresetProfile(preset));
+}
+
 size_t DrawShapeToolParameters::numRings() const
 {
   return m_numRings;
@@ -186,6 +191,34 @@ void DrawShapeToolParameters::setStairStyle(const StairStyle stairStyle)
   if (stairStyle != m_stairStyle)
   {
     m_stairStyle = stairStyle;
+    parametersDidChangeNotifier();
+  }
+}
+
+DrawShapeToolParameters::StairStepLayout DrawShapeToolParameters::stairStepLayout() const
+{
+  return m_stairStepLayout;
+}
+
+void DrawShapeToolParameters::setStairStepLayout(const StairStepLayout stairStepLayout)
+{
+  if (stairStepLayout != m_stairStepLayout)
+  {
+    m_stairStepLayout = stairStepLayout;
+    parametersDidChangeNotifier();
+  }
+}
+
+bool DrawShapeToolParameters::stairFloating() const
+{
+  return m_stairFloating;
+}
+
+void DrawShapeToolParameters::setStairFloating(const bool stairFloating)
+{
+  if (stairFloating != m_stairFloating)
+  {
+    m_stairFloating = stairFloating;
     parametersDidChangeNotifier();
   }
 }
