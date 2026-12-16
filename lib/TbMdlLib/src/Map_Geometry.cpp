@@ -714,8 +714,7 @@ bool transformNodes(
       }};
     });
 
-  const auto success =
-    map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
+  return map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
     | kdl::transform([&](auto items) {
         auto fullNodes = std::vector<FullEntry>{};
         auto compactNodes = std::vector<CompactEntry>{};

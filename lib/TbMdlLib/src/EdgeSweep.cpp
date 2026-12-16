@@ -964,6 +964,10 @@ Result<EdgeSweepResult> buildBend(
       }
       if (stationsEqual(stations.back().pts, cand->pts))
       {
+        if (stations.size() > 1u)
+        {
+          stationPhis.back() = std::max(stationPhis.back(), phi);
+        }
         continue;
       }
 
@@ -1708,6 +1712,7 @@ Result<EdgeSweepResult> buildDome(
           !ribProfile.empty() && std::abs(ribProfile.back().h - h) <= 1e-6
           && std::abs(ribProfile.back().oneMinusCos - oneMinusCos) <= 1e-6)
         {
+          ribProfile.back().phi = std::max(ribProfile.back().phi, phi);
           continue;
         }
       }

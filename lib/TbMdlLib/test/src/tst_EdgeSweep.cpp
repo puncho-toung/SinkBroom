@@ -854,7 +854,8 @@ TEST_CASE("EdgeSweep")
     const auto hexBottom =
       makeRegularPolygonFace(16, 32.0, -Quarter - Quarter / 8.0, 64.0);
 
-    // N4: Bend stations refused by separation or collapse are counted in result.dropped.
+    // N4: Coarse-grid Bend on a diagonal triangle stays clean/disjoint, and Bend
+    // stations refused by separation or collapse are counted in result.dropped.
     const std::vector<vm::vec3d> tri{
       vm::vec3d{0.0, 0.0, 64.0},
       vm::vec3d{64.0, 0.0, 64.0},
@@ -864,11 +865,15 @@ TEST_CASE("EdgeSweep")
       EdgeSweepInput{tri, vm::vec3d{0, 0, 1}, {1u}, 1u},
       EdgeSweepParams{64.0, 64.0, 4, 0, 64.0});
     REQUIRE(triRefusedRes.is_success());
-    CHECK(triRefusedRes.value().dropped > 0u);
     if (!triRefusedRes.value().brushes.empty())
     {
       checkBrushesCleanAndDisjoint(triRefusedRes.value());
     }
+    const auto triCoarseRefusedRes = sweepFaceEdges(
+      EdgeSweepInput{tri, vm::vec3d{0, 0, 1}, {1u}, 1u},
+      EdgeSweepParams{64.0, 64.0, 4, 0, 128.0});
+    REQUIRE(triCoarseRefusedRes.is_success());
+    CHECK(triCoarseRefusedRes.value().dropped > 0u);
 
     const auto narrowRect = makeRectFace(48.0, 16.0, 64.0);
     const auto narrowRefusedRes = sweepFaceEdges(

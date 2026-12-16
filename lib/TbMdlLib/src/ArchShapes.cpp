@@ -155,7 +155,16 @@ Chain pointedHalf(const double radius, const double closingAngle, const size_t p
   const auto apexAngle = std::acos(std::clamp(-(radius - 1.0) / radius, -1.0, 1.0));
 
   auto chain = Chain{withY(polar(center, radius, footAngle), 0.0)};
-  appendArc(chain, center, radius, footAngle, apexAngle, perTurn);
+  if (footAngle > Pi + 1e-9 && apexAngle < Pi - 1e-9)
+  {
+    appendArc(chain, center, radius, footAngle, Pi, perTurn);
+    chain.back() = vm::vec2d{-1.0, center.y()};
+    appendArc(chain, center, radius, Pi, apexAngle, perTurn);
+  }
+  else
+  {
+    appendArc(chain, center, radius, footAngle, apexAngle, perTurn);
+  }
   chain.back() = withX(chain.back(), 0.0);
   return chain;
 }
@@ -179,7 +188,16 @@ Chain batteredHorseshoeHalf(const double closingAngle, const size_t perTurn)
 
   auto chain = Chain{vm::vec2d{footX, 0.0}};
   appendSegment(chain, pMid, perTurn >= 720 ? size_t{16} : size_t{1});
-  appendArc(chain, center, 1.0, midAngle, HalfPi, perTurn);
+  if (midAngle > Pi + 1e-9)
+  {
+    appendArc(chain, center, 1.0, midAngle, Pi, perTurn);
+    chain.back() = vm::vec2d{-1.0, center.y()};
+    appendArc(chain, center, 1.0, Pi, HalfPi, perTurn);
+  }
+  else
+  {
+    appendArc(chain, center, 1.0, midAngle, HalfPi, perTurn);
+  }
   chain.back() = withX(chain.back(), 0.0);
   return chain;
 }
@@ -297,7 +315,16 @@ Chain ogeeHalf(
   const auto c2 = c1 + (r1 + r2) * vm::vec2d{-std::cos(g), std::sin(g)};
 
   auto chain = Chain{withY(polar(c1, r1, Pi + swellAngle), 0.0)};
-  appendArc(chain, c1, r1, Pi + swellAngle, Pi - g, perTurn);
+  if (swellAngle > 1e-9)
+  {
+    appendArc(chain, c1, r1, Pi + swellAngle, Pi, perTurn);
+    chain.back() = vm::vec2d{-1.0, c1.y()};
+    appendArc(chain, c1, r1, Pi, Pi - g, perTurn);
+  }
+  else
+  {
+    appendArc(chain, c1, r1, Pi + swellAngle, Pi - g, perTurn);
+  }
   appendArc(chain, c2, r2, -g, 0.0, perTurn);
   chain.back() = withX(chain.back(), 0.0);
   return chain;
