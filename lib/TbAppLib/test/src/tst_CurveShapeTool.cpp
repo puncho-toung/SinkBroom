@@ -26,6 +26,7 @@
 #include "gl/MaterialManager.h"
 #include "gl/OrthographicCamera.h"
 #include "gl/PerspectiveCamera.h"
+#include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
@@ -35,6 +36,7 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Picking.h"
+#include "mdl/Map_Selection.h"
 #include "mdl/PickResult.h"
 #include "mdl/Selection.h"
 #include "mdl/WorldNode.h"
@@ -1067,6 +1069,340 @@ TEST_CASE("CurveShapeTool")
 
     REQUIRE(tool.activate());
     CHECK_FALSE(controller2D.hoverPoint().has_value());
+  }
+
+  SECTION("brush-tracking inactive without selected brushes, active on any brush when >= 1 brush is selected")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushA = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-128.0, -128.0, 0.0}, {-16.0, 128.0, 64.0}}, "stone")
+      | kdl::value()};
+    auto* brushB = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{16.0, -128.0, 0.0}, {128.0, 128.0, 128.0}}, "stone")
+      | kdl::value()};
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, brushB}}}).empty());
+
+    auto cam3D = gl::PerspectiveCamera{
+      90.0f,
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{0.0f, -320.0f, 320.0f},
+      vm::normalize(vm::vec3f{0.0f, 320.0f, -256.0f}),
+      vm::normalize(vm::vec3f{0.0f, 256.0f, 320.0f})};
+
+    const auto click3D = [&](const vm::vec3d& target) {
+      const auto sp = worldToScreen(cam3D, viewport, target);
+      auto st = makeInputStateAt(cam3D, map, sp);
+      st.mouseDown(MouseButtons::Left);
+      const bool ok = controller3D.mouseClick(st);
+      st.mouseUp(MouseButtons::Left);
+      return ok;
+    };
+
+    // No brush selected -> brush-tracking inactive; 2nd click stays on 1st click's locked plane
+    mdl::deselectAll(map);
+    REQUIRE(tool.activate());
+    CHECK_FALSE(tool.isBrushTrackingActive());
+
+    REQUIRE(click3D({-64.0, 0.0, 64.0}));
+    REQUIRE(tool.points().size() == 1u);
+    CHECK(tool.points()[0].z() == Catch::Approx(64.0));
+
+    REQUIRE(click3D({64.0, 0.0, 128.0}));
+    REQUIRE(tool.points().size() == 2u);
+    CHECK(tool.points()[1].z() == Catch::Approx(64.0));
+    CHECK(tool.isCoplanar());
+
+    // Select ONLY brushA -> brush-tracking active and picks ANY brush (including unselected brushB)
+    tool.clearCurve();
+    mdl::selectNodes(map, {brushA});
+    CHECK(tool.isBrushTrackingActive());
+
+    // Hover over unselected brushB reports live brush hover point + normal
+    {
+      const auto spB = worldToScreen(cam3D, viewport, {64.0, 0.0, 128.0});
+      auto hoverSt = makeInputStateAt(cam3D, map, spB);
+      controller3D.mouseMove(hoverSt);
+      REQUIRE(controller3D.hoverPoint().has_value());
+      REQUIRE(controller3D.hoverNormal().has_value());
+      CHECK(controller3D.hoverOnBrush());
+      CHECK(controller3D.hoverPoint()->z() == Catch::Approx(128.0));
+      CHECK(controller3D.hoverNormal()->z() == Catch::Approx(1.0));
+    }
+
+    REQUIRE(click3D({-64.0, 0.0, 64.0}));
+    REQUIRE(click3D({64.0, 0.0, 128.0}));
+    REQUIRE(tool.points().size() == 2u);
+    CHECK(tool.points()[0].z() == Catch::Approx(64.0));
+    CHECK(tool.points()[1].z() == Catch::Approx(128.0));
+    CHECK_FALSE(tool.isCoplanar());
+  }
+
+  SECTION("brush-tracking snaps to face interior normal and vertex averaged incident normal")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* cube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0.0, 0.0, 0.0}, {128.0, 128.0, 128.0}}, "stone")
+      | kdl::value()};
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}}).empty());
+    mdl::selectNodes(map, {cube});
+
+    const auto camPos = vm::vec3f{-160.0f, -160.0f, 280.0f};
+    const auto camDir = vm::normalize(vm::vec3f{64.0f, 64.0f, 64.0f} - camPos);
+    const auto camRight = vm::normalize(vm::cross(camDir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+    const auto camUp = vm::normalize(vm::cross(camRight, camDir));
+    auto cam3D = gl::PerspectiveCamera{90.0f, 1.0f, 8000.0f, viewport, camPos, camDir, camUp};
+
+    const auto click3D = [&](const vm::vec3d& target) {
+      const auto sp = worldToScreen(cam3D, viewport, target);
+      auto st = makeInputStateAt(cam3D, map, sp);
+      REQUIRE(!st.pickResult().empty());
+      st.mouseDown(MouseButtons::Left);
+      const bool ok = controller3D.mouseClick(st);
+      st.mouseUp(MouseButtons::Left);
+      return ok;
+    };
+
+    REQUIRE(tool.activate());
+    REQUIRE(tool.isBrushTrackingActive());
+
+    // Click top face interior -> exact top face normal (0, 0, 1)
+    REQUIRE(click3D({64.0, 64.0, 128.0}));
+    REQUIRE(tool.points().size() == 1u);
+    CHECK(tool.points()[0].x() == Catch::Approx(64.0));
+    CHECK(tool.points()[0].y() == Catch::Approx(64.0));
+    CHECK(tool.points()[0].z() == Catch::Approx(128.0));
+    CHECK(tool.pointNormalAt(0u).x() == Catch::Approx(0.0).margin(1e-4));
+    CHECK(tool.pointNormalAt(0u).y() == Catch::Approx(0.0).margin(1e-4));
+    CHECK(tool.pointNormalAt(0u).z() == Catch::Approx(1.0).margin(1e-4));
+
+    // Click right near corner vertex (0, 0, 128) -> snaps to exact vertex with averaged
+    // incident face normal normalize(-1, -1, 1)
+    REQUIRE(click3D({0.5, 0.5, 128.0}));
+    REQUIRE(tool.points().size() == 2u);
+    CHECK(tool.points()[1].x() == Catch::Approx(0.0).margin(1e-4));
+    CHECK(tool.points()[1].y() == Catch::Approx(0.0).margin(1e-4));
+    CHECK(tool.points()[1].z() == Catch::Approx(128.0).margin(1e-4));
+
+    const auto expectedVertexNormal = vm::normalize(vm::vec3d{-1.0, -1.0, 1.0});
+    const auto actualVertexNormal = tool.pointNormalAt(1u);
+    CHECK(actualVertexNormal.x() == Catch::Approx(expectedVertexNormal.x()).margin(1e-4));
+    CHECK(actualVertexNormal.y() == Catch::Approx(expectedVertexNormal.y()).margin(1e-4));
+    CHECK(actualVertexNormal.z() == Catch::Approx(expectedVertexNormal.z()).margin(1e-4));
+    CHECK_FALSE(tool.isCoplanar());
+
+    // Orthogonal extrusion builds valid brush(es) extending along the vertex normal
+    tool.commitExtrudeHeight(0.0, 32.0);
+    CHECK(tool.hasBrushes());
+    CHECK(tool.builtBrushCount() >= 1u);
+    CHECK(tool.skippedBrushCount() == 0u);
+  }
+
+  SECTION("non-coplanar multi-face curve tracking builds valid positive-volume brushes")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* cube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0.0, 0.0, 0.0}, {128.0, 128.0, 128.0}}, "stone")
+      | kdl::value()};
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}}).empty());
+    mdl::selectNodes(map, {cube});
+
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setCornerStyle(CurveCornerStyle::Square);
+
+    const auto topPlane = vm::plane3d{vm::vec3d{0.0, 0.0, 128.0}, vm::vec3d{0.0, 0.0, 1.0}};
+    const auto frontPlane = vm::plane3d{vm::vec3d{0.0, 0.0, 0.0}, vm::vec3d{0.0, -1.0, 0.0}};
+    const auto foldNormal = vm::normalize(vm::vec3d{0.0, -1.0, 1.0});
+
+    REQUIRE(tool.addPoint({64.0, 96.0, 128.0}, topPlane, vm::vec3d{0.0, 0.0, 1.0}));
+    REQUIRE(tool.addPoint({64.0, 0.0, 128.0}, topPlane, foldNormal));
+    REQUIRE(tool.addPoint({64.0, 0.0, 32.0}, frontPlane, vm::vec3d{0.0, -1.0, 0.0}));
+
+    CHECK_FALSE(tool.isCoplanar());
+    CHECK(tool.bandGeometry().polygons3D.size() == 2u);
+
+    // Flat ribbon pick works on both the top segment and the vertical wall segment
+    CHECK(tool.pickFlatBand(vm::ray3d{{64.0, 48.0, 256.0}, {0.0, 0.0, -1.0}}).has_value());
+    CHECK(tool.pickFlatBand(vm::ray3d{{64.0, -128.0, 64.0}, {0.0, 1.0, 0.0}}).has_value());
+
+    tool.commitExtrudeHeight(0.0, 32.0);
+    REQUIRE(tool.hasBrushes());
+    CHECK(tool.builtBrushCount() >= 2u);
+    CHECK(tool.skippedBrushCount() == 0u);
+
+    setPref(Preferences::GroupBrushesCreatedByShapeTool, false);
+    REQUIRE(tool.commitBrushes());
+    REQUIRE(map.selection().brushes.size() >= 2u);
+    for (const auto* createdBrush : map.selection().brushes)
+    {
+      CHECK(createdBrush->brush().faceCount() >= 4u);
+      const auto sz = createdBrush->logicalBounds().size();
+      CHECK(sz.x() > 1.0);
+      CHECK(sz.y() > 1.0);
+      CHECK(sz.z() > 1.0);
+    }
+  }
+
+  SECTION("extrusion orientations Orthogonal, X, Y, Z extrude along exact expected axes")
+  {
+    setPref(Preferences::GroupBrushesCreatedByShapeTool, false);
+    map.grid().setSize(1); // Grid 2 (fine, un-quantized band offsets on tilted plane)
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setCornerStyle(CurveCornerStyle::Square);
+
+    // 45-degree sloped plane with normal (1, 0, 1)/sqrt(2)
+    const auto rampNormal = vm::normalize(vm::vec3d{1.0, 0.0, 1.0});
+    const auto rampPlane = vm::plane3d{vm::vec3d{0.0, 0.0, 0.0}, rampNormal};
+    const double halfWidthProj = 16.0 * std::sqrt(0.5); // ~11.3137
+
+    const auto commitAndGetBounds = [&](const CurveExtrudeOrientation orient) {
+      tool.clearCurve();
+      tool.setExtrudeOrientation(orient);
+      REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, rampPlane));
+      REQUIRE(tool.addPoint({0.0, 128.0, 0.0}, rampPlane));
+      tool.commitExtrudeHeight(0.0, 32.0);
+      REQUIRE(tool.hasBrushes());
+      REQUIRE(tool.builtBrushCount() == 1u);
+      REQUIRE(tool.commitBrushes());
+      REQUIRE(map.selection().brushes.size() == 1u);
+      const auto bounds = map.selection().brushes.front()->logicalBounds();
+      map.undoCommand();
+      return bounds;
+    };
+
+    // Orthogonal: extends along (+1, 0, +1)/sqrt(2) by 32
+    {
+      const auto b = commitAndGetBounds(CurveExtrudeOrientation::Orthogonal);
+      CHECK(b.min.x() == Catch::Approx(-halfWidthProj).margin(0.5));
+      CHECK(b.max.x() == Catch::Approx(halfWidthProj + 32.0 * std::sqrt(0.5)).margin(0.5));
+      CHECK(b.min.z() == Catch::Approx(-halfWidthProj).margin(0.5));
+      CHECK(b.max.z() == Catch::Approx(halfWidthProj + 32.0 * std::sqrt(0.5)).margin(0.5));
+    }
+
+    // X: extends strictly along +X by 32 (Z unchanged)
+    {
+      const auto b = commitAndGetBounds(CurveExtrudeOrientation::X);
+      CHECK(b.max.x() == Catch::Approx(halfWidthProj + 32.0).margin(0.5));
+      CHECK(b.max.z() == Catch::Approx(halfWidthProj).margin(0.5));
+    }
+
+    // Z: extends strictly along +Z by 32 (X unchanged)
+    {
+      const auto b = commitAndGetBounds(CurveExtrudeOrientation::Z);
+      CHECK(b.max.z() == Catch::Approx(halfWidthProj + 32.0).margin(0.5));
+      CHECK(b.max.x() == Catch::Approx(halfWidthProj).margin(0.5));
+    }
+
+    // Y on vertical XZ plane (normal = +Y): extends strictly along +Y by 32
+    {
+      tool.clearCurve();
+      tool.setExtrudeOrientation(CurveExtrudeOrientation::Y);
+      const auto xzPlane = vm::plane3d{vm::vec3d{0.0, 0.0, 0.0}, vm::vec3d{0.0, 1.0, 0.0}};
+      REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xzPlane));
+      REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xzPlane));
+      tool.commitExtrudeHeight(0.0, 32.0);
+      REQUIRE(tool.hasBrushes());
+      REQUIRE(tool.commitBrushes());
+      REQUIRE(map.selection().brushes.size() == 1u);
+      const auto b = map.selection().brushes.front()->logicalBounds();
+      CHECK(b.min.y() == Catch::Approx(0.0).margin(1e-3));
+      CHECK(b.max.y() == Catch::Approx(32.0).margin(1e-3));
+      map.undoCommand();
+    }
+
+    // Degenerate parallel extrusion (X on horizontal XY plane): skips gracefully without crash
+    {
+      tool.clearCurve();
+      const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+      REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+      REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+      tool.setExtrudeOrientation(CurveExtrudeOrientation::X);
+      tool.commitExtrudeHeight(0.0, 32.0);
+      CHECK_FALSE(tool.hasBrushes());
+      CHECK(tool.builtBrushCount() == 0u);
+      CHECK(tool.skippedBrushCount() == 1u);
+    }
+  }
+
+  SECTION("mouse wheel adjusts width and Shift+Scroll cycles extrusion orientation")
+  {
+    auto cam3D = gl::PerspectiveCamera{
+      90.0f,
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{64.0f, -200.0f, 200.0f},
+      vm::normalize(vm::vec3f{0.0f, 200.0f, -200.0f}),
+      vm::normalize(vm::vec3f{0.0f, 200.0f, 200.0f})};
+
+    const auto makeScrollInput =
+      [&](const float scrollX, const float scrollY, const ModifierKeyState mods) {
+        auto st = makeInputStateAt(cam3D, map, vm::vec2f{400.0f, 300.0f});
+        st.setModifierKeys(mods);
+        st.scroll(ScrollSource::Mouse, scrollX, scrollY, 3.0f);
+        return st;
+      };
+
+    // Inactive controller must never consume scroll
+    CHECK_FALSE(controller3D.handleMouseScroll(
+      makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift)));
+
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setExtrudeOrientation(CurveExtrudeOrientation::Orthogonal);
+
+    // Idle with no points + plain scroll: does not consume (camera zoom stays free)
+    CHECK_FALSE(controller3D.handleMouseScroll(
+      makeScrollInput(0.0f, 3.0f, ModifierKeys::None)));
+    CHECK(tool.parameters().width == Catch::Approx(32.0));
+
+    // Shift+Scroll cycles Orthogonal -> X -> Y -> Z -> Orthogonal
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::X);
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::Y);
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::Z);
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::Orthogonal);
+
+    // Negative Shift+Scroll cycles backwards Orthogonal -> Z
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, -3.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::Z);
+
+    // Qt/Windows Shift+Wheel horizontal axis swap fallback (scrollY == 0, scrollX != 0)
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(3.0f, 0.0f, ModifierKeys::Shift)));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::Orthogonal);
+
+    // With live points, plain Wheel adjusts width by grid step (16) and accumulates fractions
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 1.5f, ModifierKeys::None)));
+    CHECK(tool.parameters().width == Catch::Approx(32.0));
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, 1.5f, ModifierKeys::None)));
+    CHECK(tool.parameters().width == Catch::Approx(48.0));
+
+    CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, -3.0f, ModifierKeys::None)));
+    CHECK(tool.parameters().width == Catch::Approx(32.0));
+
+    // Wheel also works during an active Shift+Drag extrusion
+    const auto bandSp = worldToScreen(cam3D, viewport, {64.0, 0.0, 0.0});
+    auto dragStart = makeInputStateAt(cam3D, map, bandSp);
+    dragStart.mouseDown(MouseButtons::Left);
+    dragStart.setModifierKeys(ModifierKeys::Shift);
+    auto tracker = controller3D.acceptMouseDrag(dragStart);
+    REQUIRE(tracker != nullptr);
+
+    tracker->mouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift));
+    CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::X);
+    tracker->mouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::None));
+    CHECK(tool.parameters().width == Catch::Approx(48.0));
+    tracker->cancel();
   }
 }
 

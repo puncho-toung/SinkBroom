@@ -30,6 +30,7 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Grid.h"
 #include "mdl/Map.h"
+#include "mdl/Selection.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "ui/MapDocument.h"
@@ -172,9 +173,67 @@ void CurveShapeTool::setFacesPer90(const size_t facesPer90)
   refreshViews();
 }
 
+void CurveShapeTool::setExtrudeOrientation(const CurveExtrudeOrientation orientation)
+{
+  if (m_params.extrudeOrientation == orientation)
+  {
+    return;
+  }
+
+  m_params.extrudeOrientation = orientation;
+  rebuildPreviewBrushesOnly();
+  parametersDidChangeNotifier();
+  refreshViews();
+}
+
+void CurveShapeTool::cycleExtrudeOrientation(const int delta)
+{
+  if (delta == 0)
+  {
+    return;
+  }
+
+  constexpr int Count = 4;
+  const int current = static_cast<int>(m_params.extrudeOrientation);
+  const int next = ((current + delta) % Count + Count) % Count;
+  setExtrudeOrientation(static_cast<CurveExtrudeOrientation>(next));
+}
+
 const std::vector<vm::vec3d>& CurveShapeTool::points() const
 {
   return m_points;
+}
+
+const std::vector<vm::vec3d>& CurveShapeTool::pointNormals() const
+{
+  return m_pointNormals;
+}
+
+vm::vec3d CurveShapeTool::pointNormalAt(const size_t index) const
+{
+  if (index < m_pointNormals.size())
+  {
+    const double len = vm::length(m_pointNormals[index]);
+    if (len > EpsDistance)
+    {
+      return m_pointNormals[index] / len;
+    }
+  }
+  if (m_plane && vm::length(m_plane->normal) > EpsDistance)
+  {
+    return vm::normalize(m_plane->normal);
+  }
+  return vm::vec3d{0.0, 0.0, 1.0};
+}
+
+bool CurveShapeTool::isCoplanar() const
+{
+  return m_isCoplanar;
+}
+
+bool CurveShapeTool::isBrushTrackingActive() const
+{
+  return m_document.map().selection().hasBrushes();
 }
 
 bool CurveShapeTool::closed() const
@@ -200,6 +259,61 @@ bool CurveShapeTool::isExtruded() const
 const CurveBandGeometry& CurveShapeTool::bandGeometry() const
 {
   return m_band;
+}
+
+const std::vector<CurveSurfacePiece>& CurveShapeTool::surfacePieces() const
+{
+  return m_surfacePieces;
+}
+
+vm::vec3d CurveShapeTool::activeExtrudeDirection(
+  const std::optional<vm::vec3d>& nearPoint) const
+{
+  if (m_params.extrudeOrientation != CurveExtrudeOrientation::Orthogonal)
+  {
+    return curveExtrudeDirection(m_params.extrudeOrientation, vm::vec3d{0.0, 0.0, 1.0});
+  }
+
+  if (m_isCoplanar && m_plane)
+  {
+    return curveExtrudeDirection(CurveExtrudeOrientation::Orthogonal, m_plane->normal);
+  }
+
+  if (nearPoint && !m_points.empty())
+  {
+    size_t bestIdx = 0u;
+    double bestDistSq = std::numeric_limits<double>::max();
+    for (size_t i = 0u; i < m_points.size(); ++i)
+    {
+      const double dSq = vm::squared_distance(m_points[i], *nearPoint);
+      if (dSq < bestDistSq)
+      {
+        bestDistSq = dSq;
+        bestIdx = i;
+      }
+    }
+    return pointNormalAt(bestIdx);
+  }
+
+  if (!m_pointNormals.empty())
+  {
+    auto sum = vm::vec3d::zero();
+    for (const auto& n : m_pointNormals)
+    {
+      sum = sum + n;
+    }
+    if (vm::length(sum) > EpsDistance)
+    {
+      return vm::normalize(sum);
+    }
+    return pointNormalAt(0u);
+  }
+
+  if (m_plane)
+  {
+    return curveExtrudeDirection(CurveExtrudeOrientation::Orthogonal, m_plane->normal);
+  }
+  return vm::vec3d{0.0, 0.0, 1.0};
 }
 
 size_t CurveShapeTool::builtBrushCount() const
@@ -233,7 +347,10 @@ void CurveShapeTool::setFarClickHint(const bool hint)
   refreshViews();
 }
 
-bool CurveShapeTool::addPoint(const vm::vec3d& point, const vm::plane3d& plane)
+bool CurveShapeTool::addPoint(
+  const vm::vec3d& point,
+  const vm::plane3d& plane,
+  const std::optional<vm::vec3d> surfaceNormal)
 {
   if (m_closed)
   {
@@ -252,8 +369,28 @@ bool CurveShapeTool::addPoint(const vm::vec3d& point, const vm::plane3d& plane)
   {
     m_plane = plane;
   }
-  const auto coplanarPoint = m_plane->project_point(point);
-  m_points.push_back(coplanarPoint);
+
+  if (surfaceNormal)
+  {
+    const double nLen = vm::length(*surfaceNormal);
+    const auto unitNormal = nLen > EpsDistance
+                              ? (*surfaceNormal / nLen)
+                              : (vm::length(plane.normal) > EpsDistance
+                                   ? vm::normalize(plane.normal)
+                                   : vm::vec3d{0.0, 0.0, 1.0});
+    m_points.push_back(point);
+    m_pointNormals.push_back(unitNormal);
+  }
+  else
+  {
+    const auto coplanarPoint = m_plane->project_point(point);
+    const auto unitNormal = vm::length(m_plane->normal) > EpsDistance
+                              ? vm::normalize(m_plane->normal)
+                              : vm::vec3d{0.0, 0.0, 1.0};
+    m_points.push_back(coplanarPoint);
+    m_pointNormals.push_back(unitNormal);
+  }
+
   m_needsExtrudeHint = false;
   m_farClickHint = false;
 
@@ -321,8 +458,15 @@ bool CurveShapeTool::removeLastPoint()
 
   auto prev = currentSnapshot();
   m_points.pop_back();
+  if (!m_pointNormals.empty())
+  {
+    m_pointNormals.pop_back();
+  }
   if (m_points.empty())
   {
+    m_pointNormals.clear();
+    m_surfacePieces.clear();
+    m_isCoplanar = true;
     m_plane.reset();
     m_extrudeHeight = 0.0;
   }
@@ -346,10 +490,13 @@ void CurveShapeTool::clearCurve()
 
   auto prev = currentSnapshot();
   m_points.clear();
+  m_pointNormals.clear();
   m_closed = false;
   m_plane.reset();
   m_extrudeHeight = 0.0;
   m_band = CurveBandGeometry{};
+  m_surfacePieces.clear();
+  m_isCoplanar = true;
   m_builtBrushCount = 0u;
   m_skippedBrushCount = 0u;
   m_needsExtrudeHint = false;
@@ -402,7 +549,7 @@ void CurveShapeTool::commitExtrudeHeight(
 
 std::optional<vm::vec3d> CurveShapeTool::pickFlatBand(const vm::ray3d& ray) const
 {
-  if (!m_plane || m_band.polygons2D.empty())
+  if (!m_plane)
   {
     return std::nullopt;
   }
@@ -410,13 +557,80 @@ std::optional<vm::vec3d> CurveShapeTool::pickFlatBand(const vm::ray3d& ray) cons
   double bestDist = std::numeric_limits<double>::max();
   std::optional<vm::vec3d> bestHit;
 
-  const auto testPlane = [&](const vm::plane3d& testPl) {
+  const auto testTriangle =
+    [&](const vm::vec3d& p0, const vm::vec3d& p1, const vm::vec3d& p2) {
+      if (const auto t = vm::intersect_ray_triangle(ray, p0, p1, p2))
+      {
+        const double dist = std::max(0.0, *t);
+        if (dist < bestDist)
+        {
+          bestDist = dist;
+          bestHit = vm::point_at_distance(ray, dist);
+        }
+      }
+    };
+
+  if (!m_isCoplanar)
+  {
+    if (m_surfacePieces.empty())
+    {
+      return std::nullopt;
+    }
+
+    for (const auto& piece : m_surfacePieces)
+    {
+      const size_t n = piece.baseVertices.size();
+      if (n < 3u || piece.vertexNormals.size() != n)
+      {
+        continue;
+      }
+
+      for (size_t j = 1u; j + 1u < n; ++j)
+      {
+        testTriangle(
+          piece.baseVertices[0], piece.baseVertices[j], piece.baseVertices[j + 1u]);
+      }
+
+      if (isExtruded())
+      {
+        auto top = std::vector<vm::vec3d>{};
+        top.reserve(n);
+        for (size_t i = 0u; i < n; ++i)
+        {
+          const auto dir =
+            curveExtrudeDirection(m_params.extrudeOrientation, piece.vertexNormals[i]);
+          top.push_back(piece.baseVertices[i] + m_extrudeHeight * dir);
+        }
+
+        for (size_t j = 1u; j + 1u < n; ++j)
+        {
+          testTriangle(top[0], top[j], top[j + 1u]);
+        }
+
+        for (size_t i = 0u; i < n; ++i)
+        {
+          const size_t next = (i + 1u) % n;
+          testTriangle(piece.baseVertices[i], piece.baseVertices[next], top[next]);
+          testTriangle(piece.baseVertices[i], top[next], top[i]);
+        }
+      }
+    }
+
+    return bestHit;
+  }
+
+  if (m_band.polygons2D.empty())
+  {
+    return std::nullopt;
+  }
+
+  const auto testPlane = [&](const vm::plane3d& testPl, const vm::vec3d& offset) {
     if (const auto t = vm::intersect_ray_plane(ray, testPl))
     {
       if (*t < bestDist)
       {
         const auto hitPt = vm::point_at_distance(ray, *t);
-        const auto hit2D = m_band.frame.to2D(hitPt);
+        const auto hit2D = m_band.frame.to2D(hitPt - offset);
         for (const auto& poly : m_band.polygons2D)
         {
           if (convexCcwContains(poly, hit2D))
@@ -430,44 +644,35 @@ std::optional<vm::vec3d> CurveShapeTool::pickFlatBand(const vm::ray3d& ray) cons
     }
   };
 
-  testPlane(m_band.frame.plane);
+  testPlane(m_band.frame.plane, vm::vec3d::zero());
   if (isExtruded())
   {
-    const auto capOrigin = m_band.frame.origin + m_extrudeHeight * m_band.frame.normal;
-    testPlane(vm::plane3d{capOrigin, m_band.frame.normal});
-
-    const double hMin = std::min(0.0, m_extrudeHeight);
-    const double hMax = std::max(0.0, m_extrudeHeight);
-    const auto testTriangle =
-      [&](const vm::vec3d& p0, const vm::vec3d& p1, const vm::vec3d& p2) {
-        if (const auto t = vm::intersect_ray_triangle(ray, p0, p1, p2))
-        {
-          const double dist = std::max(0.0, *t);
-          if (dist < bestDist)
-          {
-            bestDist = dist;
-            bestHit = vm::point_at_distance(ray, dist);
-          }
-        }
-      };
-
-    for (const auto& poly : m_band.polygons2D)
+    const auto extrudeDir =
+      curveExtrudeDirection(m_params.extrudeOrientation, m_band.frame.normal);
+    if (std::abs(vm::dot(m_band.frame.normal, extrudeDir)) >= 1e-4)
     {
-      const size_t n = poly.size();
-      if (n < 3u)
+      const auto extrudeOffset = m_extrudeHeight * extrudeDir;
+      const auto capOrigin = m_band.frame.origin + extrudeOffset;
+      testPlane(vm::plane3d{capOrigin, m_band.frame.normal}, extrudeOffset);
+
+      for (const auto& poly : m_band.polygons2D)
       {
-        continue;
-      }
-      for (size_t i = 0u; i < n; ++i)
-      {
-        const auto& pA = poly[i];
-        const auto& pB = poly[(i + 1u) % n];
-        const auto a0 = m_band.frame.to3D(pA, hMin);
-        const auto b0 = m_band.frame.to3D(pB, hMin);
-        const auto b1 = m_band.frame.to3D(pB, hMax);
-        const auto a1 = m_band.frame.to3D(pA, hMax);
-        testTriangle(a0, b0, b1);
-        testTriangle(a0, b1, a1);
+        const size_t n = poly.size();
+        if (n < 3u)
+        {
+          continue;
+        }
+        for (size_t i = 0u; i < n; ++i)
+        {
+          const auto& pA = poly[i];
+          const auto& pB = poly[(i + 1u) % n];
+          const auto a0 = m_band.frame.to3D(pA, 0.0);
+          const auto b0 = m_band.frame.to3D(pB, 0.0);
+          const auto b1 = b0 + extrudeOffset;
+          const auto a1 = a0 + extrudeOffset;
+          testTriangle(a0, b0, b1);
+          testTriangle(a0, b1, a1);
+        }
       }
     }
   }
@@ -574,12 +779,13 @@ void CurveShapeTool::clearRedoHistory()
 
 CurveShapeTool::StateSnapshot CurveShapeTool::currentSnapshot() const
 {
-  return StateSnapshot{m_points, m_closed, m_plane, m_extrudeHeight};
+  return StateSnapshot{m_points, m_pointNormals, m_closed, m_plane, m_extrudeHeight};
 }
 
 void CurveShapeTool::applySnapshot(const StateSnapshot& snapshot)
 {
   m_points = snapshot.points;
+  m_pointNormals = snapshot.pointNormals;
   m_closed = snapshot.closed;
   m_plane = snapshot.plane;
   m_extrudeHeight = snapshot.extrudeHeight;
@@ -600,13 +806,32 @@ void CurveShapeTool::rebuildGeometryAndPreview()
   if (!m_plane || m_points.size() < 2u)
   {
     m_band = CurveBandGeometry{};
+    m_surfacePieces.clear();
+    m_isCoplanar = true;
     m_builtBrushCount = 0u;
     m_skippedBrushCount = 0u;
     clearBrushes();
     return;
   }
 
-  m_band = buildCurveBandGeometry(m_points, m_closed, *m_plane, m_params, grid());
+  m_isCoplanar = isCoplanarCurve(m_points, m_pointNormals, *m_plane);
+  if (m_isCoplanar)
+  {
+    m_surfacePieces.clear();
+    m_band = buildCurveBandGeometry(m_points, m_closed, *m_plane, m_params, grid());
+  }
+  else
+  {
+    m_surfacePieces =
+      buildSurfaceTrackedCurveRibbon(m_points, m_pointNormals, m_closed, m_params);
+    m_band = CurveBandGeometry{};
+    m_band.frame = makeCurvePlaneFrame(*m_plane, m_points.front());
+    m_band.polygons3D.reserve(m_surfacePieces.size());
+    for (const auto& piece : m_surfacePieces)
+    {
+      m_band.polygons3D.push_back(piece.baseVertices);
+    }
+  }
   rebuildPreviewBrushesOnly();
 }
 
@@ -615,7 +840,7 @@ void CurveShapeTool::rebuildPreviewBrushesOnly()
   m_builtBrushCount = 0u;
   m_skippedBrushCount = 0u;
 
-  if (!m_plane || m_band.polygons2D.empty() || !isExtruded())
+  if (!m_plane || !isExtruded())
   {
     clearBrushes();
     return;
@@ -628,10 +853,63 @@ void CurveShapeTool::rebuildPreviewBrushesOnly()
     map.gameInfo().gameConfig.faceAttribsConfig.defaultUvAttributes,
     map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
 
-  const double hMin = std::min(0.0, m_extrudeHeight);
-  const double hMax = std::max(0.0, m_extrudeHeight);
   const auto& materialName = map.currentMaterialName();
   auto* material = map.materialManager().material(materialName);
+
+  if (!m_isCoplanar)
+  {
+    if (m_surfacePieces.empty())
+    {
+      clearBrushes();
+      return;
+    }
+
+    auto built = buildSurfaceTrackedCurveBrushes(
+      m_surfacePieces, m_params, m_extrudeHeight, builder, materialName);
+    m_skippedBrushCount = built.skippedCount;
+
+    auto brushNodes = std::vector<std::unique_ptr<mdl::BrushNode>>{};
+    brushNodes.reserve(built.brushes.size());
+    for (auto& brush : built.brushes)
+    {
+      if (material != nullptr)
+      {
+        for (auto& face : brush.faces())
+        {
+          face.setMaterial(material);
+        }
+      }
+      brushNodes.push_back(std::make_unique<mdl::BrushNode>(std::move(brush)));
+    }
+
+    m_builtBrushCount = brushNodes.size();
+    if (brushNodes.empty())
+    {
+      clearBrushes();
+    }
+    else
+    {
+      updateBrushes(std::move(brushNodes));
+    }
+    return;
+  }
+
+  if (m_band.polygons2D.empty())
+  {
+    clearBrushes();
+    return;
+  }
+
+  const auto extrudeDir =
+    curveExtrudeDirection(m_params.extrudeOrientation, m_band.frame.normal);
+  if (std::abs(vm::dot(m_band.frame.normal, extrudeDir)) < 1e-4)
+  {
+    m_skippedBrushCount = m_band.polygons2D.size();
+    clearBrushes();
+    return;
+  }
+
+  const auto extrudeOffset = m_extrudeHeight * extrudeDir;
 
   auto brushNodes = std::vector<std::unique_ptr<mdl::BrushNode>>{};
   brushNodes.reserve(m_band.polygons2D.size());
@@ -648,8 +926,9 @@ void CurveShapeTool::rebuildPreviewBrushesOnly()
     pts.reserve(poly2D.size() * 2u);
     for (const auto& p2 : poly2D)
     {
-      pts.push_back(m_band.frame.to3D(p2, hMin));
-      pts.push_back(m_band.frame.to3D(p2, hMax));
+      const auto basePt = m_band.frame.to3D(p2, 0.0);
+      pts.push_back(basePt);
+      pts.push_back(basePt + extrudeOffset);
     }
 
     builder.createBrush(pts, materialName)
@@ -680,10 +959,13 @@ void CurveShapeTool::rebuildPreviewBrushesOnly()
 void CurveShapeTool::resetAllState()
 {
   m_points.clear();
+  m_pointNormals.clear();
   m_closed = false;
   m_plane.reset();
   m_extrudeHeight = 0.0;
   m_band = CurveBandGeometry{};
+  m_surfacePieces.clear();
+  m_isCoplanar = true;
   m_builtBrushCount = 0u;
   m_skippedBrushCount = 0u;
   m_needsExtrudeHint = false;

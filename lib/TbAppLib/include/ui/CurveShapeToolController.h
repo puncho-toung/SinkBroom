@@ -38,6 +38,7 @@ private:
   std::optional<vm::vec3d> m_hoverPoint;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
+  float m_scrollAccumulator = 0.0f;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -52,6 +53,8 @@ public:
 
   void modifierKeyChange(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
+  void mouseScroll(const InputState& inputState) override;
+  bool handleMouseScroll(const InputState& inputState);
   bool mouseClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
@@ -72,8 +75,11 @@ class CurveShapeToolController3D : public ToolController
 private:
   CurveShapeTool& m_tool;
   std::optional<vm::vec3d> m_hoverPoint;
+  std::optional<vm::vec3d> m_hoverNormal;
+  bool m_hoverOnBrush = false;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
+  float m_scrollAccumulator = 0.0f;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -83,11 +89,15 @@ public:
   const Tool& tool() const override;
 
   const std::optional<vm::vec3d>& hoverPoint() const;
+  const std::optional<vm::vec3d>& hoverNormal() const;
+  bool hoverOnBrush() const;
   bool hoveringStartPoint() const;
   bool shiftHoverBand() const;
 
   void modifierKeyChange(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
+  void mouseScroll(const InputState& inputState) override;
+  bool handleMouseScroll(const InputState& inputState);
   bool mouseClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 

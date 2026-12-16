@@ -49,10 +49,12 @@
 #include "mdl/Selection.h"
 #include "prefs/Preferences.h"
 #include "ui/AssembleBrushTool.h"
+#include "ui/CurveShapeTool.h"
 #include "ui/DrawShapeToolExtensionManager.h"
 #include "ui/DrawShapeToolParameters.h"
 #include "ui/ImageUtils.h"
 #include "ui/MapDocument.h"
+#include "ui/MapViewToolBox.h"
 #include "ui/ViewConstants.h"
 
 #include "kd/overload.h"
@@ -86,6 +88,8 @@ constexpr std::array<BrushShapeSpec, 9> BrushShapeSpecs{{
   {DrawShapeToolExtensionKind::IcoSphere, "Ico Sphere", "ShapeTool_IcoSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D Ico sphere"},
   {DrawShapeToolExtensionKind::QuadSphere, "Quad Sphere", "ShapeTool_QuadSphere.svg", "Drag base footprint, move mouse for height, click or Enter to create a 3D flat-quad sphere"},
 }};
+
+constexpr size_t CurveSlotIndex = BrushShapeSpecs.size();
 
 size_t slotForKind(const std::optional<DrawShapeToolExtensionKind> kind)
 {
@@ -319,10 +323,29 @@ BrushToolPalette::BrushToolPalette(
   syncFromTool();
 }
 
+BrushToolPalette::BrushToolPalette(
+  MapDocument& document, MapViewToolBox& toolBox, QWidget* parent)
+  : QWidget{parent}
+  , m_document{document}
+  , m_tool{toolBox.assembleBrushTool()}
+  , m_toolBox{&toolBox}
+  , m_curveTool{&toolBox.curveShapeTool()}
+{
+  setMinimumWidth(250);
+  createGui();
+  connectObservers();
+  syncFromTool();
+}
+
 QToolButton* BrushToolPalette::shapeButton(
   const std::optional<DrawShapeToolExtensionKind> kind) const
 {
   return m_shapeButtons[slotForKind(kind)];
+}
+
+QToolButton* BrushToolPalette::curveButton() const
+{
+  return m_shapeButtons[CurveSlotIndex];
 }
 
 QPushButton* BrushToolPalette::applyButton() const
@@ -366,11 +389,48 @@ void BrushToolPalette::createGui()
 
     connect(btn, &QToolButton::clicked, this, [this, kind = spec.kind]() {
       m_tool.setShapeKind(kind);
+      if (m_toolBox && !m_toolBox->assembleBrushToolActive() && !m_toolBox->dragging())
+      {
+        m_toolBox->toggleTool(m_toolBox->assembleBrushTool());
+      }
+      syncFromTool();
       emit requestMapViewFocus();
     });
 
     shapeGrid->addWidget(btn, static_cast<int>(i / 3u), static_cast<int>(i % 3u));
     m_shapeButtons[i] = btn;
+  }
+
+  {
+    auto* curveBtn = new QToolButton{shapesGroup};
+    curveBtn->setObjectName("curveShapeButton");
+    curveBtn->setText(tr("Curve"));
+    curveBtn->setToolTip(tr(
+      "Click to place curve points (tracks along brushes when a brush is selected); "
+      "Shift+Drag to extrude"));
+    curveBtn->setIcon(loadSVGIcon("CurveShapeTool.svg"));
+    curveBtn->setIconSize(QSize{20, 20});
+    curveBtn->setToolButtonStyle(Qt::ToolButtonTextUnderIcon);
+    curveBtn->setCheckable(true);
+    curveBtn->setAutoRaise(true);
+    curveBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    curveBtn->setFocusPolicy(Qt::NoFocus);
+    curveBtn->setEnabled(m_curveTool != nullptr);
+
+    connect(curveBtn, &QToolButton::clicked, this, [this]() {
+      if (m_toolBox && !m_toolBox->curveShapeToolActive())
+      {
+        m_toolBox->toggleCurveShapeTool();
+      }
+      syncFromTool();
+      emit requestMapViewFocus();
+    });
+
+    shapeGrid->addWidget(
+      curveBtn,
+      static_cast<int>(CurveSlotIndex / 3u),
+      static_cast<int>(CurveSlotIndex % 3u));
+    m_shapeButtons[CurveSlotIndex] = curveBtn;
   }
 
   m_paramStack = new QStackedWidget{this};
@@ -762,15 +822,15 @@ void BrushToolPalette::createGui()
     m_archSpandrelCheck = new QCheckBox{tr("Spandrel"), page};
     m_archSpandrelCheck->setFocusPolicy(Qt::NoFocus);
 
-    form->addRow(tr("Axis"), m_archAxisCombo);
-    form->addRow(tr("Sides"), m_archSidesSpin);
-    form->addRow(tr("Alignment"), m_archCircleModeCombo);
     addLabeledRow(
       *form,
       page,
       tr("Preset"),
       m_archPresetCombo,
       tr("Select an architectural arch preset"));
+    form->addRow(tr("Axis"), m_archAxisCombo);
+    form->addRow(tr("Sides"), m_archSidesSpin);
+    form->addRow(tr("Alignment"), m_archCircleModeCombo);
     form->addRow(tr("Thickness"), m_archThicknessSpin);
     m_archThicknessRow = form->rowCount() - 1;
     form->addRow(m_archSpandrelCheck);
@@ -1193,6 +1253,134 @@ void BrushToolPalette::createGui()
       *m_quadSphereSubdivisionsSpin, [this]() { emit requestMapViewFocus(); }};
   }
 
+  // Page 9: Curve Parameters
+  {
+    auto* page = new QGroupBox{tr("Curve Parameters"), m_paramStack};
+    auto* form = new QFormLayout{page};
+
+    m_curveWidthSpin = new QDoubleSpinBox{page};
+    m_curveWidthSpin->setObjectName("curveWidthSpin");
+    m_curveWidthSpin->setRange(1.0, 4096.0);
+    m_curveWidthSpin->setDecimals(1);
+    m_curveWidthSpin->setSingleStep(8.0);
+    m_curveWidthSpin->setValue(32.0);
+    m_curveWidthSpin->setToolTip(
+      tr("Full width of the generated curve band in world units (Wheel adjusts width)"));
+
+    m_curveCornerStyleCombo = new QComboBox{page};
+    m_curveCornerStyleCombo->setObjectName("curveCornerStyleCombo");
+    m_curveCornerStyleCombo->setFocusPolicy(Qt::NoFocus);
+    m_curveCornerStyleCombo->addItem(
+      tr("Square"), static_cast<int>(CurveCornerStyle::Square));
+    m_curveCornerStyleCombo->addItem(
+      tr("Rounded"), static_cast<int>(CurveCornerStyle::Rounded));
+    m_curveCornerStyleCombo->setToolTip(
+      tr("Corner geometry: Square mitres or Rounded arcs fanned from the inner corner"));
+
+    m_curveFacesPer90Spin = new QSpinBox{page};
+    m_curveFacesPer90Spin->setObjectName("curveFacesPer90Spin");
+    m_curveFacesPer90Spin->setRange(1, 16);
+    m_curveFacesPer90Spin->setValue(4);
+    m_curveFacesPer90Spin->setToolTip(
+      tr("Number of wedge brushes per 90-degree rounded bend"));
+
+    m_curveExtrudeOrientationCombo = new QComboBox{page};
+    m_curveExtrudeOrientationCombo->setObjectName("curveExtrudeOrientationCombo");
+    m_curveExtrudeOrientationCombo->setFocusPolicy(Qt::NoFocus);
+    m_curveExtrudeOrientationCombo->addItem(
+      tr("Orthogonal"), static_cast<int>(CurveExtrudeOrientation::Orthogonal));
+    m_curveExtrudeOrientationCombo->addItem(
+      tr("X"), static_cast<int>(CurveExtrudeOrientation::X));
+    m_curveExtrudeOrientationCombo->addItem(
+      tr("Y"), static_cast<int>(CurveExtrudeOrientation::Y));
+    m_curveExtrudeOrientationCombo->addItem(
+      tr("Z"), static_cast<int>(CurveExtrudeOrientation::Z));
+    m_curveExtrudeOrientationCombo->setToolTip(
+      tr("Extrusion orientation relative to the curve (Shift+Wheel cycles)"));
+
+    m_curveClearButton = new QPushButton{tr("Clear"), page};
+    m_curveClearButton->setObjectName("curveClearButton");
+    m_curveClearButton->setFocusPolicy(Qt::NoFocus);
+    m_curveClearButton->setToolTip(tr("Clear the current curve points and preview"));
+
+    auto* hint = new QLabel{
+      tr("Click to place points (tracks along any brush while at least one brush is "
+         "selected). Shift+Drag extrudes, Wheel adjusts width, Shift+Wheel cycles "
+         "extrusion axis, Enter commits."),
+      page};
+    hint->setWordWrap(true);
+
+    form->addRow(tr("Width"), m_curveWidthSpin);
+    form->addRow(tr("Corners"), m_curveCornerStyleCombo);
+    form->addRow(tr("Faces / 90\u00B0"), m_curveFacesPer90Spin);
+    form->addRow(tr("Extrusion"), m_curveExtrudeOrientationCombo);
+    form->addRow(m_curveClearButton);
+    form->addRow(hint);
+    m_paramStack->addWidget(page);
+
+    connect(
+      m_curveWidthSpin,
+      QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+      this,
+      [this](const double val) {
+        if (m_curveTool)
+        {
+          m_curveTool->setWidth(val);
+        }
+      });
+    new SpinBoxFocusReturnFilter{
+      *m_curveWidthSpin, [this]() { emit requestMapViewFocus(); }};
+
+    connect(
+      m_curveCornerStyleCombo,
+      QOverload<int>::of(&QComboBox::currentIndexChanged),
+      this,
+      [this](const int idx) {
+        if (m_curveTool && idx >= 0)
+        {
+          const auto style = static_cast<CurveCornerStyle>(
+            m_curveCornerStyleCombo->itemData(idx).toInt());
+          m_curveTool->setCornerStyle(style);
+        }
+        emit requestMapViewFocus();
+      });
+
+    connect(
+      m_curveFacesPer90Spin,
+      QOverload<int>::of(&QSpinBox::valueChanged),
+      this,
+      [this](const int val) {
+        if (m_curveTool && val >= 1)
+        {
+          m_curveTool->setFacesPer90(static_cast<size_t>(val));
+        }
+      });
+    new SpinBoxFocusReturnFilter{
+      *m_curveFacesPer90Spin, [this]() { emit requestMapViewFocus(); }};
+
+    connect(
+      m_curveExtrudeOrientationCombo,
+      QOverload<int>::of(&QComboBox::currentIndexChanged),
+      this,
+      [this](const int idx) {
+        if (m_curveTool && idx >= 0)
+        {
+          const auto orientation = static_cast<CurveExtrudeOrientation>(
+            m_curveExtrudeOrientationCombo->itemData(idx).toInt());
+          m_curveTool->setExtrudeOrientation(orientation);
+        }
+        emit requestMapViewFocus();
+      });
+
+    connect(m_curveClearButton, &QPushButton::clicked, this, [this]() {
+      if (m_curveTool)
+      {
+        m_curveTool->clearCurve();
+      }
+      emit requestMapViewFocus();
+    });
+  }
+
   m_groupCheck = new QCheckBox{tr("Group Multi-Brush Shapes"), this};
   m_groupCheck->setFocusPolicy(Qt::NoFocus);
   m_groupCheck->setToolTip(
@@ -1226,6 +1414,22 @@ void BrushToolPalette::connectObservers()
     m_tool.extensionManager().parameters().parametersDidChangeNotifier.connect([this]() {
       syncFromTool();
     });
+  if (m_curveTool)
+  {
+    m_notifierConnection += m_curveTool->parametersDidChangeNotifier.connect([this]() {
+      syncFromTool();
+    });
+    m_notifierConnection += m_curveTool->toolWillBeDestroyedNotifier.connect([this]() {
+      m_curveTool = nullptr;
+    });
+  }
+  if (m_toolBox)
+  {
+    m_notifierConnection +=
+      m_toolBox->toolActivatedNotifier.connect([this](Tool&) { syncFromTool(); });
+    m_notifierConnection +=
+      m_toolBox->toolDeactivatedNotifier.connect([this](Tool&) { syncFromTool(); });
+  }
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     [this](const mdl::SelectionChange&) { syncFromTool(); });
   m_notifierConnection +=
@@ -1243,7 +1447,9 @@ void BrushToolPalette::preferenceDidChange(const std::filesystem::path& path)
 
 void BrushToolPalette::syncFromTool()
 {
-  const size_t slot = slotForKind(m_tool.shapeKind());
+  const bool curveActive = m_toolBox && m_toolBox->curveShapeToolActive();
+  const size_t brushSlot = slotForKind(m_tool.shapeKind());
+  const size_t slot = curveActive ? CurveSlotIndex : brushSlot;
   for (size_t i = 0u; i < m_shapeButtons.size(); ++i)
   {
     if (m_shapeButtons[i])
@@ -1469,6 +1675,25 @@ void BrushToolPalette::syncFromTool()
       static_cast<int>(params.quadSphereSubdivisions()));
   }
 
+  if (m_curveTool && m_curveWidthSpin && m_curveCornerStyleCombo && m_curveFacesPer90Spin
+      && m_curveExtrudeOrientationCombo)
+  {
+    const auto& curveParams = m_curveTool->parameters();
+    const QSignalBlocker b1{m_curveWidthSpin};
+    const QSignalBlocker b2{m_curveCornerStyleCombo};
+    const QSignalBlocker b3{m_curveFacesPer90Spin};
+    const QSignalBlocker b4{m_curveExtrudeOrientationCombo};
+    m_curveWidthSpin->setValue(curveParams.width);
+    m_curveCornerStyleCombo->setCurrentIndex(
+      m_curveCornerStyleCombo->findData(static_cast<int>(curveParams.cornerStyle)));
+    m_curveFacesPer90Spin->setValue(static_cast<int>(curveParams.facesPer90));
+    m_curveFacesPer90Spin->setEnabled(
+      curveParams.cornerStyle == CurveCornerStyle::Rounded);
+    m_curveExtrudeOrientationCombo->setCurrentIndex(
+      m_curveExtrudeOrientationCombo->findData(
+        static_cast<int>(curveParams.extrudeOrientation)));
+  }
+
   if (m_groupCheck)
   {
     const QSignalBlocker b{m_groupCheck};
@@ -1477,11 +1702,20 @@ void BrushToolPalette::syncFromTool()
 
   if (m_applyButton)
   {
-    const bool hasNodes = m_document.map().selection().hasNodes();
-    m_applyButton->setEnabled(hasNodes);
-    const char* shapeLabel =
-      m_tool.shapeKind() ? BrushShapeSpecs[slot].label : "Cuboid";
-    m_applyButton->setText(tr("Apply %1 to Selection").arg(tr(shapeLabel)));
+    if (curveActive)
+    {
+      m_applyButton->setVisible(false);
+      m_applyButton->setEnabled(false);
+    }
+    else
+    {
+      m_applyButton->setVisible(true);
+      const bool hasNodes = m_document.map().selection().hasNodes();
+      m_applyButton->setEnabled(hasNodes);
+      const char* shapeLabel =
+        m_tool.shapeKind() ? BrushShapeSpecs[brushSlot].label : "Cuboid";
+      m_applyButton->setText(tr("Apply %1 to Selection").arg(tr(shapeLabel)));
+    }
   }
 }
 

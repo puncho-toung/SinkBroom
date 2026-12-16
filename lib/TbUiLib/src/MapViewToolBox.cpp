@@ -380,6 +380,11 @@ void MapViewToolBox::toggleAssembleBrushTool()
 {
   if (canToggleAssembleBrushTool())
   {
+    if (curveShapeToolActive())
+    {
+      toggleTool(curveShapeTool());
+      return;
+    }
     toggleTool(assembleBrushTool());
   }
 }

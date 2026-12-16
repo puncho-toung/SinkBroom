@@ -193,7 +193,8 @@ void ActionManager::createViewActions()
     [](auto& context) { context.mapView().assembleBrush(); },
     [](const auto& context) {
       return context.hasDocument()
-             && context.mapWindow().toolBox().assembleBrushToolActive();
+             && (context.mapWindow().toolBox().assembleBrushToolActive()
+                 || context.mapWindow().toolBox().curveShapeToolActive());
     },
   });
   addAction(Action{
@@ -1771,7 +1772,8 @@ void ActionManager::createToolsMenu()
     },
     [](const auto& context) {
       return context.hasDocument()
-             && context.mapWindow().toolBox().assembleBrushToolActive();
+             && (context.mapWindow().toolBox().assembleBrushToolActive()
+                 || context.mapWindow().toolBox().curveShapeToolActive());
     },
     std::filesystem::path{"BrushTool.svg"},
   }));
@@ -2754,7 +2756,6 @@ void ActionManager::createToolbar()
   m_toolBar.addItem(existingAction("Controls/Map view/Deactivate current tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Brush Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Bezier Patch Tool"));
-  m_toolBar.addItem(existingAction("Menu/Edit/Tools/Curve Shape Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Clip Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Vertex Tool"));
   m_toolBar.addItem(existingAction("Menu/Edit/Tools/Edge Tool"));

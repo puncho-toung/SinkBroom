@@ -158,6 +158,21 @@ void CurveShapeToolPage::createGui()
   m_facesPer90Spin->setToolTip(
     tr("Number of wedge brushes per 90-degree rounded bend (scales with bend angle)"));
 
+  auto* extrudeLabel = new QLabel{tr("Extrusion"), this};
+  m_extrudeOrientationCombo = new QComboBox{this};
+  m_extrudeOrientationCombo->setObjectName("curveExtrudeOrientationCombo");
+  m_extrudeOrientationCombo->setFocusPolicy(Qt::NoFocus);
+  m_extrudeOrientationCombo->addItem(
+    tr("Orthogonal"), static_cast<int>(CurveExtrudeOrientation::Orthogonal));
+  m_extrudeOrientationCombo->addItem(
+    tr("X"), static_cast<int>(CurveExtrudeOrientation::X));
+  m_extrudeOrientationCombo->addItem(
+    tr("Y"), static_cast<int>(CurveExtrudeOrientation::Y));
+  m_extrudeOrientationCombo->addItem(
+    tr("Z"), static_cast<int>(CurveExtrudeOrientation::Z));
+  m_extrudeOrientationCombo->setToolTip(
+    tr("Extrusion orientation relative to the curve (Shift+Wheel cycles)"));
+
   m_groupCheck = new QCheckBox{tr("Group brushes"), this};
   m_groupCheck->setFocusPolicy(Qt::NoFocus);
   m_groupCheck->setChecked(pref(Preferences::GroupBrushesCreatedByShapeTool));
@@ -183,6 +198,11 @@ void CurveShapeToolPage::createGui()
     QOverload<int>::of(&QSpinBox::valueChanged),
     this,
     &CurveShapeToolPage::facesPer90Changed);
+  connect(
+    m_extrudeOrientationCombo,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    &CurveShapeToolPage::extrudeOrientationChanged);
   connect(m_groupCheck, &QCheckBox::toggled, this, &CurveShapeToolPage::groupChanged);
   connect(
     m_clearButton, &QAbstractButton::clicked, this, &CurveShapeToolPage::clearClicked);
@@ -206,6 +226,10 @@ void CurveShapeToolPage::createGui()
   layout->addSpacing(LayoutConstants::NarrowHMargin);
   layout->addWidget(m_facesPer90Spin, 0, Qt::AlignVCenter);
   layout->addSpacing(LayoutConstants::WideHMargin);
+  layout->addWidget(extrudeLabel, 0, Qt::AlignVCenter);
+  layout->addSpacing(LayoutConstants::NarrowHMargin);
+  layout->addWidget(m_extrudeOrientationCombo, 0, Qt::AlignVCenter);
+  layout->addSpacing(LayoutConstants::WideHMargin);
   layout->addWidget(new BorderLine{BorderLine::Direction::Vertical}, 0);
   layout->addSpacing(LayoutConstants::WideHMargin);
   layout->addWidget(m_groupCheck, 0, Qt::AlignVCenter);
@@ -227,6 +251,7 @@ void CurveShapeToolPage::syncFromTool()
   const QSignalBlocker blockWidth{m_widthSpin};
   const QSignalBlocker blockCorners{m_cornerStyleCombo};
   const QSignalBlocker blockFaces{m_facesPer90Spin};
+  const QSignalBlocker blockExtrude{m_extrudeOrientationCombo};
   const QSignalBlocker blockGroup{m_groupCheck};
 
   m_widthSpin->setValue(params.width);
@@ -234,6 +259,8 @@ void CurveShapeToolPage::syncFromTool()
     m_cornerStyleCombo->findData(static_cast<int>(params.cornerStyle)));
   m_facesPer90Spin->setValue(static_cast<int>(params.facesPer90));
   m_facesPer90Spin->setEnabled(params.cornerStyle == CurveCornerStyle::Rounded);
+  m_extrudeOrientationCombo->setCurrentIndex(
+    m_extrudeOrientationCombo->findData(static_cast<int>(params.extrudeOrientation)));
   m_groupCheck->setChecked(pref(Preferences::GroupBrushesCreatedByShapeTool));
 }
 
@@ -287,6 +314,17 @@ void CurveShapeToolPage::facesPer90Changed(const int value)
   if (m_tool && value >= 1)
   {
     m_tool->setFacesPer90(static_cast<size_t>(value));
+  }
+}
+
+void CurveShapeToolPage::extrudeOrientationChanged(const int index)
+{
+  if (m_tool && index >= 0)
+  {
+    const auto orientation = static_cast<CurveExtrudeOrientation>(
+      m_extrudeOrientationCombo->itemData(index).toInt());
+    m_tool->setExtrudeOrientation(orientation);
+    returnFocusToMapView();
   }
 }
 

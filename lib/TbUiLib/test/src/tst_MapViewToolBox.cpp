@@ -19,11 +19,17 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QDoubleSpinBox>
+#include <QFormLayout>
 #include <QLabel>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStackedLayout>
+#include <QStackedWidget>
+#include <QToolButton>
 #include <QWidget>
 
+#include "mdl/ArchShapes.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
@@ -39,13 +45,20 @@
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
+#include "ui/Action.h"
+#include "ui/ActionManager.h"
+#include "ui/ActionMenu.h"
 #include "ui/AssembleBrushTool.h"
 #include "ui/AssemblePatchTool.h"
+#include "ui/BrushToolPalette.h"
 #include "ui/CatchConfig.h"
 #include "ui/ClipTool.h" // IWYU pragma: keep
 #include "ui/ControlPointTool.h"
 #include "ui/CurveShapeTool.h"
+#include "ui/CurveShapeToolPage.h"
 #include "ui/DrawShapeTool.h"
+#include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/DrawShapeToolParameters.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeTool.h"
@@ -69,6 +82,7 @@
 #include "ui/ToolController.h"
 #include "ui/VertexTool.h" // IWYU pragma: keep
 
+#include "kd/overload.h"
 #include "kd/result.h"
 
 #include "vm/approx.h"
@@ -80,8 +94,11 @@
 #include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
+#include <algorithm>
+#include <filesystem>
 #include <functional>
 #include <memory>
+#include <ranges>
 #include <utility>
 #include <vector>
 
@@ -795,6 +812,150 @@ TEST_CASE("MapViewToolBox")
       CHECK(hasLabelText(rotatePage, "Rotate around face"));
       CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{32, 32, 64}});
     }
+  }
+
+  SECTION("BrushToolPalette arch preset row 0, Curve integration, and B toggle parity")
+  {
+    BrushToolPalette palette{document, toolBox};
+
+    // Arch Preset dropdown sits at row 0 (absolute top) of Arch Parameters form
+    palette.shapeButton(DrawShapeToolExtensionKind::Arch)->click();
+    REQUIRE(toolBox.assembleBrushToolActive());
+    CHECK(palette.currentPageIndex() == 5);
+
+    auto* paramStack = palette.findChild<QStackedWidget*>();
+    REQUIRE(paramStack != nullptr);
+    auto* archPage = paramStack->widget(5);
+    REQUIRE(archPage != nullptr);
+    auto* archForm = archPage->findChild<QFormLayout*>();
+    REQUIRE(archForm != nullptr);
+    auto* presetCombo = palette.findChild<QComboBox*>("archPresetComboBox");
+    REQUIRE(presetCombo != nullptr);
+
+    auto* row0Field = archForm->itemAt(0, QFormLayout::FieldRole);
+    auto* row0Label = archForm->itemAt(0, QFormLayout::LabelRole);
+    REQUIRE(row0Field != nullptr);
+    REQUIRE(row0Label != nullptr);
+    CHECK(row0Field->widget() == presetCombo);
+    auto* row0LabelWidget = qobject_cast<QLabel*>(row0Label->widget());
+    REQUIRE(row0LabelWidget != nullptr);
+    CHECK(row0LabelWidget->text() == "Preset");
+
+    // Verify dynamic arch presets using surviving presets
+    const auto presets = mdl::allArchPresets();
+    CHECK(presetCombo->count() == int(presets.size()));
+    const auto findPresetIndex = [&](const mdl::ArchPreset p) {
+      return int(std::ranges::find(presets, p) - presets.begin());
+    };
+    presetCombo->setCurrentIndex(findPresetIndex(mdl::ArchPreset::RoundSegmental));
+    CHECK(
+      toolBox.assembleBrushTool().extensionManager().parameters().archProfile().preset
+      == mdl::ArchPreset::RoundSegmental);
+    presetCombo->setCurrentIndex(findPresetIndex(mdl::ArchPreset::GothicOgee));
+    CHECK(
+      toolBox.assembleBrushTool().extensionManager().parameters().archProfile().preset
+      == mdl::ArchPreset::GothicOgee);
+
+    // Clicking Curve button activates CurveShapeTool, shows Page 9, and hides Apply button
+    auto* curveBtn = palette.curveButton();
+    REQUIRE(curveBtn != nullptr);
+    CHECK(curveBtn->isEnabled());
+    curveBtn->click();
+
+    CHECK(toolBox.curveShapeToolActive());
+    CHECK_FALSE(toolBox.assembleBrushToolActive());
+    CHECK(curveBtn->isChecked());
+    CHECK(palette.currentPageIndex() == 9);
+    CHECK(palette.applyButton()->isHidden());
+    CHECK_FALSE(palette.applyButton()->isEnabled());
+
+    auto* widthSpin = palette.findChild<QDoubleSpinBox*>("curveWidthSpin");
+    auto* cornerCombo = palette.findChild<QComboBox*>("curveCornerStyleCombo");
+    auto* facesSpin = palette.findChild<QSpinBox*>("curveFacesPer90Spin");
+    auto* extrudeCombo = palette.findChild<QComboBox*>("curveExtrudeOrientationCombo");
+    auto* clearBtn = palette.findChild<QPushButton*>("curveClearButton");
+    REQUIRE(widthSpin != nullptr);
+    REQUIRE(cornerCombo != nullptr);
+    REQUIRE(facesSpin != nullptr);
+    REQUIRE(extrudeCombo != nullptr);
+    REQUIRE(clearBtn != nullptr);
+
+    // Bidirectional sync: palette -> CurveShapeTool -> palette & CurveShapeToolPage
+    widthSpin->setValue(64.0);
+    CHECK(toolBox.curveShapeTool().parameters().width == 64.0);
+
+    cornerCombo->setCurrentIndex(
+      cornerCombo->findData(static_cast<int>(CurveCornerStyle::Square)));
+    CHECK(toolBox.curveShapeTool().parameters().cornerStyle == CurveCornerStyle::Square);
+    CHECK_FALSE(facesSpin->isEnabled());
+
+    cornerCombo->setCurrentIndex(
+      cornerCombo->findData(static_cast<int>(CurveCornerStyle::Rounded)));
+    CHECK(toolBox.curveShapeTool().parameters().cornerStyle == CurveCornerStyle::Rounded);
+    CHECK(facesSpin->isEnabled());
+    facesSpin->setValue(6);
+    CHECK(toolBox.curveShapeTool().parameters().facesPer90 == 6u);
+
+    extrudeCombo->setCurrentIndex(
+      extrudeCombo->findData(static_cast<int>(CurveExtrudeOrientation::X)));
+    CHECK(
+      toolBox.curveShapeTool().parameters().extrudeOrientation
+      == CurveExtrudeOrientation::X);
+
+    // CurveShapeToolPage also stays synced on Extrusion orientation
+    auto* curveBarPage = qobject_cast<CurveShapeToolPage*>(toolPageLayout->currentWidget());
+    REQUIRE(curveBarPage != nullptr);
+    auto* barExtrudeCombo =
+      curveBarPage->findChild<QComboBox*>("curveExtrudeOrientationCombo");
+    REQUIRE(barExtrudeCombo != nullptr);
+    CHECK(
+      static_cast<CurveExtrudeOrientation>(barExtrudeCombo->currentData().toInt())
+      == CurveExtrudeOrientation::X);
+
+    toolBox.curveShapeTool().cycleExtrudeOrientation(1);
+    CHECK(
+      static_cast<CurveExtrudeOrientation>(extrudeCombo->currentData().toInt())
+      == CurveExtrudeOrientation::Y);
+    CHECK(
+      static_cast<CurveExtrudeOrientation>(barExtrudeCombo->currentData().toInt())
+      == CurveExtrudeOrientation::Y);
+
+    // Clear button clears placed points
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(toolBox.curveShapeTool().addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE_FALSE(toolBox.curveShapeTool().points().empty());
+    clearBtn->click();
+    CHECK(toolBox.curveShapeTool().points().empty());
+
+    // Switching from Curve to another brush shape reactivates AssembleBrushTool
+    palette.shapeButton(DrawShapeToolExtensionKind::Cylinder)->click();
+    CHECK(toolBox.assembleBrushToolActive());
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+    CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::Cylinder);
+    CHECK(palette.currentPageIndex() == 3);
+    CHECK_FALSE(palette.applyButton()->isHidden());
+
+    // Pressing B (toggleAssembleBrushTool) while CurveShapeTool is active deactivates it
+    curveBtn->click();
+    REQUIRE(toolBox.curveShapeToolActive());
+    toolBox.toggleAssembleBrushTool();
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+    CHECK_FALSE(toolBox.assembleBrushToolActive());
+
+    // Standalone Curve Shape Tool is removed from the top toolbar, retained in main menu
+    ActionManager actionManager;
+    std::vector<std::filesystem::path> toolbarPaths;
+    actionManager.visitToolBar(kdl::overload(
+      [](const MenuSeparator&) {},
+      [&](const MenuAction& item) {
+        toolbarPaths.push_back(item.action.preference().path);
+      },
+      [](const auto&, const Menu&) {}));
+    CHECK(
+      std::ranges::find(
+        toolbarPaths, std::filesystem::path{"Menu/Edit/Tools/Curve Shape Tool"})
+      == toolbarPaths.end());
+    CHECK(actionManager.actionsMap().contains("Menu/Edit/Tools/Curve Shape Tool"));
   }
 }
 

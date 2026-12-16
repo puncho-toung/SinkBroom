@@ -19,7 +19,10 @@
 
 #include "ui/CurveShapeGeometry.h"
 
+#include "mdl/BrushBuilder.h"
 #include "mdl/Grid.h"
+
+#include "kd/result.h"
 
 #include "vm/constants.h"
 #include "vm/scalar.h"
@@ -30,6 +33,8 @@
 #include <cstddef>
 #include <limits>
 #include <optional>
+#include <string>
+#include <utility>
 #include <vector>
 
 namespace tb::ui
@@ -1137,6 +1142,562 @@ CurveBandGeometry buildCurveBandGeometry(
   }
 
   return result;
+}
+
+vm::vec3d curveExtrudeDirection(
+  const CurveExtrudeOrientation orientation, const vm::vec3d& orthogonalNormal)
+{
+  switch (orientation)
+  {
+  case CurveExtrudeOrientation::Orthogonal: {
+    const double len = vm::length(orthogonalNormal);
+    return len > EpsZero ? (orthogonalNormal / len) : vm::vec3d{0.0, 0.0, 1.0};
+  }
+  case CurveExtrudeOrientation::X:
+    return vm::vec3d{1.0, 0.0, 0.0};
+  case CurveExtrudeOrientation::Y:
+    return vm::vec3d{0.0, 1.0, 0.0};
+  case CurveExtrudeOrientation::Z:
+    return vm::vec3d{0.0, 0.0, 1.0};
+  }
+  return vm::vec3d{0.0, 0.0, 1.0};
+}
+
+const char* curveExtrudeOrientationName(const CurveExtrudeOrientation orientation)
+{
+  switch (orientation)
+  {
+  case CurveExtrudeOrientation::Orthogonal:
+    return "Orthogonal";
+  case CurveExtrudeOrientation::X:
+    return "X";
+  case CurveExtrudeOrientation::Y:
+    return "Y";
+  case CurveExtrudeOrientation::Z:
+    return "Z";
+  }
+  return "Orthogonal";
+}
+
+bool isCoplanarCurve(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const vm::plane3d& plane)
+{
+  if (points.empty())
+  {
+    return true;
+  }
+
+  const double planeLen = vm::length(plane.normal);
+  const auto planeNormal =
+    planeLen > EpsZero ? (plane.normal / planeLen) : vm::vec3d{0.0, 0.0, 1.0};
+
+  for (size_t i = 0u; i < points.size(); ++i)
+  {
+    if (std::abs(plane.point_distance(points[i])) > EpsPoint)
+    {
+      return false;
+    }
+    if (i < pointNormals.size())
+    {
+      const double nLen = vm::length(pointNormals[i]);
+      if (nLen > EpsZero)
+      {
+        const auto n = pointNormals[i] / nLen;
+        if (vm::distance(n, planeNormal) > EpsPoint)
+        {
+          return false;
+        }
+      }
+    }
+  }
+  return true;
+}
+
+namespace
+{
+
+vm::vec3d safeUnitNormal(const vm::vec3d& n)
+{
+  const double len = vm::length(n);
+  return len > EpsZero ? (n / len) : vm::vec3d{0.0, 0.0, 1.0};
+}
+
+vm::vec3d perpendicularUnit(const vm::vec3d& dir)
+{
+  const auto ref =
+    (std::abs(dir.z()) < 0.9) ? vm::vec3d{0.0, 0.0, 1.0} : vm::vec3d{1.0, 0.0, 0.0};
+  const auto c = vm::cross(ref, dir);
+  const double len = vm::length(c);
+  return len > EpsZero ? (c / len) : vm::vec3d{0.0, 1.0, 0.0};
+}
+
+vm::vec3d computeSurfaceSide(
+  const vm::vec3d& normal, const vm::vec3d& tangent, const vm::vec3d& fallbackNormal)
+{
+  const auto c0 = vm::cross(normal, tangent);
+  const double len0 = vm::length(c0);
+  if (len0 > 1e-4)
+  {
+    return c0 / len0;
+  }
+
+  const auto c1 = vm::cross(fallbackNormal, tangent);
+  const double len1 = vm::length(c1);
+  if (len1 > 1e-4)
+  {
+    return c1 / len1;
+  }
+
+  return perpendicularUnit(tangent);
+}
+
+vm::vec3d polygonNewellNormal(const std::vector<vm::vec3d>& verts)
+{
+  auto normal = vm::vec3d::zero();
+  const size_t n = verts.size();
+  for (size_t i = 0u; i < n; ++i)
+  {
+    const auto& a = verts[i];
+    const auto& b = verts[(i + 1u) % n];
+    normal[0] += (a.y() - b.y()) * (a.z() + b.z());
+    normal[1] += (a.z() - b.z()) * (a.x() + b.x());
+    normal[2] += (a.x() - b.x()) * (a.y() + b.y());
+  }
+  return normal;
+}
+
+double tetrahedronVolume(
+  const vm::vec3d& p0, const vm::vec3d& p1, const vm::vec3d& p2, const vm::vec3d& p3)
+{
+  return std::abs(vm::dot(vm::cross(p1 - p0, p2 - p0), p3 - p0)) / 6.0;
+}
+
+} // namespace
+
+std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const bool closed,
+  const CurveShapeParameters& params)
+{
+  auto pieces = std::vector<CurveSurfacePiece>{};
+  if (points.size() < 2u || params.width <= 0.0)
+  {
+    return pieces;
+  }
+
+  // Deduplicate consecutive near-identical points while preserving their normals
+  auto cleanPts = std::vector<vm::vec3d>{};
+  auto cleanNorms = std::vector<vm::vec3d>{};
+  cleanPts.reserve(points.size());
+  cleanNorms.reserve(points.size());
+  const double epsPtSq = EpsPoint * EpsPoint;
+
+  for (size_t i = 0u; i < points.size(); ++i)
+  {
+    if (!vm::is_finite(points[i]))
+    {
+      continue;
+    }
+    const auto n = (i < pointNormals.size() && vm::is_finite(pointNormals[i]))
+                     ? safeUnitNormal(pointNormals[i])
+                     : vm::vec3d{0.0, 0.0, 1.0};
+    if (cleanPts.empty() || vm::squared_distance(cleanPts.back(), points[i]) >= epsPtSq)
+    {
+      cleanPts.push_back(points[i]);
+      cleanNorms.push_back(n);
+    }
+  }
+
+  if (closed)
+  {
+    while (
+      cleanPts.size() >= 2u
+      && vm::squared_distance(cleanPts.back(), cleanPts.front()) < epsPtSq)
+    {
+      cleanPts.pop_back();
+      cleanNorms.pop_back();
+    }
+  }
+
+  const bool effectiveClosed = closed && cleanPts.size() >= 3u;
+  if (cleanPts.size() < 2u)
+  {
+    return pieces;
+  }
+
+  const size_t m = cleanPts.size();
+  const size_t segCount = effectiveClosed ? m : (m - 1u);
+  const double r = params.width * 0.5;
+
+  struct SurfaceSegment
+  {
+    vm::vec3d a;
+    vm::vec3d b;
+    double length = 0.0;
+    vm::vec3d t;
+    vm::vec3d nStart;
+    vm::vec3d nEnd;
+    vm::vec3d nSeg;
+    vm::vec3d sideStart;
+    vm::vec3d sideEnd;
+    vm::vec3d halfStart;
+    vm::vec3d halfEnd;
+    double uStart = 0.0;
+    double uEnd = 0.0;
+  };
+
+  auto segs = std::vector<SurfaceSegment>(segCount);
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    auto& seg = segs[i];
+    const size_t nextIdx = (i + 1u) % m;
+    seg.a = cleanPts[i];
+    seg.b = cleanPts[nextIdx];
+    const auto d = seg.b - seg.a;
+    seg.length = vm::length(d);
+    if (seg.length <= EpsZero)
+    {
+      continue;
+    }
+    seg.t = d / seg.length;
+    seg.nStart = cleanNorms[i];
+    seg.nEnd = cleanNorms[nextIdx];
+
+    const auto nSum = seg.nStart + seg.nEnd;
+    seg.nSeg = vm::length(nSum) > EpsZero ? vm::normalize(nSum) : perpendicularUnit(seg.t);
+
+    seg.sideStart = computeSurfaceSide(seg.nStart, seg.t, seg.nSeg);
+    seg.sideEnd = computeSurfaceSide(seg.nEnd, seg.t, seg.nSeg);
+    if (vm::dot(seg.sideStart, seg.sideEnd) < 0.0)
+    {
+      seg.sideEnd = -seg.sideEnd;
+    }
+
+    seg.halfStart = seg.sideStart * r;
+    seg.halfEnd = seg.sideEnd * r;
+  }
+
+  struct RoundedJoint
+  {
+    bool active = false;
+    vm::vec3d innerPt;
+    vm::vec3d outerStart;
+    vm::vec3d outerEnd;
+    vm::vec3d normal;
+    double theta = 0.0;
+    double turnSign = 1.0;
+  };
+  auto roundedJoints = std::vector<RoundedJoint>(m);
+
+  // Resolve interior joints (miter/bisect across folds and optionally fan rounded in-plane corners)
+  for (size_t k = 0u; k < m; ++k)
+  {
+    if (!effectiveClosed && (k == 0u || k + 1u == m))
+    {
+      continue;
+    }
+
+    const size_t inIdx = (k + m - 1u) % m;
+    const size_t outIdx = k;
+    auto& inSeg = segs[inIdx];
+    auto& outSeg = segs[outIdx];
+    if (inSeg.length <= EpsZero || outSeg.length <= EpsZero)
+    {
+      continue;
+    }
+
+    const auto& nk = cleanNorms[k];
+    const double dotT = std::clamp(vm::dot(inSeg.t, outSeg.t), -1.0, 1.0);
+    const double theta = std::acos(dotT);
+
+    // Check for an in-plane rounded turn on a locally flat surface patch
+    if (
+      params.cornerStyle == CurveCornerStyle::Rounded
+      && std::abs(vm::dot(inSeg.t, nk)) < 0.15 && std::abs(vm::dot(outSeg.t, nk)) < 0.15
+      && theta > vm::to_radians(15.0) && theta < vm::to_radians(165.0))
+    {
+      const double uDesired = r * std::tan(theta * 0.5);
+      const double uMax = 0.4 * std::min(inSeg.length, outSeg.length);
+      if (uDesired > EpsPoint && uDesired <= uMax)
+      {
+        const double turnSign =
+          (vm::dot(vm::cross(inSeg.t, outSeg.t), nk) >= 0.0) ? 1.0 : -1.0;
+        const auto pIn = cleanPts[k] - uDesired * inSeg.t;
+        const auto pOut = cleanPts[k] + uDesired * outSeg.t;
+        const auto innerPt = pIn + (turnSign * r) * inSeg.sideEnd;
+        const auto outerStart = pIn - (turnSign * r) * inSeg.sideEnd;
+        const auto outerEnd = pOut - (turnSign * r) * outSeg.sideStart;
+
+        inSeg.uEnd = uDesired;
+        outSeg.uStart = uDesired;
+        inSeg.halfEnd = inSeg.sideEnd * r;
+        outSeg.halfStart = outSeg.sideStart * r;
+
+        roundedJoints[k] = RoundedJoint{
+          true,
+          innerPt,
+          outerStart,
+          outerEnd,
+          nk,
+          theta,
+          turnSign,
+        };
+        continue;
+      }
+    }
+
+    // Miter/bisect cross-section so adjacent segments meet flush along a shared edge
+    const double sideDot = vm::dot(inSeg.sideEnd, outSeg.sideStart);
+    if (sideDot > -0.5)
+    {
+      const auto bisSum = inSeg.sideEnd + outSeg.sideStart;
+      const double bisLen = vm::length(bisSum);
+      if (bisLen > EpsZero)
+      {
+        const auto bisDir = bisSum / bisLen;
+        const double cosHalf = std::max(0.5, vm::dot(bisDir, inSeg.sideEnd));
+        const auto jointHalf = bisDir * (r / cosHalf);
+        inSeg.halfEnd = jointHalf;
+        outSeg.halfStart = jointHalf;
+      }
+    }
+  }
+
+  pieces.reserve(segCount + m);
+
+  // Emit segment ribbon quads
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    const auto& seg = segs[i];
+    if (seg.length <= EpsZero || seg.uStart + seg.uEnd >= seg.length - EpsPoint)
+    {
+      continue;
+    }
+
+    const auto aPt = seg.a + seg.uStart * seg.t;
+    const auto bPt = seg.b - seg.uEnd * seg.t;
+
+    auto piece = CurveSurfacePiece{};
+    piece.baseVertices = {
+      aPt - seg.halfStart,
+      bPt - seg.halfEnd,
+      bPt + seg.halfEnd,
+      aPt + seg.halfStart,
+    };
+    piece.vertexNormals = {
+      seg.nStart,
+      seg.nEnd,
+      seg.nEnd,
+      seg.nStart,
+    };
+    pieces.push_back(std::move(piece));
+  }
+
+  // Emit rounded in-plane corner fans
+  const size_t faces90 = std::max<size_t>(1u, params.facesPer90);
+  for (size_t k = 0u; k < m; ++k)
+  {
+    const auto& joint = roundedJoints[k];
+    if (!joint.active)
+    {
+      continue;
+    }
+
+    const auto uVec = joint.outerStart - joint.innerPt;
+    const double radius = vm::length(uVec);
+    if (radius <= EpsPoint)
+    {
+      continue;
+    }
+    const auto uDir = uVec / radius;
+    const auto vCross = vm::cross(joint.normal, uDir);
+    const double vLen = vm::length(vCross);
+    if (vLen <= EpsZero)
+    {
+      continue;
+    }
+    const auto vDir = (vCross / vLen) * joint.turnSign;
+
+    const double rawFaces =
+      static_cast<double>(faces90) * (2.0 * joint.theta / vm::Cd::pi());
+    const size_t kCount = std::max<size_t>(1u, static_cast<size_t>(std::floor(rawFaces + 0.5)));
+
+    auto fanVerts = std::vector<vm::vec3d>{};
+    fanVerts.reserve(kCount + 2u);
+    fanVerts.push_back(joint.innerPt);
+    if (joint.turnSign > 0.0)
+    {
+      fanVerts.push_back(joint.outerStart);
+      for (size_t j = 1u; j < kCount; ++j)
+      {
+        const double phi =
+          joint.theta * static_cast<double>(j) / static_cast<double>(kCount);
+        fanVerts.push_back(
+          joint.innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
+      }
+      fanVerts.push_back(joint.outerEnd);
+    }
+    else
+    {
+      fanVerts.push_back(joint.outerEnd);
+      for (size_t j = kCount; j > 1u; --j)
+      {
+        const double phi =
+          joint.theta * static_cast<double>(j - 1u) / static_cast<double>(kCount);
+        fanVerts.push_back(
+          joint.innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
+      }
+      fanVerts.push_back(joint.outerStart);
+    }
+
+    auto piece = CurveSurfacePiece{};
+    piece.vertexNormals.assign(fanVerts.size(), joint.normal);
+    piece.baseVertices = std::move(fanVerts);
+    pieces.push_back(std::move(piece));
+  }
+
+  return pieces;
+}
+
+CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
+  const std::vector<CurveSurfacePiece>& pieces,
+  const CurveShapeParameters& params,
+  const double extrudeHeight,
+  const mdl::BrushBuilder& builder,
+  const std::string& materialName)
+{
+  auto result = CurveSurfaceBrushBuildResult{};
+  constexpr double MinExtrudeHeight = 0.25;
+  if (pieces.empty() || std::abs(extrudeHeight) < MinExtrudeHeight)
+  {
+    return result;
+  }
+
+  const double minPerpDist = 1e-4 * std::max(1.0, std::abs(extrudeHeight));
+
+  for (const auto& piece : pieces)
+  {
+    const size_t n = piece.baseVertices.size();
+    if (n < 3u || piece.vertexNormals.size() != n)
+    {
+      ++result.skippedCount;
+      continue;
+    }
+
+    const auto rawPolyN = polygonNewellNormal(piece.baseVertices);
+    const double polyNLen = vm::length(rawPolyN);
+    if (polyNLen <= EpsZero)
+    {
+      ++result.skippedCount;
+      continue;
+    }
+    const auto polyN = rawPolyN / polyNLen;
+
+    auto topVertices = std::vector<vm::vec3d>{};
+    topVertices.reserve(n);
+    double maxPerp = 0.0;
+    bool finiteOk = true;
+    for (size_t i = 0u; i < n; ++i)
+    {
+      const auto dir =
+        curveExtrudeDirection(params.extrudeOrientation, piece.vertexNormals[i]);
+      const auto offset = extrudeHeight * dir;
+      const auto topPt = piece.baseVertices[i] + offset;
+      if (!vm::is_finite(piece.baseVertices[i]) || !vm::is_finite(topPt))
+      {
+        finiteOk = false;
+        break;
+      }
+      maxPerp = std::max(maxPerp, std::abs(vm::dot(offset, polyN)));
+      topVertices.push_back(topPt);
+    }
+
+    if (!finiteOk || maxPerp < minPerpDist)
+    {
+      ++result.skippedCount;
+      continue;
+    }
+
+    // Attempt single convex brush hull first
+    auto hullPts = std::vector<vm::vec3d>{};
+    hullPts.reserve(n * 2u);
+    for (size_t i = 0u; i < n; ++i)
+    {
+      hullPts.push_back(piece.baseVertices[i]);
+      hullPts.push_back(topVertices[i]);
+    }
+
+    if (auto brushRes = builder.createBrush(hullPts, materialName); brushRes.is_success())
+    {
+      result.brushes.push_back(std::move(brushRes).value());
+      continue;
+    }
+
+    // Fallback for twisted/non-planar 3D segments: split into triangular prisms / tetrahedra
+    size_t subBuilt = 0u;
+    for (size_t j = 1u; j + 1u < n; ++j)
+    {
+      const auto& b0 = piece.baseVertices[0];
+      const auto& b1 = piece.baseVertices[j];
+      const auto& b2 = piece.baseVertices[j + 1u];
+      const auto& t0 = topVertices[0];
+      const auto& t1 = topVertices[j];
+      const auto& t2 = topVertices[j + 1u];
+
+      const auto prismPts = std::vector<vm::vec3d>{b0, b1, b2, t0, t1, t2};
+      if (auto prismRes = builder.createBrush(prismPts, materialName);
+          prismRes.is_success())
+      {
+        result.brushes.push_back(std::move(prismRes).value());
+        ++subBuilt;
+        continue;
+      }
+
+      const auto tryTet =
+        [&](const vm::vec3d& p0, const vm::vec3d& p1, const vm::vec3d& p2, const vm::vec3d& p3) {
+          if (tetrahedronVolume(p0, p1, p2, p3) <= 1e-3)
+          {
+            return;
+          }
+          const auto tetPts = std::vector<vm::vec3d>{p0, p1, p2, p3};
+          if (auto tetRes = builder.createBrush(tetPts, materialName);
+              tetRes.is_success())
+          {
+            result.brushes.push_back(std::move(tetRes).value());
+            ++subBuilt;
+          }
+        };
+
+      tryTet(b0, b1, b2, t0);
+      tryTet(b1, b2, t0, t1);
+      tryTet(b2, t0, t1, t2);
+    }
+
+    if (subBuilt == 0u)
+    {
+      ++result.skippedCount;
+    }
+  }
+
+  return result;
+}
+
+CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const bool closed,
+  const CurveShapeParameters& params,
+  const double extrudeHeight,
+  const mdl::BrushBuilder& builder,
+  const std::string& materialName)
+{
+  const auto pieces =
+    buildSurfaceTrackedCurveRibbon(points, pointNormals, closed, params);
+  return buildSurfaceTrackedCurveBrushes(
+    pieces, params, extrudeHeight, builder, materialName);
 }
 
 } // namespace tb::ui

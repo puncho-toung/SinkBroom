@@ -221,6 +221,12 @@ bool isGeometryTool(const MapViewToolBox& tb, const Tool* tool)
              || tool == &tb.bendTool() || tool == &tb.insetTool());
 }
 
+bool isBrushDockTool(const MapViewToolBox& tb, const Tool* tool)
+{
+  return tool != nullptr
+         && (tool == &tb.assembleBrushTool() || tool == &tb.curveShapeTool());
+}
+
 void showModelessDialog(QDialog* dialog)
 {
   // https://doc.qt.io/qt-5/qdialog.html#code-examples
@@ -1038,7 +1044,7 @@ void MapWindow::createGui()
 
   m_brushToolDock = new BrushToolDockWidget{this};
   auto* brushPalette =
-    new BrushToolPalette{document(), m_mapView->toolBox().assembleBrushTool(), m_brushToolDock};
+    new BrushToolPalette{document(), m_mapView->toolBox(), m_brushToolDock};
   m_brushToolDock->setWidget(brushPalette);
   addDockWidget(Qt::RightDockWidgetArea, m_brushToolDock);
   m_brushToolDock->setFloating(true);
@@ -1059,12 +1065,16 @@ void MapWindow::createGui()
     &BrushToolDockWidget::closedByUser,
     this,
     [this]() {
-      if (m_mapView && m_mapView->toolBox().assembleBrushToolActive())
-      {
-        m_mapView->toolBox().toggleAssembleBrushTool();
-      }
       if (m_mapView)
       {
+        if (m_mapView->toolBox().assembleBrushToolActive())
+        {
+          m_mapView->toolBox().toggleAssembleBrushTool();
+        }
+        else if (m_mapView->toolBox().curveShapeToolActive())
+        {
+          m_mapView->toolBox().toggleCurveShapeTool();
+        }
         m_mapView->activateAndFocus();
       }
       updateActionStateDelayed();
@@ -2281,16 +2291,17 @@ void MapWindow::toolActivated(Tool& tool)
     auto& tb = m_mapView->toolBox();
     const bool isNonGeometryModalTool =
       &tool == &tb.assembleBrushTool() || &tool == &tb.assemblePatchTool()
-      || &tool == &tb.sculptPaintTool() || &tool == &tb.clipTool()
-      || &tool == &tb.rotateTool() || &tool == &tb.scaleTool()
-      || &tool == &tb.vertexTool() || &tool == &tb.edgeTool()
-      || &tool == &tb.faceTool() || &tool == &tb.lightVolumeTool();
+      || &tool == &tb.curveShapeTool() || &tool == &tb.sculptPaintTool()
+      || &tool == &tb.clipTool() || &tool == &tb.rotateTool()
+      || &tool == &tb.scaleTool() || &tool == &tb.vertexTool()
+      || &tool == &tb.edgeTool() || &tool == &tb.faceTool()
+      || &tool == &tb.lightVolumeTool();
     if (isNonGeometryModalTool)
     {
       m_geometryToolsDock->hideFromTool();
     }
   }
-  if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
+  if (m_brushToolDock && isBrushDockTool(m_mapView->toolBox(), &tool))
   {
     if (m_brushToolDock->isFloating() && !m_brushDockPositioned)
     {
@@ -2340,7 +2351,11 @@ void MapWindow::toolDeactivated(Tool& tool)
   {
     m_geometryToolsDock->hideFromTool();
   }
-  if (m_brushToolDock && &tool == &m_mapView->toolBox().assembleBrushTool())
+  if (
+    m_brushToolDock && isBrushDockTool(m_mapView->toolBox(), &tool)
+    && !isBrushDockTool(m_mapView->toolBox(), m_mapView->toolBox().activatingTool())
+    && !m_mapView->toolBox().assembleBrushToolActive()
+    && !m_mapView->toolBox().curveShapeToolActive())
   {
     m_brushToolDock->hideFromTool();
   }

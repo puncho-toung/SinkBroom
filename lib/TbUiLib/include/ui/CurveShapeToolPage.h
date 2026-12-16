@@ -44,6 +44,7 @@ private:
   QDoubleSpinBox* m_widthSpin = nullptr;
   QComboBox* m_cornerStyleCombo = nullptr;
   QSpinBox* m_facesPer90Spin = nullptr;
+  QComboBox* m_extrudeOrientationCombo = nullptr;
   QCheckBox* m_groupCheck = nullptr;
   QPushButton* m_clearButton = nullptr;
 
@@ -61,6 +62,7 @@ private:
   void widthChanged(double value);
   void cornerStyleChanged(int index);
   void facesPer90Changed(int value);
+  void extrudeOrientationChanged(int index);
   void groupChanged(bool checked);
   void clearClicked();
 };

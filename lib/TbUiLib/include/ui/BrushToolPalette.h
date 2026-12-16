@@ -43,7 +43,9 @@ class QToolButton;
 namespace tb::ui
 {
 class AssembleBrushTool;
+class CurveShapeTool;
 class MapDocument;
+class MapViewToolBox;
 
 /**
  * Floating/dockable widget for the Brush Tool:
@@ -56,8 +58,10 @@ class BrushToolPalette : public QWidget
 private:
   MapDocument& m_document;
   AssembleBrushTool& m_tool;
+  MapViewToolBox* m_toolBox = nullptr;
+  CurveShapeTool* m_curveTool = nullptr;
 
-  std::array<QToolButton*, 9> m_shapeButtons{};
+  std::array<QToolButton*, 10> m_shapeButtons{};
   QStackedWidget* m_paramStack = nullptr;
   QCheckBox* m_groupCheck = nullptr;
   QPushButton* m_applyButton = nullptr;
@@ -146,13 +150,23 @@ private:
   QSpinBox* m_icoAccuracySpin = nullptr;
   QSpinBox* m_quadSphereSubdivisionsSpin = nullptr;
 
+  // Curve Shape Tool controls
+  QDoubleSpinBox* m_curveWidthSpin = nullptr;
+  QComboBox* m_curveCornerStyleCombo = nullptr;
+  QSpinBox* m_curveFacesPer90Spin = nullptr;
+  QComboBox* m_curveExtrudeOrientationCombo = nullptr;
+  QPushButton* m_curveClearButton = nullptr;
+
   NotifierConnection m_notifierConnection;
 
 public:
   BrushToolPalette(
     MapDocument& document, AssembleBrushTool& tool, QWidget* parent = nullptr);
+  BrushToolPalette(
+    MapDocument& document, MapViewToolBox& toolBox, QWidget* parent = nullptr);
 
   QToolButton* shapeButton(std::optional<DrawShapeToolExtensionKind> kind) const;
+  QToolButton* curveButton() const;
   QPushButton* applyButton() const;
   int currentPageIndex() const;
 

@@ -19,14 +19,18 @@
 
 #pragma once
 
+#include "mdl/Brush.h"
+
 #include "vm/plane.h"
 #include "vm/vec.h"
 
 #include <cstddef>
+#include <string>
 #include <vector>
 
 namespace tb::mdl
 {
+class BrushBuilder;
 class Grid;
 } // namespace tb::mdl
 
@@ -39,11 +43,20 @@ enum class CurveCornerStyle
   Rounded,
 };
 
+enum class CurveExtrudeOrientation
+{
+  Orthogonal,
+  X,
+  Y,
+  Z,
+};
+
 struct CurveShapeParameters
 {
   double width = 32.0;
   CurveCornerStyle cornerStyle = CurveCornerStyle::Rounded;
   size_t facesPer90 = 4u;
+  CurveExtrudeOrientation extrudeOrientation = CurveExtrudeOrientation::Orthogonal;
 };
 
 struct CurvePlaneFrame
@@ -65,11 +78,33 @@ struct CurveBandGeometry
   std::vector<std::vector<vm::vec3d>> polygons3D;
 };
 
+struct CurveSurfacePiece
+{
+  std::vector<vm::vec3d> baseVertices;
+  std::vector<vm::vec3d> vertexNormals;
+};
+
+struct CurveSurfaceBrushBuildResult
+{
+  std::vector<mdl::Brush> brushes;
+  size_t skippedCount = 0u;
+};
+
+vm::vec3d curveExtrudeDirection(
+  CurveExtrudeOrientation orientation, const vm::vec3d& orthogonalNormal);
+
+const char* curveExtrudeOrientationName(CurveExtrudeOrientation orientation);
+
 CurvePlaneFrame makeCurvePlaneFrame(const vm::plane3d& plane, const vm::vec3d& origin);
 
 double effectiveCurveSnapGrid(const mdl::Grid& grid, double width);
 
 bool isConvexCcwPolygon(const std::vector<vm::vec2d>& polygon);
+
+bool isCoplanarCurve(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const vm::plane3d& plane);
 
 CurveBandGeometry buildCurveBandGeometry(
   const std::vector<vm::vec3d>& points,
@@ -77,5 +112,27 @@ CurveBandGeometry buildCurveBandGeometry(
   const vm::plane3d& plane,
   const CurveShapeParameters& params,
   const mdl::Grid& grid);
+
+std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  bool closed,
+  const CurveShapeParameters& params);
+
+CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
+  const std::vector<CurveSurfacePiece>& pieces,
+  const CurveShapeParameters& params,
+  double extrudeHeight,
+  const mdl::BrushBuilder& builder,
+  const std::string& materialName);
+
+CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  bool closed,
+  const CurveShapeParameters& params,
+  double extrudeHeight,
+  const mdl::BrushBuilder& builder,
+  const std::string& materialName);
 
 } // namespace tb::ui

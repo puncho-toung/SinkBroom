@@ -43,6 +43,7 @@ private:
   struct StateSnapshot
   {
     std::vector<vm::vec3d> points;
+    std::vector<vm::vec3d> pointNormals;
     bool closed = false;
     std::optional<vm::plane3d> plane;
     double extrudeHeight = 0.0;
@@ -56,10 +57,13 @@ private:
 
   CurveShapeParameters m_params;
   std::vector<vm::vec3d> m_points;
+  std::vector<vm::vec3d> m_pointNormals;
   bool m_closed = false;
   std::optional<vm::plane3d> m_plane;
   double m_extrudeHeight = 0.0;
   CurveBandGeometry m_band;
+  std::vector<CurveSurfacePiece> m_surfacePieces;
+  bool m_isCoplanar = true;
   size_t m_builtBrushCount = 0u;
   size_t m_skippedBrushCount = 0u;
   bool m_needsExtrudeHint = false;
@@ -83,20 +87,32 @@ public:
   void setWidth(double width);
   void setCornerStyle(CurveCornerStyle style);
   void setFacesPer90(size_t facesPer90);
+  void setExtrudeOrientation(CurveExtrudeOrientation orientation);
+  void cycleExtrudeOrientation(int delta);
 
   const std::vector<vm::vec3d>& points() const;
+  const std::vector<vm::vec3d>& pointNormals() const;
+  vm::vec3d pointNormalAt(size_t index) const;
+  bool isCoplanar() const;
+  bool isBrushTrackingActive() const;
   bool closed() const;
   const std::optional<vm::plane3d>& plane() const;
   double extrudeHeight() const;
   bool isExtruded() const;
   const CurveBandGeometry& bandGeometry() const;
+  const std::vector<CurveSurfacePiece>& surfacePieces() const;
+  vm::vec3d activeExtrudeDirection(
+    const std::optional<vm::vec3d>& nearPoint = std::nullopt) const;
   size_t builtBrushCount() const;
   size_t skippedBrushCount() const;
   bool needsExtrudeHint() const;
   bool farClickHint() const;
   void setFarClickHint(bool hint);
 
-  bool addPoint(const vm::vec3d& point, const vm::plane3d& plane);
+  bool addPoint(
+    const vm::vec3d& point,
+    const vm::plane3d& plane,
+    std::optional<vm::vec3d> surfaceNormal = std::nullopt);
   bool closeCurve();
   bool resetExtrudeHeight();
   bool removeLastPoint();
