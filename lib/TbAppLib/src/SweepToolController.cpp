@@ -350,8 +350,11 @@ public:
       return;
     }
 
+    const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+
     float rawScroll = inputState.scrollY();
-    if (rawScroll == 0.0f && inputState.modifierKeysDown(ModifierKeys::Alt))
+    if (rawScroll == 0.0f && (altDown || shiftDown))
     {
       rawScroll = inputState.scrollX();
     }
@@ -388,65 +391,28 @@ public:
       return;
     }
 
-    const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
-    if (!m_frame)
+    if (altDown && !shiftDown)
     {
-      if (!altDown && m_tool.selectedEdgeCount() == 1u && allCandidatesAreBend())
-      {
-        m_tool.setSteps(m_tool.steps() + notchDelta);
-      }
-      return;
-    }
-
-    if (!altDown && m_frame->kind == mdl::EdgeSweepKind::Bend)
-    {
-      m_tool.setSteps(m_tool.steps() + notchDelta);
-      return;
-    }
-
-    const double quarter = vm::Cd::half_pi();
-    const double stepAngle = quarter / static_cast<double>(std::max(1, m_tool.steps()));
-    const double thetaDrag =
-      m_frame->kind == mdl::EdgeSweepKind::Bend
-        ? (m_across > 1e-9 ? quarter : 0.0)
-        : (m_frame->reach > 1e-9
-             ? (m_across <= m_frame->reach
-                  ? std::acos(std::clamp(1.0 - m_across / m_frame->reach, 0.0, 1.0))
-                  : quarter)
-             : 0.0);
-    const double minRoll = -thetaDrag;
-    const double maxRoll = quarter - thetaDrag;
-    const double clampedBefore = std::clamp(m_rollAngle, minRoll, maxRoll);
-    m_rollAngle = std::clamp(
-      clampedBefore + static_cast<double>(notchDelta) * stepAngle, minRoll, maxRoll);
-    if (std::abs(m_rollAngle) <= 1e-9)
-    {
-      m_rollAngle = 0.0;
-    }
-    if (m_rollAngle > 1e-9)
-    {
-      m_rollNotches = static_cast<int>(std::ceil(m_rollAngle / stepAngle - 1e-9));
-    }
-    else if (m_rollAngle < -1e-9)
-    {
-      m_rollNotches = -static_cast<int>(std::ceil(-m_rollAngle / stepAngle - 1e-9));
-    }
-    else
-    {
-      m_rollNotches = 0;
-    }
-
-    if (altDown)
-    {
+      m_tool.setArcTurnAngle(
+        m_tool.arcTurnAngle()
+        + static_cast<double>(notchDelta) * SweepTool::ArcTurnScrollStep);
       m_inAltLift = false;
       m_altAnchorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
-      if (m_frame->mode == MeasureMode::FacePlane)
+      if (m_frame && m_frame->mode == MeasureMode::FacePlane)
       {
         anchorAltLiftOffset(inputState);
       }
     }
-
-    m_tool.updateDrag(m_across, m_lift, m_rollNotches, m_rollAngle);
+    else if (shiftDown && !altDown)
+    {
+      m_tool.setPitchAngle(
+        m_tool.pitchAngle()
+        + static_cast<double>(notchDelta) * SweepTool::PitchScrollStep);
+    }
+    else if (!altDown && !shiftDown)
+    {
+      m_tool.setSteps(m_tool.steps() + notchDelta);
+    }
   }
 
   void end(const InputState&) override
@@ -484,30 +450,16 @@ public:
     auto label = gl::AttrString{};
     label.appendLeftJustified(statusLine);
     label.appendLeftJustified(fmt::format(
-      "Steps: {}{}", m_tool.steps(), m_tool.snapToGrid() ? " [Grid]" : ""));
+      "Arc: {}\u00B0  Pitch: {}\u00B0  Steps: {}{}",
+      static_cast<int>(std::lround(m_tool.arcTurnAngle())),
+      static_cast<int>(std::lround(m_tool.pitchAngle())),
+      m_tool.steps(),
+      m_tool.snapToGrid() ? " [Grid]" : ""));
 
     renderCursorOverlay(renderContext, renderBatch, m_dragCamera, m_cursorPos, label);
   }
 
 private:
-  bool allCandidatesAreBend() const
-  {
-    if (m_candidates.empty() || !m_grabbedEdge.brushNode)
-    {
-      return false;
-    }
-    for (const auto& cand : m_candidates)
-    {
-      const auto input =
-        m_tool.buildSweepInput(m_grabbedEdge.brushNode, cand.faceIndex, m_grabbedEdge);
-      if (!input || mdl::edgeSweepKind(*input) != mdl::EdgeSweepKind::Bend)
-      {
-        return false;
-      }
-    }
-    return true;
-  }
-
   vm::vec3d verticalPlaneNormalForLift(const InputState& inputState) const
   {
     const vm::vec3d camDir = vm::vec3d{inputState.camera().direction()};

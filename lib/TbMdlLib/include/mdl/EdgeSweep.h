@@ -39,12 +39,14 @@ struct EdgeSweepInput
 
 struct EdgeSweepParams
 {
-  double across = 0.0;   // distance across the face from grabbed edge along inward a
-  double lift = 0.0;     // distance lifted above the face along outward normal n
-  int steps = 4;         // slices per quarter turn, 1..16
-  int rollNotches = 0;   // wheel notches adjusting the angle (Bend via Alt+wheel, Fold/Dome via wheel)
-  double gridSize = 0.0; // > 0: snap the generated points to this grid
-  double rollAngle = 0.0; // explicit angle offset in radians added to the drag angle
+  double across = 0.0;       // distance across the face from grabbed edge along inward a
+  double lift = 0.0;         // distance lifted above the face along outward normal n
+  int steps = 4;             // slices per quarter turn, 1..16
+  int rollNotches = 0;       // wheel notches adjusting the angle (backward compatibility)
+  double gridSize = 0.0;     // > 0: snap the generated points to this grid
+  double rollAngle = 0.0;    // explicit angle offset in radians added to the drag angle
+  double arcTurnAngle = 90.0; // degrees, 1..180: total sweep arc turn angle
+  double pitchAngle = 0.0;    // degrees, -75..+75: launch/pitch tilt relative to face normal
 };
 
 enum class EdgeSweepKind

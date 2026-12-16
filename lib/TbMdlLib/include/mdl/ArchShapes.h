@@ -58,19 +58,14 @@ enum class ArchBaseCurve
 enum class ArchPreset
 {
   // Round
-  RoundSemicircular,
   RoundFlat,
   RoundSegmental,
-  RoundThreeCentered,
   RoundPseudoThreeCentered,
-  RoundFlorentine,
   RoundParabolic,
-  RoundRampant,
   RoundTriangular,
   RoundShouldered,
   // Arabic
   ArabicRoundedHorseshoe,
-  ArabicRegularHorseshoe,
   ArabicPointedHorseshoe,
   ArabicKeyhole,
   ArabicKeel,
@@ -78,13 +73,9 @@ enum class ArchPreset
   ArabicCinquefoil,
   // Gothic
   GothicPointed,
-  GothicAcute,
-  GothicDepressed,
-  GothicPointedSegmental,
   GothicTudor,
   GothicPseudoFourCentered,
   GothicOgee,
-  GothicOgeeFourCentered,
   GothicReverseOgee,
   GothicInflexed,
   GothicDraped,
@@ -106,8 +97,8 @@ enum class ArchPreset
  */
 struct ArchProfile
 {
-  ArchPreset preset = ArchPreset::RoundSemicircular;
-  ArchBaseCurve baseCurve = ArchBaseCurve::Round;
+  ArchPreset preset = ArchPreset::RoundSegmental;
+  ArchBaseCurve baseCurve = ArchBaseCurve::Segmental;
 
   // 6 primary adjustable modifiers
   size_t lobes = 0;           // 0 = off, 3..24 (trefoil=3, cinquefoil=5, multifoil=7..24)
@@ -124,7 +115,7 @@ struct ArchProfile
   double closing = 0.0;       // 0..60 deg horseshoe undercut
   bool batteredJambs = false; // Regular Horseshoe (inward-sloped) vs Rounded Horseshoe (vertical)
   double sharpness = 1.0;     // 0.50..3.00 (Depressed <0.8, Equilateral 1.0, Acute/Lancet 2.0+)
-  double flatness = 35.0;     // 0..100% (Basket/Tudor flatness, Segmental sagitta)
+  double flatness = 60.0;     // 0..100% (Basket/Tudor flatness, Segmental sagitta)
   double rampant = 0.0;       // -50..+50% asymmetric left/right springing elevation
   double florentine = 0.0;    // 0..100% pointed outer extrados over round intrados
 

@@ -23,6 +23,7 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QMenu>
+#include <QSizePolicy>
 #include <QStackedLayout>
 #include <QToolButton>
 
@@ -74,14 +75,22 @@ void DrawShapeToolPage::createGui()
   m_extensionButton->setMenu(extensionMenu);
   m_extensionButton->setPopupMode(QToolButton::InstantPopup);
 
+  setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+
   m_extensionPages = new QStackedLayout{};
+  const auto initialIndex = int(m_extensionManager.currentExtensionIndex());
   for (auto* extensionPage : createDrawShapeToolExtensionPages(
          m_extensionManager.document(), m_extensionManager.parameters()))
   {
     m_notifierConnection += extensionPage->applyParametersNotifier.connect(
       m_extensionManager.applyParametersNotifier);
+    const auto pageIndex = m_extensionPages->count();
+    extensionPage->setSizePolicy(
+      pageIndex == initialIndex ? QSizePolicy::Preferred : QSizePolicy::Ignored,
+      QSizePolicy::Preferred);
     m_extensionPages->addWidget(extensionPage);
   }
+  m_extensionPages->setCurrentIndex(initialIndex);
 
   m_groupCheckBox = new QCheckBox{tr("Group")};
   m_groupCheckBox->setToolTip(
@@ -108,7 +117,19 @@ void DrawShapeToolPage::currentExtensionDidChange(const size_t index)
 {
   auto icon = loadSVGIcon(m_extensionManager.currentExtension().iconPath());
   m_extensionButton->setIcon(icon);
-  m_extensionPages->setCurrentIndex(int(index));
+  const auto targetIndex = int(index);
+  for (int i = 0; i < m_extensionPages->count(); ++i)
+  {
+    if (auto* page = m_extensionPages->widget(i))
+    {
+      page->setSizePolicy(
+        i == targetIndex ? QSizePolicy::Preferred : QSizePolicy::Ignored,
+        QSizePolicy::Preferred);
+    }
+  }
+  m_extensionPages->setCurrentIndex(targetIndex);
+  m_extensionPages->invalidate();
+  updateGeometry();
 }
 
 void DrawShapeToolPage::preferenceDidChange(const std::filesystem::path& path)

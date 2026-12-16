@@ -2803,31 +2803,22 @@ vm::vec3d archPoint(const ArchAxes& axes, const vm::vec2d& p, const double w)
 }
 
 constexpr auto AllArchPresets = std::array{
-  ArchPreset::RoundSemicircular,
   ArchPreset::RoundFlat,
   ArchPreset::RoundSegmental,
-  ArchPreset::RoundThreeCentered,
   ArchPreset::RoundPseudoThreeCentered,
-  ArchPreset::RoundFlorentine,
   ArchPreset::RoundParabolic,
-  ArchPreset::RoundRampant,
   ArchPreset::RoundTriangular,
   ArchPreset::RoundShouldered,
   ArchPreset::ArabicRoundedHorseshoe,
-  ArchPreset::ArabicRegularHorseshoe,
   ArchPreset::ArabicPointedHorseshoe,
   ArchPreset::ArabicKeyhole,
   ArchPreset::ArabicKeel,
   ArchPreset::ArabicMultifoil,
   ArchPreset::ArabicCinquefoil,
   ArchPreset::GothicPointed,
-  ArchPreset::GothicAcute,
-  ArchPreset::GothicDepressed,
-  ArchPreset::GothicPointedSegmental,
   ArchPreset::GothicTudor,
   ArchPreset::GothicPseudoFourCentered,
   ArchPreset::GothicOgee,
-  ArchPreset::GothicOgeeFourCentered,
   ArchPreset::GothicReverseOgee,
   ArchPreset::GothicInflexed,
   ArchPreset::GothicDraped,
@@ -2853,30 +2844,20 @@ std::string_view archPresetDisplayName(const ArchPreset preset)
 {
   switch (preset)
   {
-  case ArchPreset::RoundSemicircular:
-    return "Round: Semicircular";
   case ArchPreset::RoundFlat:
-    return "Round: Flat";
+    return "Flat";
   case ArchPreset::RoundSegmental:
     return "Round: Segmental";
-  case ArchPreset::RoundThreeCentered:
-    return "Round: Three-Centered (Basket)";
   case ArchPreset::RoundPseudoThreeCentered:
     return "Round: Pseudo Three-Centered";
-  case ArchPreset::RoundFlorentine:
-    return "Round: Florentine";
   case ArchPreset::RoundParabolic:
     return "Round: Parabolic";
-  case ArchPreset::RoundRampant:
-    return "Round: Rampant";
   case ArchPreset::RoundTriangular:
     return "Round: Triangular";
   case ArchPreset::RoundShouldered:
     return "Round: Shouldered";
   case ArchPreset::ArabicRoundedHorseshoe:
-    return "Arabic: Horseshoe (Rounded)";
-  case ArchPreset::ArabicRegularHorseshoe:
-    return "Arabic: Regular Horseshoe";
+    return "Rounded Arabic Horseshoe";
   case ArchPreset::ArabicPointedHorseshoe:
     return "Arabic: Pointed Horseshoe";
   case ArchPreset::ArabicKeyhole:
@@ -2889,20 +2870,12 @@ std::string_view archPresetDisplayName(const ArchPreset preset)
     return "Arabic: Cinquefoil";
   case ArchPreset::GothicPointed:
     return "Gothic: Pointed (Equilateral)";
-  case ArchPreset::GothicAcute:
-    return "Gothic: Acute (Lancet)";
-  case ArchPreset::GothicDepressed:
-    return "Gothic: Depressed (Drop)";
-  case ArchPreset::GothicPointedSegmental:
-    return "Gothic: Pointed Segmental";
   case ArchPreset::GothicTudor:
     return "Gothic: Four-Centered (Tudor)";
   case ArchPreset::GothicPseudoFourCentered:
     return "Gothic: Pseudo Four-Centered";
   case ArchPreset::GothicOgee:
-    return "Gothic: Ogee (Three-Centered)";
-  case ArchPreset::GothicOgeeFourCentered:
-    return "Gothic: Ogee (Four-Centered)";
+    return "Gothic: Ogee";
   case ArchPreset::GothicReverseOgee:
     return "Gothic: Reverse Ogee";
   case ArchPreset::GothicInflexed:
@@ -2928,7 +2901,7 @@ std::string_view archPresetDisplayName(const ArchPreset preset)
   case ArchPreset::OrientalFlaredLintel:
     return "Oriental: Flared Lintel";
   }
-  return "Round: Semicircular";
+  return "Round: Segmental";
 }
 
 ArchProfile makeArchPresetProfile(const ArchPreset preset)
@@ -2938,9 +2911,6 @@ ArchProfile makeArchPresetProfile(const ArchPreset preset)
 
   switch (preset)
   {
-  case ArchPreset::RoundSemicircular:
-    profile.baseCurve = ArchBaseCurve::Round;
-    break;
   case ArchPreset::RoundFlat:
     profile.baseCurve = ArchBaseCurve::Flat;
     break;
@@ -2948,24 +2918,12 @@ ArchProfile makeArchPresetProfile(const ArchPreset preset)
     profile.baseCurve = ArchBaseCurve::Segmental;
     profile.flatness = 60.0;
     break;
-  case ArchPreset::RoundThreeCentered:
-    profile.baseCurve = ArchBaseCurve::Basket;
-    profile.flatness = 25.0;
-    break;
   case ArchPreset::RoundPseudoThreeCentered:
     profile.baseCurve = ArchBaseCurve::Basket;
     profile.flatness = 85.0;
     break;
-  case ArchPreset::RoundFlorentine:
-    profile.baseCurve = ArchBaseCurve::Round;
-    profile.florentine = 60.0;
-    break;
   case ArchPreset::RoundParabolic:
     profile.baseCurve = ArchBaseCurve::Parabolic;
-    break;
-  case ArchPreset::RoundRampant:
-    profile.baseCurve = ArchBaseCurve::Round;
-    profile.rampant = 35.0;
     break;
   case ArchPreset::RoundTriangular:
     profile.baseCurve = ArchBaseCurve::Triangular;
@@ -2978,11 +2936,6 @@ ArchProfile makeArchPresetProfile(const ArchPreset preset)
     profile.baseCurve = ArchBaseCurve::Round;
     profile.closing = 35.0;
     profile.batteredJambs = false;
-    break;
-  case ArchPreset::ArabicRegularHorseshoe:
-    profile.baseCurve = ArchBaseCurve::Round;
-    profile.closing = 35.0;
-    profile.batteredJambs = true;
     break;
   case ArchPreset::ArabicPointedHorseshoe:
     profile.baseCurve = ArchBaseCurve::Pointed;
@@ -3013,21 +2966,6 @@ ArchProfile makeArchPresetProfile(const ArchPreset preset)
     profile.sharpness = 1.0;
     profile.flatness = 0.0;
     break;
-  case ArchPreset::GothicAcute:
-    profile.baseCurve = ArchBaseCurve::Pointed;
-    profile.sharpness = 2.0;
-    profile.flatness = 0.0;
-    break;
-  case ArchPreset::GothicDepressed:
-    profile.baseCurve = ArchBaseCurve::Pointed;
-    profile.sharpness = 0.65;
-    profile.flatness = 0.0;
-    break;
-  case ArchPreset::GothicPointedSegmental:
-    profile.baseCurve = ArchBaseCurve::Pointed;
-    profile.sharpness = 1.2;
-    profile.flatness = 55.0;
-    break;
   case ArchPreset::GothicTudor:
     profile.baseCurve = ArchBaseCurve::Tudor;
     profile.flatness = 35.0;
@@ -3040,11 +2978,6 @@ ArchProfile makeArchPresetProfile(const ArchPreset preset)
     profile.baseCurve = ArchBaseCurve::Pointed;
     profile.ogee = 65.0;
     profile.flatness = 25.0;
-    break;
-  case ArchPreset::GothicOgeeFourCentered:
-    profile.baseCurve = ArchBaseCurve::Tudor;
-    profile.ogee = 75.0;
-    profile.flatness = 55.0;
     break;
   case ArchPreset::GothicReverseOgee:
     profile.baseCurve = ArchBaseCurve::Round;

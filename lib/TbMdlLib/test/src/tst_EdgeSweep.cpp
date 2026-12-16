@@ -1056,7 +1056,7 @@ TEST_CASE("EdgeSweep")
     checkBrushesCleanAndDisjoint(triBendRes.value());
 
     // Bend rollNotches at steps = 4: base Bend angle is Quarter (90 deg) for any across > 0;
-    // negative notches roll back by Quarter/4 per notch, positive notches clamp at Quarter
+    // negative notches roll back by Quarter/4 per notch, positive notches advance up to Pi (180 deg)
     // without creating a straight run when across <= w.
     const double sixteenthTurn = Quarter / 4.0;
     const auto bendNotch0 =
@@ -1069,11 +1069,14 @@ TEST_CASE("EdgeSweep")
       sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, -4, 0.0});
     const auto bendNotchPlus2 =
       sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, 2, 0.0});
+    const auto bendNotchPlus6 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, 6, 0.0});
     REQUIRE(bendNotch0.is_success());
     REQUIRE(bendNotchMinus1.is_success());
     REQUIRE(bendNotchMinus2.is_success());
     REQUIRE(bendNotchMinus4.is_success());
     REQUIRE(bendNotchPlus2.is_success());
+    REQUIRE(bendNotchPlus6.is_success());
 
     CHECK_THAT(bendNotch0.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
     CHECK_THAT(
@@ -1082,13 +1085,17 @@ TEST_CASE("EdgeSweep")
       bendNotchMinus2.value().angle, Catch::Matchers::WithinAbs(2.0 * sixteenthTurn, 1e-9));
     CHECK_THAT(bendNotchMinus4.value().angle, Catch::Matchers::WithinAbs(0.0, 1e-9));
     CHECK(bendNotchMinus4.value().brushes.empty());
-    CHECK_THAT(bendNotchPlus2.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(
+      bendNotchPlus2.value().angle, Catch::Matchers::WithinAbs(6.0 * sixteenthTurn, 1e-9));
     CHECK_THAT(bendNotchPlus2.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
     CHECK_THAT(bendNotchPlus2.value().riser, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(
+      bendNotchPlus6.value().angle, Catch::Matchers::WithinAbs(vm::Cd::pi(), 1e-9));
     checkBrushesCleanAndDisjoint(bendNotch0.value());
     checkBrushesCleanAndDisjoint(bendNotchMinus1.value());
     checkBrushesCleanAndDisjoint(bendNotchMinus2.value());
     checkBrushesCleanAndDisjoint(bendNotchPlus2.value());
+    checkBrushesCleanAndDisjoint(bendNotchPlus6.value());
   }
 
   SECTION("17. Single-edge Bend pulls up only active strip [0..across] on a 128u face")
@@ -1313,6 +1320,165 @@ TEST_CASE("EdgeSweep")
     CHECK(res.value().brushes.empty());
     CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(0.0, 1e-9));
     CHECK_THAT(res.value().height, Catch::Matchers::WithinAbs(0.0, 1e-9));
+  }
+
+  SECTION("24. Bend arcTurnAngle supports 45 deg, 135 deg, and 180 deg with multi-slice >90 deg")
+  {
+    const auto square = makeSquareFace(64.0);
+    const auto input = EdgeSweepInput{square, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    // 45 deg: single convex brush for rectangular strip
+    {
+      EdgeSweepParams params{64.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 45.0;
+      const auto res = sweepFaceEdges(input, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().kind == EdgeSweepKind::Bend);
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::to_radians(45.0), 1e-9));
+      CHECK(res.value().brushes.size() == 1u);
+      checkBrushesCleanAndDisjoint(res.value());
+    }
+
+    // 135 deg: multi-slice convex brushes (6 slices for steps=4), both unsnapped and grid-snapped
+    for (const double g : {0.0, 8.0})
+    {
+      EdgeSweepParams params{64.0, 0.0, 4, 0, g};
+      params.arcTurnAngle = 135.0;
+      const auto res = sweepFaceEdges(input, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().kind == EdgeSweepKind::Bend);
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::to_radians(135.0), 1e-9));
+      CHECK(res.value().brushes.size() == 6u);
+      checkBrushesCleanAndDisjoint(res.value());
+    }
+
+    // 180 deg: full U-turn (8 slices for steps=4), ends at y=128, z=64, max z=128
+    for (const double g : {0.0, 8.0})
+    {
+      EdgeSweepParams params{64.0, 0.0, 4, 0, g};
+      params.arcTurnAngle = 180.0;
+      const auto res = sweepFaceEdges(input, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().kind == EdgeSweepKind::Bend);
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::Cd::pi(), 1e-9));
+      CHECK(res.value().brushes.size() == 8u);
+      CHECK_THAT(res.value().height, Catch::Matchers::WithinAbs(64.0, 1e-6));
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      double maxY = 0.0;
+      for (const auto& b : brushes)
+      {
+        maxY = std::max(maxY, b.bounds().max.y());
+      }
+      CHECK_THAT(maxY, Catch::Matchers::WithinAbs(128.0, 1e-6));
+      CHECK(containsPoint(res.value().brushes.back(), vm::vec3d{0.0, 128.0, 64.0}, 1e-6));
+      CHECK(containsPoint(res.value().brushes.back(), vm::vec3d{64.0, 128.0, 64.0}, 1e-6));
+    }
+
+    // 180 deg with straight exit run (across = 96 -> 32u straight downward return leg)
+    {
+      EdgeSweepParams params{96.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 180.0;
+      const auto res = sweepFaceEdges(input, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().brushes.size() == 9u);
+      CHECK_THAT(res.value().straight, Catch::Matchers::WithinAbs(32.0, 1e-6));
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      CHECK_THAT(brushes.back().bounds().min.z(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+      CHECK_THAT(brushes.back().bounds().max.y(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    }
+  }
+
+  SECTION("25. Bend pitchAngle +30/-30 keeps flush base, exact launch tangent, riser, and straight exit")
+  {
+    const auto pipeFace = makeRectFace(32.0, 32.0, 64.0);
+    const auto input = EdgeSweepInput{pipeFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    for (const double pitchDeg : {30.0, -30.0})
+    {
+      const double alpha = vm::to_radians(pitchDeg);
+      const double cosA = std::cos(alpha);
+      const double sinA = std::sin(alpha);
+
+      // Pure curve (no riser, no straight)
+      {
+        EdgeSweepParams params{32.0, 0.0, 4, 0, 0.0};
+        params.pitchAngle = pitchDeg;
+        const auto res = sweepFaceEdges(input, params);
+        REQUIRE(res.is_success());
+        CHECK(res.value().kind == EdgeSweepKind::Bend);
+        CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+        REQUIRE(res.value().brushes.size() == 1u);
+        checkBrushesCleanAndDisjoint(res.value());
+
+        // Base sits flush on the face at z = 64
+        CHECK(containsPoint(res.value().brushes.front(), vm::vec3d{0.0, 0.0, 64.0}, 1e-9));
+        CHECK(containsPoint(res.value().brushes.front(), vm::vec3d{32.0, 32.0, 64.0}, 1e-9));
+
+        // 90 deg station outer vertex lies at (0, 32 + 32*sin(alpha), 64 + 32*cos(alpha))
+        const vm::vec3d expectedTop{0.0, 32.0 + 32.0 * sinA, 64.0 + 32.0 * cosA};
+        CHECK(containsPoint(res.value().brushes.front(), expectedTop, 1e-6));
+
+        // Station 1 (phi = 22.5 deg) matches exact pitched launch transform
+        const double phi1 = Quarter / 4.0;
+        const vm::vec3d expectedS1{
+          0.0,
+          32.0 - 32.0 * std::cos(phi1) + 32.0 * std::sin(phi1) * sinA,
+          64.0 + 32.0 * std::sin(phi1) * cosA};
+        CHECK(containsPoint(res.value().brushes.front(), expectedS1, 1e-6));
+      }
+
+      // Riser + curve + straight exit (across = 96, lift = 96 -> riser = 64 along nP, straight = 64 along +a)
+      for (const double g : {0.0, 8.0})
+      {
+        EdgeSweepParams params{96.0, 96.0, 4, 0, g};
+        params.pitchAngle = pitchDeg;
+        const auto res = sweepFaceEdges(input, params);
+        REQUIRE(res.is_success());
+        CHECK(res.value().brushes.size() == 3u);
+        CHECK_THAT(res.value().riser, Catch::Matchers::WithinAbs(64.0, 1e-6));
+        CHECK(res.value().straight > 0.0);
+        const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+
+        if (g == 0.0)
+        {
+          // Riser launches from (0, 0, 64) to (0, 64*sin(alpha), 64 + 64*cos(alpha)) -> exact pitch angle!
+          const vm::vec3d riserBase{0.0, 0.0, 64.0};
+          const vm::vec3d riserTop{0.0, 64.0 * sinA, 64.0 + 64.0 * cosA};
+          CHECK(containsPoint(res.value().brushes[0], riserBase, 1e-6));
+          CHECK(containsPoint(res.value().brushes[0], riserTop, 1e-6));
+          const vm::vec3d launchDir = vm::normalize(riserTop - riserBase);
+          const double launchAngleDeg =
+            vm::to_degrees(std::atan2(launchDir.y(), launchDir.z()));
+          CHECK_THAT(launchAngleDeg, Catch::Matchers::WithinAbs(pitchDeg, 1e-6));
+          CHECK_THAT(res.value().straight, Catch::Matchers::WithinAbs(64.0, 1e-6));
+        }
+      }
+    }
+
+    // Fold and Dome respond cleanly to arcTurnAngle and pitchAngle without overlap
+    const auto sq = makeSquareFace(64.0);
+    {
+      const auto foldInput = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u, 2u}, 0u};
+      EdgeSweepParams params{32.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 45.0;
+      params.pitchAngle = 30.0;
+      const auto res = sweepFaceEdges(foldInput, params);
+      REQUIRE(res.is_success());
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::to_radians(45.0), 1e-9));
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      checkBrushesInsideFacePrism(brushes, sq, vm::vec3d{0, 0, 1});
+    }
+    {
+      const auto domeInput = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u, 1u, 2u, 3u}, 0u};
+      EdgeSweepParams params{32.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 60.0;
+      params.pitchAngle = 30.0;
+      const auto res = sweepFaceEdges(domeInput, params);
+      REQUIRE(res.is_success());
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::to_radians(60.0), 1e-9));
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      checkBrushesInsideFacePrism(brushes, sq, vm::vec3d{0, 0, 1});
+    }
   }
 }
 

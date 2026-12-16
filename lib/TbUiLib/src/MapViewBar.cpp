@@ -19,9 +19,16 @@
 
 #include "ui/MapViewBar.h"
 
+#include <QEvent>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QResizeEvent>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShowEvent>
+#include <QSizePolicy>
 #include <QStackedLayout>
+#include <QWheelEvent>
 #include <QtSystemDetection>
 
 #include "base/PreferenceManager.h"
@@ -30,8 +37,123 @@
 #include "ui/ViewConstants.h"
 #include "ui/ViewEditor.h"
 
+#include <algorithm>
+
 namespace tb::ui
 {
+namespace
+{
+
+/**
+ * Frameless horizontal scroll container for the MapViewBar tool pages. Reports zero
+ * minimum/preferred width so wide tool pages (e.g. DrawShapeTool Stairs/Arch) never
+ * inflate MapViewBar or MapWindow past the viewport width, while preserving the exact
+ * natural vertical height of the tool pages and supporting wheel scrolling when needed.
+ */
+class HorizontalToolScrollArea : public QScrollArea
+{
+private:
+  QStackedLayout* m_toolBook = nullptr;
+
+public:
+  explicit HorizontalToolScrollArea(QStackedLayout* toolBook, QWidget* parent = nullptr)
+    : QScrollArea{parent}
+    , m_toolBook{toolBook}
+  {
+    setFrameShape(QFrame::NoFrame);
+    setWidgetResizable(false);
+    setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    setAutoFillBackground(false);
+    if (auto* vp = viewport())
+    {
+      vp->setAutoFillBackground(false);
+    }
+  }
+
+  QSize minimumSizeHint() const override
+  {
+    if (const auto* w = widget())
+    {
+      return QSize{0, w->minimumSizeHint().height()};
+    }
+    return QSize{0, 0};
+  }
+
+  QSize sizeHint() const override
+  {
+    if (const auto* w = widget())
+    {
+      return QSize{0, std::max(w->sizeHint().height(), w->minimumSizeHint().height())};
+    }
+    return QSize{0, 0};
+  }
+
+  void syncContentSize()
+  {
+    auto* w = widget();
+    const auto* vp = viewport();
+    if (!w || !vp)
+    {
+      return;
+    }
+
+    const auto* currentPage = m_toolBook ? m_toolBook->currentWidget() : nullptr;
+    const auto neededWidth =
+      currentPage ? currentPage->minimumSizeHint().width() : w->minimumSizeHint().width();
+    const auto neededHeight =
+      std::max(w->sizeHint().height(), w->minimumSizeHint().height());
+    const auto targetSize = QSize{
+      std::max(vp->width(), neededWidth), std::max(vp->height(), neededHeight)};
+    if (w->size() != targetSize)
+    {
+      w->resize(targetSize);
+    }
+  }
+
+protected:
+  bool eventFilter(QObject* obj, QEvent* event) override
+  {
+    const auto result = QScrollArea::eventFilter(obj, event);
+    if (obj == widget() && event->type() == QEvent::LayoutRequest)
+    {
+      syncContentSize();
+      updateGeometry();
+    }
+    return result;
+  }
+
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QScrollArea::resizeEvent(event);
+    syncContentSize();
+  }
+
+  void showEvent(QShowEvent* event) override
+  {
+    QScrollArea::showEvent(event);
+    syncContentSize();
+  }
+
+  void wheelEvent(QWheelEvent* event) override
+  {
+    if (auto* bar = horizontalScrollBar(); bar && bar->maximum() > bar->minimum())
+    {
+      const auto delta =
+        event->angleDelta().x() != 0 ? event->angleDelta().x() : event->angleDelta().y();
+      if (delta != 0)
+      {
+        bar->setValue(bar->value() - delta / 2);
+        event->accept();
+        return;
+      }
+    }
+    QScrollArea::wheelEvent(event);
+  }
+};
+
+} // namespace
 
 MapViewBar::MapViewBar(MapDocument& document, QWidget* parent)
   : ContainerBar(Sides::BottomSide, parent)
@@ -51,6 +173,23 @@ void MapViewBar::createGui(MapDocument& document)
   m_toolBook = new QStackedLayout{};
   m_toolBook->setContentsMargins(0, 0, 0, 0);
 
+  auto* toolBookContainer = new QWidget{};
+  toolBookContainer->setAutoFillBackground(false);
+  toolBookContainer->setLayout(m_toolBook);
+
+  auto* scrollArea = new HorizontalToolScrollArea{m_toolBook};
+  scrollArea->setWidget(toolBookContainer);
+  m_toolBookScrollArea = scrollArea;
+
+  connect(m_toolBook, &QStackedLayout::currentChanged, this, [scrollArea](const int) {
+    if (auto* bar = scrollArea->horizontalScrollBar())
+    {
+      bar->setValue(0);
+    }
+    scrollArea->syncContentSize();
+    scrollArea->updateGeometry();
+  });
+
   m_viewEditor = new ViewPopupEditor{document};
 
 #if defined(Q_OS_MACOS)
@@ -65,7 +204,7 @@ void MapViewBar::createGui(MapDocument& document)
   layout->setContentsMargins(
     LayoutConstants::WideHMargin, vMargin, LayoutConstants::WideHMargin, vMargin);
   layout->setSpacing(LayoutConstants::WideHMargin);
-  layout->addLayout(m_toolBook, 1);
+  layout->addWidget(m_toolBookScrollArea, 1);
   layout->addWidget(m_viewEditor, 0, Qt::AlignVCenter);
 
   setLayout(layout);

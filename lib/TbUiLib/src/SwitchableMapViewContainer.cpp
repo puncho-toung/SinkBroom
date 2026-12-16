@@ -51,6 +51,7 @@ SwitchableMapViewContainer::SwitchableMapViewContainer(
   , m_activationTracker{std::make_unique<MapViewActivationTracker>()}
 {
   setObjectName("SwitchableMapViewContainer");
+  setMinimumSize(100, 100);
   switchToMapView(static_cast<MapViewLayout>(pref(Preferences::MapViewLayout)));
   connectObservers();
 }

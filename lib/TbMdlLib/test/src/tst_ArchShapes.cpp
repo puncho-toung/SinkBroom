@@ -299,15 +299,29 @@ std::vector<Brush> checkBrushes(
 TEST_CASE("ArchShapes.presetMetadataAndFastPath")
 {
   const auto presets = allArchPresets();
-  CHECK(presets.size() == 37u);
-  CHECK(presets.front() == ArchPreset::RoundSemicircular);
+  CHECK(presets.size() == 28u);
+  CHECK(presets.front() == ArchPreset::RoundFlat);
+
+  const auto defaultProfile = ArchProfile{};
+  CHECK(defaultProfile == makeArchPresetProfile(ArchPreset::RoundSegmental));
+  CHECK(defaultProfile.preset == ArchPreset::RoundSegmental);
+  CHECK(defaultProfile.baseCurve == ArchBaseCurve::Segmental);
+  CHECK(defaultProfile.flatness == 60.0);
+  CHECK_FALSE(archProfileUsesLegacyRoundFastPath(defaultProfile));
+
+  CHECK(archPresetDisplayName(ArchPreset::RoundFlat) == "Flat");
+  CHECK(
+    archPresetDisplayName(ArchPreset::ArabicRoundedHorseshoe)
+    == "Rounded Arabic Horseshoe");
+  CHECK(archPresetDisplayName(ArchPreset::GothicOgee) == "Gothic: Ogee");
 
   for (const auto preset : presets)
   {
     const auto name = archPresetDisplayName(preset);
     CHECK(!name.empty());
     CHECK(
-      (name.starts_with("Round: ") || name.starts_with("Arabic: ")
+      (name == "Flat" || name == "Rounded Arabic Horseshoe"
+       || name.starts_with("Round: ") || name.starts_with("Arabic: ")
        || name.starts_with("Gothic: ") || name.starts_with("Oriental: ")));
 
     const auto profile = makeArchPresetProfile(preset);
@@ -323,7 +337,8 @@ TEST_CASE("ArchShapes.presetMetadataAndFastPath")
     }
   }
 
-  const auto roundProfile = makeArchPresetProfile(ArchPreset::RoundSemicircular);
+  auto roundProfile = ArchProfile{};
+  roundProfile.baseCurve = ArchBaseCurve::Round;
   CHECK(archProfileUsesLegacyRoundFastPath(roundProfile));
 
   auto modified = roundProfile;
@@ -565,7 +580,8 @@ TEST_CASE("ArchShapes.composableModifiers")
 
   auto cases = std::vector<std::pair<std::string, ArchProfile>>{};
   const auto add = [&](std::string label, auto mutator) {
-    auto p = makeArchPresetProfile(ArchPreset::RoundSemicircular);
+    auto p = ArchProfile{};
+    p.baseCurve = ArchBaseCurve::Round;
     mutator(p);
     cases.emplace_back(std::move(label), std::move(p));
   };
@@ -785,7 +801,7 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
 
   SECTION("Pointed wide shallow long tunnel")
   {
-    auto profile = makeArchPresetProfile(ArchPreset::GothicAcute);
+    auto profile = makeArchPresetProfile(ArchPreset::GothicPointed);
     profile.sharpness = 3.0;
     verify(
       vm::bbox3d{{-1408, 0, 0}, {1409, 673, 44}},
@@ -829,7 +845,7 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
     for (const auto [sharp, flat] :
          std::vector<std::pair<double, double>>{{0.5, 100.0}, {0.6, 90.0}, {0.75, 80.0}})
     {
-      auto profile = makeArchPresetProfile(ArchPreset::GothicPointedSegmental);
+      auto profile = makeArchPresetProfile(ArchPreset::GothicPointed);
       profile.sharpness = sharp;
       profile.flatness = flat;
       const auto box = vm::bbox2d{{0, 0}, {256, 256}};
@@ -847,7 +863,7 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
     }
 
     // Florentine outer envelope on wide-haunch curves (Basket, Tudor, Shouldered) and thin wide Round
-    for (const auto preset : {ArchPreset::RoundThreeCentered, ArchPreset::GothicTudor, ArchPreset::RoundShouldered})
+    for (const auto preset : {ArchPreset::RoundPseudoThreeCentered, ArchPreset::GothicTudor, ArchPreset::RoundShouldered})
     {
       auto profile = makeArchPresetProfile(preset);
       profile.florentine = 60.0;
@@ -857,7 +873,18 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
       checkPieces(pieces, box);
     }
     {
-      auto thinFl = makeArchPresetProfile(ArchPreset::RoundFlorentine);
+      auto basketFl = ArchProfile{};
+      basketFl.baseCurve = ArchBaseCurve::Basket;
+      basketFl.flatness = 25.0;
+      basketFl.florentine = 60.0;
+      const auto box = vm::bbox2d{{0, 0}, {128, 128}};
+      const auto pieces = makeArchShapePieces(box, 16.0, 24, true, basketFl);
+      REQUIRE(!pieces.arch.empty());
+      checkPieces(pieces, box);
+    }
+    {
+      auto thinFl = ArchProfile{};
+      thinFl.baseCurve = ArchBaseCurve::Round;
       thinFl.florentine = 100.0;
       const auto box = vm::bbox2d{{0, 0}, {1024, 128}};
       const auto pieces = makeArchShapePieces(box, 1.0, 24, false, thinFl);

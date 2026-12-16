@@ -84,8 +84,11 @@ TEST_CASE("DrawShapeToolArchShapeExtensionPage.presetAndOptionsPopupControls")
   SECTION("Single preset dropdown lists all cultural presets in order")
   {
     REQUIRE(presetComboBox->count() == int(presets.size()));
-    CHECK(presetComboBox->currentIndex() == 0);
-    CHECK(presetComboBox->itemText(0) == "Round: Semicircular");
+    const auto defaultIdx = int(
+      std::ranges::find(presets, mdl::ArchPreset::RoundSegmental) - presets.begin());
+    CHECK(presetComboBox->currentIndex() == defaultIdx);
+    CHECK(presetComboBox->currentText() == "Round: Segmental");
+    CHECK(presetComboBox->itemText(0) == "Flat");
 
     for (size_t i = 0; i < presets.size(); ++i)
     {
@@ -144,9 +147,12 @@ TEST_CASE("DrawShapeToolArchShapeExtensionPage.presetAndOptionsPopupControls")
     CHECK_FALSE(flareLSpin->isHidden());
     CHECK(sillSpin->isHidden());
 
-    // Returning to Round Semicircular restores standard modifiers
-    presetComboBox->setCurrentIndex(0);
-    CHECK(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
+    // Returning to Round Segmental restores standard modifiers
+    const auto segmentalIdx = int(
+      std::ranges::find(presets, mdl::ArchPreset::RoundSegmental) - presets.begin());
+    presetComboBox->setCurrentIndex(segmentalIdx);
+    CHECK(parameters.archProfile().preset == mdl::ArchPreset::RoundSegmental);
+    CHECK(parameters.archProfile().baseCurve == mdl::ArchBaseCurve::Segmental);
     CHECK_FALSE(spandrelCheckBox->isHidden());
     CHECK_FALSE(shouldersSpin->isHidden());
     CHECK_FALSE(ogeeSpin->isHidden());

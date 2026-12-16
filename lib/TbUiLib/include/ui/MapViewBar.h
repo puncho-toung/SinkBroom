@@ -21,8 +21,9 @@
 
 #include "ui/ContainerBar.h"
 
-class QStackedLayout;
 class QLabel;
+class QScrollArea;
+class QStackedLayout;
 
 namespace tb::ui
 {
@@ -33,6 +34,7 @@ class MapViewBar : public ContainerBar
 {
   Q_OBJECT
 private:
+  QScrollArea* m_toolBookScrollArea = nullptr;
   QStackedLayout* m_toolBook = nullptr;
   ViewPopupEditor* m_viewEditor = nullptr;
 

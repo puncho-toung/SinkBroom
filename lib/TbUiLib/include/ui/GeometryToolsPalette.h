@@ -69,6 +69,8 @@ private:
 
   // Sweep controls
   QSpinBox* m_sweepStepsSpin = nullptr;
+  QDoubleSpinBox* m_sweepArcTurnAngleSpin = nullptr;
+  QDoubleSpinBox* m_sweepPitchAngleSpin = nullptr;
   QCheckBox* m_sweepSnapCheck = nullptr;
 
   // Bevel controls

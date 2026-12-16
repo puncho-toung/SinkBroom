@@ -72,7 +72,8 @@ private:
   bool m_createSpandrel = false;
 
   // For styled arch shapes (preset, base curve, modifiers, fine-tuning)
-  mdl::ArchProfile m_archProfile;
+  mdl::ArchProfile m_archProfile =
+    mdl::makeArchPresetProfile(mdl::ArchPreset::RoundSegmental);
 
   // For UV sphere
   size_t m_numRings = 8;

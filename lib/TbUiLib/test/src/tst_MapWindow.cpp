@@ -70,6 +70,10 @@
 #include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
 #include "ui/Console.h"
+#include "ui/DrawShapeTool.h"
+#include "ui/DrawShapeToolExtensionKind.h"
+#include "ui/DrawShapeToolExtensionManager.h"
+#include "ui/DrawShapeToolParameters.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
 #include "ui/GestureTracker.h"
@@ -81,6 +85,7 @@
 #include "ui/MapDocumentFixture.h"
 #include "ui/MapInspector.h"
 #include "ui/MapView2D.h"
+#include "ui/MapViewBar.h"
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
@@ -1785,6 +1790,44 @@ TEST_CASE("MapWindow")
     CHECK_FALSE(window.canDoCsgConvexMerge());
     toolBox.vertexTool().cancelMove();
     CHECK(window.canDoCsgConvexMerge());
+  }
+
+  SECTION("hiding all sidebar docks with wide DrawShapeTool pages does not widen window")
+  {
+    window.resize(1024, 768);
+    showWithoutGlViews(window);
+    const auto startingWidth = window.width();
+    REQUIRE(startingWidth <= 1024);
+
+    for (auto* dock : window.findChildren<QDockWidget*>())
+    {
+      dock->hide();
+    }
+
+    auto& toolBox = window.toolBox();
+    toolBox.setDefaultToolMode(DefaultToolMode::DrawShape);
+    auto& extManager = toolBox.drawShapeTool().extensionManager();
+    auto& params = extManager.parameters();
+
+    extManager.setCurrentExtensionIndex(
+      static_cast<size_t>(DrawShapeToolExtensionKind::Stairs));
+    params.setStairStyle(DrawShapeToolParameters::StairStyle::Spiral);
+    params.setStairFloating(true);
+    QApplication::processEvents();
+
+    auto* mapViewBar = window.findChild<MapViewBar*>();
+    REQUIRE(mapViewBar != nullptr);
+    CHECK(mapViewBar->minimumSizeHint().width() <= 220);
+    CHECK(window.minimumSizeHint().width() <= 700);
+    CHECK(window.width() <= startingWidth);
+
+    extManager.setCurrentExtensionIndex(
+      static_cast<size_t>(DrawShapeToolExtensionKind::Arch));
+    QApplication::processEvents();
+
+    CHECK(mapViewBar->minimumSizeHint().width() <= 220);
+    CHECK(window.minimumSizeHint().width() <= 700);
+    CHECK(window.width() <= startingWidth);
   }
 }
 

@@ -59,6 +59,7 @@
 #include "vm/bbox.h"
 #include "vm/constants.h"
 #include "vm/ray.h"
+#include "vm/scalar.h"
 #include "vm/segment.h"
 #include "vm/util.h"
 #include "vm/vec.h"
@@ -169,6 +170,8 @@ TEST_CASE("SweepTool.SelectionAndApplies")
 
   SweepTool tool{document};
   CHECK(tool.steps() == SweepTool::DefaultSteps);
+  CHECK(tool.arcTurnAngle() == Catch::Approx(SweepTool::DefaultArcTurnAngle));
+  CHECK(tool.pitchAngle() == Catch::Approx(SweepTool::DefaultPitchAngle));
   CHECK(tool.snapToGrid());
 
   tool.setSteps(0);
@@ -176,6 +179,26 @@ TEST_CASE("SweepTool.SelectionAndApplies")
   tool.setSteps(99);
   CHECK(tool.steps() == SweepTool::MaxSteps);
   tool.setSteps(SweepTool::DefaultSteps);
+
+  // Arc turn angle clamps to [1, 180] and accepts 1-degree increments
+  tool.setArcTurnAngle(0.0);
+  CHECK(tool.arcTurnAngle() == Catch::Approx(SweepTool::MinArcTurnAngle));
+  tool.setArcTurnAngle(250.0);
+  CHECK(tool.arcTurnAngle() == Catch::Approx(SweepTool::MaxArcTurnAngle));
+  tool.setArcTurnAngle(91.0);
+  CHECK(tool.arcTurnAngle() == Catch::Approx(91.0));
+  tool.setArcTurnAngle(SweepTool::DefaultArcTurnAngle);
+
+  // Pitch angle clamps to [-75, +75] and accepts 1-degree increments
+  tool.setPitchAngle(-120.0);
+  CHECK(tool.pitchAngle() == Catch::Approx(SweepTool::MinPitchAngle));
+  tool.setPitchAngle(120.0);
+  CHECK(tool.pitchAngle() == Catch::Approx(SweepTool::MaxPitchAngle));
+  tool.setPitchAngle(1.0);
+  CHECK(tool.pitchAngle() == Catch::Approx(1.0));
+  tool.setPitchAngle(-1.0);
+  CHECK(tool.pitchAngle() == Catch::Approx(-1.0));
+  tool.setPitchAngle(SweepTool::DefaultPitchAngle);
 
   SECTION("Empty-space click clears selected edges when non-empty, passes through when empty")
   {
@@ -320,7 +343,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.previewBrushCount() == 1u);
-    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 64");
+    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 64  Arc: 90\u00B0  Pitch: 0\u00B0");
 
     // Lift past radius by 16 u (lift = 80) and extend 32 u past far edge (across = 96)
     auto liftAndRun = makeCamInput(cam, vm::vec3d{32, 96, 144});
@@ -333,7 +356,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->straight == Catch::Approx(32.0));
     CHECK(tool.lastResult()->height == Catch::Approx(80.0));
     CHECK(tool.previewBrushCount() == 3u); // 1 riser + 1 bend wedge + 1 straight prism
-    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 80 +32");
+    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 80 +32  Arc: 90\u00B0  Pitch: 0\u00B0");
 
     // 1 physical wheel notch (3 lines at 3 lines/step) increments Steps from 4 to 5
     auto wheelUp = liftAndRun;
@@ -417,7 +440,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     }
   }
 
-  SECTION("2-edge Fold previews two brushes and wheel rolls back and forth without dead clicks")
+  SECTION("2-edge Fold previews two brushes and wheel adjusts Steps while Alt+Wheel adjusts Arc Turn Angle")
   {
     tool.selectEdge(cube, vm::segment3d{{0, 0, 64}, {64, 0, 64}}, false);
     tool.selectEdge(cube, vm::segment3d{{0, 64, 64}, {64, 64, 64}}, true);
@@ -435,31 +458,27 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Fold);
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.previewBrushCount() == 2u);
-    CHECK(tool.dragStatusText() == "Fold 90 deg h 48");
+    CHECK(tool.dragStatusText() == "Fold 90 deg h 48  Arc: 90\u00B0  Pitch: 0\u00B0");
 
-    // Wheel down 1 notch rolls back by 1 slice without changing Steps setting
+    // Plain wheel adjusts Steps on Fold too
     auto wheelDown = dragMid;
     wheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
     tracker->mouseScroll(wheelDown);
-    CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == -1);
-    REQUIRE(tool.lastResult().has_value());
-    CHECK(
-      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
-
-    // Scrolling far down clamps at 0 so the very next scroll up immediately advances
-    for (int i = 0; i < 10; ++i)
-    {
-      tracker->mouseScroll(wheelDown);
-    }
-    CHECK(tool.dragRollNotches() == -4);
+    CHECK(tool.steps() == 3);
 
     auto wheelUp = dragMid;
     wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
     tracker->mouseScroll(wheelUp);
-    CHECK(tool.dragRollNotches() == -3);
+    CHECK(tool.steps() == 4);
+
+    // Alt+Wheel down reduces arcTurnAngle by 15 deg to 75 deg
+    auto altWheelDown = dragMid;
+    altWheelDown.setModifierKeys(ModifierKeys::Alt);
+    altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(altWheelDown);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(75.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.25).margin(1e-6));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(75.0)).margin(1e-6));
 
     tracker->end(dragMid);
     CHECK(map.worldNode().defaultLayer()->childCount() == 3u);
@@ -488,7 +507,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     REQUIRE(tool.lastResult().has_value());
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Dome);
     CHECK(tool.previewBrushCount() == 4u);
-    CHECK(tool.dragStatusText() == "Dome 90 deg h 32");
+    CHECK(tool.dragStatusText() == "Dome 90 deg h 32  Arc: 90\u00B0  Pitch: 0\u00B0");
 
     tracker->end(dragCenter);
     CHECK(groupNode->childCount() == 5u);
@@ -795,7 +814,7 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
 
   const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
-  SECTION("1 edge of an octagon cap: plain wheel rolls the Dome panel and does not change Steps")
+  SECTION("1 edge of an octagon cap: plain wheel adjusts Steps and Alt+Wheel adjusts Arc Turn Angle")
   {
     auto* octagon = new mdl::BrushNode{
       builder.createCylinder(
@@ -819,13 +838,6 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     REQUIRE(tracker != nullptr);
     CHECK(tool.selectedEdgeCount() == 1u);
 
-    // Before moving 4 px, plain wheel on an edge incident to an 8-edged Dome cap must not
-    // alter Steps.
-    auto preWheel = press;
-    preWheel.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
-    tracker->mouseScroll(preWheel);
-    CHECK(tool.steps() == 4);
-
     // Drag across the 8-edged top cap to its center -> single Dome panel
     auto dragCenter = makeCamInput(cam, vm::vec3d{32, 32, 64});
     dragCenter.mouseDown(MouseButtons::Left);
@@ -835,31 +847,32 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     CHECK(tool.previewBrushCount() == 1u);
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == 0);
 
-    // Plain wheel rolls back by 1 slice and leaves Steps unchanged
+    // Plain wheel changes Steps across all Sweep kinds including Dome
     auto wheelDown = dragCenter;
     wheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
     tracker->mouseScroll(wheelDown);
-    CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == -1);
-    REQUIRE(tool.lastResult().has_value());
-    CHECK(
-      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+    CHECK(tool.steps() == 3);
 
-    // Plain wheel up restores quarter turn without changing Steps
     auto wheelUp = dragCenter;
     wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
     tracker->mouseScroll(wheelUp);
     CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == 0);
+
+    // Alt+Wheel adjusts Arc Turn Angle by -15 deg to 75 deg on Dome
+    auto altWheelDown = dragCenter;
+    altWheelDown.setModifierKeys(ModifierKeys::Alt);
+    altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(altWheelDown);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(75.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(75.0)).margin(1e-6));
 
     tracker->cancel();
   }
 
-  SECTION("1 edge of a cube face: Alt+wheel changes Bend angle, keeps Steps, and resists mouse tremor")
+  SECTION("1 edge of a cube face: Alt+Wheel steps Arc Turn Angle by 15 deg, Shift+Wheel steps Pitch Angle by 15 deg, and resists tremor")
   {
     auto* cube = new mdl::BrushNode{
       builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
@@ -882,9 +895,10 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     REQUIRE(tool.lastResult().has_value());
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
     CHECK(tool.steps() == 4);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(90.0));
+    CHECK(tool.pitchAngle() == Catch::Approx(0.0));
     CHECK(tool.dragAcross() == Catch::Approx(32.0));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
-    const double stepAngle = vm::Cd::half_pi() / 4.0;
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
 
     // Hold Alt without moving cursor: lift stays 0 (no jump)
@@ -895,52 +909,89 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     CHECK(tool.dragAcross() == Catch::Approx(32.0));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
 
-    // Alt+wheel down 1 notch reduces Bend angle by Quarter/4 and leaves Steps and lift unchanged
+    // Alt+wheel down 1 notch reduces Arc Turn Angle by 15 deg to 75 deg and leaves Steps/lift unchanged
     auto altWheelDown = altStill;
     altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
     tracker->mouseScroll(altWheelDown);
     CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == -1);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(75.0));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(tool.lastResult()->angle == Catch::Approx(3.0 * stepAngle).margin(1e-6));
-    CHECK(tool.lastResult()->straight == Catch::Approx(0.0));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(75.0)).margin(1e-6));
 
-    // A tiny 1-px tremor while Alt is held after Alt+wheel must not trigger Alt-Lift
+    // A tiny 1.5-px tremor while Alt is held after Alt+wheel must not trigger Alt-Lift
     auto altTremor = altStill;
     altTremor.mouseMove(altStill.mouseX(), altStill.mouseY() - 1.5f, 0.0f, -1.5f);
     REQUIRE(tracker->update(altTremor));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
 
-    // A second Alt+wheel down notch (via scrollX as Qt maps Alt+wheel) steps to 45 deg
+    // Alt+wheel down via scrollX (as Qt maps Alt+wheel) steps to 60 deg
     auto altWheelDownX = altStill;
     altWheelDownX.scroll(ScrollSource::Mouse, -3.0f, 0.0f, 3.0f);
     tracker->mouseScroll(altWheelDownX);
     CHECK(tool.steps() == 4);
-    CHECK(tool.dragRollNotches() == -2);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(60.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(tool.lastResult()->angle == Catch::Approx(2.0 * stepAngle).margin(1e-6));
-    CHECK(tool.lastResult()->straight == Catch::Approx(0.0));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(60.0)).margin(1e-6));
 
-    // Releasing Alt without moving cursor keeps across, lift, and rolled angle
+    // Alt+wheel up past 90 deg advances to 135 deg (5 notches of +15 deg from 60 deg)
+    auto altWheelUp = altStill;
+    altWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    for (int i = 0; i < 5; ++i)
+    {
+      tracker->mouseScroll(altWheelUp);
+    }
+    CHECK(tool.arcTurnAngle() == Catch::Approx(135.0));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(135.0)).margin(1e-6));
+    CHECK(tool.previewBrushCount() > 1u);
+
+    // Releasing Alt without moving cursor keeps across, lift, and arcTurnAngle
     auto altRelease = halfMove;
     altRelease.setModifierKeys(ModifierKeys::None);
     tracker->modifierKeyChange(altRelease);
     REQUIRE(tracker->update(altRelease));
     CHECK(tool.dragAcross() == Catch::Approx(32.0));
     CHECK(tool.dragLift() == Catch::Approx(0.0));
-    CHECK(tool.dragRollNotches() == -2);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(135.0));
 
-    // Plain wheel on the Bend still changes Steps
+    // Shift+wheel adjusts Pitch Angle by +-15 deg (both scrollY and scrollX fallback)
+    auto shiftWheelUp = halfMove;
+    shiftWheelUp.setModifierKeys(ModifierKeys::Shift);
+    shiftWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(shiftWheelUp);
+    CHECK(tool.pitchAngle() == Catch::Approx(15.0));
+    CHECK(tool.steps() == 4);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(135.0));
+
+    auto shiftWheelUpX = halfMove;
+    shiftWheelUpX.setModifierKeys(ModifierKeys::Shift);
+    shiftWheelUpX.scroll(ScrollSource::Mouse, 3.0f, 0.0f, 3.0f);
+    tracker->mouseScroll(shiftWheelUpX);
+    CHECK(tool.pitchAngle() == Catch::Approx(30.0));
+    CHECK(tool.dragStatusText().find("Arc: 135\u00B0  Pitch: 30\u00B0") != std::string::npos);
+
+    auto shiftWheelDown = halfMove;
+    shiftWheelDown.setModifierKeys(ModifierKeys::Shift);
+    shiftWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    for (int i = 0; i < 8; ++i)
+    {
+      tracker->mouseScroll(shiftWheelDown);
+    }
+    CHECK(tool.pitchAngle() == Catch::Approx(-75.0));
+
+    // Plain wheel changes Steps and preserves Arc Turn Angle and Pitch Angle
     auto plainWheelUp = altRelease;
     plainWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
     tracker->mouseScroll(plainWheelUp);
     CHECK(tool.steps() == 5);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(135.0));
+    CHECK(tool.pitchAngle() == Catch::Approx(-75.0));
 
     tracker->cancel();
   }
 
-  SECTION("1 edge of a cube face: Alt+wheel steps cleanly from clamp and keeps angle when Steps changes")
+  SECTION("1 edge of a cube face: Alt+Wheel clamps cleanly at 180 deg and 1 deg")
   {
     auto* cube = new mdl::BrushNode{
       builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
@@ -956,7 +1007,6 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     auto tracker = controller.acceptMouseDrag(press);
     REQUIRE(tracker != nullptr);
 
-    // Drag halfway across top face: across = 32 (90 deg curve of radius 32), lift = 0, Steps = 4
     auto halfMove = makeCamInput(frontCam, vm::vec3d{32, 32, 64});
     halfMove.mouseDown(MouseButtons::Left);
     REQUIRE(tracker->update(halfMove));
@@ -966,38 +1016,31 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     tracker->modifierKeyChange(altStill);
     REQUIRE(tracker->update(altStill));
 
-    // Alt+wheel up clicks stay clamped at 90 deg
+    // 10 notches up clamps at 180 deg
     auto altWheelUp = altStill;
     altWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
-    tracker->mouseScroll(altWheelUp);
-    tracker->mouseScroll(altWheelUp);
+    for (int i = 0; i < 10; ++i)
+    {
+      tracker->mouseScroll(altWheelUp);
+    }
+    CHECK(tool.arcTurnAngle() == Catch::Approx(180.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::pi()).margin(1e-6));
 
-    // One Alt+wheel down click from the 90 deg clamp steps back by one full slice (22.5 deg) to 67.5 deg
+    // 1 notch down from 180 deg gives 165 deg
     auto altWheelDown = altStill;
     altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
     tracker->mouseScroll(altWheelDown);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(165.0));
     REQUIRE(tool.lastResult().has_value());
-    CHECK(
-      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(165.0)).margin(1e-6));
 
-    // Releasing Alt and changing Steps from 4 to 8 keeps the rolled 67.5 deg angle
-    auto altRelease = halfMove;
-    altRelease.setModifierKeys(ModifierKeys::None);
-    tracker->modifierKeyChange(altRelease);
-    REQUIRE(tracker->update(altRelease));
-
-    auto plainWheelUp = altRelease;
-    plainWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
-    for (int i = 0; i < 4; ++i)
+    // Scrolling far down clamps cleanly at 1 deg
+    for (int i = 0; i < 20; ++i)
     {
-      tracker->mouseScroll(plainWheelUp);
+      tracker->mouseScroll(altWheelDown);
     }
-    CHECK(tool.steps() == 8);
-    REQUIRE(tool.lastResult().has_value());
-    CHECK(
-      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+    CHECK(tool.arcTurnAngle() == Catch::Approx(1.0));
 
     tracker->cancel();
   }

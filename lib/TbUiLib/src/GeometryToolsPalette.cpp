@@ -247,19 +247,36 @@ void GeometryToolsPalette::createGui()
   // Page 2: Sweep
   auto* sweepPage = new QGroupBox{tr("Sweep"), m_paramStack};
   auto* sweepForm = new QFormLayout{sweepPage};
+  const auto degree = QString{QChar{0x00B0}};
   m_sweepStepsSpin = new QSpinBox{sweepPage};
   m_sweepStepsSpin->setRange(SweepTool::MinSteps, SweepTool::MaxSteps);
+  m_sweepArcTurnAngleSpin = new QDoubleSpinBox{sweepPage};
+  m_sweepArcTurnAngleSpin->setObjectName("sweepArcTurnAngleSpin");
+  m_sweepArcTurnAngleSpin->setRange(
+    SweepTool::MinArcTurnAngle, SweepTool::MaxArcTurnAngle);
+  m_sweepArcTurnAngleSpin->setSingleStep(1.0);
+  m_sweepArcTurnAngleSpin->setDecimals(0);
+  m_sweepArcTurnAngleSpin->setSuffix(degree);
+  m_sweepPitchAngleSpin = new QDoubleSpinBox{sweepPage};
+  m_sweepPitchAngleSpin->setObjectName("sweepPitchAngleSpin");
+  m_sweepPitchAngleSpin->setRange(SweepTool::MinPitchAngle, SweepTool::MaxPitchAngle);
+  m_sweepPitchAngleSpin->setSingleStep(1.0);
+  m_sweepPitchAngleSpin->setDecimals(0);
+  m_sweepPitchAngleSpin->setSuffix(degree);
   m_sweepSnapCheck = new QCheckBox{tr("Snap to grid"), sweepPage};
   m_sweepSnapCheck->setFocusPolicy(Qt::NoFocus);
   auto* sweepHint = new QLabel{
     tr("Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 "
        "edge bends that edge strip (pull up past radius to add a vertical riser; drag "
        "past the far edge to extrude along the exit tangent) and 2 fold; 3+ edges, or "
-       "any edges of a 5+-edged face, raise dome panels (Alt: lift; Wheel: steps or "
-       "roll; Alt+Wheel: angle; Esc: cancel)."),
+       "any edges of a 5+-edged face, raise dome panels (Alt: lift; Wheel: steps; "
+       "Shift+Wheel: pitch angle \u00B115\u00B0; Alt+Wheel: arc turn angle "
+       "\u00B115\u00B0; Esc: cancel)."),
     sweepPage};
   sweepHint->setWordWrap(true);
   sweepForm->addRow(tr("Steps"), m_sweepStepsSpin);
+  sweepForm->addRow(tr("Arc Turn Angle"), m_sweepArcTurnAngleSpin);
+  sweepForm->addRow(tr("Pitch Angle"), m_sweepPitchAngleSpin);
   sweepForm->addRow(m_sweepSnapCheck);
   sweepForm->addRow(sweepHint);
   m_paramStack->addWidget(sweepPage);
@@ -269,7 +286,21 @@ void GeometryToolsPalette::createGui()
     QOverload<int>::of(&QSpinBox::valueChanged),
     this,
     [this](const int val) { m_toolBox.sweepTool().setSteps(val); });
+  connect(
+    m_sweepArcTurnAngleSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double val) { m_toolBox.sweepTool().setArcTurnAngle(val); });
+  connect(
+    m_sweepPitchAngleSpin,
+    QOverload<double>::of(&QDoubleSpinBox::valueChanged),
+    this,
+    [this](const double val) { m_toolBox.sweepTool().setPitchAngle(val); });
   new SpinBoxFocusReturnFilter{*m_sweepStepsSpin, [this]() { emit requestMapViewFocus(); }};
+  new SpinBoxFocusReturnFilter{
+    *m_sweepArcTurnAngleSpin, [this]() { emit requestMapViewFocus(); }};
+  new SpinBoxFocusReturnFilter{
+    *m_sweepPitchAngleSpin, [this]() { emit requestMapViewFocus(); }};
   connect(m_sweepSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
     m_toolBox.sweepTool().setSnapToGrid(checked);
     emit requestMapViewFocus();
@@ -671,9 +702,13 @@ void GeometryToolsPalette::syncFromTools()
 
   {
     const QSignalBlocker b1{m_sweepStepsSpin};
-    const QSignalBlocker b2{m_sweepSnapCheck};
+    const QSignalBlocker b2{m_sweepArcTurnAngleSpin};
+    const QSignalBlocker b3{m_sweepPitchAngleSpin};
+    const QSignalBlocker b4{m_sweepSnapCheck};
     const auto& sweep = m_toolBox.sweepTool();
     m_sweepStepsSpin->setValue(sweep.steps());
+    m_sweepArcTurnAngleSpin->setValue(sweep.arcTurnAngle());
+    m_sweepPitchAngleSpin->setValue(sweep.pitchAngle());
     m_sweepSnapCheck->setChecked(sweep.snapToGrid());
   }
 

@@ -407,15 +407,42 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(sweepChecks.size() == 1);
     CHECK(sweepButtons.isEmpty());
 
+    auto* sweepArcTurnSpin =
+      sweepPage->findChild<QDoubleSpinBox*>("sweepArcTurnAngleSpin");
+    auto* sweepPitchSpin = sweepPage->findChild<QDoubleSpinBox*>("sweepPitchAngleSpin");
+    REQUIRE(sweepArcTurnSpin != nullptr);
+    REQUIRE(sweepPitchSpin != nullptr);
+
     CHECK(sweepSpins.first()->minimum() == SweepTool::MinSteps);
     CHECK(sweepSpins.first()->maximum() == SweepTool::MaxSteps);
     CHECK(sweepSpins.first()->value() == SweepTool::DefaultSteps);
+    CHECK(sweepArcTurnSpin->minimum() == SweepTool::MinArcTurnAngle);
+    CHECK(sweepArcTurnSpin->maximum() == SweepTool::MaxArcTurnAngle);
+    CHECK(sweepArcTurnSpin->singleStep() == 1.0);
+    CHECK(sweepArcTurnSpin->decimals() == 0);
+    CHECK(sweepArcTurnSpin->value() == SweepTool::DefaultArcTurnAngle);
+    CHECK(sweepPitchSpin->minimum() == SweepTool::MinPitchAngle);
+    CHECK(sweepPitchSpin->maximum() == SweepTool::MaxPitchAngle);
+    CHECK(sweepPitchSpin->singleStep() == 1.0);
+    CHECK(sweepPitchSpin->decimals() == 0);
+    CHECK(sweepPitchSpin->value() == SweepTool::DefaultPitchAngle);
     CHECK(sweepChecks.first()->isChecked());
 
     toolBox.sweepTool().setSteps(12);
     CHECK(sweepSpins.first()->value() == 12);
     sweepSpins.first()->setValue(6);
     CHECK(toolBox.sweepTool().steps() == 6);
+
+    toolBox.sweepTool().setArcTurnAngle(135.0);
+    CHECK(sweepArcTurnSpin->value() == 135.0);
+    sweepArcTurnSpin->setValue(136.0);
+    CHECK(toolBox.sweepTool().arcTurnAngle() == 136.0);
+
+    toolBox.sweepTool().setPitchAngle(-30.0);
+    CHECK(sweepPitchSpin->value() == -30.0);
+    sweepPitchSpin->setValue(-29.0);
+    CHECK(toolBox.sweepTool().pitchAngle() == -29.0);
+
     sweepChecks.first()->setChecked(false);
     CHECK_FALSE(toolBox.sweepTool().snapToGrid());
 

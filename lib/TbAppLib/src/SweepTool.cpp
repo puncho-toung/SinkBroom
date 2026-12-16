@@ -344,6 +344,46 @@ void SweepTool::setSteps(const int steps)
   }
 }
 
+double SweepTool::arcTurnAngle() const
+{
+  return m_arcTurnAngle;
+}
+
+void SweepTool::setArcTurnAngle(const double degrees)
+{
+  const double clamped = std::clamp(degrees, MinArcTurnAngle, MaxArcTurnAngle);
+  if (std::abs(m_arcTurnAngle - clamped) > 1e-9)
+  {
+    m_arcTurnAngle = clamped;
+    if (m_dragging)
+    {
+      updatePreview();
+    }
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
+double SweepTool::pitchAngle() const
+{
+  return m_pitchAngle;
+}
+
+void SweepTool::setPitchAngle(const double degrees)
+{
+  const double clamped = std::clamp(degrees, MinPitchAngle, MaxPitchAngle);
+  if (std::abs(m_pitchAngle - clamped) > 1e-9)
+  {
+    m_pitchAngle = clamped;
+    if (m_dragging)
+    {
+      updatePreview();
+    }
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
 bool SweepTool::snapToGrid() const
 {
   return m_snapToGrid;
@@ -403,6 +443,8 @@ std::string SweepTool::dragStatusText() const
 
   const auto& res = *m_lastResult;
   const int deg = static_cast<int>(std::lround(vm::to_degrees(res.angle)));
+  const int arcDeg = static_cast<int>(std::lround(m_arcTurnAngle));
+  const int pitchDeg = static_cast<int>(std::lround(m_pitchAngle));
   std::string text;
 
   switch (res.kind)
@@ -437,6 +479,8 @@ std::string SweepTool::dragStatusText() const
     }
     break;
   }
+
+  text += fmt::format("  Arc: {}\u00B0  Pitch: {}\u00B0", arcDeg, pitchDeg);
 
   const size_t dropped = totalDroppedCount();
   if (dropped > 0u)
@@ -725,6 +769,8 @@ void SweepTool::updateDrag(
     && m_builtPreviewKey->rollNotches == nextKey.rollNotches
     && std::abs(m_builtPreviewKey->rollAngle - nextKey.rollAngle) <= 1e-9
     && m_builtPreviewKey->steps == nextKey.steps
+    && std::abs(m_builtPreviewKey->arcTurnAngle - nextKey.arcTurnAngle) <= 1e-9
+    && std::abs(m_builtPreviewKey->pitchAngle - nextKey.pitchAngle) <= 1e-9
     && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
     && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
     && m_builtPreviewKey->faceIndex == nextKey.faceIndex;
@@ -868,6 +914,8 @@ SweepTool::PreviewKey SweepTool::currentPreviewKey() const
     m_dragRollNotches,
     m_dragRollAngle,
     m_steps,
+    m_arcTurnAngle,
+    m_pitchAngle,
     m_snapToGrid,
     m_snapToGrid ? gridStep() : 0.0,
     m_dragFaceIndex,
@@ -902,6 +950,8 @@ void SweepTool::updatePreview()
     m_dragRollNotches,
     m_snapToGrid ? gridStep() : 0.0,
     m_dragRollAngle,
+    m_arcTurnAngle,
+    m_pitchAngle,
   };
 
   auto sweepRes = mdl::sweepFaceEdges(*input, params);

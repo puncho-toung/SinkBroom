@@ -84,10 +84,10 @@ struct SweepSharedFace
  * past the curve radius adds a vertical riser prism beneath the curve, and dragging past
  * the far edge appends a separate exit-tangent straight prism) and 2 edges Fold about
  * their halfway line; 3+ edges, or any edges of a face with 5 or more edges, raise Dome
- * panels meeting over the face centroid. During a drag, the mouse wheel changes Steps for
- * a Bend and rolls the angle for a Fold or Dome; Alt+Wheel adjusts the angle in every
- * kind. Preview brushes are added as new brush nodes under the source brush's parent in
- * one "Sweep" transaction on LMB release.
+ * panels meeting over the face centroid. During a drag, the mouse wheel changes Steps,
+ * Shift+Wheel adjusts the Pitch Angle in 15-degree increments, and Alt+Wheel adjusts the
+ * Arc Turn Angle in 15-degree increments. Preview brushes are added as new brush nodes
+ * under the source brush's parent in one "Sweep" transaction on LMB release.
  */
 class SweepTool : public Tool
 {
@@ -96,11 +96,23 @@ public:
   static constexpr int MaxSteps = 16;
   static constexpr int DefaultSteps = 4;
 
+  static constexpr double MinArcTurnAngle = 1.0;
+  static constexpr double MaxArcTurnAngle = 180.0;
+  static constexpr double DefaultArcTurnAngle = 90.0;
+  static constexpr double ArcTurnScrollStep = 15.0;
+
+  static constexpr double MinPitchAngle = -75.0;
+  static constexpr double MaxPitchAngle = 75.0;
+  static constexpr double DefaultPitchAngle = 0.0;
+  static constexpr double PitchScrollStep = 15.0;
+
   static const mdl::HitType::Type BrushEdgeHitType;
 
 private:
   MapDocument& m_document;
   int m_steps = DefaultSteps;
+  double m_arcTurnAngle = DefaultArcTurnAngle;
+  double m_pitchAngle = DefaultPitchAngle;
   bool m_snapToGrid = true;
 
   bool m_dragging = false;
@@ -124,6 +136,8 @@ private:
     int rollNotches = 0;
     double rollAngle = 0.0;
     int steps = DefaultSteps;
+    double arcTurnAngle = DefaultArcTurnAngle;
+    double pitchAngle = DefaultPitchAngle;
     bool snapToGrid = true;
     double gridSize = 0.0;
     std::optional<size_t> faceIndex;
@@ -163,6 +177,12 @@ public:
 
   int steps() const;
   void setSteps(int steps);
+
+  double arcTurnAngle() const;
+  void setArcTurnAngle(double degrees);
+
+  double pitchAngle() const;
+  void setPitchAngle(double degrees);
 
   bool snapToGrid() const;
   void setSnapToGrid(bool snapToGrid);

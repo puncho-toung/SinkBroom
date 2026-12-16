@@ -24,6 +24,7 @@
 
 #include "vm/constants.h"
 #include "vm/plane.h"
+#include "vm/scalar.h"
 #include "vm/vec.h"
 
 #include <algorithm>
@@ -714,13 +715,20 @@ Result<EdgeSweepResult> buildBend(
     return result;
   }
 
-  // Vertical riser extrusion below the curve when pulling away past the curve radius.
+  const double alpha = vm::to_radians(std::clamp(params.pitchAngle, -75.0, 75.0));
+  const double cosAlpha = std::cos(alpha);
+  const double sinAlpha = std::sin(alpha);
+  const bool hasPitch = std::abs(alpha) > 1e-6;
+  const vm::vec3d nP = hasPitch ? (v.normal * cosAlpha + v.a * sinAlpha) : v.normal;
+
+  // Vertical (or pitched) riser extrusion below the curve when pulling away past the curve radius.
   double vertExt = std::max(0.0, lift - R);
   if (params.gridSize > 0.0 && vertExt > 0.0)
   {
     const bool axisAlignedNormal =
-      std::abs(v.normal.x()) > 1.0 - 1e-6 || std::abs(v.normal.y()) > 1.0 - 1e-6
-      || std::abs(v.normal.z()) > 1.0 - 1e-6;
+      !hasPitch
+      && (std::abs(v.normal.x()) > 1.0 - 1e-6 || std::abs(v.normal.y()) > 1.0 - 1e-6
+          || std::abs(v.normal.z()) > 1.0 - 1e-6);
     if (axisAlignedNormal)
     {
       const double faceN = vm::dot(v.s0, v.normal);
@@ -747,7 +755,7 @@ Result<EdgeSweepResult> buildBend(
     }
     for (const auto& p : stripFace)
     {
-      riserPts.push_back(p + v.normal * vertExt);
+      riserPts.push_back(p + nP * vertExt);
     }
     const size_t beforeRiser = result.brushes.size();
     addCandidateBrush(riserPts, v.e, v.a, v.normal, result);
@@ -765,11 +773,12 @@ Result<EdgeSweepResult> buildBend(
   basePoly.reserve(stripFace.size());
   for (const auto& p : stripFace)
   {
-    basePoly.push_back(p + v.normal * vertExt);
+    basePoly.push_back(p + nP * vertExt);
   }
 
   const double angleOffset = resolveRollOffset(params, steps);
-  const double theta = std::clamp(Quarter + angleOffset, 0.0, Quarter);
+  const double baseTheta = vm::to_radians(std::clamp(params.arcTurnAngle, 1.0, 180.0));
+  const double theta = std::clamp(baseTheta + angleOffset, 0.0, vm::Cd::pi());
 
   bool curveBuilt = false;
   double builtTheta = 0.0;
@@ -808,9 +817,10 @@ Result<EdgeSweepResult> buildBend(
 
     const double rhoSpan = rhoMax - rhoMin;
     const vm::vec3d refOrigin =
-      v.s0 + v.e * (0.5 * (eMin + eMax)) + v.normal * vertExt;
+      v.s0 + v.e * (0.5 * (eMin + eMax)) + nP * vertExt;
     const bool preferPerPointSnap = (params.gridSize <= 0.0) || (distinctRhos.size() <= 2u);
-    const bool singleBrush = canUseSingleBendBrush(stripFace, v.s0, v.e, v.a, R);
+    const bool singleBrush =
+      (theta <= Quarter + 1e-6) && canUseSingleBendBrush(stripFace, v.s0, v.e, v.a, R);
 
     const auto buildPlanarStationPts = [&](const vm::vec2d& aEnd, const vm::vec2d& bEnd) {
       std::vector<vm::vec3d> pts;
@@ -827,8 +837,9 @@ Result<EdgeSweepResult> buildBend(
     const auto makeBendStationAt = [&](const double phi) -> std::optional<BendStation> {
       const double cosPhi = std::cos(phi);
       const double sinPhi = std::sin(phi);
-      const vm::vec2d expectedFwd{sinPhi, cosPhi};
-      const bool isQuarter = std::abs(phi - Quarter) <= 1e-6;
+      const vm::vec2d expectedFwd =
+        vm::normalize(vm::vec2d{sinPhi * cosAlpha, cosPhi - sinPhi * sinAlpha});
+      const bool isQuarter = !hasPitch && std::abs(phi - Quarter) <= 1e-6;
 
       if (preferPerPointSnap)
       {
@@ -844,7 +855,7 @@ Result<EdgeSweepResult> buildBend(
           const auto& pBase = basePoly[k];
           const double rho = vertexRhos[k];
           const vm::vec3d turned =
-            pBase + v.a * (rho - rho * cosPhi) + v.normal * (rho * sinPhi);
+            pBase + v.a * (rho - rho * cosPhi) + nP * (rho * sinPhi);
           const vm::vec3d sp = (params.gridSize > 0.0 && rho <= PivotEps)
                                  ? pBase
                                  : snapPoint(turned, params.gridSize);
@@ -899,9 +910,9 @@ Result<EdgeSweepResult> buildBend(
       // Snap the outer swept extreme row and place every other vertex on the plane
       // through the pinned hinge row and the snapped outer row.
       const vm::vec3d qMin =
-        refOrigin + v.a * (R - rhoMin * cosPhi) + v.normal * (rhoMin * sinPhi);
+        refOrigin + v.a * (R - rhoMin * cosPhi) + nP * (rhoMin * sinPhi);
       const vm::vec3d qMax =
-        refOrigin + v.a * (R - rhoMax * cosPhi) + v.normal * (rhoMax * sinPhi);
+        refOrigin + v.a * (R - rhoMax * cosPhi) + nP * (rhoMax * sinPhi);
       const vm::vec3d sMin =
         rhoMin <= PivotEps ? qMin : snapPoint(qMin, params.gridSize);
       const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
@@ -933,8 +944,8 @@ Result<EdgeSweepResult> buildBend(
     // Station 0 sits at the top of the riser (or directly on the face when vertExt == 0).
     stations.push_back(BendStation{
       basePoly,
-      vm::vec2d{R - rhoMin, vertExt},
-      vm::vec2d{R - rhoMax, vertExt},
+      vm::vec2d{R - rhoMin + vertExt * sinAlpha, vertExt * cosAlpha},
+      vm::vec2d{R - rhoMax + vertExt * sinAlpha, vertExt * cosAlpha},
       vm::vec2d{0.0, 1.0},
     });
     stationPhis.push_back(0.0);
@@ -1060,15 +1071,19 @@ Result<EdgeSweepResult> buildBend(
     if (horizExt >= MinFrameExtent && finalStationMatchesTheta)
     {
       const auto& last = stations[lastBuiltStationIdx];
-      const vm::vec2d exitDir2d{std::sin(builtTheta), std::cos(builtTheta)};
-      const bool isQuarterExit = std::abs(builtTheta - Quarter) <= 1e-6;
+      const vm::vec3d exitDir3d =
+        vm::normalize(v.a * std::sin(builtTheta) + nP * std::cos(builtTheta));
+      const vm::vec2d exitDir2d{
+        vm::dot(exitDir3d, v.a), vm::dot(exitDir3d, v.normal)};
+      const bool isQuarterExit = !hasPitch && std::abs(builtTheta - Quarter) <= 1e-6;
+      const double minExitDot = hasPitch ? 0.05 : 0.5;
       const bool exitAligned =
-        vm::dot(last.fwdNormal, exitDir2d) > 0.5
+        vm::dot(last.fwdNormal, exitDir2d) > minExitDot
         && (!isQuarterExit || std::abs(last.aEnd.x() - last.bEnd.x()) <= 1e-5);
 
       if (exitAligned)
       {
-        const vm::vec3d exitDir = v.a * exitDir2d.x() + v.normal * exitDir2d.y();
+        const vm::vec3d exitDir = exitDir3d;
         const vm::vec3d shift = exitDir * horizExt;
         std::optional<BendStation> cand;
 
@@ -1245,7 +1260,13 @@ Result<EdgeSweepResult> buildFold(
 
   const double thetaDrag =
     reach > 1e-9 ? std::acos(std::clamp(1.0 - across / reach, 0.0, 1.0)) : 0.0;
-  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, Quarter);
+  const double maxTheta =
+    std::min(Quarter, vm::to_radians(std::clamp(params.arcTurnAngle, 1.0, 180.0)));
+  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, maxTheta);
+  const double alpha = vm::to_radians(std::clamp(params.pitchAngle, -75.0, 75.0));
+  const double cosAlpha = std::cos(alpha);
+  const double sinAlpha = std::sin(alpha);
+  const bool hasPitch = std::abs(alpha) > 1e-6;
 
   EdgeSweepResult result;
   result.kind = EdgeSweepKind::Fold;
@@ -1315,6 +1336,8 @@ Result<EdgeSweepResult> buildFold(
       pts.push_back(p);
     }
 
+    const vm::vec3d partNormal =
+      hasPitch ? (v.normal * cosAlpha - wk * sinAlpha) : v.normal;
     double partBuiltPhi = 0.0;
     for (int j = 1; j <= nSlices; ++j)
     {
@@ -1339,7 +1362,7 @@ Result<EdgeSweepResult> buildFold(
             continue;
           }
           const vm::vec3d turned =
-            p + wk * (rho * cosMinusOne) + v.normal * (kh * rho * sinPhi);
+            p + wk * (rho * cosMinusOne) + partNormal * (kh * rho * sinPhi);
           const vm::vec3d sp = snapPoint(turned, params.gridSize);
           stationPts.push_back(sp);
           sumFar = sumFar + vm::vec2d{vm::dot(sp - b.point, wk), vm::dot(sp - b.point, v.normal)};
@@ -1382,7 +1405,7 @@ Result<EdgeSweepResult> buildFold(
         // Extreme rows are B (rho = 0, fixed) and rhoMaxPart; place every other point
         // on the plane through B and the snapped far extreme row.
         const vm::vec3d qMax =
-          bRef + wk * (rhoMaxPart * cosPhi) + v.normal * (kh * rhoMaxPart * sinPhi);
+          bRef + wk * (rhoMaxPart * cosPhi) + partNormal * (kh * rhoMaxPart * sinPhi);
         const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
         const double wMax = std::max(0.0, vm::dot(sMax - b.point, wk));
         const double nMax = std::max(0.0, vm::dot(sMax - b.point, v.normal));
@@ -1534,7 +1557,14 @@ Result<EdgeSweepResult> buildDome(
 
   const double thetaDrag =
     grabbedR > 1e-9 ? std::acos(std::clamp(1.0 - across / grabbedR, 0.0, 1.0)) : 0.0;
-  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, Quarter);
+  const double maxTheta =
+    std::min(Quarter, vm::to_radians(std::clamp(params.arcTurnAngle, 1.0, 180.0)));
+  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, maxTheta);
+  const double alpha = vm::to_radians(std::clamp(params.pitchAngle, -75.0, 75.0));
+  const double cosAlpha = std::cos(alpha);
+  const double sinAlpha = std::sin(alpha);
+  const bool hasPitch = std::abs(alpha) > 1e-6;
+  const double effectivePeakH = hasPitch ? (peakH * cosAlpha) : peakH;
 
   EdgeSweepResult result;
   result.kind = EdgeSweepKind::Dome;
@@ -1553,7 +1583,7 @@ Result<EdgeSweepResult> buildDome(
   const double faceN = vm::dot(baseCenter, v.normal);
 
   bool usePerPointDomeSnap = false;
-  if (params.gridSize > 0.0)
+  if (params.gridSize > 0.0 && !hasPitch)
   {
     usePerPointDomeSnap = true;
     for (int j = 1; j <= nSlices && usePerPointDomeSnap; ++j)
@@ -1670,8 +1700,9 @@ Result<EdgeSweepResult> buildDome(
     const bool closedDome = std::abs(theta - Quarter) <= 1e-6;
     const double peakSnappedH =
       params.gridSize > 0.0
-        ? std::max(0.0, snapCoord(faceN + peakH * std::sin(theta), params.gridSize) - faceN)
-        : peakH * std::sin(theta);
+        ? std::max(
+            0.0, snapCoord(faceN + effectivePeakH * std::sin(theta), params.gridSize) - faceN)
+        : effectivePeakH * std::sin(theta);
 
     struct RibEntry
     {
@@ -1684,8 +1715,12 @@ Result<EdgeSweepResult> buildDome(
     for (int j = 1; j <= nSlices; ++j)
     {
       const double phi = theta * static_cast<double>(j) / static_cast<double>(nSlices);
-      double oneMinusCos = 1.0 - std::cos(phi);
-      double h = peakH * std::sin(phi);
+      const double cosPhi = std::cos(phi);
+      const double sinPhi = std::sin(phi);
+      double oneMinusCos =
+        hasPitch ? std::clamp(1.0 - cosPhi + sinPhi * cosPhi * sinAlpha, 0.0, 1.0)
+                 : (1.0 - cosPhi);
+      double h = effectivePeakH * sinPhi;
       if (params.gridSize > 0.0)
       {
         h = std::max(0.0, snapCoord(faceN + h, params.gridSize) - faceN);
@@ -1700,9 +1735,13 @@ Result<EdgeSweepResult> buildDome(
         else
         {
           const double sinPhiSnap =
-            peakH > 1e-9 ? std::clamp(h / peakH, 0.0, 1.0) : 0.0;
+            effectivePeakH > 1e-9 ? std::clamp(h / effectivePeakH, 0.0, 1.0) : 0.0;
           const double phiSnap = std::min(theta, std::asin(sinPhiSnap));
-          oneMinusCos = 1.0 - std::cos(phiSnap);
+          const double cosSnap = std::cos(phiSnap);
+          const double sinSnap = std::sin(phiSnap);
+          oneMinusCos =
+            hasPitch ? std::clamp(1.0 - cosSnap + sinSnap * cosSnap * sinAlpha, 0.0, 1.0)
+                     : (1.0 - cosSnap);
           if (closedDome && (1.0 - oneMinusCos) * minFaceEdgeLen < MinFrameExtent)
           {
             oneMinusCos = 1.0;
