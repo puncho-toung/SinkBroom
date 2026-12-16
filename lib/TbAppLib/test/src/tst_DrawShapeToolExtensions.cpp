@@ -623,6 +623,10 @@ TEST_CASE("DrawShapeToolArchExtension")
   SECTION("createBrushes wires parameters to the brush builder")
   {
     const auto bounds = vm::bbox3d{{-128, -64, 0}, {128, 64, 64}};
+    auto roundProfile = mdl::ArchProfile{};
+    roundProfile.baseCurve = mdl::ArchBaseCurve::Round;
+    roundProfile.flatness = 0.0;
+    parameters.setArchProfile(roundProfile);
     parameters.setAxis(vm::axis::y);
     parameters.setCircleShape(mdl::EdgeAlignedCircle{8});
     parameters.setThickness(16.0);
@@ -644,6 +648,10 @@ TEST_CASE("DrawShapeToolArchExtension")
   SECTION("createBrushes wires createSpandrel to the brush builder")
   {
     const auto bounds = vm::bbox3d{{-128, -64, 0}, {128, 64, 64}};
+    auto roundProfile = mdl::ArchProfile{};
+    roundProfile.baseCurve = mdl::ArchBaseCurve::Round;
+    roundProfile.flatness = 0.0;
+    parameters.setArchProfile(roundProfile);
     parameters.setAxis(vm::axis::y);
     parameters.setCircleShape(mdl::EdgeAlignedCircle{8});
     parameters.setThickness(16.0);

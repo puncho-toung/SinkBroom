@@ -355,6 +355,9 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(bevelAllBtn != nullptr);
     CHECK_FALSE(applyBtn->isEnabled());
     CHECK_FALSE(clearBtn->isEnabled());
+    CHECK(bevelAllBtn->isEnabled());
+
+    toolBox.bevelTool().setRadius(0.0);
     CHECK_FALSE(bevelAllBtn->isEnabled());
 
     toolBox.bevelTool().setRadius(8.0);

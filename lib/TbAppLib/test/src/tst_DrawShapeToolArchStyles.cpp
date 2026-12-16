@@ -58,11 +58,17 @@ TEST_CASE("DrawShapeToolArchExtension.presetsAndModifiers")
     map.gameInfo().gameConfig.faceAttribsConfig.defaultSurfaceAttributes};
   const auto materialName = map.currentMaterialName();
 
-  CHECK(parameters.archProfile().preset == mdl::ArchPreset::RoundSemicircular);
-  CHECK(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
+  CHECK(parameters.archProfile().preset == mdl::ArchPreset::RoundSegmental);
+  CHECK_FALSE(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
 
-  SECTION("Unmodified Round Semicircular matches BrushBuilder::createArch bit-for-bit")
+  SECTION("Unmodified Round base curve matches BrushBuilder::createArch bit-for-bit")
   {
+    auto roundProfile = mdl::ArchProfile{};
+    roundProfile.baseCurve = mdl::ArchBaseCurve::Round;
+    roundProfile.flatness = 0.0;
+    parameters.setArchProfile(roundProfile);
+    CHECK(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));
+
     const auto bounds = vm::bbox3d{{-128, -32, 0}, {128, 32, 96}};
     for (const auto& circleShape : std::vector<mdl::CircleShape>{
            mdl::EdgeAlignedCircle{8},
@@ -134,14 +140,15 @@ TEST_CASE("DrawShapeToolArchExtension.presetsAndModifiers")
     }
   }
 
-  SECTION("Adding keystone to Round Semicircular switches off legacy fast path cleanly")
+  SECTION("Adding keystone to Round base curve switches off legacy fast path cleanly")
   {
     const auto bounds = vm::bbox3d{{-128, -32, 0}, {128, 32, 128}};
-    parameters.setArchPreset(mdl::ArchPreset::RoundSemicircular);
+    auto profile = mdl::ArchProfile{};
+    profile.baseCurve = mdl::ArchBaseCurve::Round;
+    profile.flatness = 0.0;
+    profile.keystone = true;
     parameters.setAxis(vm::axis::y);
     parameters.setThickness(16.0);
-    auto profile = parameters.archProfile();
-    profile.keystone = true;
     parameters.setArchProfile(profile);
 
     CHECK_FALSE(mdl::archProfileUsesLegacyRoundFastPath(parameters.archProfile()));

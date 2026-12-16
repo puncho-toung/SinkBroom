@@ -880,9 +880,9 @@ void CurveShapeToolController2D::mouseMove(const InputState& inputState)
   }
 }
 
-void CurveShapeToolController2D::mouseScroll(const InputState& inputState)
+bool CurveShapeToolController2D::consumeMouseScroll(const InputState& inputState)
 {
-  handleMouseScroll(inputState);
+  return handleMouseScroll(inputState);
 }
 
 bool CurveShapeToolController2D::handleMouseScroll(const InputState& inputState)
@@ -1102,9 +1102,9 @@ void CurveShapeToolController3D::mouseMove(const InputState& inputState)
   }
 }
 
-void CurveShapeToolController3D::mouseScroll(const InputState& inputState)
+bool CurveShapeToolController3D::consumeMouseScroll(const InputState& inputState)
 {
-  handleMouseScroll(inputState);
+  return handleMouseScroll(inputState);
 }
 
 bool CurveShapeToolController3D::handleMouseScroll(const InputState& inputState)

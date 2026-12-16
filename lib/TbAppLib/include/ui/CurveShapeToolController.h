@@ -53,7 +53,7 @@ public:
 
   void modifierKeyChange(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
-  void mouseScroll(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
   bool handleMouseScroll(const InputState& inputState);
   bool mouseClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
@@ -96,7 +96,7 @@ public:
 
   void modifierKeyChange(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
-  void mouseScroll(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
   bool handleMouseScroll(const InputState& inputState);
   bool mouseClick(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;

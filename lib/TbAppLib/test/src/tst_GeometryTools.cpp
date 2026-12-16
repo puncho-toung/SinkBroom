@@ -2917,6 +2917,7 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
 
       const int initialSlices = tool.slices();
       // Without selected anchor or preview, scroll is not consumed
+      tool.clearSelectedAnchor();
       CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
       CHECK(tool.slices() == initialSlices);
 
@@ -3241,8 +3242,8 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
     tool.setPointRowCount(3u);
     tool.setPointColumnCount(3u);
     CHECK_FALSE(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
-    tool.updatePolyhedron(mdl::Polyhedron3{
-      {vm::vec3d{0, 0, 0}, vm::vec3d{64, 0, 0}, vm::vec3d{64, 64, 0}, vm::vec3d{0, 64, 0}}});
+    tool.updatePolyhedron(mdl::Polyhedron3{std::vector<vm::vec3d>{
+      vm::vec3d{0, 0, 0}, vm::vec3d{64, 0, 0}, vm::vec3d{64, 64, 0}, vm::vec3d{0, 64, 0}}});
     CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
     CHECK(tool.pointRowCount() == 5u);
     CHECK(tool.pointColumnCount() == 3u);
