@@ -20,6 +20,7 @@
 #pragma once
 
 #include "base/NotifierConnection.h"
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include "vm/vec.h"
@@ -38,7 +39,7 @@ private:
   std::optional<vm::vec3d> m_hoverPoint;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
-  float m_scrollAccumulator = 0.0f;
+  ScrollNotchAccumulator m_scrollAccumulator;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -79,7 +80,7 @@ private:
   bool m_hoverOnBrush = false;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
-  float m_scrollAccumulator = 0.0f;
+  ScrollNotchAccumulator m_scrollAccumulator;
   NotifierConnection m_notifierConnection;
 
 public:

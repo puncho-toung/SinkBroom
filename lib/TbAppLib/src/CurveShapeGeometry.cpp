@@ -1350,6 +1350,7 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
   };
 
   auto segs = std::vector<SurfaceSegment>(segCount);
+  double frameSign = 1.0;
   for (size_t i = 0u; i < segCount; ++i)
   {
     auto& seg = segs[i];
@@ -1369,11 +1370,12 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     const auto nSum = seg.nStart + seg.nEnd;
     seg.nSeg = vm::length(nSum) > EpsZero ? vm::normalize(nSum) : perpendicularUnit(seg.t);
 
-    seg.sideStart = computeSurfaceSide(seg.nStart, seg.t, seg.nSeg);
-    seg.sideEnd = computeSurfaceSide(seg.nEnd, seg.t, seg.nSeg);
+    seg.sideStart = frameSign * computeSurfaceSide(seg.nStart, seg.t, seg.nSeg);
+    seg.sideEnd = frameSign * computeSurfaceSide(seg.nEnd, seg.t, seg.nSeg);
     if (vm::dot(seg.sideStart, seg.sideEnd) < 0.0)
     {
       seg.sideEnd = -seg.sideEnd;
+      frameSign = -frameSign;
     }
 
     seg.halfStart = seg.sideStart * r;
@@ -1423,18 +1425,21 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
       const double uMax = 0.4 * std::min(inSeg.length, outSeg.length);
       if (uDesired > EpsPoint && uDesired <= uMax)
       {
+        const auto inLeft = computeSurfaceSide(nk, inSeg.t, inSeg.nSeg);
+        const auto outLeft = computeSurfaceSide(nk, outSeg.t, outSeg.nSeg);
+        const double jointSign = (vm::dot(inSeg.sideEnd, inLeft) >= 0.0) ? 1.0 : -1.0;
         const double turnSign =
           (vm::dot(vm::cross(inSeg.t, outSeg.t), nk) >= 0.0) ? 1.0 : -1.0;
         const auto pIn = cleanPts[k] - uDesired * inSeg.t;
         const auto pOut = cleanPts[k] + uDesired * outSeg.t;
-        const auto innerPt = pIn + (turnSign * r) * inSeg.sideEnd;
-        const auto outerStart = pIn - (turnSign * r) * inSeg.sideEnd;
-        const auto outerEnd = pOut - (turnSign * r) * outSeg.sideStart;
+        const auto innerPt = pIn + (turnSign * r) * inLeft;
+        const auto outerStart = pIn - (turnSign * r) * inLeft;
+        const auto outerEnd = pOut - (turnSign * r) * outLeft;
 
         inSeg.uEnd = uDesired;
         outSeg.uStart = uDesired;
-        inSeg.halfEnd = inSeg.sideEnd * r;
-        outSeg.halfStart = outSeg.sideStart * r;
+        inSeg.halfEnd = (jointSign * r) * inLeft;
+        outSeg.halfStart = (jointSign * r) * outLeft;
 
         roundedJoints[k] = RoundedJoint{
           true,
@@ -1621,19 +1626,98 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
       continue;
     }
 
-    // Attempt single convex brush hull first
-    auto hullPts = std::vector<vm::vec3d>{};
-    hullPts.reserve(n * 2u);
-    for (size_t i = 0u; i < n; ++i)
+    const auto isPlanarConvexPolygon =
+      [](const std::vector<vm::vec3d>& verts, const double planeTol) {
+        const size_t vn = verts.size();
+        if (vn < 3u)
+        {
+          return false;
+        }
+        const auto rawN = polygonNewellNormal(verts);
+        const double nLen = vm::length(rawN);
+        if (nLen <= EpsZero)
+        {
+          return false;
+        }
+        const auto unitN = rawN / nLen;
+        for (size_t idx = 1u; idx < vn; ++idx)
+        {
+          if (std::abs(vm::dot(verts[idx] - verts[0], unitN)) > planeTol)
+          {
+            return false;
+          }
+        }
+        bool hasStrictTurn = false;
+        for (size_t idx = 0u; idx < vn; ++idx)
+        {
+          const auto e1 = verts[(idx + 1u) % vn] - verts[idx];
+          const auto e2 = verts[(idx + 2u) % vn] - verts[(idx + 1u) % vn];
+          const double l1 = vm::length(e1);
+          const double l2 = vm::length(e2);
+          if (l1 <= EpsZero || l2 <= EpsZero)
+          {
+            continue;
+          }
+          const double turn = vm::dot(vm::cross(e1, e2), unitN);
+          if (turn < -1e-4 * l1 * l2)
+          {
+            return false;
+          }
+          if (turn > 1e-4 * l1 * l2)
+          {
+            hasStrictTurn = true;
+          }
+        }
+        return hasStrictTurn;
+      };
+
+    const auto isPlanarConvexQuad = [&](
+                                      const vm::vec3d& p0,
+                                      const vm::vec3d& p1,
+                                      const vm::vec3d& p2,
+                                      const vm::vec3d& p3,
+                                      const double planeTol) {
+      return isPlanarConvexPolygon(std::vector<vm::vec3d>{p0, p1, p2, p3}, planeTol);
+    };
+
+    constexpr double PlanarityTol = 1e-2;
+    bool canUseSingleHull =
+      isPlanarConvexPolygon(piece.baseVertices, PlanarityTol)
+      && isPlanarConvexPolygon(topVertices, PlanarityTol);
+    if (canUseSingleHull)
     {
-      hullPts.push_back(piece.baseVertices[i]);
-      hullPts.push_back(topVertices[i]);
+      for (size_t i = 0u; i < n; ++i)
+      {
+        const size_t next = (i + 1u) % n;
+        if (!isPlanarConvexQuad(
+              piece.baseVertices[i],
+              piece.baseVertices[next],
+              topVertices[next],
+              topVertices[i],
+              PlanarityTol))
+        {
+          canUseSingleHull = false;
+          break;
+        }
+      }
     }
 
-    if (auto brushRes = builder.createBrush(hullPts, materialName); brushRes.is_success())
+    // Attempt single convex brush hull only when all faces are planar and convex
+    if (canUseSingleHull)
     {
-      result.brushes.push_back(std::move(brushRes).value());
-      continue;
+      auto hullPts = std::vector<vm::vec3d>{};
+      hullPts.reserve(n * 2u);
+      for (size_t i = 0u; i < n; ++i)
+      {
+        hullPts.push_back(piece.baseVertices[i]);
+        hullPts.push_back(topVertices[i]);
+      }
+
+      if (auto brushRes = builder.createBrush(hullPts, materialName); brushRes.is_success())
+      {
+        result.brushes.push_back(std::move(brushRes).value());
+        continue;
+      }
     }
 
     // Fallback for twisted/non-planar 3D segments: split into triangular prisms / tetrahedra
@@ -1647,13 +1731,20 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
       const auto& t1 = topVertices[j];
       const auto& t2 = topVertices[j + 1u];
 
-      const auto prismPts = std::vector<vm::vec3d>{b0, b1, b2, t0, t1, t2};
-      if (auto prismRes = builder.createBrush(prismPts, materialName);
-          prismRes.is_success())
+      const bool prismSidesPlanar =
+        isPlanarConvexQuad(b0, b1, t1, t0, PlanarityTol)
+        && isPlanarConvexQuad(b1, b2, t2, t1, PlanarityTol)
+        && isPlanarConvexQuad(b2, b0, t0, t2, PlanarityTol);
+      if (prismSidesPlanar)
       {
-        result.brushes.push_back(std::move(prismRes).value());
-        ++subBuilt;
-        continue;
+        const auto prismPts = std::vector<vm::vec3d>{b0, b1, b2, t0, t1, t2};
+        if (auto prismRes = builder.createBrush(prismPts, materialName);
+            prismRes.is_success())
+        {
+          result.brushes.push_back(std::move(prismRes).value());
+          ++subBuilt;
+          continue;
+        }
       }
 
       const auto tryTet =

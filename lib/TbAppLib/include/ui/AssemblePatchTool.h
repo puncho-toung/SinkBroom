@@ -143,6 +143,7 @@ public:
 
   size_t pointColumnCount() const;
   void setPointColumnCount(size_t cols);
+  void setPointGridSize(size_t rows, size_t cols);
 
   bool groupCreatedPatches() const;
   void setGroupCreatedPatches(bool group);

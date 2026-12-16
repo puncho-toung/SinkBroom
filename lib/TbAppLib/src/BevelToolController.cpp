@@ -686,7 +686,9 @@ bool BevelToolController::consumeMouseScroll(const InputState& inputState)
       const double step = std::max(1.0, m_tool.gridStep());
       m_tool.setRadius(
         std::clamp(m_tool.radius() + static_cast<double>(delta) * step, 0.0, 4096.0));
-      if (m_tool.hasSelectedEdges() && !m_tool.hasPreview() && m_tool.radius() > 1e-4)
+      if (
+        m_tool.hasSelectedEdges() && !m_tool.hasPreview() && !m_tool.previewFailed()
+        && m_tool.radius() > 1e-4)
       {
         m_tool.updatePreview();
       }
@@ -700,7 +702,7 @@ bool BevelToolController::consumeMouseScroll(const InputState& inputState)
     if (delta != 0)
     {
       m_tool.setSegments(m_tool.segments() + delta);
-      if (!m_tool.hasPreview() && m_tool.radius() > 1e-4)
+      if (!m_tool.hasPreview() && !m_tool.previewFailed() && m_tool.radius() > 1e-4)
       {
         m_tool.updatePreview();
       }

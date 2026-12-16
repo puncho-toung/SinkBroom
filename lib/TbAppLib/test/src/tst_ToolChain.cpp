@@ -336,6 +336,20 @@ TEST_CASE("ToolChain")
       CHECK(callOrder == std::vector<std::string>{"A"});
     }
 
+    SECTION("downstream active controller suppresses earlier fallback mouseScroll controller")
+    {
+      b.consumeMouseScrollResult = true;
+      chain.append(std::move(aOwner));
+      chain.append(std::move(bOwner));
+
+      chain.mouseScroll(inputState);
+
+      CHECK(a.consumeMouseScrollCount == 1);
+      CHECK(b.consumeMouseScrollCount == 1);
+      CHECK(a.mouseScrollCount == 0);
+      CHECK(b.mouseScrollCount == 0);
+    }
+
     SECTION("consumeMouseScroll returns true if any active controller consumes it")
     {
       b.consumeMouseScrollResult = true;

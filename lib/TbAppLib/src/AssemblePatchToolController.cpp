@@ -135,11 +135,23 @@ bool applyPatchShapeScroll(
   case PatchShapeKind::QuadSphere:
     if (shiftDown)
     {
-      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+      const size_t prevCols = tool.pointColumnCount();
+      const size_t nextCols = stepPatchGridSize(prevCols, delta);
+      if (nextCols == prevCols)
+      {
+        return false;
+      }
+      tool.setPointColumnCount(nextCols);
     }
     else
     {
-      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
+      const size_t prevRows = tool.pointRowCount();
+      const size_t nextRows = stepPatchGridSize(prevRows, delta);
+      if (nextRows == prevRows)
+      {
+        return false;
+      }
+      tool.setPointRowCount(nextRows);
     }
     return true;
 
@@ -149,43 +161,87 @@ bool applyPatchShapeScroll(
   case PatchShapeKind::UvSphere:
     if (shiftDown)
     {
-      params.setAxis(cycleAxis(params.axis(), delta));
+      const auto prevAxis = params.axis();
+      const auto nextAxis = cycleAxis(prevAxis, delta);
+      if (nextAxis == prevAxis)
+      {
+        return false;
+      }
+      params.setAxis(nextAxis);
     }
     else
     {
-      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
-      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+      const size_t prevRows = tool.pointRowCount();
+      const size_t prevCols = tool.pointColumnCount();
+      const size_t nextRows = stepPatchGridSize(prevRows, delta);
+      const size_t nextCols = stepPatchGridSize(prevCols, delta);
+      if (nextRows == prevRows && nextCols == prevCols)
+      {
+        return false;
+      }
+      tool.setPointGridSize(nextRows, nextCols);
     }
     return true;
 
   case PatchShapeKind::Arch:
     if (shiftDown)
     {
-      params.setThickness(std::clamp(
-        params.thickness() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+      const double prevThickness = params.thickness();
+      const double nextThickness =
+        std::clamp(prevThickness + static_cast<double>(delta) * gridStep, 1.0, 1024.0);
+      if (nextThickness == prevThickness)
+      {
+        return false;
+      }
+      params.setThickness(nextThickness);
     }
     else
     {
-      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
-      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+      const size_t prevRows = tool.pointRowCount();
+      const size_t prevCols = tool.pointColumnCount();
+      const size_t nextRows = stepPatchGridSize(prevRows, delta);
+      const size_t nextCols = stepPatchGridSize(prevCols, delta);
+      if (nextRows == prevRows && nextCols == prevCols)
+      {
+        return false;
+      }
+      tool.setPointGridSize(nextRows, nextCols);
     }
     return true;
 
   case PatchShapeKind::IcoSphere: {
-    const int nextAcc = std::clamp(static_cast<int>(params.accuracy()) + delta, 1, 4);
-    params.setAccuracy(static_cast<size_t>(nextAcc));
+    const size_t prevAcc = params.accuracy();
+    const size_t nextAcc =
+      static_cast<size_t>(std::clamp(static_cast<int>(prevAcc) + delta, 1, 4));
+    if (nextAcc == prevAcc)
+    {
+      return false;
+    }
+    params.setAccuracy(nextAcc);
     return true;
   }
 
   case PatchShapeKind::Stairs:
     if (shiftDown)
     {
-      params.setStairDirection(cycleStairDirection(params.stairDirection(), delta));
+      const auto prevDir = params.stairDirection();
+      const auto nextDir = cycleStairDirection(prevDir, delta);
+      if (nextDir == prevDir)
+      {
+        return false;
+      }
+      params.setStairDirection(nextDir);
     }
     else
     {
-      params.setStepHeight(std::clamp(
-        params.stepHeight() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+      const double prevStep = params.stepHeight();
+      const double nextStep =
+        std::clamp(prevStep + static_cast<double>(delta) * gridStep, 1.0, 1024.0);
+      if (nextStep == prevStep)
+      {
+        return false;
+      }
+      params.setStepHeight(nextStep);
     }
     return true;
   }
@@ -226,11 +282,6 @@ bool consumePatchControllerScroll(
     {
       const auto poly = tool.polyhedron();
       tool.updatePolyhedron(poly);
-    }
-    else if (const auto& pending = tool.pendingShapeVolume())
-    {
-      tool.updateShapePreview(pending->currentBounds, pending->sheetAxis);
-      tool.refreshViews();
     }
   }
   return true;
@@ -356,18 +407,28 @@ public:
       return;
     }
     const int delta = m_scrollAccumulator.consume(inputState);
-    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    if (delta != 0)
     {
-      if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+      if (!m_sheetAxisOverridden && shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
       {
-        m_sheetAxisOverridden = true;
+        if (const auto seededAxis = effectiveSheetAxis(inputState))
+        {
+          m_tool.extensionManager().parameters().setAxis(*seededAxis);
+        }
       }
-      const auto currentBounds = makeBounds(
-        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
-      if (!currentBounds.is_empty())
+      if (applyPatchShapeScroll(m_tool, delta, shiftDown))
       {
-        m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
-        m_tool.refreshViews();
+        if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+        {
+          m_sheetAxisOverridden = true;
+        }
+        const auto currentBounds = makeBounds(
+          inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+        if (!currentBounds.is_empty())
+        {
+          m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
+          m_tool.refreshViews();
+        }
       }
     }
   }
@@ -584,18 +645,28 @@ public:
       return;
     }
     const int delta = m_scrollAccumulator.consume(inputState);
-    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    if (delta != 0)
     {
-      if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+      if (!m_sheetAxisOverridden && shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
       {
-        m_sheetAxisOverridden = true;
+        if (const auto seededAxis = effectiveSheetAxis())
+        {
+          m_tool.extensionManager().parameters().setAxis(*seededAxis);
+        }
       }
-      const auto currentBounds = makeBounds(
-        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
-      if (!currentBounds.is_empty())
+      if (applyPatchShapeScroll(m_tool, delta, shiftDown))
       {
-        m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
-        m_tool.refreshViews();
+        if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+        {
+          m_sheetAxisOverridden = true;
+        }
+        const auto currentBounds = makeBounds(
+          inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+        if (!currentBounds.is_empty())
+        {
+          m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
+          m_tool.refreshViews();
+        }
       }
     }
   }
@@ -1050,7 +1121,8 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },
-        [this]() { m_tool.cancelPendingShapeVolume(); });
+        [this]() { m_tool.cancelPendingShapeVolume(); },
+        [this](const InputState& st) { consumeMouseScroll(st); });
     }
 
     const auto& map = m_tool.document().map();
@@ -1331,7 +1403,8 @@ std::unique_ptr<GestureTracker> AssemblePatchToolController3D::acceptMouseDrag(
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },
-        [this]() { m_tool.cancelPendingShapeVolume(); });
+        [this]() { m_tool.cancelPendingShapeVolume(); },
+        [this](const InputState& st) { consumeMouseScroll(st); });
     }
 
     const bool use3D = uses3DVolumeDraw(m_tool.shapeKind());

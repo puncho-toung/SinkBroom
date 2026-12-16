@@ -305,7 +305,7 @@ bool TwistToolController::consumeMouseScroll(const InputState& inputState)
 {
   if (
     !m_tool.active() || m_tool.dragging()
-    || (!m_tool.hasPreview() && !m_tool.selectedAnchor().has_value())
+    || (!m_tool.hasPreview() && !m_tool.hasExplicitlySelectedAnchor())
     || !inputState.modifierKeysPressed(ModifierKeys::None) || !hasScrollInput(inputState))
   {
     return false;

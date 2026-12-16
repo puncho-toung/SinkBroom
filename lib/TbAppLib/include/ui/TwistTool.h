@@ -98,6 +98,7 @@ private:
 
   std::vector<TwistAnchor> m_anchors;
   std::optional<TwistAnchor> m_selectedAnchor;
+  bool m_anchorExplicitlySelected = false;
 
   size_t m_axisIdx = 2u; // Z default
   vm::vec3d m_axisDir{0.0, 0.0, 1.0};
@@ -143,6 +144,7 @@ public:
 
   const std::vector<TwistAnchor>& anchors() const;
   const std::optional<TwistAnchor>& selectedAnchor() const;
+  bool hasExplicitlySelectedAnchor() const;
   void selectAnchor(const TwistAnchor& anchor);
   void clearSelectedAnchor();
 

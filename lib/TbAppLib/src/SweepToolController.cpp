@@ -391,11 +391,17 @@ public:
       return;
     }
 
+    const auto stepOnLattice = [](const double cur, const int delta, const double step) {
+      constexpr double LatticeEps = 1e-6;
+      const double base = delta > 0 ? std::floor(cur / step + LatticeEps) * step
+                                    : std::ceil(cur / step - LatticeEps) * step;
+      return base + static_cast<double>(delta) * step;
+    };
+
     if (altDown && !shiftDown)
     {
       m_tool.setArcTurnAngle(
-        m_tool.arcTurnAngle()
-        + static_cast<double>(notchDelta) * SweepTool::ArcTurnScrollStep);
+        stepOnLattice(m_tool.arcTurnAngle(), notchDelta, SweepTool::ArcTurnScrollStep));
       m_inAltLift = false;
       m_altAnchorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
       if (m_frame && m_frame->mode == MeasureMode::FacePlane)
@@ -406,8 +412,7 @@ public:
     else if (shiftDown && !altDown)
     {
       m_tool.setPitchAngle(
-        m_tool.pitchAngle()
-        + static_cast<double>(notchDelta) * SweepTool::PitchScrollStep);
+        stepOnLattice(m_tool.pitchAngle(), notchDelta, SweepTool::PitchScrollStep));
     }
     else if (!altDown && !shiftDown)
     {
@@ -449,12 +454,7 @@ public:
 
     auto label = gl::AttrString{};
     label.appendLeftJustified(statusLine);
-    label.appendLeftJustified(fmt::format(
-      "Arc: {}\u00B0  Pitch: {}\u00B0  Steps: {}{}",
-      static_cast<int>(std::lround(m_tool.arcTurnAngle())),
-      static_cast<int>(std::lround(m_tool.pitchAngle())),
-      m_tool.steps(),
-      m_tool.snapToGrid() ? " [Grid]" : ""));
+    label.appendLeftJustified(m_tool.dragParamsText());
 
     renderCursorOverlay(renderContext, renderBatch, m_dragCamera, m_cursorPos, label);
   }

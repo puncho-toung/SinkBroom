@@ -343,7 +343,8 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.previewBrushCount() == 1u);
-    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 64  Arc: 90\u00B0  Pitch: 0\u00B0");
+    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 64");
+    CHECK(tool.dragParamsText() == "Arc: 90 deg  Pitch: 0 deg  Steps: 4 [Grid]");
 
     // Lift past radius by 16 u (lift = 80) and extend 32 u past far edge (across = 96)
     auto liftAndRun = makeCamInput(cam, vm::vec3d{32, 96, 144});
@@ -356,7 +357,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->straight == Catch::Approx(32.0));
     CHECK(tool.lastResult()->height == Catch::Approx(80.0));
     CHECK(tool.previewBrushCount() == 3u); // 1 riser + 1 bend wedge + 1 straight prism
-    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 80 +32  Arc: 90\u00B0  Pitch: 0\u00B0");
+    CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 80 +32");
 
     // 1 physical wheel notch (3 lines at 3 lines/step) increments Steps from 4 to 5
     auto wheelUp = liftAndRun;
@@ -458,7 +459,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Fold);
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.previewBrushCount() == 2u);
-    CHECK(tool.dragStatusText() == "Fold 90 deg h 48  Arc: 90\u00B0  Pitch: 0\u00B0");
+    CHECK(tool.dragStatusText() == "Fold 90 deg h 48");
 
     // Plain wheel adjusts Steps on Fold too
     auto wheelDown = dragMid;
@@ -507,7 +508,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     REQUIRE(tool.lastResult().has_value());
     CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Dome);
     CHECK(tool.previewBrushCount() == 4u);
-    CHECK(tool.dragStatusText() == "Dome 90 deg h 32  Arc: 90\u00B0  Pitch: 0\u00B0");
+    CHECK(tool.dragStatusText() == "Dome 90 deg h 32");
 
     tracker->end(dragCenter);
     CHECK(groupNode->childCount() == 5u);
@@ -859,13 +860,28 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     tracker->mouseScroll(wheelUp);
     CHECK(tool.steps() == 4);
 
-    // Alt+Wheel adjusts Arc Turn Angle by -15 deg to 75 deg on Dome
+    // Alt+Wheel above 90 deg on Dome skips redundant preview rebuilds
+    const auto buildsAt90 = tool.previewBuildCount();
+    auto altWheelUp = dragCenter;
+    altWheelUp.setModifierKeys(ModifierKeys::Alt);
+    altWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(altWheelUp);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(105.0));
+    CHECK(tool.previewBuildCount() == buildsAt90);
+    tracker->mouseScroll(altWheelUp);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(120.0));
+    CHECK(tool.previewBuildCount() == buildsAt90);
+
+    // Alt+Wheel back down below 90 deg rebuilds Dome at 75 deg
     auto altWheelDown = dragCenter;
     altWheelDown.setModifierKeys(ModifierKeys::Alt);
     altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
     tracker->mouseScroll(altWheelDown);
+    tracker->mouseScroll(altWheelDown);
+    tracker->mouseScroll(altWheelDown);
     CHECK(tool.steps() == 4);
     CHECK(tool.arcTurnAngle() == Catch::Approx(75.0));
+    CHECK(tool.previewBuildCount() > buildsAt90);
     REQUIRE(tool.lastResult().has_value());
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::to_radians(75.0)).margin(1e-6));
 
@@ -969,7 +985,10 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
     shiftWheelUpX.scroll(ScrollSource::Mouse, 3.0f, 0.0f, 3.0f);
     tracker->mouseScroll(shiftWheelUpX);
     CHECK(tool.pitchAngle() == Catch::Approx(30.0));
-    CHECK(tool.dragStatusText().find("Arc: 135\u00B0  Pitch: 30\u00B0") != std::string::npos);
+    CHECK(tool.dragStatusText().find("Arc:") == std::string::npos);
+    CHECK(tool.dragStatusText().find("\xC2\xB0") == std::string::npos);
+    CHECK(tool.dragParamsText().find("Arc: 135 deg  Pitch: 30 deg") != std::string::npos);
+    CHECK(tool.dragParamsText().find("\xC2\xB0") == std::string::npos);
 
     auto shiftWheelDown = halfMove;
     shiftWheelDown.setModifierKeys(ModifierKeys::Shift);
@@ -1041,6 +1060,17 @@ TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
       tracker->mouseScroll(altWheelDown);
     }
     CHECK(tool.arcTurnAngle() == Catch::Approx(1.0));
+
+    // Scrolling back up from 1 deg snaps cleanly onto the 15 deg lattice (15, 30, ..., 90)
+    tracker->mouseScroll(altWheelUp);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(15.0));
+    tracker->mouseScroll(altWheelUp);
+    CHECK(tool.arcTurnAngle() == Catch::Approx(30.0));
+    for (int i = 0; i < 4; ++i)
+    {
+      tracker->mouseScroll(altWheelUp);
+    }
+    CHECK(tool.arcTurnAngle() == Catch::Approx(90.0));
 
     tracker->cancel();
   }

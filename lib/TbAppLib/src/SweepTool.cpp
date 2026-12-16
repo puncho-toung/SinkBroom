@@ -277,6 +277,7 @@ bool SweepTool::doActivate()
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
+  m_dragSweepKind.reset();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
@@ -298,6 +299,7 @@ bool SweepTool::doDeactivate()
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
+  m_dragSweepKind.reset();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
@@ -357,7 +359,22 @@ void SweepTool::setArcTurnAngle(const double degrees)
     m_arcTurnAngle = clamped;
     if (m_dragging)
     {
-      updatePreview();
+      const auto nextKey = currentPreviewKey();
+      const bool unchanged =
+        m_builtPreviewKey && std::abs(m_builtPreviewKey->across - nextKey.across) <= 1e-9
+        && std::abs(m_builtPreviewKey->lift - nextKey.lift) <= 1e-9
+        && m_builtPreviewKey->rollNotches == nextKey.rollNotches
+        && std::abs(m_builtPreviewKey->rollAngle - nextKey.rollAngle) <= 1e-9
+        && m_builtPreviewKey->steps == nextKey.steps
+        && std::abs(m_builtPreviewKey->arcTurnAngle - nextKey.arcTurnAngle) <= 1e-9
+        && std::abs(m_builtPreviewKey->pitchAngle - nextKey.pitchAngle) <= 1e-9
+        && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
+        && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
+        && m_builtPreviewKey->faceIndex == nextKey.faceIndex;
+      if (!unchanged)
+      {
+        updatePreview();
+      }
     }
     parametersDidChangeNotifier();
     refreshViews();
@@ -443,8 +460,6 @@ std::string SweepTool::dragStatusText() const
 
   const auto& res = *m_lastResult;
   const int deg = static_cast<int>(std::lround(vm::to_degrees(res.angle)));
-  const int arcDeg = static_cast<int>(std::lround(m_arcTurnAngle));
-  const int pitchDeg = static_cast<int>(std::lround(m_pitchAngle));
   std::string text;
 
   switch (res.kind)
@@ -480,14 +495,22 @@ std::string SweepTool::dragStatusText() const
     break;
   }
 
-  text += fmt::format("  Arc: {}\u00B0  Pitch: {}\u00B0", arcDeg, pitchDeg);
-
   const size_t dropped = totalDroppedCount();
   if (dropped > 0u)
   {
     text += fmt::format(" ({} dropped)", dropped);
   }
   return text;
+}
+
+std::string SweepTool::dragParamsText() const
+{
+  return fmt::format(
+    "Arc: {} deg  Pitch: {} deg  Steps: {}{}",
+    static_cast<int>(std::lround(m_arcTurnAngle)),
+    static_cast<int>(std::lround(m_pitchAngle)),
+    m_steps,
+    m_snapToGrid ? " [Grid]" : "");
 }
 
 bool SweepTool::hasSelectedEdges() const
@@ -735,6 +758,7 @@ void SweepTool::beginDrag(
   m_dragFaceIndex = resolvedFaceIndex;
   m_dragGrabbedEdge = grabbedEdge;
   m_lastResult.reset();
+  m_dragSweepKind.reset();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
@@ -744,6 +768,7 @@ void SweepTool::beginDrag(
 void SweepTool::setDragFaceIndex(const size_t faceIndex)
 {
   m_dragFaceIndex = faceIndex;
+  m_dragSweepKind.reset();
   m_builtPreviewKey.reset();
 }
 
@@ -794,6 +819,7 @@ bool SweepTool::endDrag()
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
+  m_dragSweepKind.reset();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
@@ -865,6 +891,7 @@ void SweepTool::cancelDrag()
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
+  m_dragSweepKind.reset();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
@@ -908,13 +935,17 @@ uint64_t SweepTool::previewBuildCount() const
 
 SweepTool::PreviewKey SweepTool::currentPreviewKey() const
 {
+  const double effectiveArcTurnAngle =
+    (m_dragSweepKind && *m_dragSweepKind != mdl::EdgeSweepKind::Bend)
+      ? std::min(m_arcTurnAngle, 90.0)
+      : m_arcTurnAngle;
   return PreviewKey{
     m_dragAcross,
     m_dragLift,
     m_dragRollNotches,
     m_dragRollAngle,
     m_steps,
-    m_arcTurnAngle,
+    effectiveArcTurnAngle,
     m_pitchAngle,
     m_snapToGrid,
     m_snapToGrid ? gridStep() : 0.0,
@@ -930,6 +961,7 @@ void SweepTool::updatePreview()
 
   if (!m_dragging || !m_dragSourceBrush || !m_dragFaceIndex || !m_dragGrabbedEdge)
   {
+    m_dragSweepKind.reset();
     return;
   }
 
@@ -937,9 +969,11 @@ void SweepTool::updatePreview()
     buildSweepInput(m_dragSourceBrush, *m_dragFaceIndex, *m_dragGrabbedEdge);
   if (!input)
   {
+    m_dragSweepKind.reset();
     return;
   }
 
+  m_dragSweepKind = mdl::edgeSweepKind(*input);
   m_builtPreviewKey = currentPreviewKey();
   ++m_previewBuildCount;
 

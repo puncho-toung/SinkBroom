@@ -19,6 +19,9 @@
 
 #include "ui/MapViewBar.h"
 
+#include <QAbstractSpinBox>
+#include <QChildEvent>
+#include <QComboBox>
 #include <QEvent>
 #include <QFrame>
 #include <QHBoxLayout>
@@ -64,11 +67,24 @@ public:
     setWidgetResizable(false);
     setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
     setAutoFillBackground(false);
     if (auto* vp = viewport())
     {
       vp->setAutoFillBackground(false);
+    }
+  }
+
+  void installWheelFiltersRecursively(QObject* root)
+  {
+    if (!root)
+    {
+      return;
+    }
+    root->installEventFilter(this);
+    for (auto* child : root->children())
+    {
+      installWheelFiltersRecursively(child);
     }
   }
 
@@ -101,7 +117,9 @@ public:
 
     const auto* currentPage = m_toolBook ? m_toolBook->currentWidget() : nullptr;
     const auto neededWidth =
-      currentPage ? currentPage->minimumSizeHint().width() : w->minimumSizeHint().width();
+      currentPage
+        ? std::max(currentPage->sizeHint().width(), currentPage->minimumSizeHint().width())
+        : std::max(w->sizeHint().width(), w->minimumSizeHint().width());
     const auto neededHeight =
       std::max(w->sizeHint().height(), w->minimumSizeHint().height());
     const auto targetSize = QSize{
@@ -115,6 +133,27 @@ public:
 protected:
   bool eventFilter(QObject* obj, QEvent* event) override
   {
+    if (event->type() == QEvent::ChildAdded)
+    {
+      auto* childEvent = static_cast<QChildEvent*>(event);
+      installWheelFiltersRecursively(childEvent->child());
+    }
+    else if (event->type() == QEvent::Wheel)
+    {
+      auto* childWidget = qobject_cast<QWidget*>(obj);
+      const bool isSpinOrCombo =
+        qobject_cast<QComboBox*>(childWidget) != nullptr
+        || qobject_cast<QAbstractSpinBox*>(childWidget) != nullptr;
+      if (isSpinOrCombo && !childWidget->hasFocus())
+      {
+        if (auto* bar = horizontalScrollBar(); bar && bar->maximum() > bar->minimum())
+        {
+          wheelEvent(static_cast<QWheelEvent*>(event));
+          return true;
+        }
+      }
+    }
+
     const auto result = QScrollArea::eventFilter(obj, event);
     if (obj == widget() && event->type() == QEvent::LayoutRequest)
     {
@@ -169,16 +208,18 @@ QStackedLayout* MapViewBar::toolBook()
 void MapViewBar::createGui(MapDocument& document)
 {
   setAttribute(Qt::WA_MacSmallSize);
+  setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
 
   m_toolBook = new QStackedLayout{};
   m_toolBook->setContentsMargins(0, 0, 0, 0);
 
   auto* toolBookContainer = new QWidget{};
-  toolBookContainer->setAutoFillBackground(false);
   toolBookContainer->setLayout(m_toolBook);
 
   auto* scrollArea = new HorizontalToolScrollArea{m_toolBook};
   scrollArea->setWidget(toolBookContainer);
+  toolBookContainer->setAutoFillBackground(false);
+  scrollArea->installWheelFiltersRecursively(toolBookContainer);
   m_toolBookScrollArea = scrollArea;
 
   connect(m_toolBook, &QStackedLayout::currentChanged, this, [scrollArea](const int) {

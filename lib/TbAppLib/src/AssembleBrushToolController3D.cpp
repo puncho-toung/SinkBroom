@@ -638,16 +638,10 @@ private:
     }
 
     const int delta = m_scrollAccumulator.consume(inputState);
-    if (
-      delta != 0
-      && applyDrawShapeScroll(
-        m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown))
+    if (delta != 0)
     {
-      if (const auto& pending = m_tool.pendingShapeVolume())
-      {
-        m_tool.updateShapePreview(pending->currentBounds);
-        refreshViews();
-      }
+      static_cast<void>(applyDrawShapeScroll(
+        m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown));
     }
     return true;
   }
@@ -680,7 +674,8 @@ private:
       return makeShapeVolumeExtrudeTracker(
         [this](const InputState& st) { m_tool.updateShapeVolumeExtrusion(st, true); },
         [this]() { m_tool.commitPendingShapeVolume(); },
-        [this]() { m_tool.cancelPendingShapeVolume(); });
+        [this]() { m_tool.cancelPendingShapeVolume(); },
+        [this](const InputState& st) { consumeMouseScroll(st); });
     }
 
     const auto& map = m_tool.document().map();

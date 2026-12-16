@@ -24,9 +24,11 @@
 #include <QDataStream>
 #include <QDockWidget>
 #include <QIODevice>
+#include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
 #include <QSettings>
+#include <QStatusBar>
 #include <QTabWidget>
 #include <QTest>
 #include <QTextEdit>
@@ -1826,6 +1828,20 @@ TEST_CASE("MapWindow")
     QApplication::processEvents();
 
     CHECK(mapViewBar->minimumSizeHint().width() <= 220);
+    CHECK(window.minimumSizeHint().width() <= 700);
+    CHECK(window.width() <= startingWidth);
+
+    // Very long status bar text must not widen MapWindow past the viewport/monitor
+    auto* statusBar = window.statusBar();
+    REQUIRE(statusBar != nullptr);
+    const auto statusLabels = statusBar->findChildren<QLabel*>();
+    REQUIRE(!statusLabels.isEmpty());
+    const QString longStatus = QString(300, QLatin1Char('W'));
+    for (auto* label : statusLabels)
+    {
+      label->setText(longStatus);
+    }
+    QApplication::processEvents();
     CHECK(window.minimumSizeHint().width() <= 700);
     CHECK(window.width() <= startingWidth);
   }

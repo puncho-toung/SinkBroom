@@ -125,6 +125,7 @@ private:
   std::optional<SweepBrushEdge> m_dragGrabbedEdge;
 
   std::optional<mdl::EdgeSweepResult> m_lastResult;
+  std::optional<mdl::EdgeSweepKind> m_dragSweepKind;
   size_t m_builderDroppedCount = 0u;
   std::string m_lastErrorMessage;
   bool m_restorePreviewAfterMaterialChange = false;
@@ -194,6 +195,7 @@ public:
   const std::optional<mdl::EdgeSweepResult>& lastResult() const;
   size_t totalDroppedCount() const;
   std::string dragStatusText() const;
+  std::string dragParamsText() const;
 
   bool hasSelectedEdges() const;
   size_t selectedEdgeCount() const;

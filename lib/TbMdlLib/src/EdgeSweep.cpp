@@ -950,13 +950,55 @@ Result<EdgeSweepResult> buildBend(
     });
     stationPhis.push_back(0.0);
 
-    const auto separatesPrefix = [&](const size_t count, const BendStation& cand) {
-      for (size_t idx = 0u; idx < count; ++idx)
+    const auto stationTurnDelta = [](const BendStation& prev, const BendStation& next) {
+      const double crossCw = prev.fwdNormal.y() * next.fwdNormal.x()
+                             - prev.fwdNormal.x() * next.fwdNormal.y();
+      const double dot = vm::dot(prev.fwdNormal, next.fwdNormal);
+      return std::atan2(crossCw, dot);
+    };
+    const auto prefixCumulativeTurn = [&](const size_t count) {
+      double sum = 0.0;
+      for (size_t idx = 1u; idx < count; ++idx)
       {
-        if (!stationsSeparatePair(stations[idx], cand))
+        sum += stationTurnDelta(stations[idx - 1u], stations[idx]);
+      }
+      return sum;
+    };
+    const bool wideTurn = theta > Quarter + 1e-6;
+    const auto separatesPrefix = [&](const size_t count, const BendStation& cand) {
+      if (count == 0u)
+      {
+        return true;
+      }
+      if (!wideTurn)
+      {
+        for (size_t idx = 0u; idx < count; ++idx)
         {
-          return false;
+          if (!stationsSeparatePair(stations[idx], cand))
+          {
+            return false;
+          }
         }
+        return true;
+      }
+      if (!stationsSeparatePair(stations[count - 1u], cand))
+      {
+        return false;
+      }
+      const double dPsi = stationTurnDelta(stations[count - 1u], cand);
+      if (dPsi <= 1e-5)
+      {
+        return false;
+      }
+      if (prefixCumulativeTurn(count) + dPsi > vm::Cd::pi() + 0.15)
+      {
+        return false;
+      }
+      if (
+        riserBuilt && cand.fwdNormal.y() < -1e-6
+        && cand.bEnd.x() < stations[0].aEnd.x() - 1e-3)
+      {
+        return false;
       }
       return true;
     };
@@ -1183,9 +1225,12 @@ Result<EdgeSweepResult> buildBend(
         {
           const double advA = vm::dot(cand->aEnd - last.aEnd, exitDir2d);
           const double advB = vm::dot(cand->bEnd - last.bEnd, exitDir2d);
+          const double fwdA = vm::dot(cand->aEnd - last.aEnd, last.fwdNormal);
+          const double fwdB = vm::dot(cand->bEnd - last.bEnd, last.fwdNormal);
           const double builtLen = 0.5 * (advA + advB);
           const bool validStraight =
-            std::min(advA, advB) >= MinFrameExtent && stationsSeparatePair(last, *cand)
+            std::min(advA, advB) >= MinFrameExtent
+            && std::min(fwdA, fwdB) >= MinFrameExtent && stationsSeparatePair(last, *cand)
             && (params.gridSize <= 0.0
                 || stationAdvancesCleanly(last, *cand, params.gridSize));
           if (validStraight)
@@ -1279,11 +1324,18 @@ Result<EdgeSweepResult> buildFold(
   }
 
   // Outward vertical side planes of the prism over input.face.
+  // When alpha < 0 (negative pitch), skip the folded edges' outward boundary planes so
+  // the arc can lean outward cleanly rather than being sliced into a vertical wall.
   std::vector<vm::plane3d> faceSidePlanes;
   faceSidePlanes.reserve(input.face.size());
   const size_t fm = input.face.size();
+  const bool negativePitch = alpha < -1e-6;
   for (size_t i = 0u; i < fm; ++i)
   {
+    if (negativePitch && std::ranges::find(input.edges, i) != input.edges.end())
+    {
+      continue;
+    }
     const vm::vec3d& p0 = input.face[i];
     const vm::vec3d& p1 = input.face[(i + 1u) % fm];
     const vm::vec3d edgeDir = vm::normalize(p1 - p0);
@@ -1407,7 +1459,7 @@ Result<EdgeSweepResult> buildFold(
         const vm::vec3d qMax =
           bRef + wk * (rhoMaxPart * cosPhi) + partNormal * (kh * rhoMaxPart * sinPhi);
         const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
-        const double wMax = std::max(0.0, vm::dot(sMax - b.point, wk));
+        const double wMax = vm::dot(sMax - b.point, wk);
         const double nMax = std::max(0.0, vm::dot(sMax - b.point, v.normal));
         if (params.gridSize > 0.0 && nMax < MinFrameExtent)
         {
@@ -1718,7 +1770,7 @@ Result<EdgeSweepResult> buildDome(
       const double cosPhi = std::cos(phi);
       const double sinPhi = std::sin(phi);
       double oneMinusCos =
-        hasPitch ? std::clamp(1.0 - cosPhi + sinPhi * cosPhi * sinAlpha, 0.0, 1.0)
+        hasPitch ? std::min(1.0, 1.0 - cosPhi + sinPhi * cosPhi * sinAlpha)
                  : (1.0 - cosPhi);
       double h = effectivePeakH * sinPhi;
       if (params.gridSize > 0.0)
@@ -1740,17 +1792,17 @@ Result<EdgeSweepResult> buildDome(
           const double cosSnap = std::cos(phiSnap);
           const double sinSnap = std::sin(phiSnap);
           oneMinusCos =
-            hasPitch ? std::clamp(1.0 - cosSnap + sinSnap * cosSnap * sinAlpha, 0.0, 1.0)
+            hasPitch ? std::min(1.0, 1.0 - cosSnap + sinSnap * cosSnap * sinAlpha)
                      : (1.0 - cosSnap);
           if (closedDome && (1.0 - oneMinusCos) * minFaceEdgeLen < MinFrameExtent)
           {
             oneMinusCos = 1.0;
           }
         }
-        if (
-          !ribProfile.empty() && std::abs(ribProfile.back().h - h) <= 1e-6
-          && std::abs(ribProfile.back().oneMinusCos - oneMinusCos) <= 1e-6)
+        if (!ribProfile.empty() && std::abs(ribProfile.back().h - h) <= 1e-6)
         {
+          ribProfile.back().oneMinusCos =
+            std::max(ribProfile.back().oneMinusCos, oneMinusCos);
           ribProfile.back().phi = std::max(ribProfile.back().phi, phi);
           continue;
         }
@@ -1763,26 +1815,58 @@ Result<EdgeSweepResult> buildDome(
     {
       const vm::vec3d& q0 = input.face[idx];
       const vm::vec3d& q1 = input.face[(idx + 1u) % m];
-
-      std::vector<vm::vec3d> pts;
-      pts.reserve(3u + ribProfile.size() * 2u);
-      pts.push_back(q0);
-      pts.push_back(q1);
-      pts.push_back(baseCenter);
-
-      for (const auto& entry : ribProfile)
-      {
-        pts.push_back(q0 + (baseCenter - q0) * entry.oneMinusCos + v.normal * entry.h);
-        pts.push_back(q1 + (baseCenter - q1) * entry.oneMinusCos + v.normal * entry.h);
-      }
-
       const vm::vec3d panelE = vm::normalize(q1 - q0);
       const vm::vec3d panelA = vm::normalize(vm::cross(v.normal, panelE));
-      const size_t beforePanel = result.brushes.size();
-      addCandidateBrush(pts, panelE, panelA, v.normal, result);
-      if (result.brushes.size() > beforePanel)
+
+      if (hasPitch)
       {
-        maxBuiltPhi = std::max(maxBuiltPhi, profileMaxPhi);
+        // Pitched dome profiles can inflect (pitch > +45 deg) or flare outward
+        // (pitch < 0 deg), so emit one convex wedge slice per consecutive ring pair.
+        double prevFrac = 0.0;
+        double prevH = 0.0;
+        for (const auto& entry : ribProfile)
+        {
+          std::vector<vm::vec3d> slicePts;
+          slicePts.reserve(6u);
+          slicePts.push_back(q0 + (baseCenter - q0) * prevFrac + v.normal * prevH);
+          slicePts.push_back(q1 + (baseCenter - q1) * prevFrac + v.normal * prevH);
+          slicePts.push_back(baseCenter + v.normal * prevH);
+          slicePts.push_back(
+            q0 + (baseCenter - q0) * entry.oneMinusCos + v.normal * entry.h);
+          slicePts.push_back(
+            q1 + (baseCenter - q1) * entry.oneMinusCos + v.normal * entry.h);
+          slicePts.push_back(baseCenter + v.normal * entry.h);
+
+          const size_t beforeSlice = result.brushes.size();
+          addCandidateBrush(slicePts, panelE, panelA, v.normal, result);
+          if (result.brushes.size() > beforeSlice)
+          {
+            prevFrac = entry.oneMinusCos;
+            prevH = entry.h;
+            maxBuiltPhi = std::max(maxBuiltPhi, entry.phi);
+          }
+        }
+      }
+      else
+      {
+        std::vector<vm::vec3d> pts;
+        pts.reserve(3u + ribProfile.size() * 2u);
+        pts.push_back(q0);
+        pts.push_back(q1);
+        pts.push_back(baseCenter);
+
+        for (const auto& entry : ribProfile)
+        {
+          pts.push_back(q0 + (baseCenter - q0) * entry.oneMinusCos + v.normal * entry.h);
+          pts.push_back(q1 + (baseCenter - q1) * entry.oneMinusCos + v.normal * entry.h);
+        }
+
+        const size_t beforePanel = result.brushes.size();
+        addCandidateBrush(pts, panelE, panelA, v.normal, result);
+        if (result.brushes.size() > beforePanel)
+        {
+          maxBuiltPhi = std::max(maxBuiltPhi, profileMaxPhi);
+        }
       }
     }
   }

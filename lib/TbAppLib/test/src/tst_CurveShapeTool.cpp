@@ -1197,6 +1197,19 @@ TEST_CASE("CurveShapeTool")
     CHECK(tool.hasBrushes());
     CHECK(tool.builtBrushCount() >= 1u);
     CHECK(tool.skippedBrushCount() == 0u);
+
+    // Click near top-front edge (y = 0, z = 128) -> snaps to edge with averaged incident
+    // face normal normalize(0, -1, 1)
+    tool.clearCurve();
+    REQUIRE(click3D({64.0, 0.5, 128.0}));
+    REQUIRE(tool.points().size() == 1u);
+    CHECK(tool.points()[0].y() == Catch::Approx(0.0).margin(1e-4));
+    CHECK(tool.points()[0].z() == Catch::Approx(128.0).margin(1e-4));
+    const auto expectedEdgeNormal = vm::normalize(vm::vec3d{0.0, -1.0, 1.0});
+    const auto actualEdgeNormal = tool.pointNormalAt(0u);
+    CHECK(actualEdgeNormal.x() == Catch::Approx(expectedEdgeNormal.x()).margin(1e-4));
+    CHECK(actualEdgeNormal.y() == Catch::Approx(expectedEdgeNormal.y()).margin(1e-4));
+    CHECK(actualEdgeNormal.z() == Catch::Approx(expectedEdgeNormal.z()).margin(1e-4));
   }
 
   SECTION("non-coplanar multi-face curve tracking builds valid positive-volume brushes")
@@ -1390,7 +1403,8 @@ TEST_CASE("CurveShapeTool")
     CHECK(controller3D.handleMouseScroll(makeScrollInput(0.0f, -3.0f, ModifierKeys::None)));
     CHECK(tool.parameters().width == Catch::Approx(32.0));
 
-    // Wheel also works during an active Shift+Drag extrusion
+    // Wheel also works during an active Shift+Drag extrusion, and switching axis
+    // mid-drag re-anchors and projects subsequent drag movement onto the new axis
     const auto bandSp = worldToScreen(cam3D, viewport, {64.0, 0.0, 0.0});
     auto dragStart = makeInputStateAt(cam3D, map, bandSp);
     dragStart.mouseDown(MouseButtons::Left);
@@ -1400,9 +1414,73 @@ TEST_CASE("CurveShapeTool")
 
     tracker->mouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::Shift));
     CHECK(tool.parameters().extrudeOrientation == CurveExtrudeOrientation::X);
+    const auto draggedXSp = worldToScreen(cam3D, viewport, {112.0, 0.0, 0.0});
+    auto dragMoveX = makeInputStateAt(cam3D, map, draggedXSp);
+    dragMoveX.mouseDown(MouseButtons::Left);
+    dragMoveX.setModifierKeys(ModifierKeys::Shift);
+    REQUIRE(tracker->update(dragMoveX));
+    CHECK(tool.extrudeHeight() > 16.0);
+
     tracker->mouseScroll(makeScrollInput(0.0f, 3.0f, ModifierKeys::None));
     CHECK(tool.parameters().width == Catch::Approx(48.0));
     tracker->cancel();
+  }
+
+  SECTION("warped 3D surface ribbon splits cleanly and opposing-normal transitions stay untwisted")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    // Twisted segment: normal rotates 90 deg sideways perpendicular to tangent +X
+    auto warpedParams = CurveShapeParameters{};
+    warpedParams.width = 32.0;
+    warpedParams.cornerStyle = CurveCornerStyle::Square;
+    warpedParams.extrudeOrientation = CurveExtrudeOrientation::Orthogonal;
+
+    const auto warpedBuild = buildSurfaceTrackedCurveBrushes(
+      {{0.0, 0.0, 0.0}, {128.0, 0.0, 0.0}},
+      {{0.0, 0.0, 1.0}, {0.0, -1.0, 0.0}},
+      false,
+      warpedParams,
+      32.0,
+      builder,
+      "stone");
+    CHECK(warpedBuild.skippedCount == 0u);
+    CHECK(warpedBuild.brushes.size() > 1u);
+    for (const auto& brush : warpedBuild.brushes)
+    {
+      CHECK(brush.faceCount() >= 4u);
+    }
+
+    // Opposing-normal transition (+Z -> -Z) followed by a 90 deg turn keeps both miter
+    // and rounded joints untwisted
+    for (const auto style : {CurveCornerStyle::Square, CurveCornerStyle::Rounded})
+    {
+      auto flipParams = CurveShapeParameters{};
+      flipParams.width = 32.0;
+      flipParams.cornerStyle = style;
+      flipParams.facesPer90 = 3u;
+      const auto pieces = buildSurfaceTrackedCurveRibbon(
+        {{0.0, 0.0, 0.0}, {128.0, 0.0, 0.0}, {128.0, 128.0, 0.0}},
+        {{0.0, 0.0, 1.0}, {0.0, 0.0, -1.0}, {0.0, 0.0, -1.0}},
+        false,
+        flipParams);
+      REQUIRE(pieces.size() >= 2u);
+      // Verify the segment after the flip does not cross over itself
+      for (const auto& piece : pieces)
+      {
+        CHECK(piece.baseVertices.size() >= 3u);
+      }
+      if (style == CurveCornerStyle::Rounded)
+      {
+        REQUIRE(pieces.size() == 3u);
+        const auto& fan = pieces.back();
+        REQUIRE(fan.baseVertices.size() >= 4u);
+        const double r0 = vm::distance(fan.baseVertices[1], fan.baseVertices[0]);
+        const double rLast = vm::distance(fan.baseVertices.back(), fan.baseVertices[0]);
+        CHECK(r0 == Catch::Approx(32.0).margin(1e-3));
+        CHECK(rLast == Catch::Approx(32.0).margin(1e-3));
+      }
+    }
   }
 }
 

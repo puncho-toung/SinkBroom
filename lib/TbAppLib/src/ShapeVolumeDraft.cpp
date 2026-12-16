@@ -74,17 +74,28 @@ private:
   std::function<void(const InputState&)> m_onUpdate;
   std::function<void()> m_onCommit;
   std::function<void()> m_onCancel;
+  std::function<void(const InputState&)> m_onScroll;
   std::chrono::steady_clock::time_point m_startedAt = std::chrono::steady_clock::now();
 
 public:
   ShapeVolumeExtrudeTracker(
     std::function<void(const InputState&)> onUpdate,
     std::function<void()> onCommit,
-    std::function<void()> onCancel)
+    std::function<void()> onCancel,
+    std::function<void(const InputState&)> onScroll = {})
     : m_onUpdate{std::move(onUpdate)}
     , m_onCommit{std::move(onCommit)}
     , m_onCancel{std::move(onCancel)}
+    , m_onScroll{std::move(onScroll)}
   {
+  }
+
+  void mouseScroll(const InputState& inputState) override
+  {
+    if (m_onScroll)
+    {
+      m_onScroll(inputState);
+    }
   }
 
   void modifierKeyChange(const InputState& inputState) override
@@ -360,10 +371,11 @@ void renderShapeVolumeOverlay(
 std::unique_ptr<GestureTracker> makeShapeVolumeExtrudeTracker(
   std::function<void(const InputState&)> onUpdate,
   std::function<void()> onCommit,
-  std::function<void()> onCancel)
+  std::function<void()> onCancel,
+  std::function<void(const InputState&)> onScroll)
 {
   return std::make_unique<ShapeVolumeExtrudeTracker>(
-    std::move(onUpdate), std::move(onCommit), std::move(onCancel));
+    std::move(onUpdate), std::move(onCommit), std::move(onCancel), std::move(onScroll));
 }
 
 } // namespace tb::ui

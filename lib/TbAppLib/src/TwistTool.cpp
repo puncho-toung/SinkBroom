@@ -139,6 +139,7 @@ bool TwistTool::doActivate()
   resetPivot();
   refreshAnchors();
   selectDefaultCardinalAnchor(m_axisIdx);
+  m_anchorExplicitlySelected = false;
   return true;
 }
 
@@ -148,6 +149,7 @@ bool TwistTool::doDeactivate()
   m_dragging = false;
   m_angle = 0.0;
   m_selectedAnchor = std::nullopt;
+  m_anchorExplicitlySelected = false;
   m_anchors.clear();
   clearPreview();
   refreshViews();
@@ -185,9 +187,15 @@ const std::optional<TwistAnchor>& TwistTool::selectedAnchor() const
   return m_selectedAnchor;
 }
 
+bool TwistTool::hasExplicitlySelectedAnchor() const
+{
+  return m_anchorExplicitlySelected && m_selectedAnchor.has_value();
+}
+
 void TwistTool::selectAnchor(const TwistAnchor& anchor)
 {
   m_selectedAnchor = anchor;
+  m_anchorExplicitlySelected = true;
   m_axisDir = safeNormalize(anchor.axis);
   m_axisIdx = vm::find_abs_max_component(m_axisDir);
   if (const auto bounds = m_document.map().selectionBounds())
@@ -211,6 +219,7 @@ void TwistTool::selectAnchor(const TwistAnchor& anchor)
 
 void TwistTool::clearSelectedAnchor()
 {
+  m_anchorExplicitlySelected = false;
   if (!m_selectedAnchor)
   {
     return;

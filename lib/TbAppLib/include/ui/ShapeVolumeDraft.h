@@ -141,7 +141,8 @@ void renderShapeVolumeOverlay(
 std::unique_ptr<GestureTracker> makeShapeVolumeExtrudeTracker(
   std::function<void(const InputState&)> onUpdate,
   std::function<void()> onCommit,
-  std::function<void()> onCancel);
+  std::function<void()> onCancel,
+  std::function<void(const InputState&)> onScroll = {});
 
 } // namespace ui
 } // namespace tb

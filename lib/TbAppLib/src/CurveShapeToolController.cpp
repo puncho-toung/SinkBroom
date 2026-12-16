@@ -90,7 +90,7 @@ bool isBrushTrackingActive(const CurveShapeTool& tool)
 bool applyCurveMouseScroll(
   CurveShapeTool& tool,
   const InputState& inputState,
-  float& scrollAccumulator,
+  ScrollNotchAccumulator& scrollAccumulator,
   const bool dragging)
 {
   if (
@@ -106,39 +106,12 @@ bool applyCurveMouseScroll(
     return false;
   }
 
-  float rawScroll = inputState.scrollY();
-  if (rawScroll == 0.0f && shiftDown)
-  {
-    rawScroll = inputState.scrollX();
-  }
-  if (rawScroll == 0.0f)
+  if (!hasScrollInput(inputState))
   {
     return false;
   }
 
-  const float linesPerNotch = std::max(1.0f, inputState.scrollLinesPerStep());
-  const float notches = rawScroll / linesPerNotch;
-  if (
-    (scrollAccumulator > 0.0f && notches < 0.0f)
-    || (scrollAccumulator < 0.0f && notches > 0.0f))
-  {
-    scrollAccumulator = 0.0f;
-  }
-  scrollAccumulator += notches;
-
-  constexpr float Eps = 1e-4f;
-  int notchDelta = 0;
-  if (scrollAccumulator >= 1.0f - Eps)
-  {
-    notchDelta = static_cast<int>(std::floor(scrollAccumulator + Eps));
-    scrollAccumulator -= static_cast<float>(notchDelta);
-  }
-  else if (scrollAccumulator <= -1.0f + Eps)
-  {
-    notchDelta = -static_cast<int>(std::floor(-scrollAccumulator + Eps));
-    scrollAccumulator -= static_cast<float>(notchDelta);
-  }
-
+  const int notchDelta = scrollAccumulator.consume(inputState);
   if (notchDelta != 0)
   {
     if (shiftDown)
@@ -288,7 +261,29 @@ Resolve3DResult resolvePoint3DBrushTracking(
                    ? (seg.start() + bestEdgeProj * (segVec / segLen))
                    : seg.start();
       }
-      return Resolve3DResult{ResolvedPoint{edgePt, facePlane, faceNormal, true}, false};
+      auto normalSum = vm::vec3d::zero();
+      const auto addEdgeFaceNormal = [&](const mdl::BrushFaceGeometry* faceGeom) {
+        if (faceGeom)
+        {
+          if (const auto faceIdx = faceGeom->payload())
+          {
+            const auto& fn = brushNode->brush().face(*faceIdx).boundary().normal;
+            if (vm::length(fn) > 1e-6)
+            {
+              normalSum = normalSum + vm::normalize(fn);
+            }
+          }
+        }
+      };
+      addEdgeFaceNormal(bestEdge->firstFace());
+      if (bestEdge->fullySpecified())
+      {
+        addEdgeFaceNormal(bestEdge->secondFace());
+      }
+      const auto edgeNormal =
+        vm::length(normalSum) > 1e-6 ? vm::normalize(normalSum) : faceNormal;
+      return Resolve3DResult{
+        ResolvedPoint{edgePt, vm::plane3d{edgePt, edgeNormal}, edgeNormal, true}, false};
     }
 
     // 3. Face interior
@@ -457,105 +452,108 @@ bool computeShiftHoverBand(
              || pickCurveEdge(tool, inputState, radiusScale).has_value());
 }
 
-class ExtrudeCurveDelegate : public HandleDragTrackerDelegate
+class CurveExtrudeTracker : public GestureTracker
 {
 private:
   CurveShapeTool& m_tool;
-  vm::vec3d m_normal;
-  double m_initialHeight;
-  double m_lastHeight;
-  float m_scrollAccumulator = 0.0f;
-
-public:
-  ExtrudeCurveDelegate(CurveShapeTool& tool, const vm::vec3d& normal)
-    : m_tool{tool}
-    , m_normal{vm::normalize(normal)}
-    , m_initialHeight{tool.extrudeHeight()}
-    , m_lastHeight{tool.extrudeHeight()}
-  {
-  }
-
-  bool needsPickResult() const override { return false; }
-
-  void mouseScroll(const InputState& inputState, const DragState&) override
-  {
-    applyCurveMouseScroll(m_tool, inputState, m_scrollAccumulator, true);
-  }
-
-  HandlePositionProposer start(
-    const InputState&,
-    const vm::vec3d& initialHandlePosition,
-    const vm::vec3d& handleOffset) override
-  {
-    const auto line = vm::line3d{initialHandlePosition, m_normal};
-    return makeHandlePositionProposer(
-      makeLineHandlePicker(line, handleOffset),
-      makeRelativeLineHandleSnapper(m_tool.grid(), line));
-  }
-
-  DragStatus update(
-    const InputState&,
-    const DragState& dragState,
-    const vm::vec3d& proposedHandlePosition) override
-  {
-    const double delta =
-      vm::dot(proposedHandlePosition - dragState.initialHandlePosition, m_normal);
-    const auto& grid = m_tool.grid();
-    const double rawHeight = m_initialHeight + delta;
-    const double nextHeight = grid.snap() ? grid.snap(rawHeight) : rawHeight;
-    if (std::abs(nextHeight - m_lastHeight) > 1e-6)
-    {
-      m_lastHeight = nextHeight;
-      m_tool.setExtrudeHeightPreview(nextHeight);
-    }
-    return DragStatus::Continue;
-  }
-
-  void end(const InputState&, const DragState&) override
-  {
-    m_tool.commitExtrudeHeight(m_initialHeight, m_tool.extrudeHeight());
-  }
-
-  void cancel(const DragState&) override
-  {
-    m_tool.setExtrudeHeightPreview(m_initialHeight);
-  }
-};
-
-class FaceOnExtrudeCurveTracker : public GestureTracker
-{
-private:
-  CurveShapeTool& m_tool;
-  double m_initialHeight;
-  double m_lastHeight;
-  float m_startMouseY;
   vm::vec3d m_anchor;
-  float m_scrollAccumulator = 0.0f;
+  double m_initialHeight;
+  double m_lastHeight;
+  double m_baseHeight;
+  float m_startMouseY = 0.0f;
+  double m_rayStartProj = 0.0;
+  bool m_hasRayStartProj = false;
+  CurveExtrudeOrientation m_lastOrientation;
+  ScrollNotchAccumulator m_scrollAccumulator;
+
+  std::optional<double> projectRayToAxis(
+    const InputState& inputState, const vm::vec3d& dir) const
+  {
+    const auto dist = vm::distance(inputState.pickRay(), vm::line3d{m_anchor, dir});
+    if (dist.parallel)
+    {
+      return std::nullopt;
+    }
+    return dist.position2;
+  }
+
+  void reanchor(const InputState& inputState)
+  {
+    const auto dir = m_tool.activeExtrudeDirection(m_anchor);
+    m_lastOrientation = m_tool.parameters().extrudeOrientation;
+    m_baseHeight = m_tool.extrudeHeight();
+    m_startMouseY = inputState.mouseY();
+    m_hasRayStartProj = false;
+    const double viewDot =
+      std::abs(vm::dot(dir, vm::vec3d{inputState.camera().direction()}));
+    if (viewDot < 0.95)
+    {
+      if (const auto proj = projectRayToAxis(inputState, dir))
+      {
+        m_rayStartProj = *proj;
+        m_hasRayStartProj = true;
+      }
+    }
+  }
 
 public:
-  FaceOnExtrudeCurveTracker(
-    CurveShapeTool& tool, const float startMouseY, const vm::vec3d& anchor)
+  CurveExtrudeTracker(
+    CurveShapeTool& tool, const InputState& initialInputState, const vm::vec3d& anchor)
     : m_tool{tool}
+    , m_anchor{anchor}
     , m_initialHeight{tool.extrudeHeight()}
     , m_lastHeight{tool.extrudeHeight()}
-    , m_startMouseY{startMouseY}
-    , m_anchor{anchor}
+    , m_baseHeight{tool.extrudeHeight()}
+    , m_lastOrientation{tool.parameters().extrudeOrientation}
   {
+    reanchor(initialInputState);
   }
 
   void mouseScroll(const InputState& inputState) override
   {
+    const auto prevOrientation = m_tool.parameters().extrudeOrientation;
     applyCurveMouseScroll(m_tool, inputState, m_scrollAccumulator, true);
+    if (m_tool.parameters().extrudeOrientation != prevOrientation)
+    {
+      reanchor(inputState);
+    }
   }
 
   bool update(const InputState& inputState) override
   {
-    const double worldPerPixel = static_cast<double>(
-      inputState.camera().perspectiveScalingFactor(vm::vec3f{m_anchor}));
-    const double deltaWorld =
-      static_cast<double>(m_startMouseY - inputState.mouseY()) * worldPerPixel;
+    if (m_tool.parameters().extrudeOrientation != m_lastOrientation)
+    {
+      reanchor(inputState);
+    }
+
+    const auto dir = m_tool.activeExtrudeDirection(m_anchor);
+    const double viewDot =
+      std::abs(vm::dot(dir, vm::vec3d{inputState.camera().direction()}));
+
+    double delta = 0.0;
+    if (viewDot < 0.95)
+    {
+      const auto proj = projectRayToAxis(inputState, dir);
+      if (!proj)
+      {
+        return true;
+      }
+      if (!m_hasRayStartProj)
+      {
+        m_rayStartProj = *proj;
+        m_hasRayStartProj = true;
+      }
+      delta = *proj - m_rayStartProj;
+    }
+    else
+    {
+      const double worldPerPixel = static_cast<double>(
+        inputState.camera().perspectiveScalingFactor(vm::vec3f{m_anchor}));
+      delta = static_cast<double>(m_startMouseY - inputState.mouseY()) * worldPerPixel;
+    }
+
     const auto& grid = m_tool.grid();
-    const double rawHeight = m_initialHeight + deltaWorld;
+    const double rawHeight = m_baseHeight + delta;
     const double nextHeight = grid.snap() ? grid.snap(rawHeight) : rawHeight;
     if (std::abs(nextHeight - m_lastHeight) > 1e-6)
     {
@@ -945,18 +943,7 @@ std::unique_ptr<GestureTracker> CurveShapeToolController2D::acceptMouseDrag(
     return nullptr;
   }
 
-  const auto extrudeDir = m_tool.activeExtrudeDirection(hitPt);
-  const double viewDot =
-    std::abs(vm::dot(extrudeDir, vm::vec3d{inputState.camera().direction()}));
-
-  if (viewDot < 0.95)
-  {
-    return createHandleDragTracker(
-      ExtrudeCurveDelegate{m_tool, extrudeDir}, inputState, *hitPt, *hitPt);
-  }
-
-  return std::make_unique<FaceOnExtrudeCurveTracker>(
-    m_tool, inputState.mouseY(), *hitPt);
+  return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
 }
 
 void CurveShapeToolController2D::render(
@@ -986,7 +973,7 @@ void CurveShapeToolController2D::resetHoverState()
   m_hoverPoint.reset();
   m_hoveringStartPoint = false;
   m_shiftHoverBand = false;
-  m_scrollAccumulator = 0.0f;
+  m_scrollAccumulator.reset();
 }
 
 void CurveShapeToolController2D::syncHoverStateFromTool()
@@ -1174,18 +1161,7 @@ std::unique_ptr<GestureTracker> CurveShapeToolController3D::acceptMouseDrag(
     return nullptr;
   }
 
-  const auto extrudeDir = m_tool.activeExtrudeDirection(hitPt);
-  const double viewDot =
-    std::abs(vm::dot(extrudeDir, vm::vec3d{inputState.camera().direction()}));
-
-  if (viewDot < 0.95)
-  {
-    return createHandleDragTracker(
-      ExtrudeCurveDelegate{m_tool, extrudeDir}, inputState, *hitPt, *hitPt);
-  }
-
-  return std::make_unique<FaceOnExtrudeCurveTracker>(
-    m_tool, inputState.mouseY(), *hitPt);
+  return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
 }
 
 void CurveShapeToolController3D::render(
@@ -1217,7 +1193,7 @@ void CurveShapeToolController3D::resetHoverState()
   m_hoverOnBrush = false;
   m_hoveringStartPoint = false;
   m_shiftHoverBand = false;
-  m_scrollAccumulator = 0.0f;
+  m_scrollAccumulator.reset();
 }
 
 void CurveShapeToolController3D::syncHoverStateFromTool()

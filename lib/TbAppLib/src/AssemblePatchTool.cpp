@@ -105,6 +105,7 @@ AssemblePatchTool::AssemblePatchTool(MapDocument& document)
       {
         updateShapePreview(
           m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+        refreshViews();
       }
     });
 }
@@ -185,6 +186,24 @@ void AssemblePatchTool::setPointColumnCount(const size_t cols)
   if (m_pointColumnCount != normalized)
   {
     m_pointColumnCount = normalized;
+    if (m_pendingShapeVolume)
+    {
+      updateShapePreview(
+        m_pendingShapeVolume->currentBounds, m_pendingShapeVolume->sheetAxis);
+    }
+    modeDidChangeNotifier();
+    refreshViews();
+  }
+}
+
+void AssemblePatchTool::setPointGridSize(const size_t rows, const size_t cols)
+{
+  const size_t normRows = mdl::normalizePatchGridSize(rows);
+  const size_t normCols = mdl::normalizePatchGridSize(cols);
+  if (m_pointRowCount != normRows || m_pointColumnCount != normCols)
+  {
+    m_pointRowCount = normRows;
+    m_pointColumnCount = normCols;
     if (m_pendingShapeVolume)
     {
       updateShapePreview(

@@ -193,8 +193,7 @@ void ActionManager::createViewActions()
     [](auto& context) { context.mapView().assembleBrush(); },
     [](const auto& context) {
       return context.hasDocument()
-             && (context.mapWindow().toolBox().assembleBrushToolActive()
-                 || context.mapWindow().toolBox().curveShapeToolActive());
+             && context.mapWindow().toolBox().assembleBrushToolActive();
     },
   });
   addAction(Action{

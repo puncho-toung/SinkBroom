@@ -891,7 +891,7 @@ void MapWindow::createGui()
 
   // the map views fill the window between the docks; the console and the issue browser
   // under them are docks too
-  m_mapView->setMinimumSize(100, 100);
+  m_mapView->setMinimumWidth(100);
   setCentralWidget(m_mapView);
 
   // Any dock can be dropped on another to tab them. With grouped dragging, a group's
@@ -1202,6 +1202,18 @@ void MapWindow::restoreWindowState()
   {
     m_geometryToolsDock->hideFromTool();
   }
+  if (
+    m_brushToolDock
+    && (!m_mapView
+        || (!m_mapView->toolBox().assembleBrushToolActive()
+            && !m_mapView->toolBox().curveShapeToolActive())))
+  {
+    m_brushToolDock->hideFromTool();
+  }
+  if (m_patchToolDock && (!m_mapView || !m_mapView->toolBox().assemblePatchToolActive()))
+  {
+    m_patchToolDock->hideFromTool();
+  }
 }
 
 void MapWindow::arrangeInspectorDocks(const QString& raisedPanelId)
@@ -1353,6 +1365,7 @@ void MapWindow::updateDefaultToolAction()
 void MapWindow::createStatusBar()
 {
   m_statusBarLabel = new QLabel{};
+  m_statusBarLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   statusBar()->addWidget(m_statusBarLabel, 1);
 
   m_progressContainer = new QWidget{};
@@ -1362,6 +1375,7 @@ void MapWindow::createStatusBar()
   progressLayout->setSpacing(6);
 
   m_progressLabel = new QLabel{};
+  m_progressLabel->setMaximumWidth(320);
   m_progressBar = new QProgressBar{};
   m_progressBar->setFixedWidth(160);
   m_progressBar->setTextVisible(false);

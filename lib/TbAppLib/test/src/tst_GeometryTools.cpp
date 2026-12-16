@@ -73,6 +73,8 @@
 #include "ui/ExtrudeTool.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
+#include "ui/ScrollUtils.h"
+#include "ui/ShapeVolumeDraft.h"
 #include "ui/InsetTool.h"
 #include "ui/InsetToolController.h"
 #include "ui/MapDocument.h"
@@ -2916,8 +2918,8 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
       REQUIRE(tool.activate());
 
       const int initialSlices = tool.slices();
-      // Without selected anchor or preview, scroll is not consumed
-      tool.clearSelectedAnchor();
+      // Fresh activation auto-selects default cardinal anchor, but idle scroll must not
+      // be consumed until the user explicitly selects an anchor or starts a drag
       CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
       CHECK(tool.slices() == initialSlices);
 
@@ -3409,6 +3411,26 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
     tool.cancelPendingShapeVolume();
 
     tool.deactivate();
+  }
+
+  SECTION("ScrollNotchAccumulator resets on Shift toggle and ShapeVolumeExtrudeTracker forwards scroll")
+  {
+    ScrollNotchAccumulator acc;
+    CHECK(acc.consume(makeScrollInput(1.5f, ModifierKeys::None)) == 0);
+    // Switching to Shift discards previous plain-wheel fractional accumulation
+    CHECK(acc.consume(makeScrollInput(1.5f, ModifierKeys::Shift)) == 0);
+    CHECK(acc.consume(makeScrollInput(1.5f, ModifierKeys::Shift)) == 1);
+
+    int scrollCalls = 0;
+    auto tracker = makeShapeVolumeExtrudeTracker(
+      [](const InputState&) {},
+      []() {},
+      []() {},
+      [&](const InputState&) { ++scrollCalls; });
+    REQUIRE(tracker != nullptr);
+    tracker->mouseScroll(makeScrollInput(3.0f));
+    CHECK(scrollCalls == 1);
+    tracker->cancel();
   }
 }
 

@@ -51,7 +51,7 @@ SwitchableMapViewContainer::SwitchableMapViewContainer(
   , m_activationTracker{std::make_unique<MapViewActivationTracker>()}
 {
   setObjectName("SwitchableMapViewContainer");
-  setMinimumSize(100, 100);
+  setMinimumWidth(100);
   switchToMapView(static_cast<MapViewLayout>(pref(Preferences::MapViewLayout)));
   connectObservers();
 }
@@ -62,6 +62,9 @@ SwitchableMapViewContainer::~SwitchableMapViewContainer()
   // use them in their destructors
   m_activationTracker->clear();
   delete m_mapView;
+  m_mapView = nullptr;
+  delete m_mapViewBar;
+  m_mapViewBar = nullptr;
 }
 
 void SwitchableMapViewContainer::windowActivationStateChanged(const bool active)

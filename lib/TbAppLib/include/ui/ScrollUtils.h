@@ -58,15 +58,23 @@ class ScrollNotchAccumulator
 {
 private:
   float m_accumulator = 0.0f;
+  bool m_lastShiftDown = false;
+  bool m_lastAltDown = false;
 
 public:
   int consume(const InputState& inputState)
   {
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
+    if (shiftDown != m_lastShiftDown || altDown != m_lastAltDown)
+    {
+      m_accumulator = 0.0f;
+      m_lastShiftDown = shiftDown;
+      m_lastAltDown = altDown;
+    }
+
     float raw = inputState.scrollY();
-    if (
-      raw == 0.0f
-      && (inputState.modifierKeysDown(ModifierKeys::Shift)
-          || inputState.modifierKeysDown(ModifierKeys::Alt)))
+    if (raw == 0.0f && (shiftDown || altDown))
     {
       raw = inputState.scrollX();
     }
@@ -196,63 +204,125 @@ inline bool applyDrawShapeScroll(
   case DrawShapeToolExtensionKind::Cone:
     if (shiftDown)
     {
-      params.setAxis(cycleAxis(params.axis(), delta));
+      const auto prev = params.axis();
+      const auto next = cycleAxis(prev, delta);
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setAxis(next);
+      return true;
     }
     else
     {
-      params.setCircleShape(stepCircleShape(params.circleShape(), delta));
+      const auto prev = params.circleShape();
+      const auto next = stepCircleShape(prev, delta);
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setCircleShape(next);
+      return true;
     }
-    return true;
 
   case DrawShapeToolExtensionKind::Arch:
     if (shiftDown)
     {
-      params.setThickness(
-        std::clamp(params.thickness() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+      const double prev = params.thickness();
+      const double next =
+        std::clamp(prev + static_cast<double>(delta) * gridStep, 1.0, 1024.0);
+      if (std::abs(next - prev) <= 1e-6)
+      {
+        return false;
+      }
+      params.setThickness(next);
+      return true;
     }
     else
     {
-      params.setCircleShape(stepCircleShape(params.circleShape(), delta));
+      const auto prev = params.circleShape();
+      const auto next = stepCircleShape(prev, delta);
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setCircleShape(next);
+      return true;
     }
-    return true;
 
   case DrawShapeToolExtensionKind::UvSphere:
     if (shiftDown)
     {
-      const int nextRings =
-        std::clamp(static_cast<int>(params.numRings()) + delta, 1, 256);
-      params.setNumRings(static_cast<size_t>(nextRings));
+      const size_t prev = params.numRings();
+      const size_t next =
+        static_cast<size_t>(std::clamp(static_cast<int>(prev) + delta, 1, 256));
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setNumRings(next);
+      return true;
     }
     else
     {
-      params.setCircleShape(stepCircleShape(params.circleShape(), delta));
+      const auto prev = params.circleShape();
+      const auto next = stepCircleShape(prev, delta);
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setCircleShape(next);
+      return true;
     }
-    return true;
 
   case DrawShapeToolExtensionKind::IcoSphere: {
-    const int nextAcc = std::clamp(static_cast<int>(params.accuracy()) + delta, 1, 4);
-    params.setAccuracy(static_cast<size_t>(nextAcc));
+    const size_t prev = params.accuracy();
+    const size_t next =
+      static_cast<size_t>(std::clamp(static_cast<int>(prev) + delta, 1, 4));
+    if (next == prev)
+    {
+      return false;
+    }
+    params.setAccuracy(next);
     return true;
   }
 
   case DrawShapeToolExtensionKind::QuadSphere: {
-    const int nextSubdiv =
-      std::clamp(static_cast<int>(params.quadSphereSubdivisions()) + delta, 1, 6);
-    params.setQuadSphereSubdivisions(static_cast<size_t>(nextSubdiv));
+    const size_t prev = params.quadSphereSubdivisions();
+    const size_t next =
+      static_cast<size_t>(std::clamp(static_cast<int>(prev) + delta, 1, 6));
+    if (next == prev)
+    {
+      return false;
+    }
+    params.setQuadSphereSubdivisions(next);
     return true;
   }
 
   case DrawShapeToolExtensionKind::Stairs:
     if (shiftDown)
     {
-      params.setStairDirection(cycleStairDirection(params.stairDirection(), delta));
+      const auto prev = params.stairDirection();
+      const auto next = cycleStairDirection(prev, delta);
+      if (next == prev)
+      {
+        return false;
+      }
+      params.setStairDirection(next);
+      return true;
     }
     else
     {
-      params.setStepHeight(std::clamp(
-        params.stepHeight() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+      const double prev = params.stepHeight();
+      const double next =
+        std::clamp(prev + static_cast<double>(delta) * gridStep, 1.0, 1024.0);
+      if (std::abs(next - prev) <= 1e-6)
+      {
+        return false;
+      }
+      params.setStepHeight(next);
+      return true;
     }
-    return true;
 
   case DrawShapeToolExtensionKind::Cuboid:
     return false;

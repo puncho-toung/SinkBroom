@@ -1479,6 +1479,84 @@ TEST_CASE("EdgeSweep")
       const auto brushes = checkBrushesCleanAndDisjoint(res.value());
       checkBrushesInsideFacePrism(brushes, sq, vm::vec3d{0, 0, 1});
     }
+
+    // Pitched Dome at +75 deg and -30 deg emits multi-slice disjoint brushes without collapsing
+    for (const double domePitch : {75.0, -30.0})
+    {
+      const auto domeInput = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u, 1u, 2u, 3u}, 0u};
+      EdgeSweepParams params{32.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 90.0;
+      params.pitchAngle = domePitch;
+      const auto res = sweepFaceEdges(domeInput, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().brushes.size() == 16u);
+      CHECK(res.value().dropped == 0u);
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      if (domePitch < 0.0)
+      {
+        // Negative pitch flares outside the 64x64 base footprint instead of clamping flat
+        double maxExtent = 0.0;
+        for (const auto& b : brushes)
+        {
+          maxExtent = std::max(maxExtent, b.bounds().max.x());
+          maxExtent = std::max(maxExtent, b.bounds().max.y());
+        }
+        CHECK(maxExtent > 64.5);
+      }
+      else
+      {
+        checkBrushesInsideFacePrism(brushes, sq, vm::vec3d{0, 0, 1});
+      }
+    }
+
+    // 180 deg Bend with grid snap on off-grid face (z = 65) and on-grid pitched riser
+    {
+      const std::vector<vm::vec3d> offGridFace{
+        {0.0, 0.0, 65.0}, {32.0, 0.0, 65.0}, {32.0, 32.0, 65.0}, {0.0, 32.0, 65.0}};
+      const auto offInput = EdgeSweepInput{offGridFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+      EdgeSweepParams params{64.0, 0.0, 4, 0, 8.0};
+      params.arcTurnAngle = 180.0;
+      const auto res = sweepFaceEdges(offInput, params);
+      REQUIRE(res.is_success());
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::Cd::pi(), 1e-6));
+      CHECK(res.value().dropped == 0u);
+      CHECK(res.value().straight > 0.0);
+      checkBrushesCleanAndDisjoint(res.value());
+    }
+    {
+      EdgeSweepParams params{96.0, 80.0, 4, 0, 8.0};
+      params.arcTurnAngle = 180.0;
+      params.pitchAngle = 30.0;
+      const auto res = sweepFaceEdges(input, params);
+      REQUIRE(res.is_success());
+      CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(vm::Cd::pi(), 1e-6));
+      CHECK(res.value().dropped == 0u);
+      CHECK(res.value().riser > 0.0);
+      CHECK(res.value().straight > 0.0);
+      checkBrushesCleanAndDisjoint(res.value());
+    }
+
+    // Negative-pitch Fold flares cleanly beyond folded edge rather than clipping vertical
+    {
+      const auto foldInput = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u, 2u}, 0u};
+      EdgeSweepParams params{32.0, 0.0, 4, 0, 0.0};
+      params.arcTurnAngle = 90.0;
+      params.pitchAngle = -30.0;
+      const auto res = sweepFaceEdges(foldInput, params);
+      REQUIRE(res.is_success());
+      CHECK(res.value().brushes.size() == 2u);
+      CHECK(res.value().dropped == 0u);
+      const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+      double minY = 0.0;
+      double maxY = 64.0;
+      for (const auto& b : brushes)
+      {
+        minY = std::min(minY, b.bounds().min.y());
+        maxY = std::max(maxY, b.bounds().max.y());
+      }
+      CHECK(minY < -0.5);
+      CHECK(maxY > 64.5);
+    }
   }
 }
 

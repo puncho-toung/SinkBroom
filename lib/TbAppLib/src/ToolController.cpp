@@ -148,7 +148,7 @@ void ToolControllerGroup::mouseMove(const InputState& inputState)
 
 void ToolControllerGroup::mouseScroll(const InputState& inputState)
 {
-  m_chain.mouseScroll(inputState);
+  m_chain.dispatchMouseScroll(inputState);
 }
 
 bool ToolControllerGroup::consumeMouseScroll(const InputState& inputState)
