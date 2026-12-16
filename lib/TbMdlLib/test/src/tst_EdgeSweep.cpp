@@ -36,6 +36,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <limits>
 #include <numeric>
 #include <utility>
 #include <vector>
@@ -294,8 +295,11 @@ TEST_CASE("EdgeSweep")
 
     CHECK(value.kind == EdgeSweepKind::Bend);
     CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(0.0, 1e-9));
     CHECK_THAT(value.innerRadius, Catch::Matchers::WithinAbs(0.0, 1e-9));
     CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(64.0, 1e-9));
     CHECK(value.dropped == 0u);
     REQUIRE(value.brushes.size() == 1u);
 
@@ -317,7 +321,7 @@ TEST_CASE("EdgeSweep")
     checkAllBrushesValid(value);
   }
 
-  SECTION("2. Bend across 96 adds 32-unit straight run in one brush")
+  SECTION("2. Bend across 96 adds separate 32-unit straight prism brush")
   {
     const auto input = EdgeSweepInput{makeSquareFace(), vm::vec3d{0, 0, 1}, {0u}, 0u};
     const auto params = EdgeSweepParams{96.0, 0.0, 4, 0, 0.0};
@@ -328,57 +332,54 @@ TEST_CASE("EdgeSweep")
 
     CHECK(value.kind == EdgeSweepKind::Bend);
     CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
     CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(32.0, 1e-9));
-    REQUIRE(value.brushes.size() == 1u);
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    REQUIRE(value.brushes.size() == 2u);
 
     double maxY = 0.0;
-    for (const auto& p : value.brushes.front())
+    for (const auto& brushPts : value.brushes)
     {
-      maxY = std::max(maxY, p.y());
+      for (const auto& p : brushPts)
+      {
+        maxY = std::max(maxY, p.y());
+      }
     }
     CHECK_THAT(maxY, Catch::Matchers::WithinAbs(96.0, 1e-9));
-    CHECK(containsPoint(value.brushes.front(), vm::vec3d{0.0, 96.0, 128.0}, 1e-9));
-    CHECK(containsPoint(value.brushes.front(), vm::vec3d{64.0, 96.0, 128.0}, 1e-9));
-    checkAllBrushesValid(value);
+    CHECK(containsPoint(value.brushes.back(), vm::vec3d{0.0, 96.0, 128.0}, 1e-9));
+    CHECK(containsPoint(value.brushes.back(), vm::vec3d{64.0, 96.0, 128.0}, 1e-9));
+    checkBrushesCleanAndDisjoint(value);
   }
 
-  SECTION("3. Bend with lift 16 produces 4 slices and 5 with straight extension")
+  SECTION("3. Bend with lift exceeding radius adds vertical riser and optional straight run")
   {
     const auto input = EdgeSweepInput{makeSquareFace(), vm::vec3d{0, 0, 1}, {0u}, 0u};
 
-    const auto resQuarter = sweepFaceEdges(input, EdgeSweepParams{80.0, 16.0, 4, 0, 0.0});
-    REQUIRE(resQuarter.is_success());
-    const auto& qVal = resQuarter.value();
-    CHECK(qVal.kind == EdgeSweepKind::Bend);
-    CHECK_THAT(qVal.innerRadius, Catch::Matchers::WithinAbs(16.0, 1e-9));
-    CHECK_THAT(qVal.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
-    CHECK_THAT(qVal.straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
-    REQUIRE(qVal.brushes.size() == 4u);
+    // across = 64, lift = 80 -> R = 64, riser = 16 (z: 64..80), curve cap (z: 80..144)
+    const auto resRiser = sweepFaceEdges(input, EdgeSweepParams{64.0, 80.0, 4, 0, 0.0});
+    REQUIRE(resRiser.is_success());
+    const auto& rVal = resRiser.value();
+    CHECK(rVal.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(rVal.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(rVal.riser, Catch::Matchers::WithinAbs(16.0, 1e-9));
+    CHECK_THAT(rVal.innerRadius, Catch::Matchers::WithinAbs(16.0, 1e-9));
+    CHECK_THAT(rVal.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(rVal.straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(rVal.height, Catch::Matchers::WithinAbs(80.0, 1e-9));
+    REQUIRE(rVal.brushes.size() == 2u);
+    checkBrushesCleanAndDisjoint(rVal);
 
-    // Consecutive slices must share their common station (all 4 points) exactly.
-    for (size_t i = 0u; i + 1u < qVal.brushes.size(); ++i)
-    {
-      CHECK(qVal.brushes[i].size() == 8u);
-      size_t sharedCount = 0u;
-      for (const auto& p : qVal.brushes[i])
-      {
-        if (containsPoint(qVal.brushes[i + 1u], p, 1e-9))
-        {
-          ++sharedCount;
-        }
-      }
-      CHECK(sharedCount == 4u);
-    }
-    checkAllBrushesValid(qVal);
-
+    // across = 96, lift = 80 -> riser + curve + 32u straight prism
     const auto resExtended =
-      sweepFaceEdges(input, EdgeSweepParams{112.0, 16.0, 4, 0, 0.0});
+      sweepFaceEdges(input, EdgeSweepParams{96.0, 80.0, 4, 0, 0.0});
     REQUIRE(resExtended.is_success());
     const auto& eVal = resExtended.value();
-    CHECK_THAT(eVal.innerRadius, Catch::Matchers::WithinAbs(16.0, 1e-9));
+    CHECK_THAT(eVal.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(eVal.riser, Catch::Matchers::WithinAbs(16.0, 1e-9));
     CHECK_THAT(eVal.straight, Catch::Matchers::WithinAbs(32.0, 1e-9));
-    REQUIRE(eVal.brushes.size() == 5u);
-    checkAllBrushesValid(eVal);
+    CHECK_THAT(eVal.height, Catch::Matchers::WithinAbs(80.0, 1e-9));
+    REQUIRE(eVal.brushes.size() == 3u);
+    checkBrushesCleanAndDisjoint(eVal);
   }
 
   SECTION("4. Bend of a non-rectangular quad produces slices instead of one brush")
@@ -764,9 +765,12 @@ TEST_CASE("EdgeSweep")
     const vm::vec3d inwardA = vm::normalize(vm::vec3d{-1.0, 1.0, 0.0});
     const double w = edgeSweepReach(diamondInput);
     double maxAcross = 0.0;
-    for (const auto& p : diamondBrushes.front().vertexPositions())
+    for (const auto& b : diamondBrushes)
     {
-      maxAcross = std::max(maxAcross, vm::dot(p - diamond.front(), inwardA));
+      for (const auto& p : b.vertexPositions())
+      {
+        maxAcross = std::max(maxAcross, vm::dot(p - diamond.front(), inwardA));
+      }
     }
     CHECK_THAT(maxAcross - w, Catch::Matchers::WithinAbs(diamondRes.value().straight, 1e-6));
 
@@ -831,21 +835,21 @@ TEST_CASE("EdgeSweep")
     const auto skewedRunBrushes = checkBrushesCleanAndDisjoint(skewedRunRes.value());
     CHECK(minBrushDihedralDegrees(skewedRunBrushes.back()) >= 70.0);
 
-    // M3 remainder: parallel inner/outer snap steps keep Bend side quads planar when
-    // lift > 0 (4 slices x 6 faces = 24 faces, no twisted quad diagonals).
-    const auto skewedLift16Res =
-      sweepFaceEdges(skewedInput, EdgeSweepParams{80.0, 16.0, 4, 0, 1.0});
-    REQUIRE(skewedLift16Res.is_success());
-    CHECK(skewedLift16Res.value().kind == EdgeSweepKind::Bend);
-    const auto skewedLift16Brushes = checkBrushesCleanAndDisjoint(skewedLift16Res.value());
-    CHECK(totalBrushFaceCount(skewedLift16Brushes) == 24u);
+    // M3 remainder: pinned hinge and planar station snapping keep Bend side quads planar
+    // (riser = 6 faces, 4 curve slices x 6 faces = 24 faces, straight = 6 faces -> 36 faces).
+    const auto skewedLift80Res =
+      sweepFaceEdges(skewedInput, EdgeSweepParams{80.0, 80.0, 4, 0, 1.0});
+    REQUIRE(skewedLift80Res.is_success());
+    CHECK(skewedLift80Res.value().kind == EdgeSweepKind::Bend);
+    const auto skewedLift80Brushes = checkBrushesCleanAndDisjoint(skewedLift80Res.value());
+    CHECK(totalBrushFaceCount(skewedLift80Brushes) == 36u);
 
-    const auto skewedLift32Res =
-      sweepFaceEdges(skewedInput, EdgeSweepParams{96.0, 32.0, 4, 0, 1.0});
-    REQUIRE(skewedLift32Res.is_success());
-    CHECK(skewedLift32Res.value().kind == EdgeSweepKind::Bend);
-    const auto skewedLift32Brushes = checkBrushesCleanAndDisjoint(skewedLift32Res.value());
-    CHECK(totalBrushFaceCount(skewedLift32Brushes) == 24u);
+    const auto skewedLift96Res =
+      sweepFaceEdges(skewedInput, EdgeSweepParams{64.0, 96.0, 4, 0, 1.0});
+    REQUIRE(skewedLift96Res.is_success());
+    CHECK(skewedLift96Res.value().kind == EdgeSweepKind::Bend);
+    const auto skewedLift96Brushes = checkBrushesCleanAndDisjoint(skewedLift96Res.value());
+    CHECK(totalBrushFaceCount(skewedLift96Brushes) == 30u);
 
     const auto hexBottom =
       makeRegularPolygonFace(16, 32.0, -Quarter - Quarter / 8.0, 64.0);
@@ -1046,50 +1050,264 @@ TEST_CASE("EdgeSweep")
     CHECK(triBendRes.value().kind == EdgeSweepKind::Bend);
     checkBrushesCleanAndDisjoint(triBendRes.value());
 
-    // Bend rollNotches at steps = 4: each notch adds one-sixteenth of a turn (Quarter / 4),
-    // stops at Quarter without creating a straight run, and rollNotches = 0 matches baseline.
+    // Bend rollNotches at steps = 4: base Bend angle is Quarter (90 deg) for any across > 0;
+    // negative notches roll back by Quarter/4 per notch, positive notches clamp at Quarter
+    // without creating a straight run when across <= w.
     const double sixteenthTurn = Quarter / 4.0;
-    const double baseAcross = 64.0 * (1.0 - std::cos(sixteenthTurn));
     const auto bendNotch0 =
-      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 0, 0.0});
-    const auto bendNotch1 =
-      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 1, 0.0});
-    const auto bendNotch2 =
-      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 2, 0.0});
-    const auto bendNotch4 =
-      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 4, 0.0});
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, 0, 0.0});
+    const auto bendNotchMinus1 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, -1, 0.0});
+    const auto bendNotchMinus2 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, -2, 0.0});
+    const auto bendNotchMinus4 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, -4, 0.0});
+    const auto bendNotchPlus2 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{32.0, 0.0, 4, 2, 0.0});
     REQUIRE(bendNotch0.is_success());
-    REQUIRE(bendNotch1.is_success());
-    REQUIRE(bendNotch2.is_success());
-    REQUIRE(bendNotch4.is_success());
+    REQUIRE(bendNotchMinus1.is_success());
+    REQUIRE(bendNotchMinus2.is_success());
+    REQUIRE(bendNotchMinus4.is_success());
+    REQUIRE(bendNotchPlus2.is_success());
 
-    CHECK_THAT(bendNotch0.value().angle, Catch::Matchers::WithinAbs(sixteenthTurn, 1e-9));
+    CHECK_THAT(bendNotch0.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
     CHECK_THAT(
-      bendNotch1.value().angle, Catch::Matchers::WithinAbs(2.0 * sixteenthTurn, 1e-9));
+      bendNotchMinus1.value().angle, Catch::Matchers::WithinAbs(3.0 * sixteenthTurn, 1e-9));
     CHECK_THAT(
-      bendNotch2.value().angle, Catch::Matchers::WithinAbs(3.0 * sixteenthTurn, 1e-9));
-    CHECK_THAT(bendNotch4.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
-    CHECK_THAT(bendNotch4.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+      bendNotchMinus2.value().angle, Catch::Matchers::WithinAbs(2.0 * sixteenthTurn, 1e-9));
+    CHECK_THAT(bendNotchMinus4.value().angle, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK(bendNotchMinus4.value().brushes.empty());
+    CHECK_THAT(bendNotchPlus2.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(bendNotchPlus2.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(bendNotchPlus2.value().riser, Catch::Matchers::WithinAbs(0.0, 1e-9));
     checkBrushesCleanAndDisjoint(bendNotch0.value());
-    checkBrushesCleanAndDisjoint(bendNotch1.value());
-    checkBrushesCleanAndDisjoint(bendNotch2.value());
-    checkBrushesCleanAndDisjoint(bendNotch4.value());
+    checkBrushesCleanAndDisjoint(bendNotchMinus1.value());
+    checkBrushesCleanAndDisjoint(bendNotchMinus2.value());
+    checkBrushesCleanAndDisjoint(bendNotchPlus2.value());
+  }
 
-    // From across = 32 (60 deg), +1 notch reaches 82.5 deg and +2 notches clamps at 90 deg
-    // while keeping innerRadius unchanged and straight = 0.
-    const double drag60 = 32.0;
-    const double angle60 = std::acos(0.5);
-    const auto b0 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 0, 0.0});
-    const auto b1 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 1, 0.0});
-    const auto b2 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 2, 0.0});
-    REQUIRE(b0.is_success());
-    REQUIRE(b1.is_success());
-    REQUIRE(b2.is_success());
-    CHECK_THAT(b0.value().angle, Catch::Matchers::WithinAbs(angle60, 1e-9));
-    CHECK_THAT(b1.value().angle, Catch::Matchers::WithinAbs(angle60 + sixteenthTurn, 1e-9));
-    CHECK_THAT(b2.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
-    CHECK_THAT(b2.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
-    CHECK_THAT(b2.value().innerRadius, Catch::Matchers::WithinAbs(0.0, 1e-9));
+  SECTION("17. Single-edge Bend pulls up only active strip [0..across] on a 128u face")
+  {
+    const auto bigFace = makeRectFace(128.0, 128.0, 64.0);
+    const auto input = EdgeSweepInput{bigFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{32.0, 0.0, 4, 0, 0.0});
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    REQUIRE(value.brushes.size() == 1u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    double minY = std::numeric_limits<double>::max();
+    double maxY = std::numeric_limits<double>::lowest();
+    double maxZ = std::numeric_limits<double>::lowest();
+    for (const auto& b : brushes)
+    {
+      for (const auto& p : b.vertexPositions())
+      {
+        minY = std::min(minY, p.y());
+        maxY = std::max(maxY, p.y());
+        maxZ = std::max(maxZ, p.z());
+      }
+    }
+    CHECK(minY >= -1e-6);
+    CHECK(maxY <= 32.0 + 1e-6);
+    CHECK_THAT(maxZ, Catch::Matchers::WithinAbs(96.0, 1e-6));
+  }
+
+  SECTION("18. Single-edge Bend ogival buttress: across = 32, lift = 96 on 128u face")
+  {
+    const auto bigFace = makeRectFace(128.0, 128.0, 64.0);
+    const auto input = EdgeSweepInput{bigFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{32.0, 96.0, 4, 0, 0.0});
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(96.0, 1e-9));
+    REQUIRE(value.brushes.size() == 2u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    // Brush 0: vertical riser [64..128], Brush 1: curved cap [128..160], all strictly u in [0, 32]
+    CHECK_THAT(brushes[0].bounds().min.z(), Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().max.z(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().min.z(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().max.z(), Catch::Matchers::WithinAbs(160.0, 1e-6));
+    for (const auto& b : brushes)
+    {
+      CHECK(b.bounds().min.y() >= -1e-6);
+      CHECK(b.bounds().max.y() <= 32.0 + 1e-6);
+    }
+  }
+
+  SECTION("19. Single-edge Bend pipe elbow + horizontal run: across = 96, lift = 0 on 32u face")
+  {
+    const auto pipeFace = makeRectFace(32.0, 32.0, 64.0);
+    const auto input = EdgeSweepInput{pipeFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{96.0, 0.0, 4, 0, 0.0});
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    REQUIRE(value.brushes.size() == 2u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    // Brush 0: 90 deg elbow [0, 32], Brush 1: 64u horizontal straight run [32, 96]
+    CHECK_THAT(brushes[0].bounds().min.y(), Catch::Matchers::WithinAbs(0.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().max.y(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().max.z(), Catch::Matchers::WithinAbs(96.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().min.y(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().max.y(), Catch::Matchers::WithinAbs(96.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().min.z(), Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().max.z(), Catch::Matchers::WithinAbs(96.0, 1e-6));
+  }
+
+  SECTION("20. Complete pipe bend: across = 96, lift = 96 on 32u face")
+  {
+    const auto pipeFace = makeRectFace(32.0, 32.0, 64.0);
+    const auto input = EdgeSweepInput{pipeFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{96.0, 96.0, 4, 0, 0.0});
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(value.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(96.0, 1e-9));
+    REQUIRE(value.brushes.size() == 3u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    // Brush 0: 64u vertical riser [64..128]
+    CHECK_THAT(brushes[0].bounds().min.y(), Catch::Matchers::WithinAbs(0.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().max.y(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().min.z(), Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK_THAT(brushes[0].bounds().max.z(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    // Brush 1: 32x32 90 deg elbow [128..160]
+    CHECK_THAT(brushes[1].bounds().min.y(), Catch::Matchers::WithinAbs(0.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().max.y(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().min.z(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    CHECK_THAT(brushes[1].bounds().max.z(), Catch::Matchers::WithinAbs(160.0, 1e-6));
+    // Brush 2: 64u horizontal run [32..96], z [128..160]
+    CHECK_THAT(brushes[2].bounds().min.y(), Catch::Matchers::WithinAbs(32.0, 1e-6));
+    CHECK_THAT(brushes[2].bounds().max.y(), Catch::Matchers::WithinAbs(96.0, 1e-6));
+    CHECK_THAT(brushes[2].bounds().min.z(), Catch::Matchers::WithinAbs(128.0, 1e-6));
+    CHECK_THAT(brushes[2].bounds().max.z(), Catch::Matchers::WithinAbs(160.0, 1e-6));
+  }
+
+  SECTION("21. Alt+wheel rolling Bend to 45 deg extrudes straight run along 45 deg exit tangent")
+  {
+    const auto pipeFace = makeRectFace(32.0, 32.0, 64.0);
+    const auto input = EdgeSweepInput{pipeFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    // rollNotches = -2 at steps = 4 -> theta = 45 deg; across = 96 -> horizExt = 64 along 45 deg
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{96.0, 0.0, 4, -2, 0.0});
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.angle, Catch::Matchers::WithinAbs(Quarter * 0.5, 1e-9));
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(64.0, 1e-6));
+    REQUIRE(value.brushes.size() == 2u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    const double s45 = std::sin(Quarter * 0.5);
+    const double expectedFarY = 32.0 + 64.0 * s45;
+    const double expectedFarZ = 64.0 + 32.0 * s45 + 64.0 * s45;
+    CHECK_THAT(brushes[1].bounds().max.y(), Catch::Matchers::WithinAbs(expectedFarY, 1e-5));
+    CHECK_THAT(brushes[1].bounds().max.z(), Catch::Matchers::WithinAbs(expectedFarZ, 1e-5));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(expectedFarZ - 64.0, 1e-5));
+
+    // Setting both rollAngle and rollNotches must not double-add the roll offset.
+    const auto bothSet = sweepFaceEdges(
+      input, EdgeSweepParams{96.0, 0.0, 4, -2, 0.0, -Quarter * 0.5});
+    REQUIRE(bothSet.is_success());
+    CHECK_THAT(bothSet.value().angle, Catch::Matchers::WithinAbs(Quarter * 0.5, 1e-9));
+  }
+
+  SECTION("22. Non-regular 5+-edge chamfered rectangle Dome panels match in peak height and shared ribs")
+  {
+    // 128x64 rectangle with 16u corner chamfers (8 edges, unequal distances to centroid)
+    const std::vector<vm::vec3d> chamferedRect{
+      vm::vec3d{16.0, 0.0, 64.0},
+      vm::vec3d{112.0, 0.0, 64.0},
+      vm::vec3d{128.0, 16.0, 64.0},
+      vm::vec3d{128.0, 48.0, 64.0},
+      vm::vec3d{112.0, 64.0, 64.0},
+      vm::vec3d{16.0, 64.0, 64.0},
+      vm::vec3d{0.0, 48.0, 64.0},
+      vm::vec3d{0.0, 16.0, 64.0},
+    };
+    const size_t m = chamferedRect.size();
+    std::vector<size_t> allEdges(m);
+    std::iota(allEdges.begin(), allEdges.end(), size_t{0u});
+    const auto allInput = EdgeSweepInput{chamferedRect, vm::vec3d{0, 0, 1}, allEdges, 0u};
+
+    for (const double g : {0.0, 8.0})
+    {
+      const double allReach = edgeSweepReach(allInput);
+      const auto allRes =
+        sweepFaceEdges(allInput, EdgeSweepParams{allReach, 0.0, 4, 0, g});
+      REQUIRE(allRes.is_success());
+      REQUIRE(allRes.value().brushes.size() == m);
+      checkBrushesCleanAndDisjoint(allRes.value());
+
+      for (size_t i = 0u; i < m; ++i)
+      {
+        const auto singleInput =
+          EdgeSweepInput{chamferedRect, vm::vec3d{0, 0, 1}, {i}, i};
+        const double singleReach = edgeSweepReach(singleInput);
+        const auto singleRes =
+          sweepFaceEdges(singleInput, EdgeSweepParams{singleReach, 0.0, 4, 0, g});
+        REQUIRE(singleRes.is_success());
+        CHECK(singleRes.value().kind == EdgeSweepKind::Dome);
+        REQUIRE(singleRes.value().brushes.size() == 1u);
+        CHECK_THAT(
+          singleRes.value().height,
+          Catch::Matchers::WithinAbs(allRes.value().height, 1e-6));
+
+        // Exact vertex-for-vertex match with panel i of the all-edges Dome
+        const auto& ptsSingle = singleRes.value().brushes[0];
+        const auto& ptsAll = allRes.value().brushes[i];
+        REQUIRE(ptsSingle.size() == ptsAll.size());
+        for (size_t k = 0u; k < ptsSingle.size(); ++k)
+        {
+          CHECK(vm::is_equal(ptsSingle[k], ptsAll[k], 1e-6));
+        }
+      }
+    }
+  }
+
+  SECTION("23. Thin 45-degree tilted wafer slices are rejected by face-normal thickness check")
+  {
+    // Right triangle clipped to R = 3.0 with steps = 16 produces 16 multi-slice wedges
+    // whose 45-degree mid slices have (e, a, n) extents >= 2.0 yet face-normal thickness ~0.29 < 0.5.
+    const std::vector<vm::vec3d> tri{
+      vm::vec3d{0.0, 0.0, 64.0},
+      vm::vec3d{64.0, 0.0, 64.0},
+      vm::vec3d{0.0, 64.0, 64.0},
+    };
+    const auto input = EdgeSweepInput{tri, vm::vec3d{0, 0, 1}, {0u}, 0u};
+    const auto res = sweepFaceEdges(input, EdgeSweepParams{3.0, 0.0, 16, 0, 0.0});
+    REQUIRE(res.is_success());
+    CHECK(res.value().dropped == 16u);
+    CHECK(res.value().brushes.empty());
+    CHECK_THAT(res.value().angle, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(res.value().height, Catch::Matchers::WithinAbs(0.0, 1e-9));
   }
 }
 

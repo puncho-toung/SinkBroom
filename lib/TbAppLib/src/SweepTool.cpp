@@ -20,6 +20,8 @@
 #include "ui/SweepTool.h"
 
 #include "base/Color.h"
+#include "base/Error.h"
+#include "base/Logger.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
 #include "gl/MaterialManager.h"
@@ -61,6 +63,7 @@
 #include <limits>
 #include <unordered_set>
 #include <utility>
+#include <variant>
 
 namespace tb::ui
 {
@@ -274,6 +277,8 @@ bool SweepTool::doActivate()
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
   m_builderDroppedCount = 0u;
+  m_lastErrorMessage.clear();
+  m_restorePreviewAfterMaterialChange = false;
   clearPreview();
   pruneInvalidSelections();
   refreshViews();
@@ -293,6 +298,8 @@ bool SweepTool::doDeactivate()
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
   m_builderDroppedCount = 0u;
+  m_lastErrorMessage.clear();
+  m_restorePreviewAfterMaterialChange = false;
   clearPreview();
   m_selectedEdges.clear();
   m_selectedEdgeTracks.clear();
@@ -314,11 +321,6 @@ double SweepTool::gridStep() const
 const vm::bbox3d& SweepTool::worldBounds() const
 {
   return m_document.map().worldBounds();
-}
-
-bool SweepTool::applies() const
-{
-  return m_document.map().selection().hasOnlyBrushes();
 }
 
 int SweepTool::steps() const
@@ -406,9 +408,13 @@ std::string SweepTool::dragStatusText() const
   {
   case mdl::EdgeSweepKind::Bend:
     text = fmt::format("Bend {} deg", deg);
-    if (res.innerRadius > 1e-6)
+    if (res.radius > 1e-6)
     {
-      text += fmt::format(" r {}", formatMetric(res.innerRadius));
+      text += fmt::format(" r {}", formatMetric(res.radius));
+    }
+    if (res.height > 1e-6)
+    {
+      text += fmt::format(" h {}", formatMetric(res.height));
     }
     if (res.straight > 1e-6)
     {
@@ -417,9 +423,9 @@ std::string SweepTool::dragStatusText() const
     break;
   case mdl::EdgeSweepKind::Fold:
     text = fmt::format("Fold {} deg", deg);
-    if (m_dragLift > 1e-6)
+    if (res.height > 1e-6)
     {
-      text += fmt::format(" h +{}", formatMetric(m_dragLift));
+      text += fmt::format(" h {}", formatMetric(res.height));
     }
     break;
   case mdl::EdgeSweepKind::Dome:
@@ -685,6 +691,8 @@ void SweepTool::beginDrag(
   m_dragGrabbedEdge = grabbedEdge;
   m_lastResult.reset();
   m_builderDroppedCount = 0u;
+  m_lastErrorMessage.clear();
+  m_restorePreviewAfterMaterialChange = false;
   clearPreview();
 }
 
@@ -740,6 +748,8 @@ bool SweepTool::endDrag()
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
   m_builderDroppedCount = 0u;
+  m_lastErrorMessage.clear();
+  m_restorePreviewAfterMaterialChange = false;
 
   if (m_previewBrushes.empty())
   {
@@ -809,6 +819,8 @@ void SweepTool::cancelDrag()
   m_dragGrabbedEdge.reset();
   m_lastResult.reset();
   m_builderDroppedCount = 0u;
+  m_lastErrorMessage.clear();
+  m_restorePreviewAfterMaterialChange = false;
   clearPreview();
   refreshViews();
 }
@@ -894,33 +906,102 @@ void SweepTool::updatePreview()
   auto sweepRes = mdl::sweepFaceEdges(*input, params);
   if (sweepRes.is_error())
   {
+    const auto& msg = std::get<Error>(sweepRes.error()).msg;
+    if (msg != m_lastErrorMessage)
+    {
+      m_lastErrorMessage = msg;
+      m_document.logger().warn() << "Sweep failed: " << msg;
+    }
     return;
   }
 
+  m_lastErrorMessage.clear();
   m_lastResult = std::move(sweepRes.value());
 
   auto& map = m_document.map();
-  const auto& sourceFace = m_dragSourceBrush->brush().face(*m_dragFaceIndex);
-  const auto& materialName = sourceFace.materialName();
-  auto* material = map.materialManager().material(materialName);
+  const auto& sourceBrush = m_dragSourceBrush->brush();
+  const auto& sourceFace = sourceBrush.face(*m_dragFaceIndex);
+  const auto& sourceMaterialName = sourceFace.materialName();
+  auto* sourceMaterial = map.materialManager().material(sourceMaterialName);
 
-  const auto builder = mdl::BrushBuilder{
-    map.worldNode().mapFormat(),
-    map.worldBounds(),
-    sourceFace.uvAttributes(),
-    sourceFace.surfaceAttributes(),
-  };
+  std::vector<const mdl::BrushFace*> adjacentSideFaces;
+  adjacentSideFaces.reserve(sourceBrush.faceCount());
+  for (size_t fi = 0u; fi < sourceBrush.faceCount(); ++fi)
+  {
+    if (fi == *m_dragFaceIndex)
+    {
+      continue;
+    }
+    const auto& candidateFace = sourceBrush.face(fi);
+    if (findSharedEdgeBetweenFaces(sourceFace, candidateFace).has_value())
+    {
+      adjacentSideFaces.push_back(&candidateFace);
+    }
+  }
+
+  const auto builder =
+    mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
   m_previewBrushes.reserve(m_lastResult->brushes.size());
   for (const auto& pts : m_lastResult->brushes)
   {
-    auto brushRes = builder.createBrush(pts, materialName);
+    auto brushRes = builder.createBrush(pts, sourceMaterialName);
     if (brushRes.is_success())
     {
       auto brush = std::move(brushRes.value());
       for (auto& brushFace : brush.faces())
       {
-        brushFace.setMaterial(material);
+        const mdl::BrushFace* matchedSide = nullptr;
+        for (const auto* sideFace : adjacentSideFaces)
+        {
+          if (brushFace.coplanarWith(sideFace->boundary()))
+          {
+            matchedSide = sideFace;
+            break;
+          }
+        }
+        if (!matchedSide)
+        {
+          const vm::vec3d genNormal = vm::normalize(brushFace.normal());
+          for (const auto* sideFace : adjacentSideFaces)
+          {
+            if (vm::dot(genNormal, vm::normalize(sideFace->normal())) >= 1.0 - 1e-4)
+            {
+              matchedSide = sideFace;
+              break;
+            }
+          }
+        }
+
+        if (matchedSide)
+        {
+          if (const auto snap = matchedSide->takeUvCoordSystemSnapshot())
+          {
+            brushFace.restoreUvCoordSystemSnapshot(*snap);
+            brushFace.copyAttributes(*matchedSide);
+          }
+          else
+          {
+            brushFace.setMaterialName(matchedSide->materialName());
+            brushFace.setSurfaceAttributes(matchedSide->surfaceAttributes());
+            if (brushFace.setUvAttributes(matchedSide->uvAttributes()).is_error())
+            {
+              brushFace.copyAttributes(*matchedSide);
+            }
+          }
+          brushFace.setMaterial(
+            map.materialManager().material(matchedSide->materialName()));
+        }
+        else
+        {
+          brushFace.setMaterialName(sourceMaterialName);
+          brushFace.setSurfaceAttributes(sourceFace.surfaceAttributes());
+          if (brushFace.setUvAttributes(sourceFace.uvAttributes()).is_error())
+          {
+            brushFace.copyAttributes(sourceFace);
+          }
+          brushFace.setMaterial(sourceMaterial);
+        }
       }
       auto node = std::make_unique<mdl::BrushNode>(std::move(brush));
       m_brushRenderer->addBrush(*node);
@@ -1062,6 +1143,16 @@ void SweepTool::connectObservers()
     this, &SweepTool::nodesWillBeRemoved);
   m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
     this, &SweepTool::nodesDidChange);
+  m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
+    this, &SweepTool::nodeLockingDidChange);
+  m_notifierConnection += m_document.nodeVisibilityDidChangeNotifier.connect(
+    this, &SweepTool::nodeVisibilityDidChange);
+  m_notifierConnection += m_document.materialCollectionsWillChangeNotifier.connect(
+    this, &SweepTool::materialCollectionsWillChange);
+  m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect(
+    this, &SweepTool::materialCollectionsDidChange);
+  m_notifierConnection +=
+    m_document.gridDidChangeNotifier.connect(this, &SweepTool::gridDidChange);
 }
 
 void SweepTool::documentWasLoaded()
@@ -1212,15 +1303,67 @@ void SweepTool::nodesDidChange(const std::vector<mdl::Node*>& nodes)
   }
 }
 
+void SweepTool::nodeLockingDidChange(const std::vector<mdl::Node*>&)
+{
+  handleNodeStateChange();
+}
+
+void SweepTool::nodeVisibilityDidChange(const std::vector<mdl::Node*>&)
+{
+  handleNodeStateChange();
+}
+
+void SweepTool::handleNodeStateChange()
+{
+  const auto& editorContext = m_document.map().editorContext();
+  if (
+    m_dragging && m_dragSourceBrush
+    && (m_dragSourceBrush->locked() || !editorContext.visible(*m_dragSourceBrush)))
+  {
+    cancelDrag();
+  }
+  pruneInvalidSelections();
+  refreshViews();
+}
+
+void SweepTool::materialCollectionsWillChange()
+{
+  m_restorePreviewAfterMaterialChange = m_dragging;
+  clearPreview();
+}
+
+void SweepTool::materialCollectionsDidChange()
+{
+  const bool restorePreview =
+    std::exchange(m_restorePreviewAfterMaterialChange, false);
+  if (restorePreview && m_dragging)
+  {
+    updatePreview();
+    refreshViews();
+  }
+}
+
+void SweepTool::gridDidChange()
+{
+  if (m_dragging && m_snapToGrid)
+  {
+    updatePreview();
+    refreshViews();
+  }
+}
+
 void SweepTool::pruneInvalidSelections()
 {
-  const auto& selection = m_document.map().selection();
+  const auto& map = m_document.map();
+  const auto& selection = map.selection();
+  const auto& editorContext = map.editorContext();
   std::unordered_set<const mdl::BrushNode*> selBrushes{
     selection.brushes.begin(), selection.brushes.end()};
 
   const size_t beforeCount = m_selectedEdges.size();
   std::erase_if(m_selectedEdges, [&](const auto& entry) {
     return !entry.brushNode || !selBrushes.contains(entry.brushNode)
+           || entry.brushNode->locked() || !editorContext.visible(*entry.brushNode)
            || !entry.brushNode->brush().hasEdge(entry.segment, 0.05);
   });
 

@@ -253,9 +253,10 @@ void GeometryToolsPalette::createGui()
   m_sweepSnapCheck->setFocusPolicy(Qt::NoFocus);
   auto* sweepHint = new QLabel{
     tr("Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 "
-       "edge bends and 2 fold; 3+ edges, or any edges of a face with 5 or more edges, "
-       "raise panels of a dome (Alt: lift; Wheel: steps or roll; Alt+Wheel: angle; Esc: "
-       "cancel)."),
+       "edge bends that edge strip (pull up past radius to add a vertical riser; drag "
+       "past the far edge to extrude along the exit tangent) and 2 fold; 3+ edges, or "
+       "any edges of a 5+-edged face, raise dome panels (Alt: lift; Wheel: steps or "
+       "roll; Alt+Wheel: angle; Esc: cancel)."),
     sweepPage};
   sweepHint->setWordWrap(true);
   sweepForm->addRow(tr("Steps"), m_sweepStepsSpin);

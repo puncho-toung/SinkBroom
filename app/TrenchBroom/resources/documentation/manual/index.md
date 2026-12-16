@@ -336,7 +336,7 @@ Entity Drag Tool      2D, 3D       Permanent     Creating entities by drag and d
 Resize Tool           2D, 3D       Permanent*    Resizing brushes by dragging faces
 Move Tool             2D, 3D       Permanent*    Moving objects around
 Rotate Tool           2D, 3D       Modal         Rotating objects
-Sweep Tool            2D, 3D       Modal         Sweeping brush faces into runs of brushes
+Sweep Tool            2D, 3D       Modal         Sweeping brush edges into curved bends, folds, and dome panels
 Scale Tool            2D, 3D       Modal         Scaling brushes
 Shear Tool            2D, 3D       Modal         Shearing brushes
 Clip Tool             2D, 3D       Modal         Clipping brushes
@@ -366,7 +366,7 @@ State                 Effect
 -----                 ------
 Complex Shape Tool    Discard all placed points; deactivate tool
 Clip Tool             Discard most recently placed clip point; deactivate tool
-Sweep Tool            Move the destination cap back onto the selected faces; deactivate tool
+Sweep Tool            Cancel active drag or clear selected edges; deactivate tool
 Vertex Tool           Discard current vertex selection; deactivate tool
 Selection Tool        Discard current selection
 
@@ -803,20 +803,20 @@ In the 2D viewport, clip points are just snapped to the visible grid, so they ar
 
 ### Sweeping {#sweeping}
 
-The sweep tool builds elbows, folds, and dome panels directly from edges of a selected brush. Select one or more brushes, activate Sweep from the Geometry Tools palette or #menu(Menu/Edit/Tools/Sweep Tool), click edges that share one face (hold #key(Ctrl) to add or toggle edges), and drag across the face with the left mouse button.
+The sweep tool builds curved edge bends, pipe elbows, folds, and dome panels directly from edges of a selected brush. Select one or more brushes, activate Sweep from the Geometry Tools palette or #menu(Menu/Edit/Tools/Sweep Tool), click edges that share one face (hold #key(Ctrl) to add or toggle edges), and drag across the face with the left mouse button.
 
 What the drag builds follows the face and the selected edges:
 
-- **Bend** (1 edge on a 3- or 4-edged face): revolves the face around its far side into an elbow. Lifting off the face adds an inner radius, and dragging past the far edge appends a straight run.
+- **Bend** (1 edge on a 3- or 4-edged face): pulls up only the dragged edge strip `[0..across]` as a solid quarter-round curved wedge whose width and curve radius match how far you drag across the face (clamped to the face depth). Pulling up and away from the face past the curve radius adds a vertical riser prism beneath the curve so the top reaches your cursor height (useful for ogival buttresses or vertical pipe risers). Dragging past the far edge of the face appends a separate straight prism along the curve's exit tangent (horizontal at 90°, or angled along the tangent when rolled with #key(Alt)+Wheel).
 - **Fold** (2 edges on a 3- or 4-edged face): raises two curved halves from the selected edges toward the halfway line between them. Lifting stretches the height.
-- **Dome** (3 or more edges, or any edges on a face with 5 or more edges): raises one curved panel for each selected edge toward a peak over the face's middle. Lifting raises the peak.
+- **Dome** (3 or more edges, or any edges on a face with 5 or more edges): raises one curved panel for each selected edge toward a shared peak over the face's middle. Lifting raises the peak. Sweeping individual edges of a 5+-edged face produces matching panels that share the same peak height and corner ribs.
 
-While dragging, the cursor readout shows the current mode, angle, and size:
+While dragging, the cursor readout shows the current mode, built angle, and built dimensions:
 
-- When looking down on the face plane, hold #key(Alt) to drag the lift without moving the sweep across the face; releasing #key(Alt) returns to dragging across while keeping the lift.
+- When looking down on the face plane, hold #key(Alt) and move the mouse to drag the lift without moving the sweep across the face; releasing #key(Alt) returns to dragging across while keeping the lift.
 - Scrolling the mouse wheel changes **Steps** during a Bend and rolls the angle during a Fold or Dome (including one- or two-edge Dome panels on faces with 5 or more edges).
-- Holding #key(Alt) while scrolling adjusts the angle in every mode (adding or subtracting one step of a quarter turn per notch, clamped between 0° and 90°; in a Bend, the straight run still comes only from dragging past the far edge).
-- Releasing the left mouse button commits the preview brushes in a single undoable Sweep step and adds them to the selection so their edges can be swept next. Pressing #action(Controls/Map view/Cancel) cancels the drag.
+- Holding #key(Alt) while scrolling adjusts the angle in every mode (adding or subtracting one step of a quarter turn per notch, clamped between 0° and 90°; in a Bend, dragging past the far edge extrudes a straight run along the rolled exit tangent).
+- Releasing the left mouse button commits the preview brushes in a single undoable Sweep step and adds them to the selection so their edges can be swept next. Generated faces inherit the material and UV scale of matching adjacent side faces of the source brush, or the swept face otherwise. Pressing #action(Controls/Map view/Cancel) cancels the drag or clears selected edges.
 
 The Geometry Tools palette provides **Steps** (slices per quarter turn, 1 to 16) and **Snap to grid** (snaps generated stations to the current grid size while keeping neighbouring pieces disjoint and side faces planar).
 

@@ -80,13 +80,14 @@ struct SweepSharedFace
  * Edge-driven Sweep tool for brushes.
  *
  * Select one or more edges sharing a single brush face and drag across that face:
- * on a 3- or 4-edged face, 1 edge builds a Bend elbow (with optional inner radius from
- * lift and straight run past the far edge) and 2 edges Fold about their halfway line;
- * 3+ edges, or any edges of a face with 5 or more edges, raise Dome panels meeting over
- * the face centroid. During a drag, the mouse wheel changes Steps for a Bend and rolls
- * the angle for a Fold or Dome; Alt+Wheel adjusts the angle in every kind. Preview
- * brushes are added as new brush nodes under the source brush's parent in one "Sweep"
- * transaction on LMB release.
+ * on a 3- or 4-edged face, 1 edge builds a Bend on the active strip [0..across] (lifting
+ * past the curve radius adds a vertical riser prism beneath the curve, and dragging past
+ * the far edge appends a separate exit-tangent straight prism) and 2 edges Fold about
+ * their halfway line; 3+ edges, or any edges of a face with 5 or more edges, raise Dome
+ * panels meeting over the face centroid. During a drag, the mouse wheel changes Steps for
+ * a Bend and rolls the angle for a Fold or Dome; Alt+Wheel adjusts the angle in every
+ * kind. Preview brushes are added as new brush nodes under the source brush's parent in
+ * one "Sweep" transaction on LMB release.
  */
 class SweepTool : public Tool
 {
@@ -113,6 +114,8 @@ private:
 
   std::optional<mdl::EdgeSweepResult> m_lastResult;
   size_t m_builderDroppedCount = 0u;
+  std::string m_lastErrorMessage;
+  bool m_restorePreviewAfterMaterialChange = false;
 
   struct PreviewKey
   {
@@ -157,7 +160,6 @@ public:
   const mdl::Grid& grid() const;
   double gridStep() const;
   const vm::bbox3d& worldBounds() const;
-  bool applies() const;
 
   int steps() const;
   void setSteps(int steps);
@@ -218,6 +220,12 @@ private:
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodeLockingDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodeVisibilityDidChange(const std::vector<mdl::Node*>& nodes);
+  void handleNodeStateChange();
+  void materialCollectionsWillChange();
+  void materialCollectionsDidChange();
+  void gridDidChange();
   void pruneInvalidSelections();
 };
 

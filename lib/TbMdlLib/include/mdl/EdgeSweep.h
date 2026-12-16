@@ -59,9 +59,11 @@ struct EdgeSweepResult
   EdgeSweepKind kind = EdgeSweepKind::Bend;
   std::vector<std::vector<vm::vec3d>> brushes; // one point list per convex brush
   double angle = 0.0;       // radians: the bend, fold or roll angle actually built
-  double innerRadius = 0.0; // Bend
-  double straight = 0.0;    // Bend
-  double height = 0.0;      // Fold, Dome: height of the highest point above the face
+  double innerRadius = 0.0; // Bend: vertical riser height (alias for riser)
+  double radius = 0.0;      // Bend: active curve strip width / radius R
+  double riser = 0.0;       // Bend: vertical riser extrusion height below the curve
+  double straight = 0.0;    // Bend: exit-tangent straight run length actually built
+  double height = 0.0;      // Bend, Fold, Dome: height of the highest built point above the face
   size_t dropped = 0;       // pieces left out because they would be degenerate
 };
 

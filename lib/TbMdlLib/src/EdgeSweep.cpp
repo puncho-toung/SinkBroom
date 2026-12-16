@@ -73,6 +73,35 @@ vm::vec3d snapPoint(const vm::vec3d& p, const double gridSize)
   };
 }
 
+double resolveRollOffset(const EdgeSweepParams& params, const int steps)
+{
+  if (std::abs(params.rollAngle) > 1e-12)
+  {
+    return params.rollAngle;
+  }
+  return static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps);
+}
+
+double computeBuiltHeight(
+  const std::vector<std::vector<vm::vec3d>>& brushes,
+  const vm::vec3d& faceOrigin,
+  const vm::vec3d& normal)
+{
+  if (brushes.empty())
+  {
+    return 0.0;
+  }
+  double maxH = 0.0;
+  for (const auto& brushPts : brushes)
+  {
+    for (const auto& p : brushPts)
+    {
+      maxH = std::max(maxH, vm::dot(p - faceOrigin, normal));
+    }
+  }
+  return maxH;
+}
+
 int sliceCount(const double theta, const int steps)
 {
   return std::max(
@@ -339,6 +368,29 @@ std::vector<vm::vec3d> clipConvexPolygonHalfPlane(
   return cleaned;
 }
 
+std::vector<vm::vec3d> clipFacePolygonToStrip(
+  const std::vector<vm::vec3d>& face,
+  const vm::vec3d& s0,
+  const vm::vec3d& a,
+  const double R)
+{
+  auto clipped = clipConvexPolygonHalfPlane(face, s0 + a * R, -a);
+  std::vector<vm::vec3d> cleaned;
+  cleaned.reserve(clipped.size());
+  for (const auto& pt : clipped)
+  {
+    if (cleaned.empty() || !vm::is_equal(cleaned.back(), pt, 1e-5))
+    {
+      cleaned.push_back(pt);
+    }
+  }
+  if (cleaned.size() >= 2u && vm::is_equal(cleaned.front(), cleaned.back(), 1e-5))
+  {
+    cleaned.pop_back();
+  }
+  return cleaned;
+}
+
 bool stationsEqual(
   const std::vector<vm::vec3d>& lhs, const std::vector<vm::vec3d>& rhs)
 {
@@ -471,6 +523,44 @@ void addCandidateBrush(
     ++result.dropped;
     return;
   }
+
+  const Polyhedron3 poly{pts};
+  if (!poly.polyhedron() || !poly.closed())
+  {
+    ++result.dropped;
+    return;
+  }
+
+  const auto polyVerts = poly.vertexPositions();
+  if (polyVerts.size() < 4u)
+  {
+    ++result.dropped;
+    return;
+  }
+
+  for (const auto* face : poly.faces())
+  {
+    const vm::vec3d faceNormal = face->normal();
+    if (vm::is_zero(faceNormal, 1e-9))
+    {
+      ++result.dropped;
+      return;
+    }
+    double minDot = std::numeric_limits<double>::max();
+    double maxDot = std::numeric_limits<double>::lowest();
+    for (const auto& p : polyVerts)
+    {
+      const double d = vm::dot(p, faceNormal);
+      minDot = std::min(minDot, d);
+      maxDot = std::max(maxDot, d);
+    }
+    if (maxDot - minDot < MinFrameExtent)
+    {
+      ++result.dropped;
+      return;
+    }
+  }
+
   result.brushes.push_back(std::move(pts));
 }
 
@@ -490,43 +580,46 @@ bool canUseSingleBendBrush(
   const vm::vec3d& s0,
   const vm::vec3d& e,
   const vm::vec3d& a,
-  const double w,
-  const double innerRadius)
+  const double R)
 {
-  if (innerRadius > 1e-9)
+  if (face.size() != 4u)
   {
     return false;
   }
 
-  const size_t m = face.size();
-  for (size_t k = 0u; k < m; ++k)
-  {
-    const double u0 = vm::dot(face[k] - s0, a);
-    const double u1 = vm::dot(face[(k + 1u) % m] - s0, a);
-    if (u0 >= w - PivotEps && u1 >= w - PivotEps)
-    {
-      const double v0 = vm::dot(face[k] - s0, e);
-      const double v1 = vm::dot(face[(k + 1u) % m] - s0, e);
-      const double vMin = std::min(v0, v1);
-      const double vMax = std::max(v0, v1);
+  constexpr double RectEps = 1e-5;
+  double eMinNear = std::numeric_limits<double>::max();
+  double eMaxNear = std::numeric_limits<double>::lowest();
+  double eMinFar = std::numeric_limits<double>::max();
+  double eMaxFar = std::numeric_limits<double>::lowest();
+  size_t nearCount = 0u;
+  size_t farCount = 0u;
 
-      bool allInside = true;
-      for (const auto& p : face)
-      {
-        const double vp = vm::dot(p - s0, e);
-        if (vp < vMin - PivotEps || vp > vMax + PivotEps)
-        {
-          allInside = false;
-          break;
-        }
-      }
-      if (allInside)
-      {
-        return true;
-      }
+  for (const auto& p : face)
+  {
+    const double u = vm::dot(p - s0, a);
+    const double pe = vm::dot(p - s0, e);
+    if (std::abs(u) <= RectEps)
+    {
+      eMinNear = std::min(eMinNear, pe);
+      eMaxNear = std::max(eMaxNear, pe);
+      ++nearCount;
+    }
+    else if (std::abs(u - R) <= RectEps)
+    {
+      eMinFar = std::min(eMinFar, pe);
+      eMaxFar = std::max(eMaxFar, pe);
+      ++farCount;
+    }
+    else
+    {
+      return false;
     }
   }
-  return false;
+
+  return nearCount == 2u && farCount == 2u && std::abs(eMinNear - eMinFar) <= RectEps
+         && std::abs(eMaxNear - eMaxFar) <= RectEps
+         && (eMaxNear - eMinNear) >= MinFrameExtent;
 }
 
 struct BendStation
@@ -597,458 +690,508 @@ Result<EdgeSweepResult> buildBend(
   }
 
   const double across = std::max(0.0, params.across);
-  const double r = std::max(0.0, params.lift);
-  const double outerR = w + r;
-
-  result.innerRadius = r;
-
-  const double thetaDrag =
-    across <= 1e-9
-      ? 0.0
-      : (across <= outerR ? std::acos(std::clamp(1.0 - across / outerR, 0.0, 1.0)) : Quarter);
-  const double theta = std::clamp(
-    thetaDrag + params.rollAngle
-      + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
-    0.0,
-    Quarter);
-
-  if (theta <= 1e-9)
+  const double lift = std::max(0.0, params.lift);
+  if (across <= 1e-9)
   {
-    result.angle = 0.0;
-    result.straight = 0.0;
     return result;
   }
 
-  const double straightLen =
-    theta >= Quarter - 1e-6 ? std::max(0.0, across - outerR) : 0.0;
-
-  result.angle = theta;
-  result.straight = 0.0;
-
-  double rhoMin = std::numeric_limits<double>::max();
-  double rhoMax = std::numeric_limits<double>::lowest();
-  double eMin = std::numeric_limits<double>::max();
-  double eMax = std::numeric_limits<double>::lowest();
-  std::vector<double> distinctRhos;
-  std::vector<double> vertexRhos;
-  std::vector<double> vertexEs;
-  vertexRhos.reserve(input.face.size());
-  vertexEs.reserve(input.face.size());
-
-  for (const auto& p : input.face)
+  // Active edge strip [0, R] across the face.
+  double R = std::min(across, w);
+  if (params.gridSize > 0.0 && across < w - 1e-6)
   {
-    const double u = vm::dot(p - v.s0, v.a);
-    const double rho = outerR - u;
-    const double pe = vm::dot(p - v.s0, v.e);
-    vertexRhos.push_back(rho);
-    vertexEs.push_back(pe);
-    rhoMin = std::min(rhoMin, rho);
-    rhoMax = std::max(rhoMax, rho);
-    eMin = std::min(eMin, pe);
-    eMax = std::max(eMax, pe);
-    const bool seenRho = std::ranges::any_of(
-      distinctRhos, [&](const double existing) { return std::abs(existing - rho) <= 1e-5; });
-    if (!seenRho)
-    {
-      distinctRhos.push_back(rho);
-    }
+    R = std::min(snapCoord(R, params.gridSize), w);
+  }
+  if (R < MinFrameExtent)
+  {
+    return result;
   }
 
-  const double rhoSpan = rhoMax - rhoMin;
-  const vm::vec3d refOrigin = v.s0 + v.e * (0.5 * (eMin + eMax));
-  const bool preferPerPointSnap = (params.gridSize <= 0.0) || (distinctRhos.size() <= 2u);
-  const bool singleBrush = canUseSingleBendBrush(input.face, v.s0, v.e, v.a, w, r);
-
-  const auto buildPlanarStationPts = [&](const vm::vec2d& aEnd, const vm::vec2d& bEnd) {
-    std::vector<vm::vec3d> pts;
-    pts.reserve(input.face.size());
-    for (size_t k = 0u; k < input.face.size(); ++k)
-    {
-      const double t = rhoSpan > EdgeLenEps ? (vertexRhos[k] - rhoMin) / rhoSpan : 0.0;
-      const vm::vec2d an = aEnd * (1.0 - t) + bEnd * t;
-      pts.push_back(v.s0 + v.e * vertexEs[k] + v.a * an.x() + v.normal * an.y());
-    }
-    return pts;
-  };
-
-  const auto makeBendStationAt =
-    [&](const double phi, const BendStation& prev) -> std::optional<BendStation> {
-    const double cosPhi = std::cos(phi);
-    const double sinPhi = std::sin(phi);
-    const vm::vec2d expectedFwd{sinPhi, cosPhi};
-
-    if (preferPerPointSnap)
-    {
-      std::vector<vm::vec3d> pts;
-      pts.reserve(input.face.size());
-      vm::vec2d sumA{0.0, 0.0};
-      size_t countA = 0u;
-      vm::vec2d sumB{0.0, 0.0};
-      size_t countB = 0u;
-
-      for (size_t k = 0u; k < input.face.size(); ++k)
-      {
-        const auto& p = input.face[k];
-        const double rho = vertexRhos[k];
-        const vm::vec3d turned =
-          p + v.a * (rho - rho * cosPhi) + v.normal * (rho * sinPhi);
-        const vm::vec3d sp =
-          (params.gridSize > 0.0 && rho <= PivotEps) ? p : snapPoint(turned, params.gridSize);
-        pts.push_back(sp);
-
-        const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
-        if (std::abs(rho - rhoMin) <= 1e-5)
-        {
-          sumA = sumA + an;
-          ++countA;
-        }
-        else if (std::abs(rho - rhoMax) <= 1e-5)
-        {
-          sumB = sumB + an;
-          ++countB;
-        }
-      }
-
-      if (countA > 0u && countB > 0u)
-      {
-        const vm::vec2d aEnd = sumA / static_cast<double>(countA);
-        const vm::vec2d bEnd = sumB / static_cast<double>(countB);
-        if (const auto fwd = stationForwardNormal(aEnd, bEnd))
-        {
-          if (vm::dot(*fwd, expectedFwd) > 1e-3)
-          {
-            bool planar = true;
-            for (const auto& sp : pts)
-            {
-              const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
-              if (std::abs(vm::dot(an - aEnd, *fwd)) > 1e-5)
-              {
-                planar = false;
-                break;
-              }
-            }
-            if (planar)
-            {
-              return BendStation{std::move(pts), aEnd, bEnd, *fwd};
-            }
-          }
-        }
-      }
-    }
-
-    // Snap the two extreme rows (nearest and farthest from the pivot) and place every
-    // other vertex of the station on the plane through them.
-    const vm::vec3d qMin =
-      refOrigin + v.a * (outerR - rhoMin * cosPhi) + v.normal * (rhoMin * sinPhi);
-    const vm::vec3d qMax =
-      refOrigin + v.a * (outerR - rhoMax * cosPhi) + v.normal * (rhoMax * sinPhi);
-    const vm::vec3d sMin =
-      rhoMin <= PivotEps ? qMin : snapPoint(qMin, params.gridSize);
-    const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
-
-    vm::vec2d aEnd{vm::dot(sMin - v.s0, v.a), vm::dot(sMin - v.s0, v.normal)};
-    vm::vec2d bEnd{vm::dot(sMax - v.s0, v.a), vm::dot(sMax - v.s0, v.normal)};
-
-    // At a quarter turn the station must stand square (both extreme rows at one across
-    // coordinate) so a subsequent straight piece cannot become a sliver wedge.
-    if (params.gridSize > 0.0 && std::abs(phi - Quarter) <= 1e-6)
-    {
-      if (rhoMin <= PivotEps)
-      {
-        bEnd = vm::vec2d{aEnd.x(), bEnd.y()};
-      }
-      else
-      {
-        aEnd = vm::vec2d{bEnd.x(), aEnd.y()};
-      }
-    }
-
-    if (params.gridSize > 0.0 && !singleBrush)
-    {
-      if (vm::distance(aEnd, prev.aEnd) < MinFrameExtent)
-      {
-        aEnd = prev.aEnd;
-      }
-      if (vm::distance(bEnd, prev.bEnd) < MinFrameExtent)
-      {
-        bEnd = prev.bEnd;
-      }
-
-      // Keep the inner extreme row's step parallel to the outer row's step so every
-      // diagonal side quad stays planar instead of splitting into twisted triangles.
-      const vm::vec2d db = bEnd - prev.bEnd;
-      const vm::vec2d da = aEnd - prev.aEnd;
-      if (vm::length(db) > 1e-6 && vm::length(da) > 1e-6)
-      {
-        const vm::vec2d dbDir = vm::normalize(db);
-        double proj = std::max(0.0, vm::dot(da, dbDir));
-        if (proj < MinFrameExtent)
-        {
-          proj = 0.0;
-        }
-        aEnd = prev.aEnd + dbDir * proj;
-      }
-    }
-
-    const auto fwd = stationForwardNormal(aEnd, bEnd);
-    if (!fwd || vm::dot(*fwd, expectedFwd) <= 1e-3)
-    {
-      return std::nullopt;
-    }
-
-    return BendStation{buildPlanarStationPts(aEnd, bEnd), aEnd, bEnd, *fwd};
-  };
-
-  const int nSlices = sliceCount(theta, steps);
-  std::vector<BendStation> stations;
-  stations.reserve(static_cast<size_t>(nSlices) + 1u);
-
-  // Station 0 is the face itself, unsnapped.
-  stations.push_back(BendStation{
-    input.face,
-    vm::vec2d{outerR - rhoMin, 0.0},
-    vm::vec2d{outerR - rhoMax, 0.0},
-    vm::vec2d{0.0, 1.0},
-  });
-
-  const auto separatesPrefix = [&](const size_t count, const BendStation& cand) {
-    for (size_t idx = 0u; idx < count; ++idx)
-    {
-      if (!stationsSeparatePair(stations[idx], cand))
-      {
-        return false;
-      }
-    }
-    return true;
-  };
-  const auto separatesAll = [&](const BendStation& cand) {
-    return separatesPrefix(stations.size(), cand);
-  };
-
-  for (int j = 1; j <= nSlices; ++j)
+  const std::vector<vm::vec3d> stripFace =
+    R < w - 1e-6 ? clipFacePolygonToStrip(input.face, v.s0, v.a, R) : input.face;
+  if (stripFace.size() < 3u || polygonArea(stripFace, v.normal) < AreaEps)
   {
-    const double phi = theta * static_cast<double>(j) / static_cast<double>(nSlices);
-    auto cand = makeBendStationAt(phi, stations.back());
-    if (!cand)
-    {
-      ++result.dropped;
-      continue;
-    }
-    if (stationsEqual(stations.back().pts, cand->pts))
-    {
-      continue;
-    }
+    return result;
+  }
 
-    if (singleBrush || params.gridSize <= 0.0)
+  // Vertical riser extrusion below the curve when pulling away past the curve radius.
+  double vertExt = std::max(0.0, lift - R);
+  if (params.gridSize > 0.0 && vertExt > 0.0)
+  {
+    const bool axisAlignedNormal =
+      std::abs(v.normal.x()) > 1.0 - 1e-6 || std::abs(v.normal.y()) > 1.0 - 1e-6
+      || std::abs(v.normal.z()) > 1.0 - 1e-6;
+    if (axisAlignedNormal)
     {
-      stations.push_back(std::move(*cand));
-      continue;
-    }
-
-    if (separatesAll(*cand))
-    {
-      if (stationAdvancesCleanly(stations.back(), *cand, params.gridSize))
-      {
-        stations.push_back(std::move(*cand));
-      }
-      else
-      {
-        ++result.dropped;
-      }
-    }
-    else if (j == nSlices)
-    {
-      // Ensure the final station is not blocked by an intermediate snapped station that
-      // jumped past it on a coarse grid, without discarding valid slices if cand fails
-      // against station 0 itself.
-      size_t keep = stations.size();
-      while (keep > 1u && !separatesPrefix(keep, *cand))
-      {
-        --keep;
-      }
-      if (
-        separatesPrefix(keep, *cand)
-        && stationAdvancesCleanly(stations[keep - 1u], *cand, params.gridSize))
-      {
-        result.dropped += stations.size() - keep;
-        stations.resize(keep);
-        stations.push_back(std::move(*cand));
-      }
-      else
-      {
-        ++result.dropped;
-      }
+      const double faceN = vm::dot(v.s0, v.normal);
+      vertExt = std::max(0.0, snapCoord(faceN + vertExt, params.gridSize) - faceN);
     }
     else
     {
-      ++result.dropped;
+      vertExt = std::max(0.0, snapCoord(vertExt, params.gridSize));
+    }
+  }
+  if (vertExt < MinFrameExtent)
+  {
+    vertExt = 0.0;
+  }
+
+  bool riserBuilt = false;
+  if (vertExt >= MinFrameExtent)
+  {
+    std::vector<vm::vec3d> riserPts;
+    riserPts.reserve(stripFace.size() * 2u);
+    for (const auto& p : stripFace)
+    {
+      riserPts.push_back(p);
+    }
+    for (const auto& p : stripFace)
+    {
+      riserPts.push_back(p + v.normal * vertExt);
+    }
+    const size_t beforeRiser = result.brushes.size();
+    addCandidateBrush(riserPts, v.e, v.a, v.normal, result);
+    if (result.brushes.size() > beforeRiser)
+    {
+      riserBuilt = true;
+    }
+    else
+    {
+      vertExt = 0.0;
     }
   }
 
-  // Straight extension: move the last station by a * straightLen and snap it the same
-  // way stations are snapped. Omit if snapping collapses it to zero; report built length.
-  std::optional<BendStation> straightStation;
-  if (straightLen > 1e-9 && !stations.empty())
+  std::vector<vm::vec3d> basePoly;
+  basePoly.reserve(stripFace.size());
+  for (const auto& p : stripFace)
   {
-    const auto& last = stations.back();
-    const vm::vec3d shift = v.a * straightLen;
-    std::optional<BendStation> cand;
+    basePoly.push_back(p + v.normal * vertExt);
+  }
 
-    if (preferPerPointSnap)
+  const double angleOffset = resolveRollOffset(params, steps);
+  const double theta = std::clamp(Quarter + angleOffset, 0.0, Quarter);
+
+  bool curveBuilt = false;
+  double builtTheta = 0.0;
+
+  if (theta > 1e-6)
+  {
+    double rhoMin = std::numeric_limits<double>::max();
+    double rhoMax = std::numeric_limits<double>::lowest();
+    double eMin = std::numeric_limits<double>::max();
+    double eMax = std::numeric_limits<double>::lowest();
+    std::vector<double> distinctRhos;
+    std::vector<double> vertexRhos;
+    std::vector<double> vertexEs;
+    vertexRhos.reserve(stripFace.size());
+    vertexEs.reserve(stripFace.size());
+
+    for (const auto& p : stripFace)
     {
+      const double u = vm::dot(p - v.s0, v.a);
+      const double rho = std::max(0.0, R - u);
+      const double pe = vm::dot(p - v.s0, v.e);
+      vertexRhos.push_back(rho);
+      vertexEs.push_back(pe);
+      rhoMin = std::min(rhoMin, rho);
+      rhoMax = std::max(rhoMax, rho);
+      eMin = std::min(eMin, pe);
+      eMax = std::max(eMax, pe);
+      const bool seenRho = std::ranges::any_of(distinctRhos, [&](const double existing) {
+        return std::abs(existing - rho) <= 1e-5;
+      });
+      if (!seenRho)
+      {
+        distinctRhos.push_back(rho);
+      }
+    }
+
+    const double rhoSpan = rhoMax - rhoMin;
+    const vm::vec3d refOrigin =
+      v.s0 + v.e * (0.5 * (eMin + eMax)) + v.normal * vertExt;
+    const bool preferPerPointSnap = (params.gridSize <= 0.0) || (distinctRhos.size() <= 2u);
+    const bool singleBrush = canUseSingleBendBrush(stripFace, v.s0, v.e, v.a, R);
+
+    const auto buildPlanarStationPts = [&](const vm::vec2d& aEnd, const vm::vec2d& bEnd) {
       std::vector<vm::vec3d> pts;
-      pts.reserve(last.pts.size());
-      vm::vec2d sumA{0.0, 0.0};
-      size_t countA = 0u;
-      vm::vec2d sumB{0.0, 0.0};
-      size_t countB = 0u;
-
-      for (size_t k = 0u; k < last.pts.size(); ++k)
+      pts.reserve(basePoly.size());
+      for (size_t k = 0u; k < basePoly.size(); ++k)
       {
-        const vm::vec3d sp = snapPoint(last.pts[k] + shift, params.gridSize);
-        pts.push_back(sp);
-        const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
-        if (std::abs(vertexRhos[k] - rhoMin) <= 1e-5)
+        const double t = rhoSpan > EdgeLenEps ? (vertexRhos[k] - rhoMin) / rhoSpan : 0.0;
+        const vm::vec2d an = aEnd * (1.0 - t) + bEnd * t;
+        pts.push_back(v.s0 + v.e * vertexEs[k] + v.a * an.x() + v.normal * an.y());
+      }
+      return pts;
+    };
+
+    const auto makeBendStationAt = [&](const double phi) -> std::optional<BendStation> {
+      const double cosPhi = std::cos(phi);
+      const double sinPhi = std::sin(phi);
+      const vm::vec2d expectedFwd{sinPhi, cosPhi};
+      const bool isQuarter = std::abs(phi - Quarter) <= 1e-6;
+
+      if (preferPerPointSnap)
+      {
+        std::vector<vm::vec3d> pts;
+        pts.reserve(basePoly.size());
+        vm::vec2d sumA{0.0, 0.0};
+        size_t countA = 0u;
+        vm::vec2d sumB{0.0, 0.0};
+        size_t countB = 0u;
+
+        for (size_t k = 0u; k < basePoly.size(); ++k)
         {
-          sumA = sumA + an;
-          ++countA;
+          const auto& pBase = basePoly[k];
+          const double rho = vertexRhos[k];
+          const vm::vec3d turned =
+            pBase + v.a * (rho - rho * cosPhi) + v.normal * (rho * sinPhi);
+          const vm::vec3d sp = (params.gridSize > 0.0 && rho <= PivotEps)
+                                 ? pBase
+                                 : snapPoint(turned, params.gridSize);
+          pts.push_back(sp);
+
+          const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
+          if (std::abs(rho - rhoMin) <= 1e-5)
+          {
+            sumA = sumA + an;
+            ++countA;
+          }
+          else if (std::abs(rho - rhoMax) <= 1e-5)
+          {
+            sumB = sumB + an;
+            ++countB;
+          }
         }
-        else if (std::abs(vertexRhos[k] - rhoMax) <= 1e-5)
+
+        if (countA > 0u && countB > 0u)
         {
-          sumB = sumB + an;
-          ++countB;
+          const vm::vec2d aEnd = sumA / static_cast<double>(countA);
+          const vm::vec2d bEnd = sumB / static_cast<double>(countB);
+          const bool quarterSquareOk =
+            params.gridSize <= 0.0 || !isQuarter || std::abs(bEnd.x() - aEnd.x()) <= 1e-5;
+          if (quarterSquareOk)
+          {
+            if (const auto fwd = stationForwardNormal(aEnd, bEnd))
+            {
+              if (vm::dot(*fwd, expectedFwd) > 1e-3)
+              {
+                bool planar = true;
+                for (const auto& sp : pts)
+                {
+                  const vm::vec2d an{
+                    vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
+                  if (std::abs(vm::dot(an - aEnd, *fwd)) > 1e-5)
+                  {
+                    planar = false;
+                    break;
+                  }
+                }
+                if (planar)
+                {
+                  return BendStation{std::move(pts), aEnd, bEnd, *fwd};
+                }
+              }
+            }
+          }
         }
       }
 
-      if (countA > 0u && countB > 0u)
+      // Snap the outer swept extreme row and place every other vertex on the plane
+      // through the pinned hinge row and the snapped outer row.
+      const vm::vec3d qMin =
+        refOrigin + v.a * (R - rhoMin * cosPhi) + v.normal * (rhoMin * sinPhi);
+      const vm::vec3d qMax =
+        refOrigin + v.a * (R - rhoMax * cosPhi) + v.normal * (rhoMax * sinPhi);
+      const vm::vec3d sMin =
+        rhoMin <= PivotEps ? qMin : snapPoint(qMin, params.gridSize);
+      const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
+
+      const vm::vec2d aEnd{vm::dot(sMin - v.s0, v.a), vm::dot(sMin - v.s0, v.normal)};
+      vm::vec2d bEnd{vm::dot(sMax - v.s0, v.a), vm::dot(sMax - v.s0, v.normal)};
+
+      if (params.gridSize > 0.0 && isQuarter)
       {
-        const vm::vec2d aEnd = sumA / static_cast<double>(countA);
-        const vm::vec2d bEnd = sumB / static_cast<double>(countB);
-        if (const auto fwd = stationForwardNormal(aEnd, bEnd))
+        bEnd = vm::vec2d{aEnd.x(), bEnd.y()};
+      }
+
+      const auto fwd = stationForwardNormal(aEnd, bEnd);
+      if (!fwd || vm::dot(*fwd, expectedFwd) <= 1e-3)
+      {
+        return std::nullopt;
+      }
+
+      return BendStation{buildPlanarStationPts(aEnd, bEnd), aEnd, bEnd, *fwd};
+    };
+
+    const int nSlices =
+      std::max(1, static_cast<int>(std::lround(static_cast<double>(steps) * theta / Quarter)));
+    std::vector<BendStation> stations;
+    std::vector<double> stationPhis;
+    stations.reserve(static_cast<size_t>(nSlices) + 1u);
+    stationPhis.reserve(static_cast<size_t>(nSlices) + 1u);
+
+    // Station 0 sits at the top of the riser (or directly on the face when vertExt == 0).
+    stations.push_back(BendStation{
+      basePoly,
+      vm::vec2d{R - rhoMin, vertExt},
+      vm::vec2d{R - rhoMax, vertExt},
+      vm::vec2d{0.0, 1.0},
+    });
+    stationPhis.push_back(0.0);
+
+    const auto separatesPrefix = [&](const size_t count, const BendStation& cand) {
+      for (size_t idx = 0u; idx < count; ++idx)
+      {
+        if (!stationsSeparatePair(stations[idx], cand))
         {
-          bool planar = true;
-          for (const auto& sp : pts)
+          return false;
+        }
+      }
+      return true;
+    };
+    const auto separatesAll = [&](const BendStation& cand) {
+      return separatesPrefix(stations.size(), cand);
+    };
+
+    for (int j = 1; j <= nSlices; ++j)
+    {
+      const double phi = theta * static_cast<double>(j) / static_cast<double>(nSlices);
+      auto cand = makeBendStationAt(phi);
+      if (!cand)
+      {
+        ++result.dropped;
+        continue;
+      }
+      if (stationsEqual(stations.back().pts, cand->pts))
+      {
+        continue;
+      }
+
+      if (params.gridSize <= 0.0)
+      {
+        stations.push_back(std::move(*cand));
+        stationPhis.push_back(phi);
+        continue;
+      }
+
+      if (separatesAll(*cand) && stationAdvancesCleanly(stations.back(), *cand, params.gridSize))
+      {
+        stations.push_back(std::move(*cand));
+        stationPhis.push_back(phi);
+      }
+      else if (j == nSlices)
+      {
+        size_t keep = stations.size();
+        while (keep > 1u && !separatesPrefix(keep, *cand))
+        {
+          --keep;
+        }
+        if (
+          separatesPrefix(keep, *cand)
+          && stationAdvancesCleanly(stations[keep - 1u], *cand, params.gridSize))
+        {
+          result.dropped += stations.size() - keep;
+          stations.resize(keep);
+          stationPhis.resize(keep);
+          stations.push_back(std::move(*cand));
+          stationPhis.push_back(phi);
+        }
+        else
+        {
+          ++result.dropped;
+        }
+      }
+      else
+      {
+        ++result.dropped;
+      }
+    }
+
+    size_t lastBuiltStationIdx = 0u;
+    if (stations.size() >= 2u)
+    {
+      if (singleBrush)
+      {
+        std::vector<vm::vec3d> allPts;
+        allPts.reserve(stations.size() * basePoly.size());
+        for (const auto& station : stations)
+        {
+          allPts.insert(allPts.end(), station.pts.begin(), station.pts.end());
+        }
+        const size_t beforeCurve = result.brushes.size();
+        addCandidateBrush(allPts, v.e, v.a, v.normal, result);
+        if (result.brushes.size() > beforeCurve)
+        {
+          curveBuilt = true;
+          lastBuiltStationIdx = stations.size() - 1u;
+          builtTheta = stationPhis[lastBuiltStationIdx];
+        }
+      }
+      else
+      {
+        for (size_t j = 1u; j < stations.size(); ++j)
+        {
+          std::vector<vm::vec3d> slicePts;
+          slicePts.reserve(stations[j - 1u].pts.size() + stations[j].pts.size());
+          slicePts.insert(
+            slicePts.end(), stations[j - 1u].pts.begin(), stations[j - 1u].pts.end());
+          slicePts.insert(slicePts.end(), stations[j].pts.begin(), stations[j].pts.end());
+          const size_t beforeSlice = result.brushes.size();
+          addCandidateBrush(slicePts, v.e, v.a, v.normal, result);
+          if (result.brushes.size() > beforeSlice)
           {
+            curveBuilt = true;
+            lastBuiltStationIdx = j;
+            builtTheta = stationPhis[j];
+          }
+        }
+      }
+    }
+
+    // Exit-tangent / horizontal straight run past the far edge as a separate prism brush.
+    const double horizExt = std::max(0.0, across - w);
+    const bool finalStationMatchesTheta =
+      curveBuilt && lastBuiltStationIdx == stations.size() - 1u && builtTheta > 1e-6
+      && std::abs(builtTheta - theta) <= 1e-6;
+    if (horizExt >= MinFrameExtent && finalStationMatchesTheta)
+    {
+      const auto& last = stations[lastBuiltStationIdx];
+      const vm::vec2d exitDir2d{std::sin(builtTheta), std::cos(builtTheta)};
+      const bool isQuarterExit = std::abs(builtTheta - Quarter) <= 1e-6;
+      const bool exitAligned =
+        vm::dot(last.fwdNormal, exitDir2d) > 0.5
+        && (!isQuarterExit || std::abs(last.aEnd.x() - last.bEnd.x()) <= 1e-5);
+
+      if (exitAligned)
+      {
+        const vm::vec3d exitDir = v.a * exitDir2d.x() + v.normal * exitDir2d.y();
+        const vm::vec3d shift = exitDir * horizExt;
+        std::optional<BendStation> cand;
+
+        if (preferPerPointSnap)
+        {
+          std::vector<vm::vec3d> pts;
+          pts.reserve(last.pts.size());
+          vm::vec2d sumA{0.0, 0.0};
+          size_t countA = 0u;
+          vm::vec2d sumB{0.0, 0.0};
+          size_t countB = 0u;
+
+          for (size_t k = 0u; k < last.pts.size(); ++k)
+          {
+            const vm::vec3d sp = snapPoint(last.pts[k] + shift, params.gridSize);
+            pts.push_back(sp);
             const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
-            if (std::abs(vm::dot(an - aEnd, *fwd)) > 1e-5)
+            if (std::abs(vertexRhos[k] - rhoMin) <= 1e-5)
             {
-              planar = false;
-              break;
+              sumA = sumA + an;
+              ++countA;
+            }
+            else if (std::abs(vertexRhos[k] - rhoMax) <= 1e-5)
+            {
+              sumB = sumB + an;
+              ++countB;
             }
           }
-          if (planar && vm::dot(*fwd, vm::vec2d{1.0, 0.0}) > 1e-3)
+
+          if (countA > 0u && countB > 0u)
           {
-            cand = BendStation{std::move(pts), aEnd, bEnd, *fwd};
-          }
-        }
-      }
-    }
-
-    if (!cand)
-    {
-      const vm::vec3d qMinS =
-        refOrigin + v.a * (last.aEnd.x() + straightLen) + v.normal * last.aEnd.y();
-      const vm::vec3d qMaxS =
-        refOrigin + v.a * (last.bEnd.x() + straightLen) + v.normal * last.bEnd.y();
-      const vm::vec3d sMinS = snapPoint(qMinS, params.gridSize);
-      const vm::vec3d sMaxS = snapPoint(qMaxS, params.gridSize);
-
-      vm::vec2d aEndS{vm::dot(sMinS - v.s0, v.a), vm::dot(sMinS - v.s0, v.normal)};
-      vm::vec2d bEndS{vm::dot(sMaxS - v.s0, v.a), vm::dot(sMaxS - v.s0, v.normal)};
-      if (params.gridSize > 0.0)
-      {
-        if (vm::distance(aEndS, last.aEnd) < MinFrameExtent)
-        {
-          aEndS = last.aEnd;
-        }
-        if (vm::distance(bEndS, last.bEnd) < MinFrameExtent)
-        {
-          bEndS = last.bEnd;
-        }
-
-        if (!singleBrush)
-        {
-          const vm::vec2d db = bEndS - last.bEnd;
-          const vm::vec2d da = aEndS - last.aEnd;
-          if (vm::length(db) > 1e-6 && vm::length(da) > 1e-6)
-          {
-            const vm::vec2d dbDir = vm::normalize(db);
-            double proj = std::max(0.0, vm::dot(da, dbDir));
-            if (proj < MinFrameExtent)
+            const vm::vec2d aEnd = sumA / static_cast<double>(countA);
+            const vm::vec2d bEnd = sumB / static_cast<double>(countB);
+            if (const auto fwd = stationForwardNormal(aEnd, bEnd))
             {
-              proj = 0.0;
+              bool planar = true;
+              for (const auto& sp : pts)
+              {
+                const vm::vec2d an{vm::dot(sp - v.s0, v.a), vm::dot(sp - v.s0, v.normal)};
+                if (std::abs(vm::dot(an - aEnd, *fwd)) > 1e-5)
+                {
+                  planar = false;
+                  break;
+                }
+              }
+              if (planar && vm::dot(*fwd, exitDir2d) > 1e-3)
+              {
+                cand = BendStation{std::move(pts), aEnd, bEnd, *fwd};
+              }
             }
-            aEndS = last.aEnd + dbDir * proj;
+          }
+        }
+
+        if (!cand)
+        {
+          const vm::vec3d qMinS =
+            v.s0 + v.e * (0.5 * (eMin + eMax))
+            + v.a * (last.aEnd.x() + exitDir2d.x() * horizExt)
+            + v.normal * (last.aEnd.y() + exitDir2d.y() * horizExt);
+          const vm::vec3d qMaxS =
+            v.s0 + v.e * (0.5 * (eMin + eMax))
+            + v.a * (last.bEnd.x() + exitDir2d.x() * horizExt)
+            + v.normal * (last.bEnd.y() + exitDir2d.y() * horizExt);
+          const vm::vec3d sMinS = snapPoint(qMinS, params.gridSize);
+          const vm::vec3d sMaxS = snapPoint(qMaxS, params.gridSize);
+
+          vm::vec2d aEndS{vm::dot(sMinS - v.s0, v.a), vm::dot(sMinS - v.s0, v.normal)};
+          vm::vec2d bEndS{vm::dot(sMaxS - v.s0, v.a), vm::dot(sMaxS - v.s0, v.normal)};
+
+          if (params.gridSize > 0.0)
+          {
+            if (isQuarterExit)
+            {
+              aEndS = vm::vec2d{bEndS.x(), last.aEnd.y()};
+              bEndS = vm::vec2d{bEndS.x(), last.bEnd.y()};
+            }
+            else
+            {
+              const double advA = vm::dot(aEndS - last.aEnd, exitDir2d);
+              const double advB = vm::dot(bEndS - last.bEnd, exitDir2d);
+              const double avgAdv = std::max(0.0, 0.5 * (advA + advB));
+              aEndS = last.aEnd + exitDir2d * avgAdv;
+              bEndS = last.bEnd + exitDir2d * avgAdv;
+            }
+          }
+
+          if (const auto fwd = stationForwardNormal(aEndS, bEndS))
+          {
+            if (vm::dot(*fwd, exitDir2d) > 1e-3)
+            {
+              cand = BendStation{buildPlanarStationPts(aEndS, bEndS), aEndS, bEndS, *fwd};
+            }
+          }
+        }
+
+        if (cand && !stationsEqual(last.pts, cand->pts))
+        {
+          const double advA = vm::dot(cand->aEnd - last.aEnd, exitDir2d);
+          const double advB = vm::dot(cand->bEnd - last.bEnd, exitDir2d);
+          const double builtLen = 0.5 * (advA + advB);
+          const bool validStraight =
+            std::min(advA, advB) >= MinFrameExtent && stationsSeparatePair(last, *cand)
+            && (params.gridSize <= 0.0
+                || stationAdvancesCleanly(last, *cand, params.gridSize));
+          if (validStraight)
+          {
+            std::vector<vm::vec3d> straightPts;
+            straightPts.reserve(last.pts.size() + cand->pts.size());
+            straightPts.insert(straightPts.end(), last.pts.begin(), last.pts.end());
+            straightPts.insert(straightPts.end(), cand->pts.begin(), cand->pts.end());
+            const size_t beforeStraight = result.brushes.size();
+            addCandidateBrush(straightPts, v.e, v.a, v.normal, result);
+            if (result.brushes.size() > beforeStraight)
+            {
+              result.straight = builtLen;
+            }
           }
         }
       }
-      if (const auto fwd = stationForwardNormal(aEndS, bEndS))
-      {
-        if (vm::dot(*fwd, vm::vec2d{1.0, 0.0}) > 1e-3)
-        {
-          cand = BendStation{buildPlanarStationPts(aEndS, bEndS), aEndS, bEndS, *fwd};
-        }
-      }
-    }
-
-    if (cand && !stationsEqual(last.pts, cand->pts))
-    {
-      const double advA = cand->aEnd.x() - last.aEnd.x();
-      const double advB = cand->bEnd.x() - last.bEnd.x();
-      const double builtLen = 0.5 * (advA + advB);
-      const double minStraight = params.gridSize > 0.0 ? MinFrameExtent : 1e-9;
-      const bool validStraight =
-        std::min(advA, advB) >= minStraight
-        && (singleBrush || params.gridSize <= 0.0
-            || (separatesAll(*cand)
-                && stationAdvancesCleanly(last, *cand, params.gridSize)));
-      if (validStraight)
-      {
-        result.straight = builtLen;
-        straightStation = std::move(*cand);
-      }
     }
   }
 
-  if (singleBrush)
-  {
-    std::vector<vm::vec3d> allPts;
-    allPts.reserve(
-      (stations.size() + (straightStation ? 1u : 0u)) * input.face.size());
-    for (const auto& station : stations)
-    {
-      allPts.insert(allPts.end(), station.pts.begin(), station.pts.end());
-    }
-    if (straightStation)
-    {
-      allPts.insert(
-        allPts.end(), straightStation->pts.begin(), straightStation->pts.end());
-    }
-    addCandidateBrush(allPts, v.e, v.a, v.normal, result);
-  }
-  else
-  {
-    for (size_t j = 1u; j < stations.size(); ++j)
-    {
-      std::vector<vm::vec3d> slicePts;
-      slicePts.reserve(stations[j - 1u].pts.size() + stations[j].pts.size());
-      slicePts.insert(
-        slicePts.end(), stations[j - 1u].pts.begin(), stations[j - 1u].pts.end());
-      slicePts.insert(slicePts.end(), stations[j].pts.begin(), stations[j].pts.end());
-      addCandidateBrush(slicePts, v.e, v.a, v.normal, result);
-    }
-
-    if (straightStation)
-    {
-      std::vector<vm::vec3d> straightPts;
-      straightPts.reserve(stations.back().pts.size() + straightStation->pts.size());
-      straightPts.insert(
-        straightPts.end(), stations.back().pts.begin(), stations.back().pts.end());
-      straightPts.insert(
-        straightPts.end(), straightStation->pts.begin(), straightStation->pts.end());
-      addCandidateBrush(straightPts, v.e, v.a, v.normal, result);
-    }
-  }
+  result.angle = curveBuilt ? builtTheta : 0.0;
+  result.radius = !result.brushes.empty() ? R : 0.0;
+  result.riser = riserBuilt ? vertExt : 0.0;
+  result.innerRadius = result.riser;
+  result.height = computeBuiltHeight(result.brushes, v.s0, v.normal);
 
   return result;
 }
@@ -1098,16 +1241,10 @@ Result<EdgeSweepResult> buildFold(
 
   const double thetaDrag =
     reach > 1e-9 ? std::acos(std::clamp(1.0 - across / reach, 0.0, 1.0)) : 0.0;
-  const double theta = std::clamp(
-    thetaDrag + params.rollAngle
-      + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
-    0.0,
-    Quarter);
+  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, Quarter);
 
   EdgeSweepResult result;
   result.kind = EdgeSweepKind::Fold;
-  result.angle = theta;
-  result.height = kh * rhoMax * std::sin(theta);
 
   if (theta <= 1e-9)
   {
@@ -1139,6 +1276,7 @@ Result<EdgeSweepResult> buildFold(
   }
 
   const int nSlices = sliceCount(theta, steps);
+  double maxBuiltPhi = 0.0;
   const auto buildPart = [&](const std::vector<vm::vec3d>& part, const vm::vec3d& wk) {
     double rhoMaxPart = 0.0;
     double bMin = std::numeric_limits<double>::max();
@@ -1173,6 +1311,7 @@ Result<EdgeSweepResult> buildFold(
       pts.push_back(p);
     }
 
+    double partBuiltPhi = 0.0;
     for (int j = 1; j <= nSlices; ++j)
     {
       const double phi = theta * static_cast<double>(j) / static_cast<double>(nSlices);
@@ -1227,6 +1366,7 @@ Result<EdgeSweepResult> buildFold(
             if (params.gridSize <= 0.0 || farAvg.y() >= MinFrameExtent)
             {
               pts.insert(pts.end(), stationPts.begin(), stationPts.end());
+              partBuiltPhi = std::max(partBuiltPhi, phi);
             }
             usedPerPoint = true;
           }
@@ -1258,6 +1398,7 @@ Result<EdgeSweepResult> buildFold(
           const double pb = vm::dot(p - b.point, b.dir);
           pts.push_back(b.point + b.dir * pb + wk * (t * wMax) + v.normal * (t * nMax));
         }
+        partBuiltPhi = std::max(partBuiltPhi, phi);
       }
     }
 
@@ -1309,21 +1450,19 @@ Result<EdgeSweepResult> buildFold(
       return;
     }
 
-    addCandidateBrush(hull.vertexPositions(), v.e, v.a, v.normal, result);
+    const size_t beforePart = result.brushes.size();
+    addCandidateBrush(hull.vertexPositions(), b.dir, wk, v.normal, result);
+    if (result.brushes.size() > beforePart)
+    {
+      maxBuiltPhi = std::max(maxBuiltPhi, partBuiltPhi);
+    }
   };
 
   buildPart(part1, b.w1);
   buildPart(part2, b.w2);
 
-  double maxBuiltHeight = 0.0;
-  for (const auto& brushPts : result.brushes)
-  {
-    for (const auto& p : brushPts)
-    {
-      maxBuiltHeight = std::max(maxBuiltHeight, vm::dot(p - input.face.front(), v.normal));
-    }
-  }
-  result.height = result.brushes.empty() ? 0.0 : maxBuiltHeight;
+  result.angle = result.brushes.empty() ? 0.0 : maxBuiltPhi;
+  result.height = computeBuiltHeight(result.brushes, input.face.front(), v.normal);
   return result;
 }
 
@@ -1334,46 +1473,6 @@ Result<EdgeSweepResult> buildDome(
   const int steps)
 {
   const size_t m = input.face.size();
-  double minR = std::numeric_limits<double>::max();
-  double grabbedR = 0.0;
-
-  for (const size_t idx : input.edges)
-  {
-    const vm::vec3d& q0 = input.face[idx];
-    const vm::vec3d& q1 = input.face[(idx + 1u) % m];
-    const vm::vec3d edgeDir = vm::normalize(q1 - q0);
-    const double ri = vm::length(vm::cross(v.centroid - q0, edgeDir));
-    minR = std::min(minR, ri);
-    if (idx == v.grabbedEdge)
-    {
-      grabbedR = ri;
-    }
-  }
-
-  const double h0 = minR;
-  const double lift = std::max(0.0, params.lift);
-  const double peakH = h0 + lift;
-  const double across = std::max(0.0, params.across);
-
-  const double thetaDrag =
-    grabbedR > 1e-9 ? std::acos(std::clamp(1.0 - across / grabbedR, 0.0, 1.0)) : 0.0;
-  const double theta = std::clamp(
-    thetaDrag + params.rollAngle
-      + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
-    0.0,
-    Quarter);
-
-  EdgeSweepResult result;
-  result.kind = EdgeSweepKind::Dome;
-  result.angle = theta;
-  result.height = peakH * std::sin(theta);
-
-  if (theta <= 1e-9)
-  {
-    result.angle = 0.0;
-    result.height = 0.0;
-    return result;
-  }
 
   // Snap the base/peak axis onto the face plane when the snapped point remains strictly
   // inside every face edge; otherwise keep the exact face centroid.
@@ -1409,6 +1508,38 @@ Result<EdgeSweepResult> buildDome(
     {
       baseCenter = cProj;
     }
+  }
+
+  // Compute h0 from ALL face edges relative to baseCenter so sweeping 1 edge at a time on
+  // irregular 5+ polygons always produces panels meeting at the exact same peak height.
+  double minR = std::numeric_limits<double>::max();
+  for (size_t idx = 0u; idx < m; ++idx)
+  {
+    const vm::vec3d& q0 = input.face[idx];
+    const vm::vec3d& q1 = input.face[(idx + 1u) % m];
+    const vm::vec3d edgeDir = vm::normalize(q1 - q0);
+    const double ri = vm::length(vm::cross(baseCenter - q0, edgeDir));
+    minR = std::min(minR, ri);
+  }
+
+  const double grabbedR = vm::length(vm::cross(v.centroid - v.s0, v.e));
+  const double h0 = minR;
+  const double lift = std::max(0.0, params.lift);
+  const double peakH = h0 + lift;
+  const double across = std::max(0.0, params.across);
+
+  const double thetaDrag =
+    grabbedR > 1e-9 ? std::acos(std::clamp(1.0 - across / grabbedR, 0.0, 1.0)) : 0.0;
+  const double theta = std::clamp(thetaDrag + resolveRollOffset(params, steps), 0.0, Quarter);
+
+  EdgeSweepResult result;
+  result.kind = EdgeSweepKind::Dome;
+
+  if (theta <= 1e-9)
+  {
+    result.angle = 0.0;
+    result.height = 0.0;
+    return result;
   }
 
   // Keep per-point snapping when every rib stays inside its vertical plane and inside
@@ -1481,6 +1612,7 @@ Result<EdgeSweepResult> buildDome(
     }
   }
 
+  double maxBuiltPhi = 0.0;
   if (usePerPointDomeSnap)
   {
     for (const size_t idx : input.edges)
@@ -1494,6 +1626,7 @@ Result<EdgeSweepResult> buildDome(
       pts.push_back(q1);
       pts.push_back(baseCenter);
 
+      double panelBuiltPhi = 0.0;
       for (int j = 1; j <= nSlices; ++j)
       {
         const double phi = theta * static_cast<double>(j) / static_cast<double>(nSlices);
@@ -1509,11 +1642,17 @@ Result<EdgeSweepResult> buildDome(
         }
         pts.push_back(sp0);
         pts.push_back(sp1);
+        panelBuiltPhi = std::max(panelBuiltPhi, phi);
       }
 
       const vm::vec3d panelE = vm::normalize(q1 - q0);
       const vm::vec3d panelA = vm::normalize(vm::cross(v.normal, panelE));
+      const size_t beforePanel = result.brushes.size();
       addCandidateBrush(pts, panelE, panelA, v.normal, result);
+      if (result.brushes.size() > beforePanel)
+      {
+        maxBuiltPhi = std::max(maxBuiltPhi, panelBuiltPhi);
+      }
     }
   }
   else
@@ -1530,7 +1669,13 @@ Result<EdgeSweepResult> buildDome(
         ? std::max(0.0, snapCoord(faceN + peakH * std::sin(theta), params.gridSize) - faceN)
         : peakH * std::sin(theta);
 
-    std::vector<std::pair<double, double>> ribProfile;
+    struct RibEntry
+    {
+      double oneMinusCos;
+      double h;
+      double phi;
+    };
+    std::vector<RibEntry> ribProfile;
     ribProfile.reserve(static_cast<size_t>(nSlices));
     for (int j = 1; j <= nSlices; ++j)
     {
@@ -1560,15 +1705,16 @@ Result<EdgeSweepResult> buildDome(
           }
         }
         if (
-          !ribProfile.empty() && std::abs(ribProfile.back().second - h) <= 1e-6
-          && std::abs(ribProfile.back().first - oneMinusCos) <= 1e-6)
+          !ribProfile.empty() && std::abs(ribProfile.back().h - h) <= 1e-6
+          && std::abs(ribProfile.back().oneMinusCos - oneMinusCos) <= 1e-6)
         {
           continue;
         }
       }
-      ribProfile.emplace_back(oneMinusCos, h);
+      ribProfile.push_back(RibEntry{oneMinusCos, h, phi});
     }
 
+    const double profileMaxPhi = ribProfile.empty() ? 0.0 : ribProfile.back().phi;
     for (const size_t idx : input.edges)
     {
       const vm::vec3d& q0 = input.face[idx];
@@ -1580,30 +1726,25 @@ Result<EdgeSweepResult> buildDome(
       pts.push_back(q1);
       pts.push_back(baseCenter);
 
-      for (const auto& [oneMinusCos, h] : ribProfile)
+      for (const auto& entry : ribProfile)
       {
-        pts.push_back(q0 + (baseCenter - q0) * oneMinusCos + v.normal * h);
-        pts.push_back(q1 + (baseCenter - q1) * oneMinusCos + v.normal * h);
+        pts.push_back(q0 + (baseCenter - q0) * entry.oneMinusCos + v.normal * entry.h);
+        pts.push_back(q1 + (baseCenter - q1) * entry.oneMinusCos + v.normal * entry.h);
       }
 
       const vm::vec3d panelE = vm::normalize(q1 - q0);
       const vm::vec3d panelA = vm::normalize(vm::cross(v.normal, panelE));
+      const size_t beforePanel = result.brushes.size();
       addCandidateBrush(pts, panelE, panelA, v.normal, result);
+      if (result.brushes.size() > beforePanel)
+      {
+        maxBuiltPhi = std::max(maxBuiltPhi, profileMaxPhi);
+      }
     }
   }
 
-  if (params.gridSize > 0.0)
-  {
-    double maxBuiltHeight = 0.0;
-    for (const auto& brushPts : result.brushes)
-    {
-      for (const auto& p : brushPts)
-      {
-        maxBuiltHeight = std::max(maxBuiltHeight, vm::dot(p - baseCenter, v.normal));
-      }
-    }
-    result.height = result.brushes.empty() ? 0.0 : maxBuiltHeight;
-  }
+  result.angle = result.brushes.empty() ? 0.0 : maxBuiltPhi;
+  result.height = computeBuiltHeight(result.brushes, baseCenter, v.normal);
 
   return result;
 }

@@ -40,6 +40,7 @@
 #include "vm/bbox.h"
 #include "vm/constants.h"
 #include "vm/distance.h"
+#include "vm/mat.h"
 #include "vm/ray.h"
 #include "vm/segment.h"
 #include "vm/vec.h"
@@ -60,7 +61,10 @@ namespace
 
 constexpr double EdgeMatchEps = 0.05;
 constexpr float FaceDisambigPx = 4.0f;
+constexpr float AltLiftThresholdPx = 3.0f;
 constexpr double GrazingSin = 0.25881904510252074; // sin(15 deg)
+constexpr double RelaxedMinDenom = 0.05;
+constexpr double MinFaceDisambigDot = 0.2;
 
 bool segmentsMatch(const vm::segment3d& lhs, const vm::segment3d& rhs)
 {
@@ -273,7 +277,9 @@ private:
   double m_rollAngle = 0.0;
   float m_scrollAccumulator = 0.0f;
 
+  bool m_altHeld = false;
   bool m_inAltLift = false;
+  vm::vec2f m_altAnchorPos{0.0f, 0.0f};
   double m_altLiftOffset = 0.0;
   double m_faceAcrossOffset = 0.0;
 
@@ -295,12 +301,20 @@ public:
     , m_cursorPos{inputState.mouseX(), inputState.mouseY()}
     , m_candidates{std::move(candidates)}
     , m_frame{std::move(initialFrame)}
-    , m_inAltLift{inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt)}
+    , m_altHeld{inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt)}
+    , m_inAltLift{false}
+    , m_altAnchorPos{inputState.mouseX(), inputState.mouseY()}
   {
     const std::optional<size_t> initialFace =
       m_frame ? std::optional<size_t>{m_frame->faceIndex} : std::nullopt;
     m_tool.beginDrag(m_grabbedEdge, initialFace);
+    if (m_altHeld && m_frame && m_frame->mode == MeasureMode::FacePlane)
+    {
+      anchorAltLiftOffset(inputState);
+    }
   }
+
+  bool needsPickResult() const override { return false; }
 
   void modifierKeyChange(const InputState& inputState) override
   {
@@ -377,7 +391,7 @@ public:
     const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
     if (!m_frame)
     {
-      if (!altDown && m_tool.selectedEdgeCount() == 1u)
+      if (!altDown && m_tool.selectedEdgeCount() == 1u && allCandidatesAreBend())
       {
         m_tool.setSteps(m_tool.steps() + notchDelta);
       }
@@ -392,16 +406,14 @@ public:
 
     const double quarter = vm::Cd::half_pi();
     const double stepAngle = quarter / static_cast<double>(std::max(1, m_tool.steps()));
-    const double effectiveReach =
-      m_frame->kind == mdl::EdgeSweepKind::Bend
-        ? (m_frame->reach + m_lift)
-        : m_frame->reach;
     const double thetaDrag =
-      effectiveReach > 1e-9
-        ? (m_across <= effectiveReach
-             ? std::acos(std::clamp(1.0 - m_across / effectiveReach, 0.0, 1.0))
-             : quarter)
-        : 0.0;
+      m_frame->kind == mdl::EdgeSweepKind::Bend
+        ? (m_across > 1e-9 ? quarter : 0.0)
+        : (m_frame->reach > 1e-9
+             ? (m_across <= m_frame->reach
+                  ? std::acos(std::clamp(1.0 - m_across / m_frame->reach, 0.0, 1.0))
+                  : quarter)
+             : 0.0);
     const double minRoll = -thetaDrag;
     const double maxRoll = quarter - thetaDrag;
     const double clampedBefore = std::clamp(m_rollAngle, minRoll, maxRoll);
@@ -423,6 +435,17 @@ public:
     {
       m_rollNotches = 0;
     }
+
+    if (altDown)
+    {
+      m_inAltLift = false;
+      m_altAnchorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
+      if (m_frame->mode == MeasureMode::FacePlane)
+      {
+        anchorAltLiftOffset(inputState);
+      }
+    }
+
     m_tool.updateDrag(m_across, m_lift, m_rollNotches, m_rollAngle);
   }
 
@@ -467,6 +490,48 @@ public:
   }
 
 private:
+  bool allCandidatesAreBend() const
+  {
+    if (m_candidates.empty() || !m_grabbedEdge.brushNode)
+    {
+      return false;
+    }
+    for (const auto& cand : m_candidates)
+    {
+      const auto input =
+        m_tool.buildSweepInput(m_grabbedEdge.brushNode, cand.faceIndex, m_grabbedEdge);
+      if (!input || mdl::edgeSweepKind(*input) != mdl::EdgeSweepKind::Bend)
+      {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  vm::vec3d verticalPlaneNormalForLift(const InputState& inputState) const
+  {
+    const vm::vec3d camDir = vm::vec3d{inputState.camera().direction()};
+    const vm::vec3d horiz = camDir - m_frame->n * vm::dot(camDir, m_frame->n);
+    if (vm::squared_length(horiz) > 1e-6)
+    {
+      return vm::normalize(horiz);
+    }
+    return m_frame->a;
+  }
+
+  void anchorAltLiftOffset(const InputState& inputState)
+  {
+    const auto planeN = verticalPlaneNormalForLift(inputState);
+    if (const auto hit = intersectPlane(inputState, planeN, RelaxedMinDenom))
+    {
+      m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
+    }
+    else
+    {
+      m_altLiftOffset = 0.0;
+    }
+  }
+
   bool tryResolveFaceFromMovement(const InputState& inputState)
   {
     if (m_candidates.empty())
@@ -486,18 +551,41 @@ private:
       vm::normalize(vm::vec2d{static_cast<double>(dx), -static_cast<double>(dy)});
 
     const auto& cam = inputState.camera();
-    const vm::vec3f gProj = cam.project(vm::vec3f{m_grabPoint});
+    const vm::mat4x4d vpMat =
+      vm::mat4x4d{cam.projectionMatrix()} * vm::mat4x4d{cam.viewMatrix()};
+    const auto& vp = cam.viewport();
+    const double halfW = 0.5 * static_cast<double>(vp.width);
+    const double halfH = 0.5 * static_cast<double>(vp.height);
+    const vm::vec4d c0 = vpMat * vm::vec4d{m_grabPoint, 1.0};
+    const bool useDoubleDeriv = std::abs(c0.w()) > 1e-9;
+    const vm::vec3f gProj = useDoubleDeriv ? vm::vec3f{0.0f, 0.0f, 0.0f}
+                                           : cam.project(vm::vec3f{m_grabPoint});
 
     size_t bestFace = m_candidates.front().faceIndex;
     double bestScore = -std::numeric_limits<double>::infinity();
 
     for (const auto& cand : m_candidates)
     {
-      const vm::vec3f tipProj = cam.project(vm::vec3f{m_grabPoint + cand.inward});
-      const vm::vec2d screenA{
-        static_cast<double>(tipProj.x() - gProj.x()),
-        static_cast<double>(tipProj.y() - gProj.y()),
-      };
+      vm::vec2d screenA{0.0, 0.0};
+      if (useDoubleDeriv)
+      {
+        const vm::vec4d dc = vpMat * vm::vec4d{cand.inward, 0.0};
+        const double invW2 = 1.0 / (c0.w() * c0.w());
+        screenA = vm::vec2d{
+          halfW * (dc.x() * c0.w() - c0.x() * dc.w()) * invW2,
+          halfH * (dc.y() * c0.w() - c0.y() * dc.w()) * invW2,
+        };
+      }
+      else
+      {
+        const vm::vec3f tipProj =
+          cam.project(vm::vec3f{m_grabPoint + cand.inward * 16.0});
+        screenA = vm::vec2d{
+          static_cast<double>(tipProj.x() - gProj.x()),
+          static_cast<double>(tipProj.y() - gProj.y()),
+        };
+      }
+
       const double len = vm::length(screenA);
       const double score = len > 1e-6 ? vm::dot(screenA / len, moveDir) : -2.0;
       if (score > bestScore)
@@ -507,10 +595,22 @@ private:
       }
     }
 
+    if (bestScore <= MinFaceDisambigDot)
+    {
+      return false;
+    }
+
     m_frame = makeFaceFrame(m_tool, m_grabbedEdge, bestFace, m_pressRayDir);
     if (!m_frame)
     {
       return false;
+    }
+
+    if (m_altHeld && m_frame->mode == MeasureMode::FacePlane)
+    {
+      m_inAltLift = false;
+      m_altAnchorPos = m_cursorPos;
+      anchorAltLiftOffset(inputState);
     }
 
     m_tool.setDragFaceIndex(m_frame->faceIndex);
@@ -524,7 +624,7 @@ private:
       return GrazingSin;
     }
     const double pressDotN = std::abs(vm::dot(vm::normalize(m_pressRayDir), m_frame->n));
-    return pressDotN >= GrazingSin ? GrazingSin : std::max(0.05, pressDotN * 0.5);
+    return pressDotN >= GrazingSin ? GrazingSin : std::max(RelaxedMinDenom, pressDotN * 0.5);
   }
 
   std::optional<vm::vec3d> intersectPlane(
@@ -553,11 +653,13 @@ private:
   {
     const bool altDown =
       inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
-    if (altDown == m_inAltLift)
+    if (altDown == m_altHeld)
     {
       return;
     }
-    m_inAltLift = altDown;
+    m_altHeld = altDown;
+    m_inAltLift = false;
+    m_altAnchorPos = vm::vec2f{inputState.mouseX(), inputState.mouseY()};
 
     if (!m_tool.dragging() || !m_frame || m_frame->mode != MeasureMode::FacePlane)
     {
@@ -566,14 +668,7 @@ private:
 
     if (altDown)
     {
-      if (const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin))
-      {
-        m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
-      }
-      else
-      {
-        m_altLiftOffset = 0.0;
-      }
+      anchorAltLiftOffset(inputState);
     }
     else
     {
@@ -612,7 +707,7 @@ private:
     switch (m_frame->mode)
     {
     case MeasureMode::CrossSection: {
-      const auto hit = intersectPlane(inputState, m_frame->e, GrazingSin);
+      const auto hit = intersectPlane(inputState, m_frame->e, RelaxedMinDenom);
       if (!hit)
       {
         return;
@@ -624,9 +719,21 @@ private:
     }
     case MeasureMode::FacePlane: {
       syncAltLiftMode(inputState);
-      if (m_inAltLift)
+      if (m_altHeld)
       {
-        const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin);
+        if (!m_inAltLift)
+        {
+          const float moved = std::hypot(
+            inputState.mouseX() - m_altAnchorPos.x(),
+            inputState.mouseY() - m_altAnchorPos.y());
+          if (moved < AltLiftThresholdPx)
+          {
+            return;
+          }
+          m_inAltLift = true;
+        }
+        const auto planeN = verticalPlaneNormalForLift(inputState);
+        const auto hit = intersectPlane(inputState, planeN, RelaxedMinDenom);
         if (!hit)
         {
           return;
@@ -649,13 +756,14 @@ private:
       break;
     }
     case MeasureMode::VerticalPlane: {
-      const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin);
+      const auto planeN = verticalPlaneNormalForLift(inputState);
+      const auto hit = intersectPlane(inputState, planeN, RelaxedMinDenom);
       if (!hit)
       {
         return;
       }
-      m_across = 0.0;
       m_lift = clampAndSnap(vm::dot(*hit - m_grabPoint, m_frame->n));
+      m_across = (m_lift > 0.0) ? m_frame->reach : 0.0;
       break;
     }
     }
@@ -715,7 +823,7 @@ bool SweepToolController::mouseClick(const InputState& inputState)
   const auto& hit = inputState.pickResult().first(type(SweepTool::BrushEdgeHitType));
   if (!hit.isMatch())
   {
-    if (!toggle)
+    if (!toggle && m_tool.hasSelectedEdges())
     {
       m_tool.clearSelection();
       return true;
