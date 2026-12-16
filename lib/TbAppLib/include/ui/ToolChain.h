@@ -63,6 +63,7 @@ public:
   bool mouseClick(const InputState& inputState);
   bool mouseDoubleClick(const InputState& inputState);
   void mouseScroll(const InputState& inputState);
+  bool consumeMouseScroll(const InputState& inputState);
   void mouseMove(const InputState& inputState);
 
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState);

@@ -46,6 +46,7 @@ private:
   mutable vm::axis::type m_extrusionAxis = vm::axis::z;
   mutable double m_preferredSign = 1.0;
   vm::vec3d m_initialStairDragDirection;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawShapeDragDelegate(
@@ -149,6 +150,39 @@ public:
     }
 
     return std::nullopt;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState& dragState) override
+  {
+    const auto kind = m_tool.currentExtensionKind();
+    if (!hasScrollInput(inputState))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    if (
+      inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt)
+      || !drawShapeAcceptsScroll(kind, shiftDown))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (
+      delta != 0
+      && applyDrawShapeScroll(
+        m_tool.extensionManager().parameters(), kind, m_tool.grid(), delta, shiftDown))
+    {
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.extensionManager().parameters().setStairDragDirection(
+          vm::step(dragState.initialHandlePosition, dragState.currentHandlePosition));
+        m_tool.update(currentBounds);
+        m_tool.refreshViews();
+      }
+    }
   }
 
   void render(
@@ -349,6 +383,36 @@ bool DrawShapeToolController2D::mouseClick(const InputState& inputState)
 bool DrawShapeToolController2D::mouseDoubleClick(const InputState& inputState)
 {
   return m_tool.handleShapeVolumeMouseDoubleClick(inputState);
+}
+
+bool DrawShapeToolController2D::consumeMouseScroll(const InputState& inputState)
+{
+  if (!m_tool.active() || !m_tool.hasPendingShapeVolume() || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  const auto kind = m_tool.currentExtensionKind();
+  const bool shiftDown = inputState.modifierKeysPressed(ModifierKeys::Shift);
+  const bool noMod = inputState.modifierKeysPressed(ModifierKeys::None);
+  if ((!shiftDown && !noMod) || !drawShapeAcceptsScroll(kind, shiftDown))
+  {
+    return false;
+  }
+
+  const int delta = m_scrollAccumulator.consume(inputState);
+  if (
+    delta != 0
+    && applyDrawShapeScroll(
+      m_tool.extensionManager().parameters(), kind, m_tool.grid(), delta, shiftDown))
+  {
+    if (const auto& pending = m_tool.pendingShapeVolume())
+    {
+      m_tool.update(pending->currentBounds);
+      refreshViews();
+    }
+  }
+  return true;
 }
 
 std::unique_ptr<GestureTracker> DrawShapeToolController2D::acceptMouseDrag(

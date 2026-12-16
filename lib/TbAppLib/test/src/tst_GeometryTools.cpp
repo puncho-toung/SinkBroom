@@ -67,6 +67,9 @@
 #include "ui/BendToolController.h"
 #include "ui/BevelTool.h"
 #include "ui/BevelToolController.h"
+#include "ui/DrawShapeTool.h"
+#include "ui/DrawShapeToolController2D.h"
+#include "ui/DrawShapeToolController3D.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
@@ -76,6 +79,7 @@
 #include "ui/MapDocumentFixture.h"
 #include "ui/PickRequest.h"
 #include "ui/ScaleTool.h"
+#include "ui/ScrollUtils.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/TwistTool.h"
@@ -278,6 +282,10 @@ TEST_CASE("GeometryTools.BevelToolShiftClick2DPickAndBevelAll")
 
   SECTION("Shift+click consumes click even at radius 0 and applies preloaded bevel in 1 undo step")
   {
+    // Default bevel preset is 1 face at 8u
+    CHECK(tool.segments() == 1);
+    CHECK(tool.radius() == Catch::Approx(8.0));
+
     const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
 
     InputState shiftClick{100.0f, 100.0f};
@@ -289,6 +297,7 @@ TEST_CASE("GeometryTools.BevelToolShiftClick2DPickAndBevelAll")
     shiftClick.setPickResult(std::move(pr));
 
     // At radius 0, click is still consumed (preventing SelectionTool face conversion)
+    tool.setRadius(0.0);
     CHECK(controller.mouseClick(shiftClick));
     CHECK(cubeNode->brush().faceCount() == 6u);
 
@@ -2757,6 +2766,648 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       }
       pTool.deactivate();
     }
+  }
+}
+
+TEST_CASE("GeometryTools.UniversalMouseScrollControls")
+{
+  auto makeScrollInput = [](
+                           const float scrollY,
+                           const ModifierKeyState mods = ModifierKeys::None,
+                           const float scrollX = 0.0f,
+                           const float linesPerStep = 3.0f) {
+    InputState st{100.0f, 100.0f};
+    st.setModifierKeys(mods);
+    st.scroll(ScrollSource::Mouse, scrollX, scrollY, linesPerStep);
+    return st;
+  };
+
+  SECTION("ScrollNotchAccumulator normalizes wheel steps, reverses cleanly, and falls back to scrollX with Shift/Alt")
+  {
+    ScrollNotchAccumulator acc;
+    CHECK(acc.consume(makeScrollInput(3.0f)) == 1);
+    CHECK(acc.consume(makeScrollInput(-3.0f)) == -1);
+    CHECK(acc.consume(makeScrollInput(1.5f)) == 0);
+    CHECK(acc.consume(makeScrollInput(1.5f)) == 1);
+
+    // Sign reversal resets partial positive accumulation
+    CHECK(acc.consume(makeScrollInput(1.5f)) == 0);
+    CHECK(acc.consume(makeScrollInput(-1.5f)) == 0);
+    CHECK(acc.consume(makeScrollInput(-1.5f)) == -1);
+
+    // OS horizontal wheel swap when Shift or Alt is held
+    CHECK(acc.consume(makeScrollInput(0.0f, ModifierKeys::Shift, 3.0f)) == 1);
+    CHECK(acc.consume(makeScrollInput(0.0f, ModifierKeys::Alt, -3.0f)) == -1);
+    CHECK(acc.consume(makeScrollInput(0.0f, ModifierKeys::None, 3.0f)) == 0);
+
+    acc.reset();
+    CHECK(acc.consume(makeScrollInput(0.0f)) == 0);
+  }
+
+  SECTION("BevelTool default is 1 segment at 8u and scroll controls Segments and Shift+Scroll controls Radius")
+  {
+    auto fixture = MapDocumentFixture{};
+    auto& document = fixture.create();
+    auto& map = document.map();
+    map.grid().setSize(3); // 8-unit grid
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode}}});
+    mdl::selectNodes(map, {brushNode});
+
+    BevelTool tool{document};
+    BevelToolController controller{tool};
+    REQUIRE(tool.activate());
+
+    CHECK(tool.segments() == 1);
+    CHECK(tool.radius() == Catch::Approx(8.0));
+
+    // Outside drag with no edges selected: plain scroll is NOT consumed; Shift+Scroll adjusts preloaded radius
+    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.segments() == 1);
+
+    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.radius() == Catch::Approx(16.0));
+
+    // Horizontal OS-swapped Shift+Scroll also adjusts preloaded radius
+    CHECK(controller.consumeMouseScroll(makeScrollInput(0.0f, ModifierKeys::Shift, 3.0f)));
+    CHECK(tool.radius() == Catch::Approx(24.0));
+
+    // Outside drag with edge selected: plain scroll adjusts segments and builds preview
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    tool.selectEdge(brushNode, edge, false);
+    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.segments() == 2);
+    CHECK(tool.hasPreview());
+
+    CHECK(controller.consumeMouseScroll(makeScrollInput(-3.0f, ModifierKeys::Shift)));
+    CHECK(tool.radius() == Catch::Approx(16.0));
+
+    // During drag: plain scroll adjusts dragSegments and Shift+Scroll adjusts dragRadius live
+    const gl::PerspectiveCamera cam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{128.0f, 32.0f, 160.0f},
+      vm::normalize(vm::vec3f{-80.0f, 0.0f, -96.0f}),
+      vm::vec3f{0.0f, 0.0f, 1.0f}};
+    auto makeCamInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = cam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam});
+      return st;
+    };
+
+    InputState downState = makeCamInput({64.0, 32.0, 64.0});
+    downState.mouseDown(MouseButtons::Left);
+    mdl::PickResult pr;
+    pr.addHit(mdl::Hit{
+      BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{64, 32, 64}, BevelBrushEdge{brushNode, edge}});
+    downState.setPickResult(std::move(pr));
+
+    auto tracker = controller.acceptMouseDrag(downState);
+    REQUIRE(tracker != nullptr);
+
+    InputState pullState = makeCamInput({48.0, 32.0, 64.0});
+    pullState.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(pullState));
+    const double baseDragRadius = tool.dragRadius();
+    const int baseDragSegs = tool.dragSegments();
+
+    InputState shiftScrollUp = pullState;
+    shiftScrollUp.setModifierKeys(ModifierKeys::Shift);
+    shiftScrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(shiftScrollUp);
+    CHECK(tool.dragRadius() == Catch::Approx(baseDragRadius + 8.0));
+    const int segsAfterShift = tool.dragSegments();
+
+    InputState plainScrollUp = pullState;
+    plainScrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(plainScrollUp);
+    CHECK(tool.dragSegments() == segsAfterShift + 1);
+    CHECK(tool.dragSegments() > baseDragSegs);
+    // Preloaded radius remained untouched during drag
+    CHECK(tool.radius() == Catch::Approx(16.0));
+    tracker->cancel();
+  }
+
+  SECTION("TwistToolController and BendToolController scroll adjusts Slices")
+  {
+    auto fixture = MapDocumentFixture{};
+    auto& document = fixture.create();
+    auto& map = document.map();
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{-32, -32, 0}, {32, 32, 128}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode}}});
+    mdl::selectNodes(map, {brushNode});
+
+    // TwistToolController
+    {
+      TwistTool tool{document};
+      TwistToolController3D controller{tool};
+      REQUIRE(tool.activate());
+
+      const int initialSlices = tool.slices();
+      // Without selected anchor or preview, scroll is not consumed
+      CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK(tool.slices() == initialSlices);
+
+      REQUIRE(!tool.anchors().empty());
+      tool.selectAnchor(tool.anchors().front());
+      CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK(tool.slices() == initialSlices + 1);
+      CHECK(controller.consumeMouseScroll(makeScrollInput(-3.0f)));
+      CHECK(tool.slices() == initialSlices);
+      // Shift+Scroll is not consumed by Twist
+      CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+
+      // During ring drag
+      const gl::PerspectiveCamera cam{
+        90.0f,
+        1.0f,
+        8000.0f,
+        gl::Camera::Viewport{0, 0, 800, 600},
+        vm::vec3f{128.0f, 128.0f, 192.0f},
+        vm::normalize(vm::vec3f{-128.0f, -128.0f, -128.0f}),
+        vm::vec3f{0.0f, 0.0f, 1.0f}};
+      InputState dragDown{400.0f, 300.0f};
+      dragDown.mouseDown(MouseButtons::Left);
+      dragDown.setPickRequest(PickRequest{vm::ray3d{cam.pickRay(400.0f, 300.0f)}, cam});
+      mdl::PickResult pr;
+      pr.addHit(mdl::Hit{
+        TwistTool::RingHitType, 10.0, tool.widgetCenter() + vm::vec3d{16, 0, 0}, 0});
+      dragDown.setPickResult(std::move(pr));
+
+      auto tracker = static_cast<ToolController&>(controller).acceptMouseDrag(dragDown);
+      REQUIRE(tracker != nullptr);
+      tracker->mouseScroll(makeScrollInput(3.0f));
+      CHECK(tool.slices() == initialSlices + 1);
+      tracker->cancel();
+      tool.deactivate();
+    }
+
+    // BendToolController
+    {
+      BendTool tool{document};
+      BendToolController controller{tool};
+      REQUIRE(tool.activate());
+
+      const int initialSlices = tool.slices();
+      CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+
+      tool.selectVertexHandle(vm::vec3d{32, 32, 128}, false);
+      CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK(tool.slices() == initialSlices + 1);
+      CHECK(controller.consumeMouseScroll(makeScrollInput(-3.0f)));
+      CHECK(tool.slices() == initialSlices);
+      CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+
+      // During face handle drag
+      const gl::PerspectiveCamera cam{
+        90.0f,
+        1.0f,
+        8000.0f,
+        gl::Camera::Viewport{0, 0, 800, 600},
+        vm::vec3f{160.0f, 0.0f, 128.0f},
+        vm::normalize(vm::vec3f{-160.0f, 0.0f, -64.0f}),
+        vm::vec3f{0.0f, 0.0f, 1.0f}};
+      InputState dragDown{400.0f, 300.0f};
+      dragDown.mouseDown(MouseButtons::Left);
+      dragDown.setPickRequest(PickRequest{vm::ray3d{cam.pickRay(400.0f, 300.0f)}, cam});
+      BendHandleData handleData;
+      handleData.center = vm::vec3d{0, 0, 128};
+      handleData.normal = vm::vec3d{0, 0, 1};
+      handleData.brushNode = brushNode;
+      mdl::PickResult pr;
+      pr.addHit(mdl::Hit{BendTool::FaceHandleHitType, 10.0, vm::vec3d{0, 0, 128}, handleData});
+      dragDown.setPickResult(std::move(pr));
+
+      auto tracker = controller.acceptMouseDrag(dragDown);
+      REQUIRE(tracker != nullptr);
+      tracker->mouseScroll(makeScrollInput(3.0f));
+      CHECK(tool.slices() == initialSlices + 1);
+      tracker->cancel();
+      tool.deactivate();
+    }
+  }
+
+  SECTION("InsetToolController scroll adjusts Trim Width and Shift+Scroll adjusts Trim Depth only when Full Depth is unchecked")
+  {
+    auto fixture = MapDocumentFixture{};
+    auto& document = fixture.create();
+    auto& map = document.map();
+    map.grid().setSize(3); // 8-unit grid
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode}}});
+    const auto topIdx = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
+    REQUIRE(topIdx.has_value());
+
+    InsetTool tool{document};
+    InsetToolController3D controller{tool, document};
+    REQUIRE(tool.activate());
+
+    // Without trim face, scroll is not consumed
+    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+
+    tool.setTrimFace(mdl::BrushFaceHandle{brushNode, *topIdx});
+    const double initialWidth = tool.trimWidth();
+    const double initialDepth = tool.trimDepth();
+
+    // Plain scroll adjusts Trim Width by grid step (8u)
+    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.trimWidth() == Catch::Approx(initialWidth + 8.0));
+
+    // Full Depth checked: Shift+Scroll must NOT change Trim Depth and returns false
+    tool.setTrimFullDepth(true);
+    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.trimDepth() == Catch::Approx(initialDepth));
+
+    // Full Depth unchecked: Shift+Scroll adjusts Trim Depth by grid step (8u) and returns true
+    tool.setTrimFullDepth(false);
+    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.trimDepth() == Catch::Approx(initialDepth + 8.0));
+
+    tool.deactivate();
+  }
+
+  SECTION("applyDrawShapeScroll and Brush controllers handle all brush shapes")
+  {
+    auto fixture = MapDocumentFixture{};
+    auto& document = fixture.create();
+    auto& map = document.map();
+    map.grid().setSize(3); // 8-unit grid
+    const auto& grid = map.grid();
+
+    DrawShapeToolParameters params;
+
+    // Cylinder: Wheel = Sides / ScalableCircle precision, Shift+Scroll = Axis cycle
+    params.setCircleShape(mdl::EdgeAlignedCircle{8u});
+    params.setAxis(vm::axis::z);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 1, false));
+    CHECK(std::get<mdl::EdgeAlignedCircle>(params.circleShape()).numSides == 9u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 1, true));
+    CHECK(params.axis() == vm::axis::x);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 1, true));
+    CHECK(params.axis() == vm::axis::y);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 1, true));
+    CHECK(params.axis() == vm::axis::z);
+
+    params.setCircleShape(mdl::ScalableCircle{0u});
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 1, false));
+    CHECK(std::get<mdl::ScalableCircle>(params.circleShape()).precision == 1u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cylinder, grid, 10, false));
+    CHECK(std::get<mdl::ScalableCircle>(params.circleShape()).precision == 3u);
+
+    // Cone: Wheel = Sides, Shift+Scroll = Axis
+    params.setCircleShape(mdl::VertexAlignedCircle{6u});
+    params.setAxis(vm::axis::x);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cone, grid, -1, false));
+    CHECK(std::get<mdl::VertexAlignedCircle>(params.circleShape()).numSides == 5u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cone, grid, 1, true));
+    CHECK(params.axis() == vm::axis::y);
+
+    // Arch: Wheel = Sides, Shift+Scroll = Thickness
+    params.setCircleShape(mdl::EdgeAlignedCircle{8u});
+    params.setThickness(16.0);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Arch, grid, 2, false));
+    CHECK(std::get<mdl::EdgeAlignedCircle>(params.circleShape()).numSides == 10u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Arch, grid, 1, true));
+    CHECK(params.thickness() == Catch::Approx(24.0));
+
+    // UV Sphere: Wheel = Sides, Shift+Scroll = Rings
+    params.setCircleShape(mdl::EdgeAlignedCircle{8u});
+    params.setNumRings(8u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::UvSphere, grid, 1, false));
+    CHECK(std::get<mdl::EdgeAlignedCircle>(params.circleShape()).numSides == 9u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::UvSphere, grid, 2, true));
+    CHECK(params.numRings() == 10u);
+
+    // Ico Sphere: Wheel = Accuracy (1..4)
+    params.setAccuracy(1u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::IcoSphere, grid, 1, false));
+    CHECK(params.accuracy() == 2u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::IcoSphere, grid, 10, false));
+    CHECK(params.accuracy() == 4u);
+    CHECK_FALSE(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::IcoSphere, grid, 1, true));
+
+    // Quad Sphere: Wheel = Subdivisions (1..6)
+    params.setQuadSphereSubdivisions(2u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::QuadSphere, grid, 1, false));
+    CHECK(params.quadSphereSubdivisions() == 3u);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::QuadSphere, grid, 10, false));
+    CHECK(params.quadSphereSubdivisions() == 6u);
+    CHECK_FALSE(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::QuadSphere, grid, 1, true));
+
+    // Stairs: Wheel = Step Height, Shift+Scroll = Stair Direction
+    params.setStepHeight(16.0);
+    params.setStairDirection(DrawShapeToolParameters::StairDirection::PosX);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Stairs, grid, 1, false));
+    CHECK(params.stepHeight() == Catch::Approx(24.0));
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Stairs, grid, 1, true));
+    CHECK(params.stairDirection() == DrawShapeToolParameters::StairDirection::NegX);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Stairs, grid, 1, true));
+    CHECK(params.stairDirection() == DrawShapeToolParameters::StairDirection::PosY);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Stairs, grid, 1, true));
+    CHECK(params.stairDirection() == DrawShapeToolParameters::StairDirection::NegY);
+    CHECK(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Stairs, grid, 1, true));
+    CHECK(params.stairDirection() == DrawShapeToolParameters::StairDirection::PosX);
+
+    // Cuboid: no numeric fields -> returns false
+    CHECK_FALSE(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cuboid, grid, 1, false));
+    CHECK_FALSE(applyDrawShapeScroll(params, DrawShapeToolExtensionKind::Cuboid, grid, 1, true));
+
+    // Controller integration during pending 3D volume extrusion across 2D & 3D controllers
+    const auto makePendingDraft = [&]() {
+      return makeShapeVolumeDraft(
+        vm::bbox3d{{0, 0, 0}, {64, 64, 0}},
+        vm::vec3d{64, 64, 0},
+        vm::axis::z,
+        0.0,
+        1.0,
+        100.0f,
+        100.0f,
+        grid,
+        map.worldBounds());
+    };
+
+    // AssembleBrushToolController2D & 3D
+    {
+      AssembleBrushTool tool{document};
+      AssembleBrushToolController2D ctrl2D{tool};
+      AssembleBrushToolController3D ctrl3D{tool};
+      REQUIRE(tool.activate());
+      tool.setShapeKind(DrawShapeToolExtensionKind::Arch);
+      tool.extensionManager().parameters().setCircleShape(mdl::EdgeAlignedCircle{8u});
+      tool.extensionManager().parameters().setThickness(16.0);
+
+      // Without pending volume, consumeMouseScroll returns false
+      CHECK_FALSE(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK_FALSE(static_cast<ToolController&>(ctrl3D).consumeMouseScroll(makeScrollInput(3.0f)));
+
+      tool.beginShapeVolumeExtrusion(makePendingDraft());
+      CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK(
+        std::get<mdl::EdgeAlignedCircle>(tool.extensionManager().parameters().circleShape())
+          .numSides
+        == 9u);
+      CHECK(static_cast<ToolController&>(ctrl3D).consumeMouseScroll(
+        makeScrollInput(3.0f, ModifierKeys::Shift)));
+      CHECK(tool.extensionManager().parameters().thickness() == Catch::Approx(24.0));
+      tool.cancelPendingShapeVolume();
+      tool.deactivate();
+    }
+
+    // DrawShapeToolController2D & 3D
+    {
+      DrawShapeTool tool{document};
+      DrawShapeToolController2D ctrl2D{tool, document};
+      DrawShapeToolController3D ctrl3D{tool, document};
+      tool.extensionManager().setCurrentExtensionIndex(
+        static_cast<size_t>(DrawShapeToolExtensionKind::UvSphere));
+      tool.extensionManager().parameters().setCircleShape(mdl::EdgeAlignedCircle{8u});
+      tool.extensionManager().parameters().setNumRings(8u);
+
+      CHECK_FALSE(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK_FALSE(ctrl3D.consumeMouseScroll(makeScrollInput(3.0f)));
+
+      tool.beginShapeVolumeExtrusion(makePendingDraft());
+      CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+      CHECK(
+        std::get<mdl::EdgeAlignedCircle>(tool.extensionManager().parameters().circleShape())
+          .numSides
+        == 9u);
+      CHECK(ctrl3D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+      CHECK(tool.extensionManager().parameters().numRings() == 9u);
+      tool.cancelPendingShapeVolume();
+    }
+  }
+
+  SECTION("AssemblePatchToolController handles all 10 PatchShapeKind scroll mappings")
+  {
+    auto fixture = MapDocumentFixture{};
+    auto& document = fixture.create();
+    auto& map = document.map();
+    map.grid().setSize(3); // 8-unit grid
+    const auto& grid = map.grid();
+
+    AssemblePatchTool tool{document};
+    AssemblePatchToolController2D ctrl2D{tool};
+    AssemblePatchToolController3D ctrl3D{tool};
+    REQUIRE(tool.activate());
+
+    const auto makePendingDraft = [&]() {
+      return makeShapeVolumeDraft(
+        vm::bbox3d{{0, 0, 0}, {64, 64, 0}},
+        vm::vec3d{64, 64, 0},
+        vm::axis::z,
+        0.0,
+        1.0,
+        100.0f,
+        100.0f,
+        grid,
+        map.worldBounds());
+    };
+
+    const gl::OrthographicCamera topCam{
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{32.0f, 32.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    auto make2DInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = topCam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(topCam.viewport().height) - winPt.y();
+      const vm::ray3d ray{topCam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, topCam});
+      return st;
+    };
+
+    // 1. Freeform: active while polyhedron is non-empty -> Wheel=Rows, Shift+Scroll=Cols
+    tool.setShapeKind(PatchShapeKind::Freeform);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    CHECK_FALSE(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    tool.updatePolyhedron(mdl::Polyhedron3{
+      {vm::vec3d{0, 0, 0}, vm::vec3d{64, 0, 0}, vm::vec3d{64, 64, 0}, vm::vec3d{0, 64, 0}}});
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.pointRowCount() == 5u);
+    CHECK(tool.pointColumnCount() == 3u);
+    CHECK(ctrl3D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.pointColumnCount() == 5u);
+
+    // 2. Cuboid (during drag): Wheel=Rows, Shift+Scroll=Cols
+    tool.setShapeKind(PatchShapeKind::Cuboid);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    {
+      InputState down = make2DInput({0.0, 0.0, 0.0});
+      down.mouseDown(MouseButtons::Left);
+      auto tracker = static_cast<ToolController&>(ctrl2D).acceptMouseDrag(down);
+      REQUIRE(tracker != nullptr);
+      InputState drag = make2DInput({64.0, 64.0, 0.0});
+      drag.mouseDown(MouseButtons::Left);
+      REQUIRE(tracker->update(drag));
+
+      InputState scrollUp = drag;
+      scrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(scrollUp);
+      CHECK(tool.pointRowCount() == 5u);
+      CHECK(tool.pointColumnCount() == 3u);
+
+      InputState shiftScrollUp = drag;
+      shiftScrollUp.setModifierKeys(ModifierKeys::Shift);
+      shiftScrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(shiftScrollUp);
+      CHECK(tool.pointColumnCount() == 5u);
+      tracker->cancel();
+    }
+
+    // 3. Sheet (during drag): Wheel=Rows&Cols density, Shift+Scroll=Axis cycle
+    tool.setShapeKind(PatchShapeKind::Sheet);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.extensionManager().parameters().setAxis(vm::axis::z);
+    {
+      InputState down = make2DInput({0.0, 0.0, 0.0});
+      down.mouseDown(MouseButtons::Left);
+      auto tracker = static_cast<ToolController&>(ctrl2D).acceptMouseDrag(down);
+      REQUIRE(tracker != nullptr);
+      InputState drag = make2DInput({64.0, 64.0, 0.0});
+      drag.mouseDown(MouseButtons::Left);
+      REQUIRE(tracker->update(drag));
+
+      InputState scrollUp = drag;
+      scrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(scrollUp);
+      CHECK(tool.pointRowCount() == 5u);
+      CHECK(tool.pointColumnCount() == 5u);
+
+      InputState shiftScrollUp = drag;
+      shiftScrollUp.setModifierKeys(ModifierKeys::Shift);
+      shiftScrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(shiftScrollUp);
+      CHECK(tool.extensionManager().parameters().axis() == vm::axis::x);
+      CHECK(tool.hasPreviewPatches());
+      tracker->cancel();
+    }
+
+    // 4. Cylinder (during drag): Wheel=Rows&Cols density, Shift+Scroll=Axis cycle
+    tool.setShapeKind(PatchShapeKind::Cylinder);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.extensionManager().parameters().setAxis(vm::axis::z);
+    {
+      InputState down = make2DInput({0.0, 0.0, 0.0});
+      down.mouseDown(MouseButtons::Left);
+      auto tracker = static_cast<ToolController&>(ctrl2D).acceptMouseDrag(down);
+      REQUIRE(tracker != nullptr);
+      InputState drag = make2DInput({64.0, 64.0, 0.0});
+      drag.mouseDown(MouseButtons::Left);
+      REQUIRE(tracker->update(drag));
+
+      InputState scrollUp = drag;
+      scrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(scrollUp);
+      CHECK(tool.pointRowCount() == 5u);
+      CHECK(tool.pointColumnCount() == 5u);
+
+      InputState shiftScrollUp = drag;
+      shiftScrollUp.setModifierKeys(ModifierKeys::Shift);
+      shiftScrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+      tracker->mouseScroll(shiftScrollUp);
+      CHECK(tool.extensionManager().parameters().axis() == vm::axis::x);
+      tracker->cancel();
+    }
+
+    // 5. QuadSphere (pending 3D volume): Wheel=Rows, Shift+Scroll=Cols
+    tool.setShapeKind(PatchShapeKind::QuadSphere);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.pointRowCount() == 5u);
+    CHECK(tool.pointColumnCount() == 3u);
+    CHECK(ctrl3D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.pointColumnCount() == 5u);
+    tool.cancelPendingShapeVolume();
+
+    // 6. Cone (pending 3D volume): Wheel=Rows&Cols, Shift+Scroll=Axis
+    tool.setShapeKind(PatchShapeKind::Cone);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.extensionManager().parameters().setAxis(vm::axis::x);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.pointRowCount() == 5u);
+    CHECK(tool.pointColumnCount() == 5u);
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.extensionManager().parameters().axis() == vm::axis::y);
+    tool.cancelPendingShapeVolume();
+
+    // 7. Arch (pending 3D volume): Wheel=Rows&Cols, Shift+Scroll=Thickness
+    tool.setShapeKind(PatchShapeKind::Arch);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.extensionManager().parameters().setThickness(16.0);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.pointRowCount() == 5u);
+    CHECK(tool.pointColumnCount() == 5u);
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.extensionManager().parameters().thickness() == Catch::Approx(24.0));
+    tool.cancelPendingShapeVolume();
+
+    // 8. UvSphere (pending 3D volume): Wheel=Rows&Cols, Shift+Scroll=Axis
+    tool.setShapeKind(PatchShapeKind::UvSphere);
+    tool.setPointRowCount(3u);
+    tool.setPointColumnCount(3u);
+    tool.extensionManager().parameters().setAxis(vm::axis::y);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.pointRowCount() == 5u);
+    CHECK(tool.pointColumnCount() == 5u);
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tool.extensionManager().parameters().axis() == vm::axis::z);
+    tool.cancelPendingShapeVolume();
+
+    // 9. IcoSphere (pending 3D volume): Wheel=Accuracy (1..4), Shift+Scroll returns false
+    tool.setShapeKind(PatchShapeKind::IcoSphere);
+    tool.extensionManager().parameters().setAccuracy(1u);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.extensionManager().parameters().accuracy() == 2u);
+    CHECK_FALSE(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    tool.cancelPendingShapeVolume();
+
+    // 10. Stairs (pending 3D volume): Wheel=Step Height, Shift+Scroll=Stair Direction
+    tool.setShapeKind(PatchShapeKind::Stairs);
+    tool.extensionManager().parameters().setStepHeight(16.0);
+    tool.extensionManager().parameters().setStairDirection(
+      DrawShapeToolParameters::StairDirection::PosX);
+    tool.beginShapeVolumeExtrusion(makePendingDraft());
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tool.extensionManager().parameters().stepHeight() == Catch::Approx(24.0));
+    CHECK(ctrl2D.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(
+      tool.extensionManager().parameters().stairDirection()
+      == DrawShapeToolParameters::StairDirection::NegX);
+    tool.cancelPendingShapeVolume();
+
+    tool.deactivate();
   }
 }
 

@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include "vm/vec.h"
@@ -36,6 +37,7 @@ class InsetToolController : public ToolController
 protected:
   InsetTool& m_tool;
   MapDocument& m_document;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 protected:
   InsetToolController(InsetTool& tool, MapDocument& document);
@@ -49,6 +51,7 @@ public:
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
   bool mouseClick(const InputState& inputState) override;
   bool mouseDoubleClick(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
   void render(

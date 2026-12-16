@@ -57,6 +57,11 @@ void ToolController::mouseMove(const InputState&) {}
 
 void ToolController::mouseScroll(const InputState&) {}
 
+bool ToolController::consumeMouseScroll(const InputState&)
+{
+  return false;
+}
+
 std::unique_ptr<GestureTracker> ToolController::acceptMouseDrag(const InputState&)
 {
   return nullptr;
@@ -144,6 +149,11 @@ void ToolControllerGroup::mouseMove(const InputState& inputState)
 void ToolControllerGroup::mouseScroll(const InputState& inputState)
 {
   m_chain.mouseScroll(inputState);
+}
+
+bool ToolControllerGroup::consumeMouseScroll(const InputState& inputState)
+{
+  return m_chain.consumeMouseScroll(inputState);
 }
 
 std::unique_ptr<GestureTracker> ToolControllerGroup::acceptMouseDrag(

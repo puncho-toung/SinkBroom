@@ -64,6 +64,7 @@ class BendDragDelegate : public HandleDragTrackerDelegate
 {
 private:
   BendTool& m_tool;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   explicit BendDragDelegate(BendTool& tool)
@@ -109,6 +110,19 @@ public:
   {
     m_tool.updateBend(proposedHandlePosition);
     return DragStatus::Continue;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState&) override
+  {
+    if (!inputState.modifierKeysPressed(ModifierKeys::None))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      m_tool.setSlices(m_tool.slices() + delta);
+    }
   }
 
   void end(const InputState&, const DragState&) override { m_tool.commitBend(); }
@@ -232,6 +246,24 @@ bool BendToolController::mouseClick(const InputState& inputState)
     return true;
   }
   return false;
+}
+
+bool BendToolController::consumeMouseScroll(const InputState& inputState)
+{
+  if (
+    !m_tool.active() || m_tool.dragging()
+    || (!m_tool.hasSelectedHandle() && !m_tool.hasPreview())
+    || !inputState.modifierKeysPressed(ModifierKeys::None) || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  const int delta = m_scrollAccumulator.consume(inputState);
+  if (delta != 0)
+  {
+    m_tool.setSlices(m_tool.slices() + delta);
+  }
+  return true;
 }
 
 std::unique_ptr<GestureTracker> BendToolController::acceptMouseDrag(

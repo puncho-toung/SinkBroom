@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include "vm/vec.h"
@@ -39,9 +40,12 @@ private:
   MapDocument& m_document;
 
   vm::vec3d m_initialPoint;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawShapeToolController3D(DrawShapeTool& tool, MapDocument& document);
+
+  bool consumeMouseScroll(const InputState& inputState) override;
 
 private:
   Tool& tool() override;

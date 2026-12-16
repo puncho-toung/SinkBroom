@@ -148,10 +148,29 @@ void ToolChain::mouseScroll(const InputState& inputState)
   {
     if (m_tool->toolActive())
     {
+      if (m_tool->consumeMouseScroll(inputState))
+      {
+        return;
+      }
       m_tool->mouseScroll(inputState);
     }
     m_suffix->mouseScroll(inputState);
   }
+}
+
+bool ToolChain::consumeMouseScroll(const InputState& inputState)
+{
+  contract_pre(checkInvariant());
+
+  if (chainEndsHere())
+  {
+    return false;
+  }
+  if (m_tool->toolActive() && m_tool->consumeMouseScroll(inputState))
+  {
+    return true;
+  }
+  return m_suffix->consumeMouseScroll(inputState);
 }
 
 void ToolChain::mouseMove(const InputState& inputState)

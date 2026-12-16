@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include <memory>
@@ -31,6 +32,7 @@ class BevelToolController : public ToolController
 {
 private:
   BevelTool& m_tool;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   explicit BevelToolController(BevelTool& tool);
@@ -42,6 +44,7 @@ public:
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
   bool mouseClick(const InputState& inputState) override;
   bool mouseDoubleClick(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
   void setRenderOptions(

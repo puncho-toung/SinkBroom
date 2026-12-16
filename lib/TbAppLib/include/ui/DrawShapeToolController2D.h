@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include <memory>
@@ -34,9 +35,12 @@ class DrawShapeToolController2D : public ToolController
 private:
   DrawShapeTool& m_tool;
   MapDocument& m_document;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawShapeToolController2D(DrawShapeTool& tool, MapDocument& document);
+
+  bool consumeMouseScroll(const InputState& inputState) override;
 
 private:
   Tool& tool() override;

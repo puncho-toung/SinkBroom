@@ -389,9 +389,10 @@ private:
   const gl::Camera* m_dragCamera = nullptr;
   vm::vec2f m_cursorPos{0.0f, 0.0f};
   double m_currentRadius = 0.0;
+  double m_wheelRadiusOffset = 0.0;
   int m_autoSteps = BevelTool::MinSegments;
   int m_wheelStepOffset = 0;
-  float m_scrollAccumulator = 0.0f;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   BevelGestureTracker(
@@ -417,8 +418,9 @@ public:
 
     const double rawRadius = computeRawRadius(
       m_frame, inputState.pickRay(), inputState.camera().orthographicProjection());
-    m_currentRadius =
+    const double dragRadius =
       quantizeDragRadius(rawRadius, m_tool.snapToGrid(), m_tool.gridStep());
+    m_currentRadius = std::clamp(dragRadius + m_wheelRadiusOffset, 0.0, 4096.0);
     m_autoSteps =
       computeAutoSteps(m_currentRadius, m_frame.arcPerUnitRadius, m_tool.gridStep());
 
@@ -435,41 +437,24 @@ public:
       return;
     }
 
-    float rawScroll = inputState.scrollY();
-    if (rawScroll == 0.0f && inputState.modifierKeysDown(ModifierKeys::Alt))
-    {
-      rawScroll = inputState.scrollX();
-    }
-    if (rawScroll == 0.0f)
+    const int notchDelta = m_scrollAccumulator.consume(inputState);
+    if (notchDelta == 0)
     {
       return;
     }
 
-    const float linesPerNotch = std::max(1.0f, inputState.scrollLinesPerStep());
-    const float notches = rawScroll / linesPerNotch;
-    if (
-      (m_scrollAccumulator > 0.0f && notches < 0.0f)
-      || (m_scrollAccumulator < 0.0f && notches > 0.0f))
+    if (inputState.modifierKeysDown(ModifierKeys::Shift))
     {
-      m_scrollAccumulator = 0.0f;
-    }
-    m_scrollAccumulator += notches;
-
-    constexpr float Eps = 1e-4f;
-    int notchDelta = 0;
-    if (m_scrollAccumulator >= 1.0f - Eps)
-    {
-      notchDelta = static_cast<int>(std::floor(m_scrollAccumulator + Eps));
-      m_scrollAccumulator -= static_cast<float>(notchDelta);
-    }
-    else if (m_scrollAccumulator <= -1.0f + Eps)
-    {
-      notchDelta = -static_cast<int>(std::floor(-m_scrollAccumulator + Eps));
-      m_scrollAccumulator -= static_cast<float>(notchDelta);
-    }
-
-    if (notchDelta == 0)
-    {
+      const double step = std::max(1.0, m_tool.gridStep());
+      const double nextRadius = std::clamp(
+        m_currentRadius + static_cast<double>(notchDelta) * step, 0.0, 4096.0);
+      m_wheelRadiusOffset += nextRadius - m_currentRadius;
+      m_currentRadius = nextRadius;
+      m_autoSteps =
+        computeAutoSteps(m_currentRadius, m_frame.arcPerUnitRadius, m_tool.gridStep());
+      const int effectiveSteps = std::clamp(
+        m_autoSteps + m_wheelStepOffset, BevelTool::MinSegments, BevelTool::MaxSegments);
+      m_tool.updateDrag(effectiveSteps, m_currentRadius);
       return;
     }
 
@@ -683,6 +668,46 @@ bool BevelToolController::mouseDoubleClick(const InputState& inputState)
   {
     return mouseClick(inputState);
   }
+  return false;
+}
+
+bool BevelToolController::consumeMouseScroll(const InputState& inputState)
+{
+  if (!m_tool.active() || m_tool.dragging() || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      const double step = std::max(1.0, m_tool.gridStep());
+      m_tool.setRadius(
+        std::clamp(m_tool.radius() + static_cast<double>(delta) * step, 0.0, 4096.0));
+      if (m_tool.hasSelectedEdges() && !m_tool.hasPreview() && m_tool.radius() > 1e-4)
+      {
+        m_tool.updatePreview();
+      }
+    }
+    return true;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::None) && m_tool.hasSelectedEdges())
+  {
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      m_tool.setSegments(m_tool.segments() + delta);
+      if (!m_tool.hasPreview() && m_tool.radius() > 1e-4)
+      {
+        m_tool.updatePreview();
+      }
+    }
+    return true;
+  }
+
   return false;
 }
 

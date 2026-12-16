@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include <memory>
@@ -31,9 +32,12 @@ class AssembleBrushToolController2D : public ToolController
 {
 private:
   AssembleBrushTool& m_tool;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   explicit AssembleBrushToolController2D(AssembleBrushTool& tool);
+
+  bool consumeMouseScroll(const InputState& inputState) override;
 
 private:
   Tool& tool() override;

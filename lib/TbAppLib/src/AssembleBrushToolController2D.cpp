@@ -75,6 +75,7 @@ private:
   mutable vm::axis::type m_extrusionAxis = vm::axis::z;
   mutable double m_preferredSign = 1.0;
   vm::vec3d m_initialStairDragDirection;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawBrushShape2DDelegate(
@@ -184,6 +185,39 @@ public:
       m_tool.refreshViews();
     }
     return std::nullopt;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState& dragState) override
+  {
+    const auto kind = m_tool.shapeKind();
+    if (!kind || !hasScrollInput(inputState))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    if (
+      inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt)
+      || !drawShapeAcceptsScroll(*kind, shiftDown))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (
+      delta != 0
+      && applyDrawShapeScroll(
+        m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown))
+    {
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.extensionManager().parameters().setStairDragDirection(
+          vm::step(dragState.initialHandlePosition, dragState.currentHandlePosition));
+        m_tool.updateShapePreview(currentBounds);
+        m_tool.refreshViews();
+      }
+    }
   }
 
 private:
@@ -478,6 +512,38 @@ bool AssembleBrushToolController2D::mouseClick(const InputState& inputState)
 bool AssembleBrushToolController2D::mouseDoubleClick(const InputState& inputState)
 {
   return m_tool.handleShapeVolumeMouseDoubleClick(inputState);
+}
+
+bool AssembleBrushToolController2D::consumeMouseScroll(const InputState& inputState)
+{
+  const auto kind = m_tool.shapeKind();
+  if (
+    !m_tool.active() || !m_tool.hasPendingShapeVolume() || !kind
+    || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  const bool shiftDown = inputState.modifierKeysPressed(ModifierKeys::Shift);
+  const bool noMod = inputState.modifierKeysPressed(ModifierKeys::None);
+  if ((!shiftDown && !noMod) || !drawShapeAcceptsScroll(*kind, shiftDown))
+  {
+    return false;
+  }
+
+  const int delta = m_scrollAccumulator.consume(inputState);
+  if (
+    delta != 0
+    && applyDrawShapeScroll(
+      m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown))
+  {
+    if (const auto& pending = m_tool.pendingShapeVolume())
+    {
+      m_tool.updateShapePreview(pending->currentBounds);
+      refreshViews();
+    }
+  }
+  return true;
 }
 
 std::unique_ptr<GestureTracker> AssembleBrushToolController2D::acceptMouseDrag(

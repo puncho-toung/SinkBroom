@@ -78,6 +78,7 @@ private:
   float m_startMouseX = 0.0f;
   float m_startMouseY = 0.0f;
   vm::vec2d m_dragDirScreen{1.0, 0.0};
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   TwistAnchorDragTracker(
@@ -129,6 +130,19 @@ public:
     return true;
   }
 
+  void mouseScroll(const InputState& inputState) override
+  {
+    if (!inputState.modifierKeysPressed(ModifierKeys::None))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      m_tool.setSlices(m_tool.slices() + delta);
+    }
+  }
+
   void end(const InputState&) override
   {
     if (!m_tool.commitTwist())
@@ -159,6 +173,7 @@ private:
   vm::vec3d m_prevDir;
   double m_baseAngle = 0.0;
   double m_rawAccumulated = 0.0;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   TwistSingleRingDragTracker(
@@ -210,6 +225,19 @@ public:
 
     m_tool.applyTwistDrag(targetAngle);
     return true;
+  }
+
+  void mouseScroll(const InputState& inputState) override
+  {
+    if (!inputState.modifierKeysPressed(ModifierKeys::None))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      m_tool.setSlices(m_tool.slices() + delta);
+    }
   }
 
   void end(const InputState&) override { m_tool.commitTwist(); }
@@ -271,6 +299,24 @@ bool TwistToolController::mouseClick(const InputState& inputState)
   }
 
   return false;
+}
+
+bool TwistToolController::consumeMouseScroll(const InputState& inputState)
+{
+  if (
+    !m_tool.active() || m_tool.dragging()
+    || (!m_tool.hasPreview() && !m_tool.selectedAnchor().has_value())
+    || !inputState.modifierKeysPressed(ModifierKeys::None) || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  const int delta = m_scrollAccumulator.consume(inputState);
+  if (delta != 0)
+  {
+    m_tool.setSlices(m_tool.slices() + delta);
+  }
+  return true;
 }
 
 std::unique_ptr<GestureTracker> TwistToolController::acceptMouseDrag(

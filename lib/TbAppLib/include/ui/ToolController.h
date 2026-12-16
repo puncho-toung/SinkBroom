@@ -65,6 +65,7 @@ public:
   virtual bool mouseDoubleClick(const InputState& inputState);
   virtual void mouseMove(const InputState& inputState);
   virtual void mouseScroll(const InputState& inputState);
+  virtual bool consumeMouseScroll(const InputState& inputState);
 
   virtual std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState);
   virtual std::unique_ptr<GestureTracker> acceptGesture(const InputState& inputState);
@@ -110,6 +111,7 @@ public:
   bool mouseDoubleClick(const InputState& inputState) override;
   void mouseMove(const InputState& inputState) override;
   void mouseScroll(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
 
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
   std::unique_ptr<DropTracker> acceptDrop(

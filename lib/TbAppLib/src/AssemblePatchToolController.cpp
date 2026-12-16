@@ -49,6 +49,7 @@
 #include "vm/vec.h"
 #include "vm/vec_ext.h"
 
+#include <algorithm>
 #include <cmath>
 #include <optional>
 #include <vector>
@@ -87,6 +88,154 @@ vm::plane3d workingPlane3D(const AssemblePatchTool& tool)
   return vm::horizontal_plane(tool.grid().snap(anchor));
 }
 
+size_t stepPatchGridSize(const size_t current, const int delta)
+{
+  const int next = std::clamp(static_cast<int>(current) + delta * 2, 3, 31);
+  const int odd =
+    (next % 2 == 0) ? std::clamp(next + (delta >= 0 ? 1 : -1), 3, 31) : next;
+  return static_cast<size_t>(odd);
+}
+
+bool patchShapeAcceptsScroll(const PatchShapeKind kind, const bool shiftDown)
+{
+  switch (kind)
+  {
+  case PatchShapeKind::Freeform:
+  case PatchShapeKind::Cuboid:
+  case PatchShapeKind::QuadSphere:
+  case PatchShapeKind::Sheet:
+  case PatchShapeKind::Cylinder:
+  case PatchShapeKind::Cone:
+  case PatchShapeKind::Arch:
+  case PatchShapeKind::UvSphere:
+  case PatchShapeKind::Stairs:
+    return true;
+  case PatchShapeKind::IcoSphere:
+    return !shiftDown;
+  }
+  return false;
+}
+
+bool applyPatchShapeScroll(
+  AssemblePatchTool& tool, const int delta, const bool shiftDown)
+{
+  const auto kind = tool.shapeKind();
+  if (delta == 0 || !patchShapeAcceptsScroll(kind, shiftDown))
+  {
+    return false;
+  }
+
+  auto& params = tool.extensionManager().parameters();
+  const double gridStep = std::max(1.0, tool.grid().actualSize());
+
+  switch (kind)
+  {
+  case PatchShapeKind::Freeform:
+  case PatchShapeKind::Cuboid:
+  case PatchShapeKind::QuadSphere:
+    if (shiftDown)
+    {
+      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+    }
+    else
+    {
+      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
+    }
+    return true;
+
+  case PatchShapeKind::Sheet:
+  case PatchShapeKind::Cylinder:
+  case PatchShapeKind::Cone:
+  case PatchShapeKind::UvSphere:
+    if (shiftDown)
+    {
+      params.setAxis(cycleAxis(params.axis(), delta));
+    }
+    else
+    {
+      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
+      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+    }
+    return true;
+
+  case PatchShapeKind::Arch:
+    if (shiftDown)
+    {
+      params.setThickness(std::clamp(
+        params.thickness() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+    }
+    else
+    {
+      tool.setPointRowCount(stepPatchGridSize(tool.pointRowCount(), delta));
+      tool.setPointColumnCount(stepPatchGridSize(tool.pointColumnCount(), delta));
+    }
+    return true;
+
+  case PatchShapeKind::IcoSphere: {
+    const int nextAcc = std::clamp(static_cast<int>(params.accuracy()) + delta, 1, 4);
+    params.setAccuracy(static_cast<size_t>(nextAcc));
+    return true;
+  }
+
+  case PatchShapeKind::Stairs:
+    if (shiftDown)
+    {
+      params.setStairDirection(cycleStairDirection(params.stairDirection(), delta));
+    }
+    else
+    {
+      params.setStepHeight(std::clamp(
+        params.stepHeight() + static_cast<double>(delta) * gridStep, 1.0, 1024.0));
+    }
+    return true;
+  }
+
+  return false;
+}
+
+bool consumePatchControllerScroll(
+  AssemblePatchTool& tool,
+  ScrollNotchAccumulator& accumulator,
+  const InputState& inputState)
+{
+  if (!tool.active() || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  const auto kind = tool.shapeKind();
+  const bool eligible = (kind == PatchShapeKind::Freeform)
+                          ? !tool.polyhedron().empty()
+                          : tool.hasPendingShapeVolume();
+  if (!eligible)
+  {
+    return false;
+  }
+
+  const bool shiftDown = inputState.modifierKeysPressed(ModifierKeys::Shift);
+  const bool noMod = inputState.modifierKeysPressed(ModifierKeys::None);
+  if ((!shiftDown && !noMod) || !patchShapeAcceptsScroll(kind, shiftDown))
+  {
+    return false;
+  }
+
+  const int delta = accumulator.consume(inputState);
+  if (delta != 0 && applyPatchShapeScroll(tool, delta, shiftDown))
+  {
+    if (kind == PatchShapeKind::Freeform)
+    {
+      const auto poly = tool.polyhedron();
+      tool.updatePolyhedron(poly);
+    }
+    else if (const auto& pending = tool.pendingShapeVolume())
+    {
+      tool.updateShapePreview(pending->currentBounds, pending->sheetAxis);
+      tool.refreshViews();
+    }
+  }
+  return true;
+}
+
 class DrawPatchShape2DDelegate : public HandleDragTrackerDelegate
 {
 private:
@@ -98,6 +247,8 @@ private:
   mutable vm::vec3d m_lastCorner;
   mutable vm::axis::type m_extrusionAxis = vm::axis::z;
   mutable double m_preferredSign = 1.0;
+  bool m_sheetAxisOverridden = false;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawPatchShape2DDelegate(
@@ -119,8 +270,7 @@ public:
   {
     const auto currentBounds =
       makeBounds(inputState, initialHandlePosition, initialHandlePosition);
-    const auto sheetAxis = vm::find_abs_max_component(inputState.camera().direction());
-    m_tool.updateShapePreview(currentBounds, sheetAxis);
+    m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
 
     const auto& camera = inputState.camera();
     const auto plane = vm::plane3d{
@@ -144,8 +294,7 @@ public:
       return DragStatus::Deny;
     }
 
-    const auto sheetAxis = vm::find_abs_max_component(inputState.camera().direction());
-    m_tool.updateShapePreview(currentBounds, sheetAxis);
+    m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
     return DragStatus::Continue;
   }
 
@@ -187,13 +336,49 @@ public:
       inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
     if (!currentBounds.is_empty())
     {
-      const auto sheetAxis = vm::find_abs_max_component(inputState.camera().direction());
-      m_tool.updateShapePreview(currentBounds, sheetAxis);
+      m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
     }
     return std::nullopt;
   }
 
+  void mouseScroll(const InputState& inputState, const DragState& dragState) override
+  {
+    if (!hasScrollInput(inputState))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    if (
+      inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt)
+      || !patchShapeAcceptsScroll(m_tool.shapeKind(), shiftDown))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    {
+      if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+      {
+        m_sheetAxisOverridden = true;
+      }
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.updateShapePreview(currentBounds, effectiveSheetAxis(inputState));
+        m_tool.refreshViews();
+      }
+    }
+  }
+
 private:
+  std::optional<vm::axis::type> effectiveSheetAxis(const InputState& inputState) const
+  {
+    return m_sheetAxisOverridden
+             ? std::nullopt
+             : std::optional{vm::find_abs_max_component(inputState.camera().direction())};
+  }
   vm::bbox3d makeBounds(
     const InputState& inputState,
     const vm::vec3d& initialHandlePosition,
@@ -294,6 +479,8 @@ private:
   bool m_draggedHeightWithAlt = false;
   mutable vm::bbox3d m_lastFootprint;
   mutable vm::vec3d m_lastCorner;
+  bool m_sheetAxisOverridden = false;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawPatchShape3DDelegate(
@@ -321,7 +508,7 @@ public:
   {
     const auto currentBounds =
       makeBounds(inputState, initialHandlePosition, initialHandlePosition);
-    m_tool.updateShapePreview(currentBounds, sheetAxis());
+    m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
 
     const auto dragPlane =
       m_use3DVolume ? vm::plane3d{initialHandlePosition, vm::vec3d::axis(m_extrusionAxis)}
@@ -339,7 +526,7 @@ public:
         inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
       if (!currentBounds.is_empty())
       {
-        m_tool.updateShapePreview(currentBounds, sheetAxis());
+        m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
       }
     }
 
@@ -378,8 +565,39 @@ public:
       return DragStatus::Deny;
     }
 
-    m_tool.updateShapePreview(currentBounds, sheetAxis());
+    m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
     return DragStatus::Continue;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState& dragState) override
+  {
+    if (!hasScrollInput(inputState))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    if (
+      inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt)
+      || !patchShapeAcceptsScroll(m_tool.shapeKind(), shiftDown))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    {
+      if (shiftDown && m_tool.shapeKind() == PatchShapeKind::Sheet)
+      {
+        m_sheetAxisOverridden = true;
+      }
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.updateShapePreview(currentBounds, effectiveSheetAxis());
+        m_tool.refreshViews();
+      }
+    }
   }
 
   void end(const InputState& inputState, const DragState& dragState) override
@@ -417,6 +635,11 @@ private:
   {
     return m_hasSurfacePlane ? vm::find_abs_max_component(m_basePlane.normal)
                              : vm::axis::z;
+  }
+
+  std::optional<vm::axis::type> effectiveSheetAxis() const
+  {
+    return m_sheetAxisOverridden ? std::nullopt : std::optional{sheetAxis()};
   }
 
   vm::bbox3d makeBounds(
@@ -544,6 +767,7 @@ private:
   vm::plane3d m_plane;
   bool m_pickBrushSurface;
   mdl::Polyhedron3 m_oldPolyhedron;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawFreeformPatchFaceDelegate(
@@ -582,6 +806,23 @@ public:
   {
     updatePolyhedron(dragState.initialHandlePosition, proposedHandlePosition);
     return DragStatus::Continue;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState&) override
+  {
+    if (
+      !hasScrollInput(inputState) || inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    {
+      const auto poly = m_tool.polyhedron();
+      m_tool.updatePolyhedron(poly);
+    }
   }
 
   void end(const InputState&, const DragState&) override
@@ -628,6 +869,7 @@ private:
   AssemblePatchTool& m_tool;
   vm::vec3d m_dragDir;
   mdl::Polyhedron3 m_oldPolyhedron;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   ExtrudeFreeformPatchDelegate(AssemblePatchTool& tool, const vm::vec3d& dragDir)
@@ -661,6 +903,23 @@ public:
       kdl::views::concat(points, m_oldPolyhedron.vertexPositions())
       | kdl::ranges::to<std::vector>()});
     return DragStatus::Continue;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState&) override
+  {
+    if (
+      !hasScrollInput(inputState) || inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0 && applyPatchShapeScroll(m_tool, delta, shiftDown))
+    {
+      const auto poly = m_tool.polyhedron();
+      m_tool.updatePolyhedron(poly);
+    }
   }
 
   void end(const InputState&, const DragState&) override
@@ -757,6 +1016,11 @@ bool AssemblePatchToolController2D::mouseClick(const InputState& inputState)
 bool AssemblePatchToolController2D::mouseDoubleClick(const InputState& inputState)
 {
   return m_tool.handleShapeVolumeMouseDoubleClick(inputState);
+}
+
+bool AssemblePatchToolController2D::consumeMouseScroll(const InputState& inputState)
+{
+  return consumePatchControllerScroll(m_tool, m_scrollAccumulator, inputState);
 }
 
 std::unique_ptr<GestureTracker> AssemblePatchToolController2D::acceptMouseDrag(
@@ -1031,6 +1295,11 @@ bool AssemblePatchToolController3D::mouseDoubleClick(const InputState& inputStat
     }
   }
   return false;
+}
+
+bool AssemblePatchToolController3D::consumeMouseScroll(const InputState& inputState)
+{
+  return consumePatchControllerScroll(m_tool, m_scrollAccumulator, inputState);
 }
 
 std::unique_ptr<GestureTracker> AssemblePatchToolController3D::acceptMouseDrag(

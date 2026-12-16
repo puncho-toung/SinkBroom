@@ -599,6 +599,47 @@ bool InsetToolController::mouseDoubleClick(const InputState& inputState)
   return false;
 }
 
+bool InsetToolController::consumeMouseScroll(const InputState& inputState)
+{
+  if (
+    !m_tool.active() || m_tool.dragging() || !m_tool.hasTrimFace()
+    || !hasScrollInput(inputState))
+  {
+    return false;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::None))
+  {
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      const double step = std::max(1.0, m_tool.grid().actualSize());
+      m_tool.setTrimWidth(
+        std::clamp(m_tool.trimWidth() + static_cast<double>(delta) * step, 1.0, 1024.0));
+    }
+    return true;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    if (m_tool.trimFullDepth())
+    {
+      return false;
+    }
+
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (delta != 0)
+    {
+      const double step = std::max(1.0, m_tool.grid().actualSize());
+      m_tool.setTrimDepth(
+        std::clamp(m_tool.trimDepth() + static_cast<double>(delta) * step, 1.0, 1024.0));
+    }
+    return true;
+  }
+
+  return false;
+}
+
 std::unique_ptr<GestureTracker> InsetToolController::acceptMouseDrag(
   const InputState& inputState)
 {

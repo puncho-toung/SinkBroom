@@ -38,6 +38,7 @@
 #include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
 #include "ui/MapDocument.h"
+#include "ui/ScrollUtils.h"
 
 #include "kd/contracts.h"
 #include "kd/ranges/concat_view.h"
@@ -317,6 +318,7 @@ private:
   mutable vm::bbox3d m_lastFootprint;
   mutable vm::vec3d m_lastCorner;
   vm::vec3d m_initialStairDragDirection;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   DrawBrushShapeDragDelegate(
@@ -416,6 +418,39 @@ public:
     m_tool.updateShapePreview(currentBounds);
     m_tool.refreshViews();
     return DragStatus::Continue;
+  }
+
+  void mouseScroll(const InputState& inputState, const DragState& dragState) override
+  {
+    const auto kind = m_tool.shapeKind();
+    if (!kind || !hasScrollInput(inputState))
+    {
+      return;
+    }
+    const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
+    if (
+      inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+      || inputState.modifierKeysDown(ModifierKeys::Alt)
+      || !drawShapeAcceptsScroll(*kind, shiftDown))
+    {
+      return;
+    }
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (
+      delta != 0
+      && applyDrawShapeScroll(
+        m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown))
+    {
+      const auto currentBounds = makeBounds(
+        inputState, dragState.initialHandlePosition, dragState.currentHandlePosition);
+      if (!currentBounds.is_empty())
+      {
+        m_tool.extensionManager().parameters().setStairDragDirection(
+          vm::step(dragState.initialHandlePosition, dragState.currentHandlePosition));
+        m_tool.updateShapePreview(currentBounds);
+        m_tool.refreshViews();
+      }
+    }
   }
 
   void end(const InputState& inputState, const DragState& dragState) override
@@ -572,6 +607,9 @@ private:
 
 class DrawBrushShapePart : public Part, public ToolController
 {
+private:
+  ScrollNotchAccumulator m_scrollAccumulator;
+
 public:
   explicit DrawBrushShapePart(AssembleBrushTool& tool)
     : Part{tool}
@@ -581,6 +619,38 @@ public:
 private:
   Tool& tool() override { return m_tool; }
   const Tool& tool() const override { return m_tool; }
+
+  bool consumeMouseScroll(const InputState& inputState) override
+  {
+    const auto kind = m_tool.shapeKind();
+    if (
+      !m_tool.active() || !m_tool.hasPendingShapeVolume() || !kind
+      || !hasScrollInput(inputState))
+    {
+      return false;
+    }
+
+    const bool shiftDown = inputState.modifierKeysPressed(ModifierKeys::Shift);
+    const bool noMod = inputState.modifierKeysPressed(ModifierKeys::None);
+    if ((!shiftDown && !noMod) || !drawShapeAcceptsScroll(*kind, shiftDown))
+    {
+      return false;
+    }
+
+    const int delta = m_scrollAccumulator.consume(inputState);
+    if (
+      delta != 0
+      && applyDrawShapeScroll(
+        m_tool.extensionManager().parameters(), *kind, m_tool.grid(), delta, shiftDown))
+    {
+      if (const auto& pending = m_tool.pendingShapeVolume())
+      {
+        m_tool.updateShapePreview(pending->currentBounds);
+        refreshViews();
+      }
+    }
+    return true;
+  }
 
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override
   {

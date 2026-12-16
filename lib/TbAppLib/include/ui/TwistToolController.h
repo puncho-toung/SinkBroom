@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 namespace tb
@@ -37,12 +38,15 @@ class TwistToolController : public ToolController
 {
 protected:
   TwistTool& m_tool;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 protected:
   explicit TwistToolController(TwistTool& tool);
 
 public:
   ~TwistToolController() override;
+
+  bool consumeMouseScroll(const InputState& inputState) override;
 
 private:
   Tool& tool() override;

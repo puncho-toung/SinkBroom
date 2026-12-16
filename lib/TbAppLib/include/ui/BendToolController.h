@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/ScrollUtils.h"
 #include "ui/ToolController.h"
 
 #include <memory>
@@ -31,6 +32,7 @@ class BendToolController : public ToolController
 {
 private:
   BendTool& m_tool;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
 public:
   explicit BendToolController(BendTool& tool);
@@ -41,6 +43,7 @@ public:
 
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override;
   bool mouseClick(const InputState& inputState) override;
+  bool consumeMouseScroll(const InputState& inputState) override;
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override;
 
   void setRenderOptions(

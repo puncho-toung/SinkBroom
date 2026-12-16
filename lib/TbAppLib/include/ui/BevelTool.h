@@ -103,6 +103,7 @@ class BevelTool : public Tool
 public:
   static constexpr int MinSegments = 1;
   static constexpr int MaxSegments = 16;
+  static constexpr double DefaultRadius = 8.0;
 
   static const mdl::HitType::Type BrushEdgeHitType;
   static const mdl::HitType::Type PatchEdgeHitType;
@@ -110,7 +111,7 @@ public:
 private:
   MapDocument& m_document;
   int m_segments = 1;
-  double m_radius = 0.0;
+  double m_radius = DefaultRadius;
   bool m_snapToGrid = true;
   bool m_dragging = false;
   int m_dragSegments = MinSegments;

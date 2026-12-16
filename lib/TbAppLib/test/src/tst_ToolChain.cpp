@@ -79,6 +79,8 @@ public:
   int mouseDownCount = 0;
   int mouseUpCount = 0;
   int mouseScrollCount = 0;
+  int consumeMouseScrollCount = 0;
+  bool consumeMouseScrollResult = false;
   int mouseMoveCount = 0;
   mutable int setRenderOptionsCount = 0;
   int renderCount = 0;
@@ -164,6 +166,13 @@ public:
   {
     ++mouseScrollCount;
     logCall();
+  }
+
+  bool consumeMouseScroll(const InputState&) override
+  {
+    ++consumeMouseScrollCount;
+    logCall();
+    return consumeMouseScrollResult;
   }
 
   void mouseMove(const InputState&) override
@@ -304,8 +313,55 @@ TEST_CASE("ToolChain")
 
     chain.mouseScroll(inputState);
 
+    CHECK(a.consumeMouseScrollCount == 1);
     CHECK(a.mouseScrollCount == 1);
+    CHECK(b.consumeMouseScrollCount == 1);
     CHECK(b.mouseScrollCount == 1);
+  }
+
+  SECTION("mouseScroll stops propagation when an active controller consumes it")
+  {
+    SECTION("first active controller consumes scroll")
+    {
+      a.consumeMouseScrollResult = true;
+      chain.append(std::move(aOwner));
+      chain.append(std::move(bOwner));
+
+      chain.mouseScroll(inputState);
+
+      CHECK(a.consumeMouseScrollCount == 1);
+      CHECK(a.mouseScrollCount == 0);
+      CHECK(b.consumeMouseScrollCount == 0);
+      CHECK(b.mouseScrollCount == 0);
+      CHECK(callOrder == std::vector<std::string>{"A"});
+    }
+
+    SECTION("consumeMouseScroll returns true if any active controller consumes it")
+    {
+      b.consumeMouseScrollResult = true;
+      chain.append(std::move(aOwner));
+      chain.append(std::move(bOwner));
+
+      CHECK(chain.consumeMouseScroll(inputState));
+      CHECK(a.consumeMouseScrollCount == 1);
+      CHECK(b.consumeMouseScrollCount == 1);
+    }
+
+    SECTION("inactive controller with consumeMouseScrollResult=true is skipped")
+    {
+      a.fakeTool.deactivate();
+      a.consumeMouseScrollResult = true;
+      chain.append(std::move(aOwner));
+      chain.append(std::move(bOwner));
+
+      chain.mouseScroll(inputState);
+
+      CHECK(a.consumeMouseScrollCount == 0);
+      CHECK(a.mouseScrollCount == 0);
+      CHECK(b.consumeMouseScrollCount == 1);
+      CHECK(b.mouseScrollCount == 1);
+      CHECK(!chain.consumeMouseScroll(inputState));
+    }
   }
 
   SECTION("mouseMove dispatches to every active tool")
