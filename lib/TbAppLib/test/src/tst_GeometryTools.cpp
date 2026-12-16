@@ -18,8 +18,14 @@
  */
 
 #include "TestLogger.h"
+#include "base/NotifierConnection.h"
+#include "gl/Texture.h"
+#include "gl/TextureResource.h"
 #include "gl/Camera.h"
 #include "gl/FontManager.h"
+#include "gl/Material.h"
+#include "gl/MaterialCollection.h"
+#include "gl/MaterialManager.h"
 #include "gl/OrthographicCamera.h"
 #include "gl/PerspectiveCamera.h"
 #include "gl/ShaderManager.h"
@@ -39,6 +45,7 @@
 #include "mdl/GroupNode.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Assets.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/Map_Groups.h"
 #include "mdl/Map_Nodes.h"
@@ -79,6 +86,7 @@
 #include "vm/approx.h"
 #include "vm/bbox.h"
 #include "vm/constants.h"
+#include "vm/ray.h"
 #include "vm/segment.h"
 #include "vm/vec.h"
 
@@ -177,6 +185,7 @@ TEST_CASE("GeometryTools.BevelToolDeferredCommitAndGesture")
 
   auto tracker = controller.acceptMouseDrag(downState);
   REQUIRE(tracker != nullptr);
+  CHECK_FALSE(tracker->needsPickResult());
   CHECK(tool.dragging());
   CHECK_FALSE(tool.hasPreview());
   CHECK(tool.segments() == 3);
@@ -378,6 +387,55 @@ TEST_CASE("GeometryTools.BevelToolShiftClick2DPickAndBevelAll")
     CHECK(thinNode->brush().faceCount() == 6u);
     CHECK(waferNode->brush().faceCount() == 6u);
   }
+
+  SECTION("bevelAllEdges runs in parallel batches with ScopedBusy for large selections")
+  {
+    std::vector<mdl::Node*> added;
+    added.reserve(20u);
+    for (int i = 0; i < 18; ++i)
+    {
+      const double x = static_cast<double>((i + 2) * 128);
+      added.push_back(new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, 0, 0}, {x + 64, 64, 64}}, "stone")
+        | kdl::value()});
+    }
+    auto* thinNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{128, 128, 0}, {192, 192, 6}}, "stone")
+      | kdl::value()};
+    auto* waferNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{256, 128, 0}, {320, 192, 1}}, "stone")
+      | kdl::value()};
+    added.push_back(thinNode);
+    added.push_back(waferNode);
+
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), added}});
+    mdl::selectNodes(map, added);
+
+    std::vector<bool> busyEvents;
+    auto busyConn = NotifierConnection{};
+    busyConn += document.busyStateDidChangeNotifier.connect(
+      [&](const bool busy) { busyEvents.push_back(busy); });
+
+    tool.setSegments(4);
+    tool.setRadius(8.0);
+    tool.setSnapToGrid(false);
+
+    REQUIRE(tool.bevelAllEdges());
+    CHECK(busyEvents == std::vector<bool>{true, false});
+
+    const auto& summary = tool.lastBevelAllSummary();
+    CHECK(summary.brushCount == 21u);
+    CHECK(summary.beveledCount == 20u);
+    CHECK(summary.clampedCount == 1u);
+    CHECK(summary.skippedCount == 1u);
+    CHECK(thinNode->brush().faceCount() > 6u);
+    CHECK(waferNode->brush().faceCount() == 6u);
+
+    REQUIRE(map.canUndoCommand());
+    map.undoCommand();
+    CHECK(cubeNode->brush().faceCount() == 6u);
+    CHECK(thinNode->brush().faceCount() == 6u);
+  }
 }
 
 TEST_CASE("GeometryTools.BevelToolLifecycleSnapAndPreviewFixes")
@@ -566,6 +624,171 @@ TEST_CASE("GeometryTools.BevelToolLifecycleSnapAndPreviewFixes")
     CHECK_FALSE(tool.dragging());
     CHECK_FALSE(tool.hasPreview());
     CHECK_FALSE(tool.hasSelectedEdges());
+  }
+
+  SECTION("hideOriginalSelectionForPreview stays false when groups are also selected")
+  {
+    auto* cubeNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    auto* groupedBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 64}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode, groupedBrush}}});
+    mdl::selectNodes(map, {groupedBrush});
+    auto* groupNode = mdl::groupSelectedNodes(map, "PeerGroup");
+    REQUIRE(groupNode != nullptr);
+
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {cubeNode});
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    tool.selectEdge(cubeNode, edge, false);
+    tool.setRadius(16.0);
+    tool.updatePreview();
+    REQUIRE(tool.hasPreview());
+    CHECK(tool.hideOriginalSelectionForPreview());
+
+    // Adding a GroupNode to the selection must prevent hiding selection during preview
+    mdl::selectNodes(map, {groupNode});
+    tool.selectEdge(cubeNode, edge, false);
+    tool.updatePreview();
+    REQUIRE(tool.hasPreview());
+    CHECK_FALSE(tool.hideOriginalSelectionForPreview());
+  }
+
+  SECTION("downward wheel scroll immediately steps down from grid-capped previewSegments")
+  {
+    map.grid().setSize(3); // 8-unit grid
+    auto* bigCube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {bigCube}}});
+    mdl::selectNodes(map, {bigCube});
+
+    const vm::segment3d edge{{128, 0, 128}, {128, 128, 128}};
+    tool.setSnapToGrid(true);
+
+    const gl::PerspectiveCamera cam{
+      90.0f,
+      1.0f,
+      8000.0f,
+      gl::Camera::Viewport{0, 0, 800, 600},
+      vm::vec3f{192.0f, 64.0f, 256.0f},
+      vm::normalize(vm::vec3f{-128.0f, 0.0f, -128.0f}),
+      vm::vec3f{0.0f, 0.0f, 1.0f}};
+
+    auto makeCamInput = [&](const vm::vec3d& worldPt) {
+      const auto winPt = cam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam});
+      return st;
+    };
+
+    InputState downState = makeCamInput({128.0, 64.0, 128.0});
+    downState.mouseDown(MouseButtons::Left);
+    mdl::PickResult pr;
+    pr.addHit(mdl::Hit{
+      BevelTool::BrushEdgeHitType, 10.0, vm::vec3d{128, 64, 128}, BevelBrushEdge{bigCube, edge}});
+    downState.setPickResult(std::move(pr));
+
+    auto tracker = controller.acceptMouseDrag(downState);
+    REQUIRE(tracker != nullptr);
+
+    // Pull 64 u (8 grid cells): autoSteps = 6, but grid snapping builds 4 facets
+    InputState pull64 = makeCamInput({64.0, 64.0, 128.0});
+    pull64.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(pull64));
+    REQUIRE(tool.hasPreview());
+    CHECK(tool.dragRadius() == Catch::Approx(64.0));
+    CHECK(tool.dragSegments() == 6);
+    CHECK(tool.previewSegments() == 4);
+
+    // Wind wheel up several notches past the grid cap
+    InputState wheelUp = pull64;
+    wheelUp.scroll(ScrollSource::Mouse, 0.0f, 12.0f, 3.0f);
+    tracker->mouseScroll(wheelUp);
+    const auto builtAfterWheelUp = tool.previewSegments();
+    CHECK(builtAfterWheelUp >= 4);
+
+    // A single downward notch must take effect at once, counted from what was actually
+    // built, however far the wheel was wound up before. With grid snapping the facets
+    // built for the new request can be fewer still, never more.
+    InputState wheelDown = pull64;
+    wheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(wheelDown);
+    CHECK(tool.dragSegments() == builtAfterWheelUp - 1);
+    CHECK(tool.previewSegments() < builtAfterWheelUp);
+    CHECK(tool.previewSegments() >= 1);
+
+    tracker->cancel();
+  }
+
+  SECTION("BevelTool preview resolves materials on newly cut brush facets and beveled patches")
+  {
+    auto materials = std::vector<gl::Material>{};
+    materials.emplace_back("stone", gl::createTextureResource(gl::Texture{4, 4}));
+    materials.emplace_back("patch_mat", gl::createTextureResource(gl::Texture{4, 4}));
+    auto collections = std::vector<gl::MaterialCollection>{};
+    collections.emplace_back(std::move(materials));
+    map.materialManager().setMaterialCollections(std::move(collections));
+
+    const auto* stoneMat = map.materialManager().material("stone");
+    const auto* patchMat = map.materialManager().material("patch_mat");
+    REQUIRE(stoneMat != nullptr);
+    REQUIRE(patchMat != nullptr);
+
+    auto* cubeNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    auto* patchNode = makeFlatPatchNode({128, 0, 0}, 64.0, 64.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cubeNode, patchNode}}});
+    mdl::selectNodes(map, {cubeNode, patchNode});
+
+    REQUIRE(stoneMat->usageCount() == 6u);
+    REQUIRE(patchMat->usageCount() == 1u);
+
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    tool.selectEdge(cubeNode, edge, false);
+    tool.selectPatchEdge(patchNode, mdl::PatchEdgeSide::Right, true);
+    tool.setSegments(1);
+    tool.setRadius(16.0);
+    tool.updatePreview();
+    REQUIRE(tool.hasPreview());
+
+    // 6 original faces + 7 preview faces (6 original + 1 newly cut bevel facet) = 13
+    CHECK(stoneMat->usageCount() == 13u);
+    // 1 original patch + 1 beveled preview patch = 2
+    CHECK(patchMat->usageCount() == 2u);
+
+    tool.clearPreview();
+    CHECK(stoneMat->usageCount() == 6u);
+    CHECK(patchMat->usageCount() == 1u);
+  }
+
+  SECTION("changing grid size mid-drag updates BevelTool snapped preview immediately")
+  {
+    map.grid().setSize(4); // 16-unit grid
+    auto* bigCube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {bigCube}}});
+    mdl::selectNodes(map, {bigCube});
+
+    const vm::segment3d edge{{128, 0, 128}, {128, 128, 128}};
+    tool.selectEdge(bigCube, edge, false);
+    tool.setSnapToGrid(true);
+    tool.beginDrag(1, 0.0);
+    tool.updateDrag(2, 32.0);
+    REQUIRE(tool.hasPreview());
+    CHECK(tool.previewSegments() == 1);
+    const size_t revBeforeGridChange = tool.previewRevision();
+
+    // Halving grid to 8 u mid-drag without moving mouse must rebuild preview immediately
+    map.grid().setSize(3);
+    CHECK(tool.previewRevision() == revBeforeGridChange + 1u);
+    CHECK(tool.previewSegments() == 2);
+
+    tool.cancelDrag();
   }
 }
 
@@ -2053,6 +2276,150 @@ TEST_CASE("GeometryTools.BendToolCommitBendUpdatesInPlaceHandles")
   REQUIRE(bend.selectedVertices().size() == 1u);
   CHECK(bend.selectedVertices().front().x() > 40.0);
   bend.deactivate();
+}
+
+TEST_CASE("GeometryTools.BevelToolSpatialPickEdgeLargeSelection")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  // 80 brushes (> SpatialPickThreshold = 64); leave brush 0 unselected
+  std::vector<mdl::Node*> brushNodes;
+  brushNodes.reserve(80u);
+  std::vector<mdl::Node*> selectedBrushes;
+  selectedBrushes.reserve(79u);
+  mdl::BrushNode* targetBrush = nullptr;
+  for (size_t row = 0u; row < 10u; ++row)
+  {
+    for (size_t col = 0u; col < 8u; ++col)
+    {
+      const double x = static_cast<double>(col) * 128.0;
+      const double y = static_cast<double>(row) * 128.0;
+      auto* b = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, y, 0.0}, {x + 64.0, y + 64.0, 64.0}}, "stone")
+        | kdl::value()};
+      brushNodes.push_back(b);
+      if (row != 0u || col != 0u)
+      {
+        selectedBrushes.push_back(b);
+      }
+      if (row == 4u && col == 3u)
+      {
+        targetBrush = b;
+      }
+    }
+  }
+  REQUIRE(targetBrush != nullptr);
+  REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), brushNodes}}).empty());
+  mdl::selectNodes(map, selectedBrushes);
+
+  BevelTool tool{document};
+  REQUIRE(tool.activate());
+
+  const vm::vec3d targetEdgeMid{3.0 * 128.0 + 32.0, 4.0 * 128.0, 64.0};
+  const gl::Camera::Viewport vp{0, 0, 800, 600};
+
+  // 3D perspective pick hits the target selected brush edge
+  {
+    const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 128.0f, -128.0f});
+    const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+    const vm::vec3f up = vm::cross(right, dir);
+    const gl::PerspectiveCamera cam3D{
+      90.0f, 1.0f, 8000.0f, vp, vm::vec3f{416.0f, 384.0f, 192.0f}, dir, up};
+    const auto winPt = cam3D.project(vm::vec3f{targetEdgeMid});
+    const float topDownY = static_cast<float>(vp.height) - winPt.y();
+    const vm::ray3d ray{cam3D.pickRay(winPt.x(), topDownY)};
+
+    const auto hit = tool.pickEdge(ray, cam3D, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(BevelTool::BrushEdgeHitType));
+    CHECK(hit->target<BevelBrushEdge>().brushNode == targetBrush);
+  }
+
+  // 2D orthographic pick hits the target selected brush and ignores unselected brush 0
+  {
+    const gl::OrthographicCamera cam2D{
+      1.0f,
+      8000.0f,
+      vp,
+      vm::vec3f{416.0f, 512.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    const auto winPt = cam2D.project(vm::vec3f{targetEdgeMid});
+    const float topDownY = static_cast<float>(vp.height) - winPt.y();
+    const vm::ray3d ray{cam2D.pickRay(winPt.x(), topDownY)};
+
+    const auto hit = tool.pickEdge(ray, cam2D, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(BevelTool::BrushEdgeHitType));
+    CHECK(hit->target<BevelBrushEdge>().brushNode == targetBrush);
+
+    const gl::OrthographicCamera cam2DUnselected{
+      1.0f,
+      8000.0f,
+      vp,
+      vm::vec3f{32.0f, 0.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    const auto unselWin = cam2DUnselected.project(vm::vec3f{32.0f, 0.0f, 64.0f});
+    const vm::ray3d unselRay{
+      cam2DUnselected.pickRay(unselWin.x(), static_cast<float>(vp.height) - unselWin.y())};
+    CHECK_FALSE(tool.pickEdge(unselRay, cam2DUnselected, 8.0).has_value());
+  }
+
+  // 70 patches (> SpatialPickThreshold = 64): spatial patch tree picks accurately and
+  // invalidates when patches move
+  mdl::deselectAll(map);
+  std::vector<mdl::Node*> patchNodes;
+  patchNodes.reserve(70u);
+  mdl::PatchNode* targetPatch = nullptr;
+  for (size_t i = 0u; i < 70u; ++i)
+  {
+    const double x = static_cast<double>(i % 10u) * 128.0;
+    const double y = static_cast<double>(i / 10u) * 128.0;
+    auto* p = makeFlatPatchNode({x, y, 0.0}, 64.0, 64.0);
+    patchNodes.push_back(p);
+    if (i == 35u)
+    {
+      targetPatch = p;
+    }
+  }
+  REQUIRE(targetPatch != nullptr);
+  REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), patchNodes}}).empty());
+  mdl::selectNodes(map, patchNodes);
+
+  const gl::OrthographicCamera patchCam{
+    1.0f,
+    8000.0f,
+    vp,
+    vm::vec3f{672.0f, 416.0f, 512.0f},
+    vm::vec3f{0.0f, 0.0f, -1.0f},
+    vm::vec3f{0.0f, 1.0f, 0.0f}};
+  {
+    const auto winPt = patchCam.project(vm::vec3f{672.0f, 448.0f, 0.0f});
+    const vm::ray3d ray{
+      patchCam.pickRay(winPt.x(), static_cast<float>(vp.height) - winPt.y())};
+    const auto hit = tool.pickEdge(ray, patchCam, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(BevelTool::PatchEdgeHitType));
+    CHECK(hit->target<BevelPatchEdge>().patchNode == targetPatch);
+  }
+
+  // Move selected patches by +32 X; picking the new right edge at x = 736 must succeed
+  REQUIRE(mdl::translateSelection(map, {32.0, 0.0, 0.0}));
+  {
+    const auto winPt = patchCam.project(vm::vec3f{736.0f, 416.0f, 0.0f});
+    const vm::ray3d ray{
+      patchCam.pickRay(winPt.x(), static_cast<float>(vp.height) - winPt.y())};
+    const auto hit = tool.pickEdge(ray, patchCam, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(BevelTool::PatchEdgeHitType));
+    CHECK(hit->target<BevelPatchEdge>().patchNode == targetPatch);
+  }
+
+  tool.deactivate();
 }
 
 } // namespace tb::ui

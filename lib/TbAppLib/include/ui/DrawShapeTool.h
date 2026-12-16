@@ -59,6 +59,7 @@ public:
   DrawShapeToolExtensionManager& extensionManager();
   DrawShapeToolExtensionKind currentExtensionKind() const;
   void applyExtensionParameters();
+  void logPendingExtensionWarning();
 
   std::optional<std::string> groupNameForCreatedBrushes() const;
 

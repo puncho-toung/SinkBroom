@@ -1237,6 +1237,10 @@ void HotspotBrowser::deleteSheet(const mdl::HotspotEntry& entry)
         .arg(QString::fromStdString(ec.message())));
     return;
   }
+  if (m_document.map().selectedHotspotSheetKey() == entry.pathKey)
+  {
+    m_document.map().setSelectedHotspotSheetKey({});
+  }
   m_document.map().hotspotLibrary().rescan();
 }
 

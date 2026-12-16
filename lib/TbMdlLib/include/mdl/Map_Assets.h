@@ -23,6 +23,7 @@
 
 #include <filesystem>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace tb::mdl
@@ -41,6 +42,11 @@ void setEnabledMaterialCollections(
   Map& map, const std::vector<std::filesystem::path>& enabledMaterialCollections);
 
 void reloadMaterialCollections(Map& map);
+void reloadMaterial(
+  Map& map,
+  const std::filesystem::path& mtrPath,
+  const std::string& declPath,
+  const std::optional<std::filesystem::path>& movedFromMtrPath = std::nullopt);
 void reloadEntityDefinitions(Map& map);
 
 } // namespace tb::mdl

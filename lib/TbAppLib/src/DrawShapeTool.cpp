@@ -48,10 +48,16 @@ DrawShapeTool::DrawShapeTool(MapDocument& document)
     auto& map = m_document.map();
     if (const auto bounds = map.selectionBounds())
     {
-      auto transaction = mdl::Transaction{map, "Apply shape parameters"};
       update(*bounds);
+      if (!hasBrushes())
+      {
+        logPendingExtensionWarning();
+        return;
+      }
+      auto transaction = mdl::Transaction{map, "Apply shape parameters"};
       mdl::removeSelectedNodes(map);
       createBrushes(groupNameForCreatedBrushes());
+      logPendingExtensionWarning();
       transaction.commit();
     }
   });
@@ -99,6 +105,15 @@ const std::optional<ShapeVolumeDraft>& DrawShapeTool::pendingShapeVolume() const
 void DrawShapeTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
 {
   m_pendingShapeVolume = std::move(draft);
+  {
+    auto dragDir = m_extensionManager.parameters().stairDragDirection();
+    const auto axis = m_pendingShapeVolume->extrusionAxis;
+    dragDir[axis] =
+      m_pendingShapeVolume->currentBounds.center()[axis] >= m_pendingShapeVolume->baseCoord
+        ? 1.0
+        : 0.0;
+    m_extensionManager.parameters().setStairDragDirection(dragDir);
+  }
   update(m_pendingShapeVolume->currentBounds);
   refreshViews();
   pendingShapeVolumeDidChangeNotifier();
@@ -120,6 +135,15 @@ bool DrawShapeTool::updateShapeVolumeExtrusion(
   {
     return false;
   }
+  {
+    auto dragDir = m_extensionManager.parameters().stairDragDirection();
+    const auto axis = m_pendingShapeVolume->extrusionAxis;
+    dragDir[axis] =
+      m_pendingShapeVolume->currentBounds.center()[axis] >= m_pendingShapeVolume->baseCoord
+        ? 1.0
+        : 0.0;
+    m_extensionManager.parameters().setStairDragDirection(dragDir);
+  }
   update(m_pendingShapeVolume->currentBounds);
   refreshViews();
   return true;
@@ -138,6 +162,7 @@ bool DrawShapeTool::commitPendingShapeVolume()
     update(bounds);
   }
   createBrushes(groupNameForCreatedBrushes());
+  logPendingExtensionWarning();
   pendingShapeVolumeDidChangeNotifier();
   return true;
 }
@@ -149,6 +174,7 @@ bool DrawShapeTool::cancelPendingShapeVolume()
     return false;
   }
   m_pendingShapeVolume.reset();
+  static_cast<void>(m_extensionManager.takeLastWarning());
   clearBrushes();
   refreshViews();
   pendingShapeVolumeDidChangeNotifier();
@@ -220,16 +246,26 @@ DrawShapeToolExtensionKind DrawShapeTool::currentExtensionKind() const
 bool DrawShapeTool::doDeactivate()
 {
   cancelPendingShapeVolume();
+  static_cast<void>(m_extensionManager.takeLastWarning());
   clearBrushes();
   return true;
 }
 
 void DrawShapeTool::doBrushesWereCreated()
 {
+  logPendingExtensionWarning();
   if (m_pendingShapeVolume.has_value())
   {
     m_pendingShapeVolume.reset();
     pendingShapeVolumeDidChangeNotifier();
+  }
+}
+
+void DrawShapeTool::logPendingExtensionWarning()
+{
+  if (const auto warning = m_extensionManager.takeLastWarning(); !warning.empty())
+  {
+    m_document.logger().warn() << warning;
   }
 }
 
@@ -251,6 +287,11 @@ void DrawShapeTool::applyExtensionParameters()
              })
              | kdl::ranges::to<std::vector>();
     }) | kdl::transform([&](auto brushNodes) {
+      if (brushNodes.empty())
+      {
+        logPendingExtensionWarning();
+        return;
+      }
       auto transaction = mdl::Transaction{map, "Update Brushes"};
 
       removeSelectedNodes(map);
@@ -264,6 +305,7 @@ void DrawShapeTool::applyExtensionParameters()
       selectNodes(map, addedNodes);
 
       transaction.commit();
+      logPendingExtensionWarning();
     }) | kdl::transform_error([&](auto e) {
       m_document.logger().error() << "Could not update brushes: " << e;
     });

@@ -25,21 +25,27 @@
 
 #include "SidebarTestUtils.h"
 #include "gl/Material.h"
+#include "gl/MaterialCollection.h"
+#include "gl/MaterialManager.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/GameConfigFixture.h"
 #include "mdl/Group.h"
 #include "mdl/GroupNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
+#include "mdl/Map_Brushes.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Patches.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PatchUv.h"
 #include "mdl/TestFactory.h"
+#include "mdl/UpdateBrushFaceAttributes.h"
 #include "mdl/WorldNode.h"
 #include "ui/CatchConfig.h"
 #include "ui/FaceAttribsEditor.h"
@@ -53,6 +59,8 @@
 
 #include "vm/bbox.h"
 
+#include <string>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -123,6 +131,25 @@ const MaterialBrowser& materialBrowser(const FaceInspector& panel, const QString
   const auto* browser = panel.findChild<MaterialBrowser*>("FaceInspector_" + name);
   REQUIRE(browser != nullptr);
   return *browser;
+}
+
+MaterialBrowser& mutableMaterialBrowser(FaceInspector& panel, const QString& name)
+{
+  auto* browser = panel.findChild<MaterialBrowser*>("FaceInspector_" + name);
+  REQUIRE(browser != nullptr);
+  return *browser;
+}
+
+void installMaterials(mdl::Map& map, const std::vector<std::string>& names)
+{
+  auto mats = std::vector<gl::Material>{};
+  for (const auto& name : names)
+  {
+    mats.emplace_back(name, gl::createTextureResource(gl::Texture{64u, 64u}));
+  }
+  auto collections = std::vector<gl::MaterialCollection>{};
+  collections.emplace_back("face_inspector_test", std::move(mats));
+  map.materialManager().setMaterialCollections(std::move(collections));
 }
 
 void createDocument(
@@ -369,6 +396,204 @@ TEST_CASE("FaceInspector")
     // Both the grouped brush's faces AND the grouped patch must have received the UV edit!
     CHECK(brushNode->brush().faces().front().uvAttributes().offset.x() == 16.0f);
     CHECK(mdl::computePatchUvSummary(patchNode->patch()).offset.x() == 16.0f);
+  }
+
+  SECTION("material browser double-click and arming state")
+  {
+    createDocument(context, doom3GameWithoutMaterials(), mdl::MapFormat::Doom3_Valve);
+    auto& map = context.document.map();
+    installMaterials(map, {"base_wall/brick", "base_wall/stone", "common/caulk"});
+
+    const auto* brick = map.materialManager().material("base_wall/brick");
+    const auto* caulk = map.materialManager().material("common/caulk");
+    REQUIRE(brick != nullptr);
+    REQUIRE(caulk != nullptr);
+
+    auto& regularBrowser = mutableMaterialBrowser(panel, "MaterialBrowser");
+    auto& utilityBrowser = mutableMaterialBrowser(panel, "UtilityMaterialBrowser");
+
+    // A real Qt double-click in MaterialBrowserView emits materialSelected on the first
+    // click release, then materialActivated on the double-click press (suppressing the
+    // second release).
+    const auto doubleClick = [](MaterialBrowser& browser, const gl::Material* material) {
+      emit browser.materialSelected(material);
+      emit browser.materialActivated(material);
+    };
+
+    SECTION("selection without the material + double-click paints everything in one undo step")
+    {
+      const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* brushNode = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "base_wall/stone")
+        | kdl::value()};
+      auto* patchNode = mdl::createPatchNode("base_wall/stone");
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode, patchNode}}});
+      mdl::selectNodes(map, {brushNode, patchNode});
+
+      map.setSelectedHotspotSheetKey("user/trim.hotspot");
+      REQUIRE(map.armedPaintSource() == mdl::ArmedPaintSource::HotspotSheet);
+
+      const auto modCountBefore = map.modificationCount();
+
+      doubleClick(regularBrowser, brick);
+
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "base_wall/brick");
+      }
+      CHECK(patchNode->patch().materialName() == "base_wall/brick");
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+      CHECK(map.modificationCount() > modCountBefore);
+      REQUIRE(map.undoCommandName() != nullptr);
+      CHECK(*map.undoCommandName() == "Set Material");
+
+      map.undoCommand();
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "base_wall/stone");
+      }
+      CHECK(patchNode->patch().materialName() == "base_wall/stone");
+      CHECK(map.modificationCount() == modCountBefore);
+    }
+
+    SECTION("selection that already has the material + double-click stays painted with no canceling undo steps")
+    {
+      const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* brushNode = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "base_wall/brick")
+        | kdl::value()};
+      auto* patchNode = mdl::createPatchNode("base_wall/brick");
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushNode, patchNode}}});
+      mdl::selectNodes(map, {brushNode, patchNode});
+
+      REQUIRE(brushNode->brush().faces().front().material() == brick);
+      REQUIRE(patchNode->patch().material() == brick);
+
+      // Preceding edit on the same brush must not be touched or collated into by toggle-off.
+      REQUIRE(mdl::setBrushFaceAttributes(
+        map, mdl::UpdateBrushFaceAttributes{.xOffset = mdl::SetValue{12.0f}}));
+      map.pushRepeatableCommand([] {});
+      REQUIRE(map.canRepeatCommands());
+      REQUIRE_FALSE(map.canRedoCommand());
+      const auto modCountBefore = map.modificationCount();
+      REQUIRE(map.undoCommandName() != nullptr);
+      const auto undoNameBefore = *map.undoCommandName();
+
+      doubleClick(regularBrowser, brick);
+
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "base_wall/brick");
+        CHECK(face.uvAttributes().offset.x() == 12.0f);
+      }
+      CHECK(patchNode->patch().materialName() == "base_wall/brick");
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+      CHECK(map.modificationCount() == modCountBefore);
+      REQUIRE(map.undoCommandName() != nullptr);
+      CHECK(*map.undoCommandName() == undoNameBefore);
+      CHECK_FALSE(map.canRedoCommand());
+      CHECK(map.canRepeatCommands());
+
+      // Utility browser double-click paints the same selection cleanly as well.
+      doubleClick(utilityBrowser, caulk);
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "common/caulk");
+      }
+      CHECK(patchNode->patch().materialName() == "common/caulk");
+      CHECK(map.currentMaterialName() == "common/caulk");
+      const auto modCountAfterCaulk = map.modificationCount();
+      CHECK(modCountAfterCaulk > modCountBefore);
+
+      // Double-clicking the same utility material again stays painted with no extra undo step.
+      doubleClick(utilityBrowser, caulk);
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "common/caulk");
+      }
+      CHECK(patchNode->patch().materialName() == "common/caulk");
+      CHECK(map.currentMaterialName() == "common/caulk");
+      CHECK(map.modificationCount() == modCountAfterCaulk);
+      CHECK_FALSE(map.canRedoCommand());
+
+      // One undo restores both brush and patch back to the state before the caulk double-click.
+      map.undoCommand();
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "base_wall/brick");
+      }
+      CHECK(patchNode->patch().materialName() == "base_wall/brick");
+      CHECK(map.modificationCount() == modCountBefore);
+
+      // Brush-only selection with an immediate preceding SwapNodeContentsCommand on the
+      // same brush: toggle-off must not collate into the preceding UV edit.
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {brushNode});
+      REQUIRE(mdl::setBrushFaceAttributes(
+        map, mdl::UpdateBrushFaceAttributes{.yOffset = mdl::SetValue{24.0f}}));
+      const auto modCountBrushOnly = map.modificationCount();
+      doubleClick(regularBrowser, brick);
+      for (const auto& face : brushNode->brush().faces())
+      {
+        CHECK(face.materialName() == "base_wall/brick");
+        CHECK(face.uvAttributes().offset.y() == 24.0f);
+      }
+      CHECK(map.modificationCount() == modCountBrushOnly);
+      CHECK_FALSE(map.canRedoCommand());
+    }
+
+    SECTION("nothing selected + double-click sets current material without toggling off")
+    {
+      mdl::deselectAll(map);
+      map.setCurrentMaterialName("");
+      map.setSelectedHotspotSheetKey("user/trim.hotspot");
+      REQUIRE(map.armedPaintSource() == mdl::ArmedPaintSource::HotspotSheet);
+
+      doubleClick(regularBrowser, brick);
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+
+      // Double-clicking the already-picked material must not leave the pick toggled off.
+      doubleClick(regularBrowser, brick);
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+
+      doubleClick(utilityBrowser, caulk);
+      CHECK(map.currentMaterialName() == "common/caulk");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+    }
+
+    SECTION("arming state tracks last picked between material and hotspot sheet")
+    {
+      mdl::deselectAll(map);
+      map.setCurrentMaterialName("");
+
+      emit regularBrowser.materialSelected(brick);
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+
+      map.setSelectedHotspotSheetKey("user/trim.hotspot");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::HotspotSheet);
+
+      // Clicking the already-highlighted material while a sheet is armed re-arms material
+      // instead of toggling the material pick off.
+      emit regularBrowser.materialSelected(brick);
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+      CHECK(map.currentMaterialName() == "base_wall/brick");
+
+      // Clicking it again while material is already armed preserves the toggle-off behavior.
+      emit regularBrowser.materialSelected(brick);
+      CHECK(map.currentMaterialName() == mdl::BrushFace::NoMaterialName);
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+
+      map.setSelectedHotspotSheetKey("user/trim.hotspot");
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::HotspotSheet);
+
+      map.setSelectedHotspotSheetKey({});
+      CHECK(map.armedPaintSource() == mdl::ArmedPaintSource::Material);
+    }
   }
 }
 

@@ -1064,6 +1064,21 @@ void TextureDocWindow::openMaterialAssembler(const bool startNew)
   syncPreviewWindowVisibility();
 }
 
+bool TextureDocWindow::openMaterialInAssembler(
+  const std::filesystem::path& mtrPath, const std::optional<std::string>& declName)
+{
+  openMaterialAssembler(false);
+  if (!m_materialAssembler)
+  {
+    return false;
+  }
+  const auto loaded = m_materialAssembler->loadMaterialFromMtr(mtrPath, declName);
+  updateWindowTitle();
+  updateUndoRedoActions();
+  syncPreviewWindowVisibility();
+  return loaded;
+}
+
 void TextureDocWindow::importImagesToMaterialAssembler(
   const std::vector<std::filesystem::path>& paths, const bool startNew)
 {

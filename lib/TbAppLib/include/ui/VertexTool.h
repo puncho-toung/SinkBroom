@@ -100,6 +100,8 @@ public: // Vertex moving
   std::string actionName() const override;
 
   void removeSelection();
+  bool canMergeSelection() const;
+  void mergeSelection();
 
 public: // Rendering
   void renderGuide(

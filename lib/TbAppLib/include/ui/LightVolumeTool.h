@@ -50,6 +50,7 @@ namespace mdl
 {
 class EntityNode;
 class Grid;
+struct LightPresetConfig;
 class Node;
 class PickResult;
 } // namespace mdl
@@ -163,6 +164,12 @@ vm::line3d lightVolumeHandleLine(const LightVolumeBox& volume, const mdl::Hit& h
  * mdl::seededEmitterLight of a point light.
  */
 mdl::LightProperties newDrawnLight();
+
+/**
+ * The light that draw mode creates when nothing is selected, seeded from the given light
+ * preset configuration's default kind and preset.
+ */
+mdl::LightProperties newDrawnLight(const mdl::LightPresetConfig& config);
 
 /**
  * Whether draw mode's preview of the given drawn light outlines the drawn box beside the

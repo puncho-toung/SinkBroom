@@ -32,6 +32,7 @@
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h" // IWYU pragma: keep
 #include "mdl/Light.h"
+#include "mdl/LightPresets.h"
 #include "mdl/LightVolume.h"
 #include "mdl/Map.h"
 #include "mdl/MapFixture.h"
@@ -1658,6 +1659,65 @@ TEST_CASE("LightVolumeTool")
       CHECK(tool.pickableLightBuildCount() == builds + 1 + 4);
     }
 
+    SECTION("a batch preset apply rebuilds only the changed lights (A4-1)")
+    {
+      setPref(
+        Preferences::ShowLightVolumes, std::string{Preferences::ShowLightVolumesAll});
+      const auto resetVolumes = kdl::invoke_later{[] {
+        PreferenceManager::instance().resetToDefault(Preferences::ShowLightVolumes);
+      }};
+
+      auto* point1 = createLight(map, "0 0 0", {});
+      auto* point2 = createLight(map, "2000 0 0", {});
+      auto* spot = createLight(map, "4000 0 100", DefaultSpot);
+      auto* nonLight1 =
+        new mdl::EntityNode{mdl::Entity{{{"classname", "info_player_start"}}}};
+      auto* nonLight2 =
+        new mdl::EntityNode{mdl::Entity{{{"classname", "info_player_start"}}}};
+      REQUIRE(
+        !mdl::addNodes(map, {{&mdl::parentForNodes(map), {nonLight1, nonLight2}}})
+           .empty());
+      mdl::deselectAll(map);
+
+      const auto ray = vm::ray3d{{-1000, 0, 0}, {1, 0, 0}};
+      const auto buildsBefore = tool.pickableLightBuildCount();
+      REQUIRE(pickSurfaces(tool, ray).size() == 3);
+      const auto builds = tool.pickableLightBuildCount();
+      CHECK(builds == buildsBefore + 3);
+
+      // Editing two point lights in one command rebuilds only those two, not the spot
+      auto preset = mdl::defaultLightPreset(mdl::LightType::Point);
+      preset.properties.radius = vm::vec3d{150, 150, 150};
+      preset.applyFields = {mdl::LightPresetField::Range};
+      const auto applyResult = mdl::applyLightPresetToMap(map, preset);
+      REQUIRE(applyResult.succeeded);
+      REQUIRE(applyResult.changedCount == 2u);
+
+      const auto hitsAfter = pickSurfaces(tool, ray);
+      REQUIRE(hitsAfter.size() == 3);
+      CHECK(hitsAfter[0].target<LightSurfaceHit>().node == point1);
+      CHECK(hitsAfter[0].distance() == Catch::Approx(850.0).margin(1e-6));
+      CHECK(hitsAfter[1].target<LightSurfaceHit>().node == point2);
+      CHECK(hitsAfter[1].distance() == Catch::Approx(2850.0).margin(1e-6));
+      CHECK(hitsAfter[2].target<LightSurfaceHit>().node == spot);
+      CHECK(tool.pickableLightBuildCount() == builds + 2);
+
+      // Editing non-light entities rebuilds no lights
+      selectOnly(map, {nonLight1, nonLight2});
+      REQUIRE(mdl::setEntityProperty(map, "angle", "90"));
+      REQUIRE(pickSurfaces(tool, ray).size() == 3);
+      CHECK(tool.pickableLightBuildCount() == builds + 2);
+
+      // Selection change after batch rebuild reads nothing and updates flags
+      selectOnly(map, {point2, spot});
+      const auto hitsSelected = pickSurfaces(tool, ray);
+      REQUIRE(hitsSelected.size() == 3);
+      CHECK_FALSE(hitsSelected[0].target<LightSurfaceHit>().selected);
+      CHECK(hitsSelected[1].target<LightSurfaceHit>().selected);
+      CHECK(hitsSelected[2].target<LightSurfaceHit>().selected);
+      CHECK(tool.pickableLightBuildCount() == builds + 2);
+    }
+
     SECTION("an unselected light's inner shell is not picked (it is not drawn)")
     {
       setPref(
@@ -2586,6 +2646,86 @@ TEST_CASE("LightVolumeTool")
       CHECK(*map.undoCommandName() == "Create Light");
       map.undoCommand();
       CHECK(map.worldNode().defaultLayer()->childCount() == entityCount);
+    }
+
+    SECTION("with nothing selected, a new drawn light follows the game's light preset (A4-2)")
+    {
+      SECTION("Spot default kind and custom properties")
+      {
+        auto config = mdl::Doom3BFGFixtureConfig;
+        config.gameInfo.lightPresetConfig.defaultCreateType = mdl::LightType::Spot;
+        auto& spotPreset = config.gameInfo.lightPresetConfig.spot.properties;
+        spotPreset.color = vm::vec3d{2.0, 1.0, 0.0};
+        spotPreset.emitter.autoRange = false;
+        spotPreset.emitter.falloff = mdl::LightFalloff::Linear;
+        spotPreset.emitter.start = 100.0;
+        spotPreset.emitter.penumbra = 0.45;
+        spotPreset.emitter.squareness = 3.5;
+        spotPreset.emitter.pattern = mdl::LightPattern::Caustic;
+        spotPreset.emitter.patternStrength = 0.6;
+        spotPreset.castShadows = false;
+
+        auto presetFixture = MapDocumentFixture{};
+        auto& presetDoc = presetFixture.create(config);
+        auto& presetMap = presetDoc.map();
+        auto presetTool = LightVolumeTool{presetDoc};
+        presetTool.setMode(LightVolumeTool::Mode::Draw);
+
+        // Drawn box height 64 is smaller than preset start 100: start clamps to 63
+        CHECK(presetTool.updateDraw(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}));
+        REQUIRE(presetTool.drawLight());
+        CHECK(presetTool.drawLight()->type == mdl::LightType::Spot);
+        CHECK(presetTool.drawLight()->emitter.start == Catch::Approx(63.0));
+        presetTool.endDraw();
+
+        REQUIRE(presetMap.selection().entities.size() == 1);
+        const auto* lightNode = presetMap.selection().entities.front();
+        CHECK(valueOf(*lightNode, "emitter") == "1");
+        CHECK(valueOf(*lightNode, "emit_shape") == "spot");
+        CHECK(valueOf(*lightNode, "origin") == "32 32 64");
+        CHECK(valueOf(*lightNode, "light_radius") == "64 64 64");
+        CHECK(valueOf(*lightNode, "emit_cone") == "60");
+        CHECK(valueOf(*lightNode, "angles") == "90 0 0");
+        CHECK(valueOf(*lightNode, "_color") == "2 1 0");
+        CHECK(valueOf(*lightNode, "emit_auto_range") == "0");
+        CHECK(valueOf(*lightNode, "emit_falloff") == "linear");
+        CHECK(valueOf(*lightNode, "emit_start") == "63");
+        CHECK(valueOf(*lightNode, "emit_penumbra") == "0.45");
+        CHECK(valueOf(*lightNode, "emit_square") == "3.5");
+        CHECK(valueOf(*lightNode, "emit_pattern") == "caustic");
+        CHECK(valueOf(*lightNode, "emit_pattern_strength") == "0.6");
+        CHECK(valueOf(*lightNode, "noshadows") == "1");
+      }
+
+      SECTION("Sun default kind allows a box smaller than 24 and preserves preset fields")
+      {
+        auto config = mdl::Doom3BFGFixtureConfig;
+        config.gameInfo.lightPresetConfig.defaultCreateType = mdl::LightType::Sun;
+        auto& sunPreset = config.gameInfo.lightPresetConfig.sun.properties;
+        sunPreset.color = vm::vec3d{1.5, 1.5, 0.75};
+        sunPreset.skipSpecular = true;
+
+        auto presetFixture = MapDocumentFixture{};
+        auto& presetDoc = presetFixture.create(config);
+        auto& presetMap = presetDoc.map();
+        auto presetTool = LightVolumeTool{presetDoc};
+        presetTool.setMode(LightVolumeTool::Mode::Draw);
+
+        CHECK(presetTool.updateDraw(vm::bbox3d{{0, 0, 0}, {32, 32, 16}}));
+        REQUIRE(presetTool.drawLight());
+        CHECK(presetTool.drawLight()->type == mdl::LightType::Sun);
+        presetTool.endDraw();
+
+        REQUIRE(presetMap.selection().entities.size() == 1);
+        const auto* lightNode = presetMap.selection().entities.front();
+        CHECK(valueOf(*lightNode, "emitter") == "1");
+        CHECK(valueOf(*lightNode, "emit_shape") == "sun");
+        CHECK(valueOf(*lightNode, "parallel") == "1");
+        CHECK(valueOf(*lightNode, "origin") == "16 16 8");
+        CHECK(valueOf(*lightNode, "light_radius") == "16 16 8");
+        CHECK(valueOf(*lightNode, "_color") == "1.5 1.5 0.75");
+        CHECK(valueOf(*lightNode, "nospecular") == "1");
+      }
     }
 
     SECTION("a new light around the world origin has an origin")

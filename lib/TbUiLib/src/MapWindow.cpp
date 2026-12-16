@@ -141,6 +141,7 @@
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindowManager.h"
 #include "ui/MarqueeSelectTool.h"
+#include "ui/MtrFileEditor.h"
 #include "ui/ObjExportDialog.h"
 #include "ui/PatchCollision.h"
 #include "ui/PatchToolPalette.h"
@@ -450,7 +451,7 @@ MapWindow::~MapWindow()
   // so we don't try to log to a dangling pointer (#1885).
   m_document->setTargetLogger(nullptr);
 
-  m_mapView->toolBox().deactivateCurrentTool();
+  m_mapView->toolBox().deactivateAllTools();
 
   // Delete the sidebar docks, and with them their panels, while the document and the tool
   // box that the panels observe still exist, and before the snapshot of the children
@@ -531,6 +532,19 @@ MapWindow::~MapWindow()
     if (win)
     {
       delete win.data();
+    }
+  }
+
+  auto mtrFileEditors = std::vector<QPointer<MtrFileEditor>>{};
+  for (auto* editor : MtrFileEditor::editorsForDocument(m_document.get()))
+  {
+    mtrFileEditors.emplace_back(editor);
+  }
+  for (const auto& editor : mtrFileEditors)
+  {
+    if (editor)
+    {
+      delete editor.data();
     }
   }
 
@@ -736,6 +750,14 @@ void MapWindow::updateActionState()
   if (m_patchToolDock)
   {
     m_patchToolDock->setEnabled(!loading);
+  }
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->setEnabled(!loading);
+  }
+  if (m_compilationDialog)
+  {
+    m_compilationDialog->setEnabled(!loading);
   }
 
   auto context = ActionExecutionContext{m_appController, this, currentMapViewBase()};
@@ -1441,6 +1463,10 @@ void MapWindow::beginAsyncLoad(
 
   cancelAsyncLoad(false);
   cancelAsyncPaste();
+  if (m_compilationDialog)
+  {
+    m_compilationDialog->stopCompilation();
+  }
   if (m_quickCompileDialog)
   {
     m_quickCompileDialog->stopCompilation();
@@ -1599,6 +1625,16 @@ void MapWindow::beginAsyncLoad(
             return;
           }
 
+          if (self->m_compilationDialog)
+          {
+            self->m_compilationDialog->stopCompilation();
+            self->m_compilationDialog->saveProfile();
+          }
+          if (self->m_quickCompileDialog)
+          {
+            self->m_quickCompileDialog->stopCompilation();
+            self->m_quickCompileDialog->flushPendingEdits();
+          }
           auto map = mdl::Map::finishLoadMap(
             std::move(*sharedResult).value(),
             self->m_appController.taskManager(),
@@ -2077,6 +2113,14 @@ void MapWindow::documentWasLoaded()
   updateToolBarWidgets();
   updateRecentDocumentsMenu();
   loadLastCompilationProfileName();
+  if (m_compilationDialog)
+  {
+    m_compilationDialog->stopCompilation();
+    m_compilationDialog->saveProfile();
+    m_compilationDialog->close();
+    m_compilationDialog->deleteLater();
+    m_compilationDialog = nullptr;
+  }
   if (m_quickCompileDialog)
   {
     m_quickCompileDialog->reloadForDocument();
@@ -2660,12 +2704,10 @@ void MapWindow::revertDocument()
 {
   cancelAsyncLoad(false);
   cancelAsyncPaste();
-  if (m_quickCompileDialog)
-  {
-    m_quickCompileDialog->stopCompilation();
-  }
   auto& map = m_document->map();
-  if (map.persistent() && confirmRevertDocument())
+  if (
+    map.persistent() && confirmRevertDocument()
+    && confirmStopRunningCompilesAndFlushDialogs())
   {
     m_document->reload() | kdl::transform_error([&](auto e) {
       logger().error() << "Failed to revert document: " << e.msg;
@@ -2758,6 +2800,39 @@ bool MapWindow::confirmOrDiscardChanges()
     return saveDocument(true);
   }
   return result == QMessageBox::No;
+}
+
+bool MapWindow::confirmStopRunningCompilesAndFlushDialogs()
+{
+  const auto compileRunning = m_compilationDialog && m_compilationDialog->running();
+  const auto quickCompileRunning =
+    m_quickCompileDialog && m_quickCompileDialog->running();
+  if (compileRunning || quickCompileRunning)
+  {
+    const auto result = QMessageBox::warning(
+      this,
+      tr("Warning"),
+      tr("Replacing the current document will stop the running compile or bake. Are you "
+         "sure?"),
+      QMessageBox::Yes | QMessageBox::No,
+      QMessageBox::Yes);
+    if (result != QMessageBox::Yes)
+    {
+      return false;
+    }
+  }
+
+  if (m_compilationDialog)
+  {
+    m_compilationDialog->stopCompilation();
+    m_compilationDialog->saveProfile();
+  }
+  if (m_quickCompileDialog)
+  {
+    m_quickCompileDialog->stopCompilation();
+    m_quickCompileDialog->flushPendingEdits();
+  }
+  return true;
 }
 
 /**
@@ -3701,7 +3776,13 @@ void MapWindow::csgConvexMerge()
   {
     auto& toolBox = m_mapView->toolBox();
 
-    if (toolBox.vertexToolActive() && toolBox.vertexTool().canDoCsgConvexMerge())
+    if (
+      toolBox.vertexToolActive() && !toolBox.dragging()
+      && toolBox.vertexTool().canMergeSelection())
+    {
+      toolBox.vertexTool().mergeSelection();
+    }
+    else if (toolBox.vertexToolActive() && toolBox.vertexTool().canDoCsgConvexMerge())
     {
       toolBox.vertexTool().csgConvexMerge();
     }
@@ -3726,7 +3807,16 @@ void MapWindow::csgConvexMerge()
 
 bool MapWindow::canDoCsgConvexMerge() const
 {
+  if (!m_mapView || m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& toolBox = m_mapView->toolBox();
+  if (toolBox.dragging())
+  {
+    return false;
+  }
   const auto& map = m_document->map();
   const auto& selection = map.selection();
 
@@ -3735,6 +3825,7 @@ bool MapWindow::canDoCsgConvexMerge() const
          || (selection.hasOnlyPatches() && selection.patches.size() > 1)
          || (!selection.hasNodes() && selection.brushFaces.empty()
              && selection.patchFaces.size() > 1)
+         || (toolBox.vertexToolActive() && toolBox.vertexTool().canMergeSelection())
          || (toolBox.vertexToolActive() && toolBox.vertexTool().canDoCsgConvexMerge())
          || (toolBox.edgeToolActive() && toolBox.edgeTool().canDoCsgConvexMerge())
          || (toolBox.faceToolActive() && toolBox.faceTool().canDoCsgConvexMerge());
@@ -3752,6 +3843,11 @@ void MapWindow::csgSubtract()
 
 bool MapWindow::canDoCsgSubtract() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return selection.hasOnlyBrushes() && !selection.brushes.empty();
@@ -3769,6 +3865,11 @@ void MapWindow::csgHollow()
 
 bool MapWindow::canDoCsgHollow() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return selection.hasOnlyBrushes() && !selection.brushes.empty();
@@ -3786,6 +3887,11 @@ void MapWindow::csgIntersect()
 
 bool MapWindow::canDoCsgIntersect() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return selection.hasOnlyBrushes() && selection.brushes.size() > 1;
@@ -4720,6 +4826,7 @@ bool MapWindow::closeCompileDialog()
 
   if (m_compilationDialog->close())
   {
+    m_compilationDialog->deleteLater();
     m_compilationDialog = nullptr;
     return true;
   }
@@ -4743,6 +4850,11 @@ QuickCompileDialog& MapWindow::ensureQuickCompileDialog()
 
 bool MapWindow::prepareForQuickCompile()
 {
+  if (isLoadingDocument() || isPastingDocument())
+  {
+    return false;
+  }
+
   if (m_compilationDialog && m_compilationDialog->running())
   {
     QMessageBox::information(
@@ -5381,6 +5493,20 @@ void MapWindow::closeEvent(QCloseEvent* event)
   for (const auto& win : textureDocWindows)
   {
     if (win && !win->isClosing() && !win->close())
+    {
+      event->ignore();
+      return;
+    }
+  }
+
+  auto mtrFileEditors = std::vector<QPointer<MtrFileEditor>>{};
+  for (auto* editor : MtrFileEditor::editorsForDocument(m_document.get()))
+  {
+    mtrFileEditors.emplace_back(editor);
+  }
+  for (const auto& editor : mtrFileEditors)
+  {
+    if (editor && !editor->isClosing() && !editor->close())
     {
       event->ignore();
       return;

@@ -150,6 +150,9 @@ private:
   mdl::CompilationRunTool m_task;
   QProcess* m_process{nullptr};
   bool m_terminated{false};
+#if defined(Q_OS_WIN)
+  void* m_jobObject{nullptr};
+#endif
 
 public:
   CompilationRunToolTaskRunner(CompilationContext& context, mdl::CompilationRunTool task);
@@ -163,6 +166,10 @@ private:
   void startProcess();
   Result<std::string> program() const;
   Result<std::vector<std::string>> parameters() const;
+#if defined(Q_OS_WIN)
+  void attachProcessToJob();
+  void closeJobObject();
+#endif
 private slots:
   void processErrorOccurred(QProcess::ProcessError processError);
   void processFinished(int exitCode, QProcess::ExitStatus exitStatus);

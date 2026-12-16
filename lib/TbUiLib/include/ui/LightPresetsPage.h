@@ -27,6 +27,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
 
 class QCloseEvent;
 class QHideEvent;
@@ -53,6 +54,7 @@ private:
   AppController& m_appController;
   MapDocument& m_document;
 
+  std::string m_gameName;
   mdl::LightPresetConfig m_config;
   mdl::LightType m_selectedKind = mdl::LightType::Point;
   bool m_committing = false;

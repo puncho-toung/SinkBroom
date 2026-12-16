@@ -19,17 +19,24 @@
 
 #include "ui/SetBrushFaceAttributesTool.h"
 
+#include "gl/MaterialManager.h"
 #include "mdl/ApplyAndSwap.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
+#include "mdl/GroupNode.h"
 #include "mdl/Hit.h"
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/HotspotFitter.h"
+#include "mdl/HotspotLibrary.h"
 #include "mdl/LinkedGroupUtils.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Brushes.h"
+#include "mdl/Map_Hotspots.h"
+#include "mdl/Map_Nodes.h"
 #include "mdl/Map_Patches.h"
 #include "mdl/Map_Picking.h"
 #include "mdl/Map_Selection.h"
@@ -46,12 +53,21 @@
 #include "ui/MapDocument.h"
 
 #include "kd/contracts.h"
+#include "kd/overload.h"
 #include "kd/string_compare.h"
 
+#include "vm/mat.h"
+#include "vm/mat_ext.h"
 #include "vm/scalar.h"
 #include "vm/vec.h"
 
+#include <algorithm>
+#include <atomic>
+#include <cstdint>
 #include <optional>
+#include <string>
+#include <unordered_map>
+#include <utility>
 #include <variant>
 #include <vector>
 
@@ -60,6 +76,8 @@ namespace tb::ui
 
 static const std::string TransferFaceAttributesTransactionName =
   "Transfer Face Attributes";
+static const std::string PaintMaterialTransactionName = "Paint Material";
+static const std::string PaintHotspotSheetTransactionName = "Paint Hotspot Sheet";
 
 SetBrushFaceAttributesTool::SetBrushFaceAttributesTool(MapDocument& document)
   : ToolController{}
@@ -82,10 +100,18 @@ bool SetBrushFaceAttributesTool::mouseClick(const InputState& inputState)
 {
   if (canCopyAttributesFromSelection(inputState))
   {
+    m_lastClickPaint.reset();
     copyAttributesFromSelection(inputState, false);
     return true;
   }
 
+  if (canPaintArmed(inputState))
+  {
+    paintArmed(inputState, false);
+    return true;
+  }
+
+  m_lastClickPaint.reset();
   return false;
 }
 
@@ -93,6 +119,7 @@ bool SetBrushFaceAttributesTool::mouseDoubleClick(const InputState& inputState)
 {
   if (canCopyAttributesFromSelection(inputState))
   {
+    m_lastClickPaint.reset();
     using namespace mdl::HitFilters;
     const auto& hit = inputState.pickResult().first(
       type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
@@ -131,8 +158,16 @@ bool SetBrushFaceAttributesTool::mouseDoubleClick(const InputState& inputState)
         return true;
       }
     }
+
+    return false;
   }
 
+  if (canPaintArmed(inputState))
+  {
+    return paintDoubleClick(inputState);
+  }
+
+  m_lastClickPaint.reset();
   return false;
 }
 
@@ -166,6 +201,15 @@ bool applies(const InputState& inputState)
 
   return inputState.mouseButtonsPressed(MouseButtons::Left)
          && (materialOnly || projection || rotation);
+}
+
+bool appliesForArmedPaint(const InputState& inputState)
+{
+  const auto materialOnly = copyMaterialOnlyModifiersDown(inputState);
+  const auto projection = copyMaterialAttribsProjectionModifiersDown(inputState);
+
+  return inputState.mouseButtonsPressed(MouseButtons::Left)
+         && (materialOnly || projection);
 }
 
 size_t findClosestFace(const mdl::Brush& brush, const vm::vec3d& normal)
@@ -523,6 +567,412 @@ public:
 
   void cancel() override { m_map.cancelTransaction(); }
 };
+
+struct ScopedDisableCollation
+{
+  mdl::Map& map;
+  bool wasEnabled;
+
+  explicit ScopedDisableCollation(mdl::Map& i_map)
+    : map{i_map}
+    , wasEnabled{i_map.isCommandCollationEnabled()}
+  {
+    map.setIsCommandCollationEnabled(false);
+  }
+
+  ~ScopedDisableCollation() { map.setIsCommandCollationEnabled(wasEnabled); }
+};
+
+const mdl::HotspotEntry* armedHotspotEntry(const mdl::Map& map)
+{
+  if (map.armedPaintSource() != mdl::ArmedPaintSource::HotspotSheet)
+  {
+    return nullptr;
+  }
+  const auto& key = map.selectedHotspotSheetKey();
+  if (key.empty())
+  {
+    return nullptr;
+  }
+  const auto* entry = map.hotspotLibrary().entryForKey(key);
+  return (entry && entry->isValid()) ? entry : nullptr;
+}
+
+bool hasArmedMaterial(const mdl::Map& map)
+{
+  if (map.armedPaintSource() != mdl::ArmedPaintSource::Material)
+  {
+    return false;
+  }
+  const auto& materialName = map.currentMaterialName();
+  if (materialName.empty() || materialName == mdl::BrushFace::NoMaterialName)
+  {
+    return false;
+  }
+  const auto& materialManager = map.materialManager();
+  return materialManager.materials().empty()
+         || materialManager.material(materialName) != nullptr;
+}
+
+bool hasArmedPaintSource(const mdl::Map& map)
+{
+  return hasArmedMaterial(map) || armedHotspotEntry(map) != nullptr;
+}
+
+const std::string& armedPaintTransactionName(const mdl::Map& map)
+{
+  return map.armedPaintSource() == mdl::ArmedPaintSource::HotspotSheet
+           ? PaintHotspotSheetTransactionName
+           : PaintMaterialTransactionName;
+}
+
+std::optional<DragTarget> pickEditablePaintTarget(
+  const mdl::Map& map, const InputState& inputState)
+{
+  using namespace mdl::HitFilters;
+
+  const auto& editorContext = map.editorContext();
+  const mdl::HitFilter isEditableTargetHit = [&](const mdl::Hit& hit) {
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      return editorContext.selectable(*faceHandle->node(), faceHandle->face())
+             && editorContext.selectable(
+               *mdl::findOutermostClosedGroupOrNode(faceHandle->node()));
+    }
+    if (hit.type() == mdl::PatchNode::PatchHitType)
+    {
+      const auto* patchNode = hit.target<mdl::PatchNode*>();
+      return patchNode != nullptr && editorContext.selectablePatchFace(*patchNode)
+             && editorContext.selectable(
+               *mdl::findOutermostClosedGroupOrNode(patchNode));
+    }
+    return false;
+  };
+
+  const auto& hit = inputState.pickResult().first(
+    type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType)
+    && isEditableTargetHit);
+  return hitToDragTarget(hit);
+}
+
+uint64_t nextPaintStrokeId()
+{
+  static std::atomic<uint64_t> counter{1ull << 62};
+  return counter.fetch_add(1u, std::memory_order_relaxed);
+}
+
+mdl::Node* dragTargetNode(const DragTarget& target)
+{
+  return std::visit(
+    kdl::overload(
+      [](const mdl::BrushFaceHandle& faceHandle) -> mdl::Node* {
+        return faceHandle.node();
+      },
+      [](mdl::PatchNode* patchNode) -> mdl::Node* { return patchNode; }),
+    target);
+}
+
+std::optional<DragTarget> redirectTargetIntoGroup(
+  mdl::GroupNode& targetGroupNode, const DragTarget& target)
+{
+  if (const auto* targetFaceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+  {
+    const auto& oldBrushNode = *targetFaceHandle->node();
+    if (targetGroupNode.isAncestorOf(oldBrushNode))
+    {
+      return target;
+    }
+
+    const auto linkedBrushes =
+      mdl::collectLinkedNodes({&targetGroupNode}, oldBrushNode);
+    if (linkedBrushes.empty())
+    {
+      return std::nullopt;
+    }
+
+    auto* newBrushNode = linkedBrushes.front();
+    const auto* oldGroup = oldBrushNode.containingGroup();
+    const auto* newGroup = newBrushNode->containingGroup();
+    if (!oldGroup || !newGroup || oldGroup->linkId() != newGroup->linkId())
+    {
+      return std::nullopt;
+    }
+
+    const auto oldInv = vm::invert(oldGroup->group().transformation());
+    if (!oldInv)
+    {
+      return std::nullopt;
+    }
+
+    const auto oldToNew = newGroup->group().transformation() * *oldInv;
+    const auto invOldToNew = vm::invert(oldToNew);
+    const auto oldNormal = targetFaceHandle->face().normal();
+    const auto newNormal =
+      invOldToNew
+        ? (vm::transpose(vm::strip_translation(*invOldToNew)) * oldNormal)
+        : (vm::strip_translation(oldToNew) * oldNormal);
+    const auto newFaceIndex = findClosestFace(newBrushNode->brush(), newNormal);
+    return DragTarget{mdl::BrushFaceHandle{newBrushNode, newFaceIndex}};
+  }
+
+  if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
+  {
+    auto* oldPatchNode = *targetPatchPtr;
+    if (!oldPatchNode)
+    {
+      return std::nullopt;
+    }
+    if (targetGroupNode.isAncestorOf(*oldPatchNode))
+    {
+      return target;
+    }
+
+    const auto linkedPatches =
+      mdl::collectLinkedNodes({&targetGroupNode}, *oldPatchNode);
+    if (linkedPatches.empty())
+    {
+      return std::nullopt;
+    }
+    return DragTarget{linkedPatches.front()};
+  }
+
+  return std::nullopt;
+}
+
+bool paintTarget(
+  mdl::Map& map,
+  const DragTarget& target,
+  const bool applyToBrush,
+  const uint64_t strokeId = 0u)
+{
+  const auto& editorContext = map.editorContext();
+
+  if (const auto* entry = armedHotspotEntry(map))
+  {
+    auto opts = mdl::HotspotFitOptions{};
+    opts.allowTurns = map.hotspotSessionState().allowTurns();
+    opts.treatAdjoiningAsOne = map.hotspotSessionState().treatAdjoiningAsOne();
+    opts.strokeId = strokeId;
+
+    if (const auto* targetFaceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+    {
+      auto targetFaces = std::vector<mdl::BrushFaceHandle>{};
+      if (applyToBrush)
+      {
+        for (const auto& fh : mdl::toHandles(targetFaceHandle->node()))
+        {
+          if (editorContext.selectable(*fh.node(), fh.face()))
+          {
+            targetFaces.push_back(fh);
+          }
+        }
+      }
+      else if (editorContext.selectable(
+                 *targetFaceHandle->node(), targetFaceHandle->face()))
+      {
+        targetFaces.push_back(*targetFaceHandle);
+      }
+
+      if (targetFaces.empty())
+      {
+        return false;
+      }
+
+      const auto report = mdl::fitFacesToHotspotSheet(
+        map, targetFaces, *entry, opts, PaintHotspotSheetTransactionName);
+      return report.anyApplied();
+    }
+    if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
+    {
+      auto* targetPatch = *targetPatchPtr;
+      if (!targetPatch || !editorContext.selectablePatchFace(*targetPatch))
+      {
+        return false;
+      }
+
+      const auto report = mdl::fitPatchesToHotspotSheet(
+        map, {targetPatch}, *entry, opts, PaintHotspotSheetTransactionName);
+      return report.anyApplied();
+    }
+    return false;
+  }
+
+  if (!hasArmedMaterial(map))
+  {
+    return false;
+  }
+
+  const auto materialName = map.currentMaterialName();
+  if (const auto* targetFaceHandle = std::get_if<mdl::BrushFaceHandle>(&target))
+  {
+    const auto candidateFaces =
+      applyToBrush ? mdl::toHandles(targetFaceHandle->node())
+                   : std::vector<mdl::BrushFaceHandle>{*targetFaceHandle};
+    auto facesToPaint = std::vector<mdl::BrushFaceHandle>{};
+    facesToPaint.reserve(candidateFaces.size());
+    for (const auto& fh : candidateFaces)
+    {
+      if (
+        editorContext.selectable(*fh.node(), fh.face())
+        && fh.face().materialName() != materialName)
+      {
+        facesToPaint.push_back(fh);
+      }
+    }
+
+    if (facesToPaint.empty())
+    {
+      return false;
+    }
+
+    if (strokeId != 0u)
+    {
+      auto brush = targetFaceHandle->node()->brush();
+      for (const auto& fh : facesToPaint)
+      {
+        brush.face(fh.faceIndex()).setMaterialName(materialName);
+      }
+      auto changedLinkedGroups =
+        mdl::collectContainingGroups(std::vector<mdl::Node*>{targetFaceHandle->node()});
+      return mdl::applyGeometryStrokeStep(
+        map,
+        PaintMaterialTransactionName,
+        strokeId,
+        {{targetFaceHandle->node(), std::move(brush)}},
+        {},
+        std::move(changedLinkedGroups));
+    }
+
+    return mdl::applyAndSwap(
+      map, PaintMaterialTransactionName, facesToPaint, [&](auto& face) {
+        face.setMaterialName(materialName);
+        return true;
+      });
+  }
+  if (auto* const* targetPatchPtr = std::get_if<mdl::PatchNode*>(&target))
+  {
+    auto* targetPatch = *targetPatchPtr;
+    if (
+      !targetPatch || !editorContext.selectablePatchFace(*targetPatch)
+      || targetPatch->patch().materialName() == materialName)
+    {
+      return false;
+    }
+
+    if (strokeId != 0u)
+    {
+      auto patch = targetPatch->patch();
+      patch.setMaterialName(materialName);
+      auto changedLinkedGroups =
+        mdl::collectContainingGroups(std::vector<mdl::Node*>{targetPatch});
+      return mdl::applyGeometryStrokeStep(
+        map,
+        PaintMaterialTransactionName,
+        strokeId,
+        {},
+        {{targetPatch, std::move(patch)}},
+        std::move(changedLinkedGroups));
+    }
+
+    return mdl::applyAndSwap(
+      map,
+      PaintMaterialTransactionName,
+      std::vector<mdl::PatchNode*>{targetPatch},
+      mdl::collectContainingGroups(std::vector<mdl::Node*>{targetPatch}),
+      kdl::overload(
+        [](mdl::Layer&) { return true; },
+        [](mdl::Group&) { return true; },
+        [](mdl::Entity&) { return true; },
+        [](mdl::Brush&) { return true; },
+        [&](mdl::BezierPatch& patch) {
+          patch.setMaterialName(materialName);
+          return true;
+        }));
+  }
+
+  return false;
+}
+
+class PaintArmedDragTracker : public GestureTracker
+{
+private:
+  mdl::Map& m_map;
+  uint64_t m_strokeId;
+  std::vector<DragTarget> m_paintedTargets;
+  std::unordered_map<std::string, mdl::GroupNode*> m_canonicalGroups;
+
+  DragTarget canonicalizeTarget(const DragTarget& target)
+  {
+    auto resolved = target;
+    if (auto* node = dragTargetNode(resolved))
+    {
+      for (auto* group = mdl::findContainingGroup(node); group != nullptr;
+           group = mdl::findContainingGroup(group))
+      {
+        if (const auto it = m_canonicalGroups.find(group->linkId());
+            it != m_canonicalGroups.end())
+        {
+          if (it->second != group)
+          {
+            if (auto redirected = redirectTargetIntoGroup(*it->second, resolved))
+            {
+              resolved = std::move(*redirected);
+            }
+          }
+          break;
+        }
+      }
+    }
+
+    if (auto* finalNode = dragTargetNode(resolved))
+    {
+      for (auto* group = mdl::findContainingGroup(finalNode); group != nullptr;
+           group = mdl::findContainingGroup(group))
+      {
+        m_canonicalGroups.try_emplace(group->linkId(), group);
+      }
+    }
+
+    return resolved;
+  }
+
+public:
+  explicit PaintArmedDragTracker(mdl::Map& map)
+    : m_map{map}
+    , m_strokeId{nextPaintStrokeId()}
+  {
+  }
+
+  bool update(const InputState& inputState) override
+  {
+    const auto target = pickEditablePaintTarget(m_map, inputState);
+    if (!target)
+    {
+      // Dragging over void
+      return true;
+    }
+
+    const auto canonicalTarget = canonicalizeTarget(*target);
+    if (
+      std::ranges::find(m_paintedTargets, canonicalTarget) != m_paintedTargets.end())
+    {
+      // Already painted this target during this drag
+      return true;
+    }
+
+    m_paintedTargets.push_back(canonicalTarget);
+    paintTarget(m_map, canonicalTarget, false, m_strokeId);
+    return true;
+  }
+
+  void end(const InputState&) override
+  {
+    const auto disableCollation = ScopedDisableCollation{m_map};
+    m_map.commitTransaction();
+  }
+
+  void cancel() override { m_map.cancelTransaction(); }
+};
 } // namespace
 
 std::unique_ptr<GestureTracker> SetBrushFaceAttributesTool::acceptMouseDrag(
@@ -533,21 +983,32 @@ std::unique_ptr<GestureTracker> SetBrushFaceAttributesTool::acceptMouseDrag(
     return nullptr;
   }
 
-  // Need to have a selected face or patch to start painting alignment
+  m_lastClickPaint.reset();
+
   auto& map = m_document.map();
-  const auto source = selectedSource(map);
-  if (!source)
+  if (const auto source = selectedSource(map))
   {
-    return nullptr;
+    map.startTransaction(
+      "Drag Apply Face Attributes", mdl::TransactionScope::LongRunning);
+    return std::make_unique<SetBrushFaceAttributesDragTracker>(
+      map, source->target, source->restorePatchAsFace);
   }
 
-  map.startTransaction("Drag Apply Face Attributes", mdl::TransactionScope::LongRunning);
-  return std::make_unique<SetBrushFaceAttributesDragTracker>(
-    map, source->target, source->restorePatchAsFace);
+  if (canPaintArmed(inputState))
+  {
+    map.startTransaction(
+      armedPaintTransactionName(map), mdl::TransactionScope::LongRunning);
+    auto tracker = std::make_unique<PaintArmedDragTracker>(map);
+    tracker->update(inputState);
+    return tracker;
+  }
+
+  return nullptr;
 }
 
 bool SetBrushFaceAttributesTool::cancel()
 {
+  m_lastClickPaint.reset();
   return false;
 }
 
@@ -596,6 +1057,110 @@ bool SetBrushFaceAttributesTool::canCopyAttributesFromSelection(
   const auto& hit = inputState.pickResult().first(
     type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
   return hit.isMatch();
+}
+
+bool SetBrushFaceAttributesTool::paintArmed(
+  const InputState& inputState, const bool applyToBrush)
+{
+  contract_pre(canPaintArmed(inputState));
+
+  auto& map = m_document.map();
+  m_lastClickPaint.reset();
+
+  const auto target = pickEditablePaintTarget(map, inputState);
+  if (!target)
+  {
+    return false;
+  }
+
+  const auto transactionName = armedPaintTransactionName(map);
+  const auto applied = [&]() {
+    const auto disableCollation = ScopedDisableCollation{map};
+    return paintTarget(map, *target, applyToBrush);
+  }();
+
+  if (applied && !applyToBrush)
+  {
+    if (const auto* faceHandle = std::get_if<mdl::BrushFaceHandle>(&*target))
+    {
+      m_lastClickPaint = LastClickPaint{
+        faceHandle->node(),
+        map.modificationCount(),
+        transactionName,
+      };
+    }
+  }
+
+  return applied;
+}
+
+bool SetBrushFaceAttributesTool::paintDoubleClick(const InputState& inputState)
+{
+  contract_pre(canPaintArmed(inputState));
+
+  auto& map = m_document.map();
+  const auto lastClickPaint = std::exchange(m_lastClickPaint, std::nullopt);
+  const auto target = pickEditablePaintTarget(map, inputState);
+  if (!target)
+  {
+    return false;
+  }
+  if (std::holds_alternative<mdl::PatchNode*>(*target))
+  {
+    return true;
+  }
+
+  const auto* hitBrushNode = std::get<mdl::BrushFaceHandle>(*target).node();
+  auto targetInputState = inputState;
+
+  if (
+    lastClickPaint && lastClickPaint->brushNode == hitBrushNode
+    && lastClickPaint->modificationCount == map.modificationCount())
+  {
+    if (const auto* undoCommandName = map.undoCommandName();
+        undoCommandName && *undoCommandName == lastClickPaint->transactionName)
+    {
+      const auto savedInputState = inputState;
+      map.undoCommand();
+
+      targetInputState = savedInputState;
+      if (!vm::is_zero(savedInputState.pickRay().direction, vm::Cd::almost_zero()))
+      {
+        auto pickResult = mdl::PickResult::byDistance();
+        mdl::pick(map, savedInputState.pickRay(), pickResult);
+        targetInputState.setPickResult(std::move(pickResult));
+      }
+    }
+  }
+
+  if (canPaintArmed(targetInputState))
+  {
+    paintArmed(targetInputState, true);
+    return true;
+  }
+
+  return false;
+}
+
+bool SetBrushFaceAttributesTool::canPaintArmed(const InputState& inputState) const
+{
+  if (!appliesForArmedPaint(inputState))
+  {
+    return false;
+  }
+
+  const auto& map = m_document.map();
+  if (selectedSource(map))
+  {
+    return false;
+  }
+
+  if (!hasArmedPaintSource(map))
+  {
+    return false;
+  }
+
+  return pickEditablePaintTarget(map, inputState).has_value();
 }
 
 } // namespace tb::ui

@@ -26,6 +26,7 @@
 #include "gl/ResourceManager.h"
 #include "gl/TestGl.h"
 #include "gl/TestUtils.h"
+#include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h" // IWYU pragma: keep
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
@@ -42,6 +43,7 @@
 #include "mdl/MapFormat.h"
 #include "mdl/Map_Assets.h"
 #include "mdl/Map_Entities.h"
+#include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
 #include "mdl/TestUtils.h"
 #include "mdl/WorldNode.h"
@@ -443,6 +445,10 @@ TEST_CASE("Map_Assets")
       Observer<>{map.materialCollectionsWillChangeNotifier};
     auto materialCollectionsDidChange =
       Observer<>{map.materialCollectionsDidChangeNotifier};
+    auto nodesWillChange = Observer<std::vector<Node*>>{map.nodesWillChangeNotifier};
+    auto nodesDidChange = Observer<std::vector<Node*>>{map.nodesDidChangeNotifier};
+    auto materialUsageCountsDidChange =
+      Observer<>{map.materialUsageCountsDidChangeNotifier};
 
     const auto faces = map.worldNode().defaultLayer()->children()
                        | std::views::transform([&](const auto* node) {
@@ -466,6 +472,9 @@ TEST_CASE("Map_Assets")
     reloadMaterialCollections(map);
     CHECK(materialCollectionsWillChange.notifications == std::vector<std::tuple<>>{{}});
     CHECK(materialCollectionsDidChange.notifications == std::vector<std::tuple<>>{{}});
+    CHECK(nodesWillChange.notifications.empty());
+    CHECK(nodesDidChange.notifications.empty());
+    CHECK(materialUsageCountsDidChange.notifications.size() == 2u);
 
     CHECK(std::ranges::none_of(
       faces, [](const auto* face) { return face->material() == nullptr; }));
@@ -537,6 +546,124 @@ TEST_CASE("Map_Assets")
     CHECK(parseCount() == 2);
     CHECK(map->entityModelManager().shaders() != shaders);
     CHECK(map->materialManager().material("twice") != nullptr);
+  }
+
+  SECTION(
+    "reloadMaterial updates or inserts a single Doom 3 material without reloading other "
+    "materials")
+  {
+    auto env = fs::TestEnvironment{};
+    env.createDirectory("base/materials");
+    env.createFile(
+      "base/materials/other.mtr",
+      "textures/other/keep\n{\n  stone\n}\n"
+      "textures/other/keep\n{\n  stone\n}\n");
+    env.createFile("base/materials/target.mtr", "textures/target/wall\n{\n  stone\n}\n");
+
+    const auto environmentConfig = EnvironmentConfig{};
+    const auto gameInfo =
+      detail::makeGameInfoFixture(Doom3BFGGameInfo.gameConfig, env.dir());
+    auto taskManager = kdl::task_manager{};
+    auto resourceManager = gl::ResourceManager{};
+    auto logger = CollectingLogger{};
+    const auto otherParseCount = [&]() {
+      return logger.countMessagesContaining(
+        "Material 'textures/other/keep' was already defined");
+    };
+
+    auto map = Map::createMap(
+                 environmentConfig,
+                 gameInfo,
+                 env.dir(),
+                 MapFormat::Doom3_Valve,
+                 vm::bbox3d{8192.0},
+                 taskManager,
+                 resourceManager,
+                 logger)
+               | kdl::value();
+
+    REQUIRE(otherParseCount() == 1u);
+
+    const auto builder = BrushBuilder{map->worldNode().mapFormat(), map->worldBounds()};
+    auto* keepBrush = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "other/keep")
+      | kdl::value()};
+    auto* targetBrush = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {128, 64, 64}}, "target/wall")
+      | kdl::value()};
+    addNodes(*map, {{&parentForNodes(*map), {keepBrush, targetBrush}}});
+
+    const auto* otherMatBefore = map->materialManager().material("other/keep");
+    const auto* targetMatBefore = map->materialManager().material("target/wall");
+    REQUIRE(otherMatBefore != nullptr);
+    REQUIRE(targetMatBefore != nullptr);
+    const auto otherTexIdBefore = otherMatBefore->textureResource().id();
+    const auto targetTexIdBefore = targetMatBefore->textureResource().id();
+    REQUIRE(targetMatBefore->surfaceParms().contains("stone"));
+    REQUIRE(targetMatBefore->usageCount() == 6u);
+    REQUIRE(otherMatBefore->usageCount() == 6u);
+
+    auto materialCollectionsDidChange =
+      Observer<>{map->materialCollectionsDidChangeNotifier};
+
+    // 1. Update existing material in place: other .mtr files and textures stay untouched
+    env.remove("base/materials/target.mtr");
+    env.createFile("base/materials/target.mtr", "textures/target/wall\n{\n  metal\n}\n");
+    reloadMaterial(*map, env.dir() / "base/materials/target.mtr", "textures/target/wall");
+
+    CHECK(materialCollectionsDidChange.notifications.size() == 1u);
+    CHECK(otherParseCount() == 1u);
+    CHECK(map->materialManager().material("other/keep") == otherMatBefore);
+    CHECK(otherMatBefore->textureResource().id() == otherTexIdBefore);
+    CHECK(otherMatBefore->usageCount() == 6u);
+
+    const auto* targetMatAfterEdit = map->materialManager().material("target/wall");
+    CHECK(targetMatAfterEdit == targetMatBefore);
+    CHECK(targetMatAfterEdit->textureResource().id() != targetTexIdBefore);
+    CHECK(targetMatAfterEdit->surfaceParms().contains("metal"));
+    CHECK_FALSE(targetMatAfterEdit->surfaceParms().contains("stone"));
+    CHECK(targetMatAfterEdit->usageCount() == 6u);
+    CHECK(targetMatAfterEdit->declFile() == std::filesystem::path{"materials/target.mtr"});
+    CHECK(targetBrush->brush().faces().front().material() == targetMatAfterEdit);
+
+    // 2. Move existing material to another .mtr file: declFile updates without full reload
+    env.remove("base/materials/target.mtr");
+    env.createFile("base/materials/moved.mtr", "textures/target/wall\n{\n  wood\n}\n");
+    reloadMaterial(
+      *map,
+      env.dir() / "base/materials/moved.mtr",
+      "textures/target/wall",
+      env.dir() / "base/materials/target.mtr");
+
+    CHECK(otherParseCount() == 1u);
+    CHECK(otherMatBefore->textureResource().id() == otherTexIdBefore);
+    CHECK(targetMatAfterEdit->surfaceParms().contains("wood"));
+    CHECK(targetMatAfterEdit->declFile() == std::filesystem::path{"materials/moved.mtr"});
+    CHECK(targetMatAfterEdit->usageCount() == 6u);
+
+    // 3. Insert a brand-new material: preserves existing textures and rebinds safely
+    env.remove("base/materials/moved.mtr");
+    env.createFile(
+      "base/materials/moved.mtr",
+      "textures/target/wall\n{\n  wood\n}\n"
+      "textures/target/brand_new\n{\n  glass\n}\n");
+    reloadMaterial(
+      *map, env.dir() / "base/materials/moved.mtr", "textures/target/brand_new");
+
+    CHECK(otherParseCount() == 1u);
+    const auto* otherMatAfterInsert = map->materialManager().material("other/keep");
+    const auto* targetMatAfterInsert = map->materialManager().material("target/wall");
+    const auto* brandNewMat = map->materialManager().material("target/brand_new");
+    REQUIRE(otherMatAfterInsert != nullptr);
+    REQUIRE(targetMatAfterInsert != nullptr);
+    REQUIRE(brandNewMat != nullptr);
+    CHECK(otherMatAfterInsert->textureResource().id() == otherTexIdBefore);
+    CHECK(otherMatAfterInsert->usageCount() == 6u);
+    CHECK(targetMatAfterInsert->usageCount() == 6u);
+    CHECK(keepBrush->brush().faces().front().material() == otherMatAfterInsert);
+    CHECK(targetBrush->brush().faces().front().material() == targetMatAfterInsert);
+    CHECK(brandNewMat->surfaceParms().contains("glass"));
+    CHECK(brandNewMat->declFile() == std::filesystem::path{"materials/moved.mtr"});
   }
 
   SECTION("reloadMaterialCollections loads the entity models again")

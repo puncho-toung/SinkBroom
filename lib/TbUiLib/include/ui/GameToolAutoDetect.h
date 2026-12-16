@@ -55,6 +55,12 @@ std::optional<std::filesystem::path> expectedToolExecutableFilename(
   std::string_view toolName);
 
 /**
+ * Looks for the known Doom 3 BFG compilation tool executable directly inside `gamePath`.
+ */
+std::optional<std::filesystem::path> findToolExecutable(
+  const std::filesystem::path& gamePath, std::string_view toolName);
+
+/**
  * Returns whether the given game uses Doom 3 BFG tool auto-detection.
  */
 bool supportsDoom3ToolAutoDetect(const mdl::GameInfo& gameInfo);
@@ -69,6 +75,16 @@ AutoDetectResult autoDetectToolPreferences(
   const mdl::GameInfo& gameInfo,
   const std::filesystem::path& gamePath,
   PreferenceManager& prefs);
+
+/**
+ * Populates empty Doom 3 BFG engine profile paths (or adds a default RBDoom3BFG engine
+ * profile when none exists) from `gamePath`. Never overwrites existing non-empty paths.
+ */
+bool autoDetectGameEngineProfiles(
+  mdl::GameManager& gameManager,
+  const mdl::GameInfo& gameInfo,
+  const std::filesystem::path& gamePath,
+  Logger& logger);
 
 /**
  * Searches `gamePath` for known Doom 3 BFG compilation tools and engine executables,

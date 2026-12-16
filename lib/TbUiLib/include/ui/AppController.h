@@ -27,6 +27,8 @@
 
 #include <filesystem>
 #include <memory>
+#include <string>
+#include <unordered_map>
 
 class QMenu;
 class QNetworkAccessManager;
@@ -91,6 +93,7 @@ private:
   std::unique_ptr<ActionManager> m_actionManager;
   std::unique_ptr<WelcomeWindow> m_welcomeWindow;
   std::unique_ptr<AboutDialog> m_aboutDialog;
+  std::unordered_map<std::string, std::filesystem::path> m_stagedAutoDetectedGamePaths;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -140,6 +143,10 @@ public:
   void showPreferences();
   void showAboutDialog();
   void debugShowCrashReportDialog();
+
+  void markGameToolsAutoDetected(
+    const std::string& gameName, const std::filesystem::path& gamePath);
+  void clearStagedAutoDetectedGamePaths();
 
 private:
   void autoDetectConfiguredGameTools();

@@ -23,9 +23,11 @@
 #include "base/NotifierConnection.h"
 #include "mdl/Hit.h"
 #include "mdl/HitType.h"
+#include "mdl/NodeTree.h"
 #include "mdl/PatchGeometryOps.h"
 #include "ui/Tool.h"
 
+#include "vm/bbox.h"
 #include "vm/ray.h"
 #include "vm/segment.h"
 #include "vm/vec.h"
@@ -128,6 +130,7 @@ private:
   std::vector<BevelPatchEdge> m_selectedPatchEdges;
   mutable std::unordered_map<const mdl::PatchNode*, std::vector<mdl::PatchOuterEdgeInfo>>
     m_patchOuterEdgeCache;
+  mutable std::optional<mdl::DynamicAabbTree<double, mdl::PatchNode*>> m_selectedPatchTree;
 
   std::unique_ptr<render::BrushRenderer> m_brushRenderer;
   std::unique_ptr<render::PatchRenderer> m_patchRenderer;
@@ -135,6 +138,7 @@ private:
   std::unique_ptr<render::PatchRenderer> m_peerPatchRenderer;
   bool m_hasPeerBrushes = false;
   bool m_hasPeerPatches = false;
+  bool m_restorePreviewAfterMaterialChange = false;
 
   std::vector<std::pair<mdl::BrushNode*, std::unique_ptr<mdl::BrushNode>>>
     m_previewBrushes;
@@ -229,6 +233,9 @@ private:
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void materialCollectionsWillChange();
+  void materialCollectionsDidChange();
+  void gridDidChange();
   void pruneInvalidSelections();
 };
 

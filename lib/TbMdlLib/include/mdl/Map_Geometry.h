@@ -87,6 +87,19 @@ TransformVerticesResult transformVertices(
   const std::vector<vm::vec3d>& vertexPositions,
   const vm::mat4x4d& transform,
   const std::string& commandName = {});
+
+/**
+ * Merges the given vertices of the selected brushes into one vertex at `target`, with
+ * the rules of a vertex move: every selected brush that has a vertex at one of the
+ * positions takes part, and nothing changes unless every one of them can do it.
+ * Needs at least two positions. The new handle position is `target`, where it is still
+ * a vertex.
+ */
+TransformVerticesResult mergeVertices(
+  Map& map,
+  const std::vector<vm::vec3d>& vertexPositions,
+  const vm::vec3d& target,
+  const std::string& commandName = {});
 bool transformEdges(
   Map& map,
   const std::vector<vm::segment3d>& edgePositions,

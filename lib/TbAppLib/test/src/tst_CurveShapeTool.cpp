@@ -17,7 +17,10 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "base/NotifierConnection.h"
 #include "base/PreferenceManager.h"
+#include "gl/Texture.h"
+#include "gl/TextureResource.h"
 #include "gl/Material.h"
 #include "gl/MaterialCollection.h"
 #include "gl/MaterialManager.h"
@@ -547,6 +550,31 @@ TEST_CASE("CurveShapeGeometry")
       CHECK(hasSharedNeighbor);
     }
   }
+
+  SECTION("180 degree collinear reversal preserves full band width")
+  {
+    auto grid = mdl::Grid{4}; // Grid 16
+    const auto pts = std::vector<vm::vec3d>{
+      {0.0, 0.0, 0.0}, {128.0, 0.0, 0.0}, {64.0, 0.0, 0.0}};
+    const auto band = buildCurveBandGeometry(
+      pts, false, xyPlane, CurveShapeParameters{32.0, CurveCornerStyle::Rounded, 4u}, grid);
+
+    REQUIRE(band.polygons2D.size() >= 3u);
+    bool foundFullWidthFirstSeg = false;
+    for (size_t i = 0u; i < band.polygons2D.size(); ++i)
+    {
+      CHECK(isConvexCcwPolygon(band.polygons2D[i]));
+      const auto bounds = vm::bbox3d::build(band.polygons3D[i]);
+      REQUIRE(bounds.has_value());
+      if (bounds->min.x() == Catch::Approx(0.0))
+      {
+        CHECK(bounds->min.y() == Catch::Approx(-16.0));
+        CHECK(bounds->max.y() == Catch::Approx(16.0));
+        foundFullWidthFirstSeg = true;
+      }
+    }
+    CHECK(foundFullWidthFirstSeg);
+  }
 }
 
 TEST_CASE("CurveShapeTool")
@@ -863,7 +891,7 @@ TEST_CASE("CurveShapeTool")
   SECTION("extruded preview brushes resolve current material on faces")
   {
     auto materials = std::vector<gl::Material>{};
-    materials.emplace_back("curve_preview_mat", nullptr);
+    materials.emplace_back("curve_preview_mat", gl::createTextureResource(gl::Texture{4, 4}));
     auto collections = std::vector<gl::MaterialCollection>{};
     collections.emplace_back(std::move(materials));
     map.materialManager().setMaterialCollections(std::move(collections));
@@ -885,8 +913,26 @@ TEST_CASE("CurveShapeTool")
     // All 6 faces of the uncommitted cuboid preview brush reference the resolved material
     CHECK(mat->usageCount() == 6u);
 
+    // Changing the game path notifies materialCollectionsWillChange before clearing
+    // materials, so CurveShapeTool releases all AssetReferences before destruction.
+    size_t willChangeObserved = 0u;
+    size_t didChangeObserved = 0u;
+    auto conn = NotifierConnection{};
+    conn += document.materialCollectionsWillChangeNotifier.connect([&]() {
+      ++willChangeObserved;
+      CHECK_FALSE(tool.hasBrushes());
+      CHECK(mat->usageCount() == 0u);
+    });
+    conn += document.materialCollectionsDidChangeNotifier.connect(
+      [&]() { ++didChangeObserved; });
+
+    map.setGamePath(map.gamePath() / "changed_curve_game_path");
+    CHECK(willChangeObserved == 1u);
+    CHECK(didChangeObserved == 1u);
+    CHECK(tool.hasBrushes());
+    CHECK(tool.builtBrushCount() == 1u);
+
     tool.clearCurve();
-    CHECK(mat->usageCount() == 0u);
   }
 
   SECTION("sub-0.25 extrusion produces no sliver brushes")
@@ -954,6 +1000,7 @@ TEST_CASE("CurveShapeTool")
     dragStart.mouseDown(MouseButtons::Left);
     auto tracker = controller3D.acceptMouseDrag(dragStart);
     REQUIRE(tracker != nullptr);
+    CHECK_FALSE(tracker->needsPickResult());
 
     const auto dragMovedSp = vm::vec2f{wallSp.x(), wallSp.y() - 48.0f};
     auto dragMove = makeInputStateAt(cam3DSide, map, dragMovedSp);
@@ -963,6 +1010,63 @@ TEST_CASE("CurveShapeTool")
     tracker->end(dragMove);
 
     CHECK(tool.extrudeHeight() > 256.0);
+  }
+
+  SECTION("hover state clears on closeCurve, Esc below 3 points, clearCurve, and reactivation")
+  {
+    REQUIRE(tool.activate());
+
+    auto camXY = gl::OrthographicCamera{
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{64.0f, 64.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 128.0, 0.0}, xyPlane));
+
+    // Hover start vertex P0 in 2D pane
+    const auto sp0 = worldToScreen(camXY, viewport, {0.0, 0.0, 0.0});
+    auto hoverStart = makeInputStateAt(camXY, map, sp0);
+    controller2D.mouseMove(hoverStart);
+    REQUIRE(controller2D.hoverPoint().has_value());
+    REQUIRE(controller2D.hoveringStartPoint());
+
+    // Closing the curve clears hoverPoint and hoveringStartPoint without moving the mouse
+    hoverStart.mouseDown(MouseButtons::Left);
+    REQUIRE(controller2D.mouseClick(hoverStart));
+    CHECK(tool.closed());
+    CHECK_FALSE(controller2D.hoverPoint().has_value());
+    CHECK_FALSE(controller2D.hoveringStartPoint());
+
+    // Reopen, re-hover start point, then press Esc to drop below 3 points
+    REQUIRE(controller2D.cancel()); // opens loop
+    CHECK_FALSE(tool.closed());
+    auto hoverAgain = makeInputStateAt(camXY, map, sp0);
+    controller2D.mouseMove(hoverAgain);
+    REQUIRE(controller2D.hoveringStartPoint());
+
+    REQUIRE(controller2D.cancel()); // removes 3rd point -> 2 points left
+    CHECK(tool.points().size() == 2u);
+    CHECK_FALSE(controller2D.hoveringStartPoint());
+
+    // Hover in 2D pane, then deactivate/reactivate -> inactive pane clears stale hoverPoint
+    const auto spMid = worldToScreen(camXY, viewport, {64.0, 64.0, 0.0});
+    auto hoverMid = makeInputStateAt(camXY, map, spMid);
+    controller2D.mouseMove(hoverMid);
+    REQUIRE(controller2D.hoverPoint().has_value());
+
+    REQUIRE(tool.deactivate());
+    CHECK_FALSE(controller2D.hoverPoint().has_value());
+    CHECK_FALSE(controller2D.hoveringStartPoint());
+    CHECK_FALSE(controller2D.shiftHoverBand());
+
+    REQUIRE(tool.activate());
+    CHECK_FALSE(controller2D.hoverPoint().has_value());
   }
 }
 

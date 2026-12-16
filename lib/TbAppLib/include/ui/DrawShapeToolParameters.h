@@ -20,6 +20,7 @@
 #pragma once
 
 #include "base/Notifier.h"
+#include "mdl/ArchShapes.h"
 #include "mdl/BrushBuilder.h"
 
 namespace tb::ui
@@ -39,7 +40,10 @@ public:
   enum class StairStyle
   {
     HorizontalLayers,
-    VerticalColumns
+    VerticalColumns,
+    Floating,
+    Spiral,
+    Alien,
   };
 
 private:
@@ -55,6 +59,9 @@ private:
 
   // For arch shapes
   bool m_createSpandrel = false;
+
+  // For styled arch shapes (style, shape and the shape's own settings)
+  mdl::ArchProfile m_archProfile;
 
   // For UV sphere
   size_t m_numRings = 8;
@@ -88,6 +95,9 @@ public:
   bool createSpandrel() const;
   void setCreateSpandrel(bool createSpandrel);
 
+  const mdl::ArchProfile& archProfile() const;
+  void setArchProfile(mdl::ArchProfile archProfile);
+
   size_t numRings() const;
   void setNumRings(size_t numRings);
 
@@ -105,6 +115,50 @@ public:
 
   StairStyle stairStyle() const;
   void setStairStyle(StairStyle stairStyle);
+
+  // For the floating, spiral and alien stair styles
+  enum class SpiralStepShape
+  {
+    BoxWedges,
+    CircleWedges,
+    RotatedBlocks,
+  };
+
+  double stairThickness() const;
+  void setStairThickness(double stairThickness);
+
+  double spiralTurn() const;
+  void setSpiralTurn(double spiralTurn);
+
+  bool spiralClockwise() const;
+  void setSpiralClockwise(bool spiralClockwise);
+
+  SpiralStepShape spiralStepShape() const;
+  void setSpiralStepShape(SpiralStepShape spiralStepShape);
+
+  double spiralInnerRadius() const;
+  void setSpiralInnerRadius(double spiralInnerRadius);
+
+  double alienDepth() const;
+  void setAlienDepth(double alienDepth);
+
+  size_t alienSegments() const;
+  void setAlienSegments(size_t alienSegments);
+
+  // Which way the footprint was dragged, per axis: 1 toward +, 0 toward -. Set by the
+  // draw shape controllers, not by a page control; does not notify.
+  const vm::vec3d& stairDragDirection() const;
+  void setStairDragDirection(const vm::vec3d& stairDragDirection);
+
+private:
+  double m_stairThickness = 8.0;
+  double m_spiralTurn = 360.0;
+  bool m_spiralClockwise = false;
+  SpiralStepShape m_spiralStepShape = SpiralStepShape::BoxWedges;
+  double m_spiralInnerRadius = 0.0;
+  double m_alienDepth = 25.0;
+  size_t m_alienSegments = 4;
+  vm::vec3d m_stairDragDirection = vm::vec3d{1, 1, 1};
 };
 
 } // namespace tb::ui

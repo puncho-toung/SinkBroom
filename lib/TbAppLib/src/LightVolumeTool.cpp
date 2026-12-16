@@ -43,6 +43,7 @@
 #include "mdl/GroupNode.h"
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
+#include "mdl/LightPresets.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Entities.h"
 #include "mdl/Map_Nodes.h"
@@ -78,6 +79,8 @@
 #include <iterator>
 #include <limits>
 #include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -914,8 +917,15 @@ mdl::LightProperties drawnLight(
 {
   if (mdl::lightUsesEmitter(base))
   {
-    return base.type == mdl::LightType::Spot ? mdl::emitterSpotFromWorldBox(box, base)
-                                             : mdl::emitterOmniFromWorldBox(box, base);
+    auto result = base.type == mdl::LightType::Spot
+                    ? mdl::emitterSpotFromWorldBox(box, base)
+                    : mdl::emitterOmniFromWorldBox(box, base);
+    if (result.type != mdl::LightType::Sun)
+    {
+      result.emitter.start =
+        mdl::clampEmitterStart(result.emitter.start, mdl::emitterRange(result.radius));
+    }
+    return result;
   }
   return base.type == mdl::LightType::Spot ? mdl::spotFromWorldBox(box, base)
                                            : mdl::pointFromWorldBox(box, base, threshold);
@@ -1217,7 +1227,21 @@ std::optional<LightVolumeBox> volumeOf(
 
 mdl::LightProperties newDrawnLight()
 {
-  return mdl::seededEmitterLight(mdl::LightType::Point, mdl::LightProperties{});
+  return newDrawnLight(mdl::defaultLightPresetConfig());
+}
+
+mdl::LightProperties newDrawnLight(const mdl::LightPresetConfig& config)
+{
+  const auto& preset = mdl::presetForType(config, config.defaultCreateType);
+  auto light = preset.properties;
+  light.type = config.defaultCreateType;
+  light.emitter.enabled = true;
+  light.emitter.hasBlock = true;
+  light.hasLightOrigin = false;
+  light.origin = vm::vec3d{0, 0, 0};
+  light.texture.clear();
+  light.style = -1;
+  return light;
 }
 
 bool drawPreviewShowsBox(const mdl::LightProperties& light, const bool render2D)
@@ -2100,7 +2124,7 @@ bool LightVolumeTool::updateDraw(const vm::bbox3d& worldBox)
   }
   else
   {
-    base = newDrawnLight();
+    base = newDrawnLight(m_document.map().gameInfo().lightPresetConfig);
   }
 
   auto box = worldBox;
@@ -2418,9 +2442,24 @@ const std::vector<LightVolumeTool::PickableLight>& LightVolumeTool::pickableLigh
   if (!m_changedLights.empty())
   {
     // the changed lights are read again below, if they are shown
-    std::erase_if(m_pickableLights, [&](const auto& pickable) {
-      return std::ranges::find(m_changedLights, pickable.node) != m_changedLights.end();
-    });
+    if (!m_pickableLights.empty())
+    {
+      if (m_changedLights.size() == 1)
+      {
+        const auto* changedNode = m_changedLights.front();
+        std::erase_if(m_pickableLights, [&](const auto& pickable) {
+          return pickable.node == changedNode;
+        });
+      }
+      else
+      {
+        const auto changedLights = std::unordered_set<const mdl::EntityNode*>{
+          m_changedLights.begin(), m_changedLights.end()};
+        std::erase_if(m_pickableLights, [&](const auto& pickable) {
+          return changedLights.contains(pickable.node);
+        });
+      }
+    }
     m_changedLights.clear();
     m_pickableMembershipValid = false;
   }
@@ -2481,6 +2520,13 @@ void LightVolumeTool::updatePickableLights() const
       [](mdl::PatchNode&) {}));
   }
 
+  auto pickableByNode = std::unordered_map<const mdl::EntityNode*, std::size_t>{};
+  pickableByNode.reserve(m_pickableLights.size());
+  for (std::size_t i = 0; i < m_pickableLights.size(); ++i)
+  {
+    pickableByNode.emplace(m_pickableLights[i].node, i);
+  }
+
   const auto policy = rotationPolicy(map);
   for (const auto& [entityNode, selected] : lights)
   {
@@ -2491,14 +2537,16 @@ void LightVolumeTool::updatePickableLights() const
     }
 
     // a light that was read before keeps its geometry: a selection change reads nothing
-    auto pickable = std::ranges::find(m_pickableLights, entityNode, &PickableLight::node);
-    if (pickable == m_pickableLights.end())
+    auto it = pickableByNode.find(entityNode);
+    if (it == pickableByNode.end())
     {
+      const auto index = m_pickableLights.size();
       m_pickableLights.push_back(pickableLight(entityNode, policy));
-      pickable = std::prev(m_pickableLights.end());
+      it = pickableByNode.emplace(entityNode, index).first;
     }
-    pickable->shown = true;
-    pickable->selected = selected;
+    auto& pickable = m_pickableLights[it->second];
+    pickable.shown = true;
+    pickable.selected = selected;
   }
 }
 

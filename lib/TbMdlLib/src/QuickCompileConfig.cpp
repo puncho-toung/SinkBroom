@@ -60,6 +60,75 @@ namespace
 
 constexpr auto DefaultFsArgs =
   R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}")";
+constexpr auto EngineInstanceArgs = "+set win_allowMultipleInstances 1";
+
+bool isUnquotedEngineArgChar(const char c)
+{
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')
+         || c == '_' || c == '-' || c == '/' || c == '\\' || c == ':' || c == '.';
+}
+
+bool needsWindowsArgQuoting(const std::string_view arg)
+{
+  if (arg.empty())
+  {
+    return true;
+  }
+  const auto first = static_cast<unsigned char>(arg.front());
+  if (first <= ' ' || first == '"' || first == '\'')
+  {
+    return true;
+  }
+  for (size_t i = 1u; i < arg.size(); ++i)
+  {
+    if (!isUnquotedEngineArgChar(arg[i]))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string quoteWindowsNativeArg(const std::string_view arg)
+{
+  if (!needsWindowsArgQuoting(arg))
+  {
+    return std::string{arg};
+  }
+
+  auto out = std::string{};
+  out.reserve(arg.size() + 2u);
+  out.push_back('"');
+  auto backslashes = size_t{0};
+  for (const char c : arg)
+  {
+    if (c == '\\')
+    {
+      ++backslashes;
+    }
+    else if (c == '"')
+    {
+      out.append(backslashes * 2u + 1u, '\\');
+      out.push_back('"');
+      backslashes = 0u;
+    }
+    else
+    {
+      if (backslashes > 0u)
+      {
+        out.append(backslashes, '\\');
+        backslashes = 0u;
+      }
+      out.push_back(c);
+    }
+  }
+  if (backslashes > 0u)
+  {
+    out.append(backslashes * 2u, '\\');
+  }
+  out.push_back('"');
+  return out;
+}
 
 std::string_view dmapRunnerName(const DmapRunner value)
 {
@@ -386,8 +455,9 @@ std::string quoteArgIfNeeded(const std::string_view raw, const bool quoteIfVaria
   }
 
   const auto hasVariable = quoteIfVariable && trimmed.find("${") != std::string::npos;
-  const auto needsQuotes =
-    trimmed.empty() || hasVariable || trimmed.find_first_of(" \t\"") != std::string::npos;
+  const auto needsQuotes = trimmed.empty() || hasVariable
+                           || trimmed.find_first_of(" \t\"") != std::string::npos
+                           || needsWindowsArgQuoting(trimmed);
   if (!needsQuotes)
   {
     return trimmed;
@@ -1276,6 +1346,10 @@ std::string buildDmapParameters(
   }
 
   appendToken(parts, DefaultFsArgs);
+  if (options.runner == DmapRunner::InEngine)
+  {
+    appendToken(parts, EngineInstanceArgs);
+  }
 
   if (!options.phaseTimes)
   {
@@ -1401,7 +1475,12 @@ std::string buildDmapParameters(
     case DmapAasMode::AasTypes:
       if (!kdl::str_is_blank(options.aasTypes))
       {
-        appendToken(parts, "aasTypes " + quoteArgIfNeeded(options.aasTypes, false));
+        const auto normalized =
+          kdl::str_join(kdl::str_split(options.aasTypes, " +\t\r\n"), " ");
+        if (!normalized.empty())
+        {
+          appendToken(parts, "aasTypes " + quoteArgIfNeeded(normalized, false));
+        }
       }
       break;
       switchDefault();
@@ -1446,6 +1525,10 @@ std::string buildAasParameters(const AasOptions& options, const std::string_view
   }
 
   appendToken(parts, DefaultFsArgs);
+  if (!isRbdmap)
+  {
+    appendToken(parts, EngineInstanceArgs);
+  }
   appendToken(
     parts, options.routerBake ? "+set aas_routerBake 1" : "+set aas_routerBake 0");
 
@@ -1471,7 +1554,14 @@ std::string buildAasParameters(const AasOptions& options, const std::string_view
     const auto switchName = options.typeFilterMode == AasTypeFilterMode::SingleType
                               ? std::string{"-aasType"}
                               : std::string{"-aasTypes"};
-    appendToken(parts, switchName + " " + quoteArgIfNeeded(options.aasTypes, false));
+    const auto argValue =
+      options.typeFilterMode == AasTypeFilterMode::MultipleTypes
+        ? kdl::str_join(kdl::str_split(options.aasTypes, " +\t\r\n"), " ")
+        : kdl::str_trim(options.aasTypes);
+    if (!argValue.empty())
+    {
+      appendToken(parts, switchName + " " + quoteArgIfNeeded(argValue, false));
+    }
   }
 
   if (options.command != AasCommand::RouterMapRbdmap)
@@ -1512,6 +1602,7 @@ std::string buildAcousticsParameters(
   auto parts = std::vector<std::string>{};
 
   appendToken(parts, DefaultFsArgs);
+  appendToken(parts, EngineInstanceArgs);
   appendToken(parts, "+bakeAcoustics");
 
   if (options.fast)
@@ -1697,6 +1788,8 @@ std::string buildLightingBakesParameters(
   auto parts = std::vector<std::string>{};
 
   appendToken(parts, DefaultFsArgs);
+  appendToken(parts, EngineInstanceArgs);
+  appendToken(parts, "+set com_waitPerFrame 1");
 
   if (lightGrid.enabled && isRaysActive(lightGrid))
   {
@@ -1738,11 +1831,16 @@ std::string buildLaunchParameters(
   auto parts = std::vector<std::string>{};
 
   appendToken(parts, DefaultFsArgs);
+  appendToken(parts, EngineInstanceArgs);
 
   const auto hasLightingBakes = config.lightGrid.enabled || config.envProbes.enabled;
   const auto inlineLightingBakes =
     config.launch.runLightingBakesInLaunchSession && hasLightingBakes;
 
+  if (inlineLightingBakes)
+  {
+    appendToken(parts, "+set com_waitPerFrame 1");
+  }
   if (inlineLightingBakes && config.lightGrid.enabled && isRaysActive(config.lightGrid))
   {
     appendToken(parts, "+set r_bakeRayTracing 1");
@@ -1787,13 +1885,14 @@ std::string buildLaunchParameters(
 QuickCompilePlan buildQuickCompilePlan(
   const QuickCompileConfig& config, const GameInfo& gameInfo)
 {
-  const auto testExport = config.launch.enabled && config.launch.testExportAtCamera;
+  const auto testExport =
+    config.dmap.enabled && config.launch.enabled && config.launch.testExportAtCamera;
   const auto mapArg =
-    testExport ? std::string{"_test/${MAP_BASE_NAME}"} : std::string{"${MAP_BASE_NAME}"};
+    testExport ? std::string{"_test/${MAP_REL_NAME}"} : std::string{"${MAP_REL_NAME}"};
   const auto exportTarget =
     testExport
-      ? std::string{"${GAME_DIR_PATH}/${MODS[-1]}/maps/_test/${MAP_BASE_NAME}.map"}
-      : std::string{"${GAME_DIR_PATH}/${MODS[-1]}/maps/${MAP_BASE_NAME}.map"};
+      ? std::string{"${GAME_DIR_PATH}/${MODS[-1]}/maps/_test/${MAP_REL_NAME}.map"}
+      : std::string{"${GAME_DIR_PATH}/${MODS[-1]}/maps/${MAP_REL_NAME}.map"};
 
   const auto hasLightingBakes = config.lightGrid.enabled || config.envProbes.enabled;
   const auto inlineLightingBakes =
@@ -1911,12 +2010,23 @@ std::string sanitizeGameDirPath(const std::string_view path)
   return result;
 }
 
+std::string formatWindowsNativeArguments(const std::vector<std::string>& args)
+{
+  auto quoted = std::vector<std::string>{};
+  quoted.reserve(args.size());
+  for (const auto& arg : args)
+  {
+    quoted.push_back(quoteWindowsNativeArg(arg));
+  }
+  return kdl::str_join(quoted, " ");
+}
+
 size_t countEngineCommandLineWords(const std::string_view commandLine)
 {
   auto count = size_t{0};
   auto i = size_t{0};
   const auto n = commandLine.size();
-  const auto skipQuoted = [&]() {
+  const auto skipDoubleQuoted = [&]() {
     ++i;
     auto backslashes = size_t{0};
     while (i < n)
@@ -1939,6 +2049,17 @@ size_t countEngineCommandLineWords(const std::string_view commandLine)
       }
     }
   };
+  const auto skipSingleQuoted = [&]() {
+    ++i;
+    while (i < n && commandLine[i] != '\'')
+    {
+      ++i;
+    }
+    if (i < n)
+    {
+      ++i;
+    }
+  };
 
   while (i < n)
   {
@@ -1954,29 +2075,21 @@ size_t countEngineCommandLineWords(const std::string_view commandLine)
     ++count;
     if (commandLine[i] == '"')
     {
-      skipQuoted();
+      skipDoubleQuoted();
+    }
+    else if (commandLine[i] == '\'')
+    {
+      skipSingleQuoted();
     }
     else
     {
-      auto backslashes = size_t{0};
-      while (i < n && static_cast<unsigned char>(commandLine[i]) > ' ')
+      // Mirror idLexer::ReadName under LEXFL_ONLYSTRINGS | LEXFL_ALLOWPATHNAMES:
+      // consume the leading character unconditionally, then continue only across
+      // characters allowed inside an unquoted name/path token.
+      ++i;
+      while (i < n && isUnquotedEngineArgChar(commandLine[i]))
       {
-        const char c = commandLine[i];
-        if (c == '\\')
-        {
-          ++backslashes;
-          ++i;
-        }
-        else if (c == '"' && backslashes % 2 == 0)
-        {
-          skipQuoted();
-          backslashes = 0;
-        }
-        else
-        {
-          backslashes = 0;
-          ++i;
-        }
+        ++i;
       }
     }
   }
@@ -2001,9 +2114,13 @@ std::vector<EngineCommandLineWordCount> findOverlongEngineCommandLines(
     activeVariables = sanitizedVars.get();
   }
 
-  const auto testExport = config.launch.enabled && config.launch.testExportAtCamera;
-  const auto mapArg =
-    testExport ? std::string{"_test/${MAP_BASE_NAME}"} : std::string{"${MAP_BASE_NAME}"};
+  const auto hasMapRelName =
+    el::interpolate(*activeVariables, "${MAP_REL_NAME}").is_success();
+  const auto mapVar =
+    hasMapRelName ? std::string{"${MAP_REL_NAME}"} : std::string{"${MAP_BASE_NAME}"};
+  const auto testExport =
+    config.dmap.enabled && config.launch.enabled && config.launch.testExportAtCamera;
+  const auto mapArg = testExport ? "_test/" + mapVar : mapVar;
 
   const auto hasLightingBakes = config.lightGrid.enabled || config.envProbes.enabled;
   const auto inlineLightingBakes =

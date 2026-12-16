@@ -116,8 +116,8 @@ void RotateToolController::render(
 {
   if (
     !m_tool.hasVisibleHandle()
-    || (m_tool.hasPendingCenterUpdate()
-        && (inputState.anyToolDragging() || m_tool.isExternalTransactionActive())))
+    || m_tool.isExternalTransactionActive()
+    || (m_tool.hasPendingCenterUpdate() && inputState.anyToolDragging()))
   {
     return;
   }

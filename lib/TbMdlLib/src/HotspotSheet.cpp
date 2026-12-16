@@ -2138,6 +2138,26 @@ void HotspotSessionState::setSelectedSheetKey(std::string sheetKey)
   m_selectedSheetKey = std::move(sheetKey);
 }
 
+bool HotspotSessionState::allowTurns() const
+{
+  return m_allowTurns;
+}
+
+void HotspotSessionState::setAllowTurns(const bool allowTurns)
+{
+  m_allowTurns = allowTurns;
+}
+
+bool HotspotSessionState::treatAdjoiningAsOne() const
+{
+  return m_treatAdjoiningAsOne;
+}
+
+void HotspotSessionState::setTreatAdjoiningAsOne(const bool treatAdjoiningAsOne)
+{
+  m_treatAdjoiningAsOne = treatAdjoiningAsOne;
+}
+
 std::string HotspotSessionState::lastUsedSheetForMaterial(
   std::string_view materialName) const
 {
@@ -2174,6 +2194,8 @@ void HotspotSessionState::clear()
   m_applicationCounter = 0;
   m_selectedSheetKey.clear();
   m_lastUsedSheetByMaterial.clear();
+  m_allowTurns = true;
+  m_treatAdjoiningAsOne = true;
 }
 
 } // namespace tb::mdl

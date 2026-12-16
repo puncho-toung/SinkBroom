@@ -36,6 +36,7 @@
 #include "mdl/BrushFace.h"
 #include "mdl/Command.h"
 #include "mdl/CommandProcessor.h"
+#include "mdl/Doom3MaterialParser.h"
 #include "mdl/DuplicateEntityNameValidator.h"
 #include "mdl/EditorContext.h"
 #include "mdl/EmptyBrushEntityValidator.h"
@@ -54,6 +55,7 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Grid.h"
 #include "mdl/GroupNode.h"
+#include "mdl/IdTech4MaterialName.h"
 #include "mdl/InvalidUvScaleValidator.h"
 #include "mdl/Issue.h"
 #include "mdl/LayerNode.h"
@@ -120,6 +122,7 @@
 #include "kd/contracts.h"
 #include "kd/path_utils.h"
 #include "kd/ranges/to.h"
+#include "kd/set_temp.h"
 #include "kd/task_manager.h"
 
 #include <fmt/format.h>
@@ -136,7 +139,10 @@
 #include <ranges>
 #include <sstream>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <unordered_set>
+#include <utility>
 #include <vector>
 
 
@@ -493,37 +499,11 @@ auto makeUnsetEntityModelsVisitor()
     [](PatchNode&) {});
 }
 
-std::vector<GroupNode*> collectGroupsWithPendingChanges(Node& node)
-{
-  auto result = std::vector<GroupNode*>{};
-
-  node.accept(kdl::overload(
-    [](auto&& thisLambda, const WorldNode& worldNode) {
-      worldNode.visitChildren(thisLambda);
-    },
-    [](auto&& thisLambda, const LayerNode& layerNode) {
-      layerNode.visitChildren(thisLambda);
-    },
-    [&](auto&& thisLambda, GroupNode& groupNode) {
-      if (groupNode.hasPendingChanges())
-      {
-        result.push_back(&groupNode);
-      }
-      groupNode.visitChildren(thisLambda);
-    },
-    [](const EntityNode&) {},
-    [](const BrushNode&) {},
-    [](const PatchNode&) {}));
-
-  return result;
-}
-
 bool updateLinkedGroups(Map& map)
 {
   if (map.isCurrentDocumentStateObservable())
   {
-    if (const auto allChangedLinkedGroups =
-          collectGroupsWithPendingChanges(map.worldNode());
+    if (const auto allChangedLinkedGroups = map.worldNode().groupsWithPendingChanges();
         !allChangedLinkedGroups.empty())
     {
       setHasPendingChanges(allChangedLinkedGroups, false);
@@ -836,6 +816,7 @@ struct Map::HotspotDragCache
   };
   mutable std::mutex mutex;
   std::unordered_map<const BrushNode*, Entry> entries;
+  std::unordered_set<BrushNode*> editedBrushes;
 };
 
 Map::Map(
@@ -1596,6 +1577,9 @@ const std::string& Map::selectedHotspotSheetKey() const
 
 void Map::setSelectedHotspotSheetKey(std::string sheetKey)
 {
+  m_armedPaintSource =
+    sheetKey.empty() ? ArmedPaintSource::Material : ArmedPaintSource::HotspotSheet;
+
   if (m_hotspotSessionState.selectedSheetKey() != sheetKey)
   {
     m_hotspotSessionState.setSelectedSheetKey(std::move(sheetKey));
@@ -1697,6 +1681,16 @@ void Map::setCurrentMaterialName(const std::string& currentMaterialName)
   }
 }
 
+ArmedPaintSource Map::armedPaintSource() const
+{
+  return m_armedPaintSource;
+}
+
+void Map::setArmedPaintSource(const ArmedPaintSource armedPaintSource)
+{
+  m_armedPaintSource = armedPaintSource;
+}
+
 CommandProcessor& Map::commandProcessor()
 {
   return *m_commandProcessor;
@@ -1731,6 +1725,11 @@ void Map::setGamePath(std::filesystem::path gamePath)
 {
   if (gamePath != m_gamePath)
   {
+    // The reload below frees every material: tell the listeners first (tool previews
+    // hold material pointers) and again when the new ones are in place.
+    const auto notifyMaterialCollections = NotifyBeforeAndAfter{
+      materialCollectionsWillChangeNotifier, materialCollectionsDidChangeNotifier};
+
     m_gamePath = std::move(gamePath);
 
     updateGameFileSystem();
@@ -2506,6 +2505,190 @@ void Map::reloadMaterials()
   loadMaterials();
 }
 
+bool Map::tryReloadSingleMaterial(
+  const std::filesystem::path& mtrPath,
+  const std::string& declPath,
+  const std::optional<std::filesystem::path>& movedFromMtrPath)
+{
+  const auto& materialConfig = gameInfo().gameConfig.materialConfig;
+  if (
+    materialConfig.shaderSearchPath.empty()
+    || kdl::path_to_lower(mtrPath.extension()) != ".mtr")
+  {
+    return false;
+  }
+
+  refreshMaterialFileSystems();
+
+  const auto relMtrPath = materialConfig.shaderSearchPath / mtrPath.filename();
+  if (m_gameFileSystem->pathInfo(relMtrPath) != fs::PathInfo::File)
+  {
+    return false;
+  }
+
+  auto ec = std::error_code{};
+  const auto absRes = m_gameFileSystem->makeAbsolute(relMtrPath);
+  if (
+    absRes.is_error()
+    || !std::filesystem::equivalent(absRes.value(), mtrPath, ec) || ec)
+  {
+    return false;
+  }
+
+  const auto fileRes = m_gameFileSystem->openFile(relMtrPath);
+  if (fileRes.is_error())
+  {
+    return false;
+  }
+
+  auto bufferedReader = fileRes.value()->reader().buffer();
+  auto status = SimpleParserStatus{m_logger, relMtrPath.string()};
+  auto parser = Doom3MaterialParser{bufferedReader.stringView()};
+  auto parsedShaders = parser.parse(status);
+
+  const auto canonicalTarget = canonicalIdTech4MaterialName(declPath);
+  auto updatedShader = std::optional<Quake3Shader>{};
+  for (auto& shader : parsedShaders)
+  {
+    if (
+      canonicalIdTech4MaterialName(shader.shaderPath.generic_string()) == canonicalTarget)
+    {
+      shader.declFile = relMtrPath;
+      updatedShader = std::move(shader);
+      break;
+    }
+  }
+
+  if (
+    !updatedShader || updatedShader->unterminated
+    || !updatedShader->referencedTables.empty()
+    || !kdl::path_has_prefix(updatedShader->shaderPath, materialConfig.root))
+  {
+    return false;
+  }
+
+  const auto oldShaders = m_entityModelManager->shaders();
+  const auto* existingShader = oldShaders->findShader(updatedShader->shaderPath);
+  const auto movedFromRelPath =
+    movedFromMtrPath.has_value()
+      ? std::optional<std::filesystem::path>{
+          materialConfig.shaderSearchPath / movedFromMtrPath->filename()}
+      : std::nullopt;
+
+  // Respect Doom 3 first-file-wins precedence when another earlier .mtr file defines
+  // this material.
+  if (existingShader && !existingShader->declFile.empty())
+  {
+    const auto existingDeclLower = kdl::path_to_lower(existingShader->declFile);
+    const auto newDeclLower = kdl::path_to_lower(relMtrPath);
+    const auto wasFromMovedFile =
+      movedFromRelPath.has_value()
+      && existingDeclLower == kdl::path_to_lower(*movedFromRelPath);
+    if (!wasFromMovedFile && existingDeclLower < newDeclLower)
+    {
+      return false;
+    }
+  }
+
+  auto nextShaderVec = oldShaders->shaders();
+  const auto targetPathLower = kdl::path_to_lower(updatedShader->shaderPath);
+  auto replacedShader = false;
+  for (auto& shader : nextShaderVec)
+  {
+    if (kdl::path_to_lower(shader.shaderPath) == targetPathLower)
+    {
+      shader = *updatedShader;
+      replacedShader = true;
+      break;
+    }
+  }
+  if (!replacedShader)
+  {
+    const auto insertPos = std::ranges::upper_bound(
+      nextShaderVec, updatedShader->shaderPath, std::less{}, &Quake3Shader::shaderPath);
+    nextShaderVec.insert(insertPos, *updatedShader);
+  }
+
+  auto loadedShaders = LoadedShaders{
+    .shaders = std::move(nextShaderVec),
+    .fileCount = oldShaders->fileCount(),
+    .unterminatedCount = oldShaders->unterminatedCount(),
+  };
+  auto nextIndexedShaders =
+    std::make_shared<const IndexedShaders>(std::move(loadedShaders));
+
+  auto newMaterialRes = loadMaterial(
+    *m_gameFileSystem,
+    materialConfig,
+    updatedShader->shaderPath,
+    makeCreateResource<gl::TextureResource>(m_resourceManager),
+    *nextIndexedShaders,
+    std::nullopt);
+  if (newMaterialRes.is_error())
+  {
+    return false;
+  }
+
+  auto newMaterial = std::move(newMaterialRes).value();
+  const auto materialName = newMaterial.name();
+  const auto* existingMaterial = m_materialManager->material(materialName);
+  if (existingMaterial && existingMaterial->collectionName() != newMaterial.collectionName())
+  {
+    return false;
+  }
+
+  const auto suppressReload = kdl::set_temp{m_suppressMaterialCollectionsReload, true};
+  const auto notifyMaterialCollections = NotifyBeforeAndAfter{
+    materialCollectionsWillChangeNotifier, materialCollectionsDidChangeNotifier};
+
+  m_entityModelManager->setShaders(std::move(nextIndexedShaders));
+
+  clearHotspotDragCache();
+  m_tagManager->invalidateCache();
+
+  const gl::Material* updatedMaterial = nullptr;
+  if (existingMaterial)
+  {
+    updatedMaterial = m_materialManager->replaceMaterialInPlace(std::move(newMaterial));
+  }
+  else
+  {
+    unsetMaterials();
+    updatedMaterial = m_materialManager->insertMaterial(std::move(newMaterial));
+    setMaterials();
+  }
+
+  if (updatedMaterial && updatedMaterial->usageCount() > 0u)
+  {
+    m_worldNode->accept(kdl::overload(
+      [](auto&& thisLambda, WorldNode& worldNode) {
+        worldNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, LayerNode& layerNode) {
+        layerNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, GroupNode& groupNode) {
+        groupNode.visitChildren(thisLambda);
+      },
+      [](auto&& thisLambda, EntityNode& entityNode) {
+        entityNode.visitChildren(thisLambda);
+      },
+      [&](BrushNode& brushNode) {
+        const auto& faces = brushNode.brush().faces();
+        const auto usesUpdated = std::ranges::any_of(
+          faces, [&](const auto& face) { return face.material() == updatedMaterial; });
+        if (usesUpdated)
+        {
+          brushNode.initializeTags(*m_tagManager);
+        }
+      },
+      [](PatchNode&) {}));
+  }
+
+  m_selection.invalidateFaceSummary();
+  return true;
+}
+
 void Map::refreshMaterialFileSystems()
 {
   if (const auto* wadStr = m_worldNode->entity().property(EntityPropertyKeys::Wad))
@@ -2824,6 +3007,12 @@ void Map::undoCommand()
   m_repeatStack->clear();
 }
 
+void Map::discardLastUndoCommand()
+{
+  m_commandProcessor->undoAndDiscard();
+  updateLinkedGroups(*this);
+}
+
 void Map::redoCommand()
 {
   m_commandProcessor->redo();
@@ -2925,6 +3114,18 @@ void Map::storeHotspotDragFits(
   }
 }
 
+void Map::markHotspotDragBrushEdited(BrushNode* brushNode)
+{
+  if (
+    !m_hotspotDragCache || !m_editorContext || !m_editorContext->hotspotDragInProgress()
+    || !brushNode)
+  {
+    return;
+  }
+  std::scoped_lock lock{m_hotspotDragCache->mutex};
+  m_hotspotDragCache->editedBrushes.insert(brushNode);
+}
+
 void Map::clearHotspotDragCache()
 {
   if (!m_hotspotDragCache)
@@ -2933,6 +3134,7 @@ void Map::clearHotspotDragCache()
   }
   std::scoped_lock lock{m_hotspotDragCache->mutex};
   m_hotspotDragCache->entries.clear();
+  m_hotspotDragCache->editedBrushes.clear();
 }
 
 void Map::startTransaction(std::string name, const TransactionScope scope)
@@ -2962,7 +3164,9 @@ bool Map::commitTransaction()
 {
   logger().debug() << "Committing transaction";
 
-  bool shouldRefitAtRelease = false;
+  bool shouldRefitAllSelectedAtRelease = false;
+  auto editedHotspotBrushes = std::vector<BrushNode*>{};
+  bool leavingLongRunning = false;
   std::optional<TransactionScope> poppedScope;
   if (!m_transactionScopeStack.empty())
   {
@@ -2975,16 +3179,29 @@ bool Map::commitTransaction()
         [](const auto s) { return s == TransactionScope::LongRunning; });
       if (!stillLongRunning)
       {
-        shouldRefitAtRelease = m_editorContext->hotspotGeometryEditedDuringDrag();
+        leavingLongRunning = true;
+        shouldRefitAllSelectedAtRelease =
+          m_editorContext->hotspotGeometryEditedDuringDrag();
+        if (!shouldRefitAllSelectedAtRelease && m_hotspotDragCache)
+        {
+          std::scoped_lock lock{m_hotspotDragCache->mutex};
+          editedHotspotBrushes.assign(
+            m_hotspotDragCache->editedBrushes.begin(),
+            m_hotspotDragCache->editedBrushes.end());
+        }
         m_editorContext->setHotspotDragInProgress(false);
         clearHotspotDragCache();
       }
     }
   }
 
-  if (shouldRefitAtRelease)
+  if (shouldRefitAllSelectedAtRelease)
   {
     refitSelectedHotspotFittedFaces(*this);
+  }
+  else if (!editedHotspotBrushes.empty())
+  {
+    refitHotspotFittedFaces(*this, editedHotspotBrushes);
   }
 
   if (!updateLinkedGroups(*this))
@@ -2999,12 +3216,18 @@ bool Map::commitTransaction()
 
   m_commandProcessor->commitTransaction();
   m_repeatStack->commitTransaction();
+  if (leavingLongRunning && m_rebuildBrushVertexIndexOnTransactionEnd)
+  {
+    m_rebuildBrushVertexIndexOnTransactionEnd = false;
+    m_brushVertexIndex->ensureBuilt(*m_worldNode);
+  }
   return true;
 }
 
 void Map::cancelTransaction()
 {
   logger().debug() << "Cancelling transaction";
+  bool leavingLongRunning = false;
   if (!m_transactionScopeStack.empty())
   {
     m_transactionScopeStack.pop_back();
@@ -3013,6 +3236,7 @@ void Map::cancelTransaction()
       [](const auto s) { return s == TransactionScope::LongRunning; });
     if (!stillLongRunning)
     {
+      leavingLongRunning = true;
       m_editorContext->setHotspotDragInProgress(false);
       clearHotspotDragCache();
     }
@@ -3021,6 +3245,11 @@ void Map::cancelTransaction()
   m_repeatStack->rollbackTransaction();
   m_commandProcessor->commitTransaction();
   m_repeatStack->commitTransaction();
+  if (leavingLongRunning && m_rebuildBrushVertexIndexOnTransactionEnd)
+  {
+    m_rebuildBrushVertexIndexOnTransactionEnd = false;
+    m_brushVertexIndex->ensureBuilt(*m_worldNode);
+  }
 }
 
 bool Map::isTransactionActive() const
@@ -3177,17 +3406,22 @@ void Map::nodesWillBeRemoved(const std::vector<Node*>& nodes)
   if (m_hotspotDragCache)
   {
     std::scoped_lock lock{m_hotspotDragCache->mutex};
-    if (!m_hotspotDragCache->entries.empty())
+    if (
+      !m_hotspotDragCache->entries.empty()
+      || !m_hotspotDragCache->editedBrushes.empty())
     {
       Node::visitAll(
         nodes,
         kdl::overload(
-          [](auto&& self, const WorldNode& w) { w.visitChildren(self); },
-          [](auto&& self, const LayerNode& l) { l.visitChildren(self); },
-          [](auto&& self, const GroupNode& g) { g.visitChildren(self); },
-          [](auto&& self, const EntityNode& e) { e.visitChildren(self); },
-          [&](const BrushNode& b) { m_hotspotDragCache->entries.erase(&b); },
-          [](const PatchNode&) {}));
+          [](auto&& self, WorldNode& w) { w.visitChildren(self); },
+          [](auto&& self, LayerNode& l) { l.visitChildren(self); },
+          [](auto&& self, GroupNode& g) { g.visitChildren(self); },
+          [](auto&& self, EntityNode& e) { e.visitChildren(self); },
+          [&](BrushNode& b) {
+            m_hotspotDragCache->entries.erase(&b);
+            m_hotspotDragCache->editedBrushes.erase(&b);
+          },
+          [](PatchNode&) {}));
     }
   }
   m_brushVertexIndex->onNodesWillBeRemoved(nodes);
@@ -3228,7 +3462,17 @@ void Map::nodesWillChange(const std::vector<Node*>& nodes)
   {
     removeFromNodeIndex(nodes, false);
   }
-  m_brushVertexIndex->onNodesWillChange(nodes);
+  if (
+    m_brushVertexIndex->isBuilt() && m_editorContext->hotspotDragInProgress()
+    && nodes.size() > 256u)
+  {
+    m_brushVertexIndex->clear();
+    m_rebuildBrushVertexIndexOnTransactionEnd = true;
+  }
+  else
+  {
+    m_brushVertexIndex->onNodesWillChange(nodes);
+  }
   m_selection.willChangeNodes(nodes);
 }
 
@@ -3397,12 +3641,22 @@ void Map::selectionDidChange(const SelectionChange& selectionChange)
 
 void Map::materialCollectionsWillChange()
 {
+  if (m_suppressMaterialCollectionsReload)
+  {
+    return;
+  }
+
   m_tagManager->invalidateCache();
   unsetMaterials();
 }
 
 void Map::materialCollectionsDidChange()
 {
+  if (m_suppressMaterialCollectionsReload)
+  {
+    return;
+  }
+
   clearHotspotDragCache();
   m_tagManager->invalidateCache();
   // a material script added on disk is only found after the refresh

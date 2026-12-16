@@ -415,6 +415,7 @@ public:
    * behind a prefab editor (R1-pf3-4).
    */
   bool confirmOrDiscardChanges();
+  bool confirmStopRunningCompilesAndFlushDialogs();
 
 private:
   bool confirmRevertDocument();

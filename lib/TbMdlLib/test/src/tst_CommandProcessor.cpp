@@ -1085,6 +1085,68 @@ TEST_CASE("CommandProcessor")
 
     commandProcessor.undo();
   }
+
+  SECTION("undoAndDiscard")
+  {
+    const auto commandName1 = "test command 1";
+    auto command1 =
+      std::make_unique<TestCommand>(commandName1, !K(updateModificationCount));
+
+    const auto commandName2 = "test command 2";
+    auto command2 =
+      std::make_unique<TestCommand>(commandName2, !K(updateModificationCount));
+    auto* command2Ptr = command2.get();
+
+    command1->expectDo(true);
+    command1->expectCollate(command2Ptr, false);
+    command2->expectDo(true);
+    command2->expectUndo(true);
+
+    commandProcessor.executeAndStore(std::move(command1));
+    commandProcessor.executeAndStore(std::move(command2));
+    getNotifications();
+
+    CHECK(commandProcessor.undoAndDiscard());
+
+    CHECK(
+      getNotifications()
+      == std::vector<Notification>{
+        CN{CN::Type::Undo, command2Ptr},
+        CN{CN::Type::Undone, command2Ptr},
+        TN{TN::Type::Undone, commandName2, K(isObservable), !K(isModification)},
+      });
+
+    REQUIRE(commandProcessor.canUndo());
+    CHECK(*commandProcessor.undoCommandName() == commandName1);
+    CHECK(!commandProcessor.canRedo());
+  }
+
+  SECTION("disabledCollationDoesNotCollateNextCommand")
+  {
+    const auto commandName1 = "test command 1";
+    auto command1 =
+      std::make_unique<TestCommand>(commandName1, !K(updateModificationCount));
+
+    const auto commandName2 = "test command 2";
+    auto command2 =
+      std::make_unique<TestCommand>(commandName2, !K(updateModificationCount));
+
+    command1->expectDo(true);
+    command2->expectDo(true);
+    command2->expectUndo(true);
+
+    commandProcessor.setIsCollationEnabled(false);
+    commandProcessor.executeAndStore(std::move(command1));
+    commandProcessor.setIsCollationEnabled(true);
+    commandProcessor.executeAndStore(std::move(command2));
+
+    REQUIRE(commandProcessor.canUndo());
+    CHECK(*commandProcessor.undoCommandName() == commandName2);
+
+    CHECK(commandProcessor.undo());
+    REQUIRE(commandProcessor.canUndo());
+    CHECK(*commandProcessor.undoCommandName() == commandName1);
+  }
 }
 
 } // namespace tb::mdl

@@ -87,4 +87,9 @@ Result<std::vector<mdl::Brush>> DrawShapeToolExtensionManager::createBrushes(
   return currentExtension().createBrushes(bounds, m_parameters);
 }
 
+std::string DrawShapeToolExtensionManager::takeLastWarning() const
+{
+  return currentExtension().takeLastWarning();
+}
+
 } // namespace tb::ui

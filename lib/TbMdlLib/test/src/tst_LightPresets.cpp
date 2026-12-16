@@ -149,7 +149,8 @@ TEST_CASE("LightPresets")
         LightPresetField::Hue, LightPresetField::Intensity, LightPresetField::Pattern};
 
       config.spot.properties.color = vm::vec3d{1.0, 0.5, 0.25};
-      config.spot.properties.radius = vm::vec3d{512, 512, 512};
+      config.spot.properties.radius = vm::vec3d{480, 480, 480};
+      config.spot.properties.emitter.size = 160.0;
       config.spot.properties.emitter.coneH = 45.0;
       config.spot.properties.emitter.coneV = 30.0;
       config.spot.properties.emitter.penumbra = 0.4;
@@ -515,6 +516,115 @@ TEST_CASE("LightPresets")
         CHECK(valueOf(*updated, "emit_size") == "96");
         CHECK(valueOf(*updated, "emit_auto_range") == "0");
       }
+    }
+
+    SECTION(
+      "unticked Falloff, Pattern, or Effect does not overwrite inactive sub-fields "
+      "(A4-4)")
+    {
+      const auto makeEmitter = [](
+                                 const std::string& falloff,
+                                 const std::string& autoRange,
+                                 const std::string& pattern,
+                                 const std::string& effect) {
+        return Entity{{
+          {"classname", "light"},
+          {"origin", "0 0 0"},
+          {"light_radius", "288 288 288"},
+          {"emitter", "1"},
+          {"emit_shape", "omni"},
+          {"emit_auto_range", autoRange},
+          {"emit_falloff", falloff},
+          {"emit_size", "96"},
+          {"emit_start", "0"},
+          {"emit_clamp", "1"},
+          {"emit_cone", "60"},
+          {"emit_penumbra", "0.2"},
+          {"emit_square", "2"},
+          {"emit_pattern", pattern},
+          {"emit_pattern_strength", "0"},
+          {"emit_pattern_scale", "1"},
+          {"emit_pattern_phase", "0"},
+          {"emit_effect", effect},
+          {"emit_effect_speed", "1"},
+          {"emit_effect_amount", "1"},
+          {"emit_effect_phase", "0"},
+        }};
+      };
+
+      // Unticked Effect with ticked sub-fields leaves steady lights untouched while
+      // updating animated lights
+      auto effectPreset = defaultLightPreset(LightType::Point);
+      effectPreset.properties.emitter.effect = 1; // flicker_a
+      effectPreset.properties.emitter.effectSpeed = 2.5;
+      effectPreset.properties.emitter.effectAmount = 0.5;
+      effectPreset.properties.emitter.effectPhase = 0.25;
+      effectPreset.applyFields = {
+        LightPresetField::EffectSpeed,
+        LightPresetField::EffectAmount,
+        LightPresetField::EffectPhase,
+      };
+
+      const auto steadyLight = makeEmitter("invsquare_clamped", "1", "none", "none");
+      const auto animatedLight = makeEmitter("invsquare_clamped", "1", "none", "pulse");
+      CHECK_FALSE(
+        applyLightPresetToExistingEntity(
+          steadyLight, effectPreset, EntityRotationPolicy::IdTech4)
+          .has_value());
+      const auto updatedAnimated = applyLightPresetToExistingEntity(
+        animatedLight, effectPreset, EntityRotationPolicy::IdTech4);
+      REQUIRE(updatedAnimated.has_value());
+      CHECK(valueOf(*updatedAnimated, "emit_effect") == "pulse");
+      CHECK(valueOf(*updatedAnimated, "emit_effect_speed") == "2.5");
+      CHECK(valueOf(*updatedAnimated, "emit_effect_amount") == "0.5");
+      CHECK(valueOf(*updatedAnimated, "emit_effect_phase") == "0.25");
+
+      // Unticked Pattern with ticked sub-fields leaves unpatterned lights untouched
+      // while updating patterned lights
+      auto patternPreset = defaultLightPreset(LightType::Point);
+      patternPreset.properties.emitter.pattern = LightPattern::Caustic;
+      patternPreset.properties.emitter.patternStrength = 0.75;
+      patternPreset.properties.emitter.patternScale = 2.0;
+      patternPreset.properties.emitter.patternPhase = 1.5;
+      patternPreset.applyFields = {
+        LightPresetField::PatternStrength,
+        LightPresetField::PatternScale,
+        LightPresetField::PatternPhase,
+      };
+
+      const auto plainLight = makeEmitter("invsquare_clamped", "1", "none", "none");
+      const auto patternedLight = makeEmitter("invsquare_clamped", "1", "banded", "none");
+      CHECK_FALSE(
+        applyLightPresetToExistingEntity(
+          plainLight, patternPreset, EntityRotationPolicy::IdTech4)
+          .has_value());
+      const auto updatedPatterned = applyLightPresetToExistingEntity(
+        patternedLight, patternPreset, EntityRotationPolicy::IdTech4);
+      REQUIRE(updatedPatterned.has_value());
+      CHECK(valueOf(*updatedPatterned, "emit_pattern") == "banded");
+      CHECK(valueOf(*updatedPatterned, "emit_pattern_strength") == "0.75");
+      CHECK(valueOf(*updatedPatterned, "emit_pattern_scale") == "2");
+      CHECK(valueOf(*updatedPatterned, "emit_pattern_phase") == "1.5");
+
+      // Unticked Falloff with ticked AutoRange/Size leaves Linear lights untouched
+      // while updating InvSquareClamped lights
+      auto reachPreset = defaultLightPreset(LightType::Point);
+      reachPreset.properties.emitter.falloff = LightFalloff::InvSquareClamped;
+      reachPreset.properties.emitter.autoRange = true;
+      reachPreset.properties.emitter.size = 128.0;
+      reachPreset.applyFields = {LightPresetField::AutoRange, LightPresetField::Size};
+
+      const auto linearLight = makeEmitter("linear", "0", "none", "none");
+      const auto invSquareLight = makeEmitter("invsquare_clamped", "1", "none", "none");
+      CHECK_FALSE(
+        applyLightPresetToExistingEntity(
+          linearLight, reachPreset, EntityRotationPolicy::IdTech4)
+          .has_value());
+      const auto updatedInvSquare = applyLightPresetToExistingEntity(
+        invSquareLight, reachPreset, EntityRotationPolicy::IdTech4);
+      REQUIRE(updatedInvSquare.has_value());
+      CHECK(valueOf(*updatedInvSquare, "emit_size") == "128");
+      CHECK(valueOf(*updatedInvSquare, "light_radius") == "384 384 384");
     }
   }
 

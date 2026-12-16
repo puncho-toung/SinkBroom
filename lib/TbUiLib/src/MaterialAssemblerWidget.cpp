@@ -54,6 +54,7 @@
 #include <QUrl>
 #include <QVBoxLayout>
 
+#include "gl/MaterialManager.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/HotspotLibrary.h"
@@ -132,6 +133,40 @@ std::string writtenDeclKey(
   }
   return kdl::str_to_lower(normPath.generic_string()) + "\n"
          + mdl::canonicalIdTech4DeclName(declPath);
+}
+
+bool isDirectlyInDirectory(
+  const std::filesystem::path& filePath, const std::filesystem::path& dir)
+{
+  if (filePath.empty())
+  {
+    return false;
+  }
+  const auto normalized = filePath.lexically_normal();
+  if (!normalized.has_parent_path())
+  {
+    return false;
+  }
+  const auto parent = normalized.parent_path();
+  auto ec = std::error_code{};
+  if (std::filesystem::equivalent(parent, dir, ec) && !ec)
+  {
+    return true;
+  }
+
+  ec.clear();
+  auto absParent = std::filesystem::weakly_canonical(parent, ec);
+  if (ec)
+  {
+    absParent = parent;
+    ec.clear();
+  }
+  auto absDir = std::filesystem::weakly_canonical(dir, ec);
+  if (ec)
+  {
+    absDir = dir.lexically_normal();
+  }
+  return absParent == absDir;
 }
 
 constexpr size_t rmaoIdx(const mdl::RmaoChannel ch)
@@ -2900,7 +2935,47 @@ bool MaterialAssemblerWidget::saveMaterial()
 
   const auto declPath = mdl::materialDeclPath(m_spec.folder, m_spec.name);
   const auto newDeclText = generatedMtrText();
-  const auto targetMtrPath = modRoot / "materials" / chosenMtrFile;
+  const auto matDir = modRoot / "materials";
+  const auto targetMtrPath = matDir / chosenMtrFile;
+  auto eqEc = std::error_code{};
+  const auto sameFile =
+    !m_spec.loadedMtrPath.empty()
+    && std::filesystem::equivalent(m_spec.loadedMtrPath, targetMtrPath, eqEc) && !eqEc;
+  const auto confirmLostLines =
+    [this, &declPath](
+      const std::string& fileName, const std::vector<std::string>& lostLines) -> bool {
+    constexpr size_t maxShownLines = 12u;
+    auto linesText = QString{};
+    const auto shownCount = std::min(lostLines.size(), maxShownLines);
+    for (size_t i = 0; i < shownCount; ++i)
+    {
+      if (i > 0)
+      {
+        linesText += "\n";
+      }
+      linesText += "  " + QString::fromStdString(lostLines[i]);
+    }
+    if (lostLines.size() > maxShownLines)
+    {
+      linesText += tr("\n... and %1 more").arg(lostLines.size() - maxShownLines);
+    }
+
+    auto box = QMessageBox{this};
+    box.setIcon(QMessageBox::Warning);
+    box.setWindowTitle(tr("Replace Material Declaration?"));
+    box.setText(
+      tr("'%1' already holds '%2'. These lines are not kept by the Material "
+         "Assembler and will be gone:\n\n%3")
+        .arg(QString::fromStdString(fileName))
+        .arg(QString::fromStdString(declPath))
+        .arg(linesText));
+    auto* replaceBtn = box.addButton(tr("Replace"), QMessageBox::AcceptRole);
+    auto* cancelBtn = box.addButton(QMessageBox::Cancel);
+    box.setDefaultButton(cancelBtn);
+    box.exec();
+    return box.clickedButton() == replaceBtn;
+  };
+
   auto ec = std::error_code{};
   if (std::filesystem::is_regular_file(targetMtrPath, ec))
   {
@@ -2918,11 +2993,6 @@ bool MaterialAssemblerWidget::saveMaterial()
           writtenIt != m_lastWrittenDecls.end()
           && foldWhitespace(*existingDecl) == writtenIt->second;
 
-        auto eqEc = std::error_code{};
-        const auto sameFile =
-          !m_spec.loadedMtrPath.empty()
-          && std::filesystem::equivalent(m_spec.loadedMtrPath, targetMtrPath, eqEc)
-          && !eqEc;
         const auto sameMaterialInSameFile =
           sameFile
           && mdl::canonicalIdTech4DeclName(m_savedDeclPath)
@@ -2930,36 +3000,7 @@ bool MaterialAssemblerWidget::saveMaterial()
 
         if (!lostLines.empty() && !matchesLastWritten)
         {
-          constexpr size_t maxShownLines = 12u;
-          auto linesText = QString{};
-          const auto shownCount = std::min(lostLines.size(), maxShownLines);
-          for (size_t i = 0; i < shownCount; ++i)
-          {
-            if (i > 0)
-            {
-              linesText += "\n";
-            }
-            linesText += "  " + QString::fromStdString(lostLines[i]);
-          }
-          if (lostLines.size() > maxShownLines)
-          {
-            linesText += tr("\n... and %1 more").arg(lostLines.size() - maxShownLines);
-          }
-
-          auto box = QMessageBox{this};
-          box.setIcon(QMessageBox::Warning);
-          box.setWindowTitle(tr("Replace Material Declaration?"));
-          box.setText(
-            tr("'%1' already holds '%2'. These lines are not kept by the Material "
-               "Assembler and will be gone:\n\n%3")
-              .arg(QString::fromStdString(chosenMtrFile))
-              .arg(QString::fromStdString(declPath))
-              .arg(linesText));
-          auto* replaceBtn = box.addButton(tr("Replace"), QMessageBox::AcceptRole);
-          auto* cancelBtn = box.addButton(QMessageBox::Cancel);
-          box.setDefaultButton(cancelBtn);
-          box.exec();
-          if (box.clickedButton() != replaceBtn)
+          if (!confirmLostLines(chosenMtrFile, lostLines))
           {
             return false;
           }
@@ -2979,6 +3020,38 @@ bool MaterialAssemblerWidget::saveMaterial()
           {
             return false;
           }
+        }
+      }
+    }
+  }
+
+  ec.clear();
+  const auto isMovingSameDecl =
+    !m_spec.loadedMtrPath.empty() && !sameFile && !m_spec.loadedDeclPath.empty()
+    && mdl::canonicalIdTech4DeclName(m_spec.loadedDeclPath)
+         == mdl::canonicalIdTech4DeclName(declPath)
+    && isDirectlyInDirectory(m_spec.loadedMtrPath, matDir);
+  if (isMovingSameDecl && std::filesystem::is_regular_file(m_spec.loadedMtrPath, ec))
+  {
+    auto in = std::ifstream{m_spec.loadedMtrPath, std::ios::binary};
+    if (in.is_open())
+    {
+      const auto sourceText = std::string{
+        std::istreambuf_iterator<char>{in}, std::istreambuf_iterator<char>{}};
+      if (const auto sourceDecl = mdl::materialDeclText(sourceText, declPath))
+      {
+        const auto lostLines = mdl::materialDeclLinesLost(*sourceDecl, newDeclText);
+        const auto key = writtenDeclKey(m_spec.loadedMtrPath, declPath);
+        const auto writtenIt = m_lastWrittenDecls.find(key);
+        const auto matchesLastWritten =
+          writtenIt != m_lastWrittenDecls.end()
+          && foldWhitespace(*sourceDecl) == writtenIt->second;
+
+        if (
+          !lostLines.empty() && !matchesLastWritten
+          && !confirmLostLines(m_spec.loadedMtrPath.filename().string(), lostLines))
+        {
+          return false;
         }
       }
     }
@@ -3017,6 +3090,7 @@ bool MaterialAssemblerWidget::saveMaterial()
   const auto savedFileName = saved.mtrPath.filename().string();
   m_spec.mtrFile = savedFileName;
   m_spec.loadedMtrPath = saved.mtrPath;
+  m_spec.loadedDeclPath = saved.declPath;
   m_selectedMtrFile = savedFileName;
   m_lastSavedMtrFile = savedFileName;
   m_savedDeclPath = saved.declPath;
@@ -3027,7 +3101,8 @@ bool MaterialAssemblerWidget::saveMaterial()
     m_lastWrittenDecls.erase(writtenDeclKey(*saved.movedFromMtrPath, saved.declPath));
   }
 
-  mdl::reloadMaterialCollections(m_document.map());
+  mdl::reloadMaterial(
+    m_document.map(), saved.mtrPath, saved.declPath, saved.movedFromMtrPath);
 
   m_lastSavedRegisteredName = registeredNameForDecl(saved.declPath);
   if (m_createHotspotBtn)
@@ -3165,6 +3240,24 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
     }
   }
 
+  return loadMaterialFromMtrUnchecked(modRoot, mtrPath, chosenDecl);
+}
+
+bool MaterialAssemblerWidget::loadMaterialFromMtr(
+  const std::filesystem::path& mtrPath, const std::optional<std::string>& declName)
+{
+  if (!confirmDiscardChanges())
+  {
+    return false;
+  }
+  return loadMaterialFromMtrUnchecked(resolveModRoot(), mtrPath, declName);
+}
+
+bool MaterialAssemblerWidget::loadMaterialFromMtrUnchecked(
+  const std::filesystem::path& modRoot,
+  const std::filesystem::path& mtrPath,
+  const std::optional<std::string>& chosenDecl)
+{
   auto loadedRes = mdl::loadAssembledMaterialFromMtr(modRoot, mtrPath, chosenDecl);
   if (loadedRes.is_error())
   {
@@ -3189,14 +3282,24 @@ bool MaterialAssemblerWidget::loadExistingMaterial()
   m_activeFilterSlot = mdl::MaterialComponentSlot::BaseColor;
   m_activeRmaoChannel = mdl::RmaoChannel::Roughness;
   const auto decl = mdl::materialDeclPath(m_spec.folder, m_spec.name);
+  const auto canonicalLoadedDecl = mdl::canonicalIdTech4DeclName(loadedDeclPath);
   m_savedDeclPath = loadedDeclPath;
-  m_lastSavedRegisteredName = registeredNameForDecl(decl);
+  const auto candidateRegisteredName = registeredNameForDecl(canonicalLoadedDecl);
+  if (
+    !candidateRegisteredName.empty()
+    && m_document.map().materialManager().material(candidateRegisteredName) != nullptr)
+  {
+    m_lastSavedRegisteredName = candidateRegisteredName;
+  }
+  else
+  {
+    m_lastSavedRegisteredName.clear();
+  }
   if (m_createHotspotBtn)
   {
     m_createHotspotBtn->setEnabled(!m_lastSavedRegisteredName.empty());
   }
 
-  const auto canonicalLoadedDecl = mdl::canonicalIdTech4DeclName(loadedDeclPath);
   if (
     !loadedDeclText.empty()
     && canonicalLoadedDecl == mdl::canonicalIdTech4DeclName(decl)

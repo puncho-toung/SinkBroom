@@ -1249,11 +1249,20 @@ void MapViewToolBox::connectObservers()
   m_notifierConnection +=
     assemblePatchTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
   m_notifierConnection += vertexTool().toolHandleSelectionChangedNotifier.connect(
-    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
+    [this](Tool&) {
+      m_rotateTool->onComponentSelectionChanged(
+        !vertexTool().isNotifyingCommandHandleChange());
+    });
   m_notifierConnection += edgeTool().toolHandleSelectionChangedNotifier.connect(
-    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
+    [this](Tool&) {
+      m_rotateTool->onComponentSelectionChanged(
+        !edgeTool().isNotifyingCommandHandleChange());
+    });
   m_notifierConnection += faceTool().toolHandleSelectionChangedNotifier.connect(
-    [this](Tool&) { m_rotateTool->onComponentSelectionChanged(); });
+    [this](Tool&) {
+      m_rotateTool->onComponentSelectionChanged(
+        !faceTool().isNotifyingCommandHandleChange());
+    });
 }
 
 void MapViewToolBox::updateDefaultTools()

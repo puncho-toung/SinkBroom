@@ -99,7 +99,7 @@ public:
 
   ComponentMode componentMode() const;
   void setComponentMode(ComponentMode mode);
-  void onComponentSelectionChanged();
+  void onComponentSelectionChanged(bool resetManualPivot = true);
 
   ComponentMode activeTargetKind() const;
   bool hasVisibleHandle() const;

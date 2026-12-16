@@ -80,6 +80,9 @@ struct HotspotFitOptions
   // Materials tab or Alt-paste on a loose multi-material sheet so the face keeps its
   // requested material).
   std::string restrictToMaterialName;
+  // When non-zero, records updates via BrushStrokeCommand so a drag across many faces or
+  // patches collates into one compact undo command.
+  uint64_t strokeId = 0u;
 };
 
 struct HotspotFitChoice

@@ -368,6 +368,11 @@ void Material::decUsageCount() const
   contract_assert(previous > 0);
 }
 
+void Material::setUsageCount(const size_t usageCount)
+{
+  m_usageCount.store(usageCount);
+}
+
 void Material::activate(Gl& gl, const int minFilter, const int magFilter) const
 {
   if (const auto* texture = m_textureResource->get();

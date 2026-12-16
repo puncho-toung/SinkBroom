@@ -159,14 +159,23 @@ void setEnabledMaterialCollections(
 
 void reloadMaterialCollections(Map& map)
 {
-  const auto nodes = std::vector<Node*>{&map.worldNode()};
-  const auto notifyNodes =
-    NotifyBeforeAndAfter{map.nodesWillChangeNotifier, map.nodesDidChangeNotifier, nodes};
   const auto notifyMaterialCollections = NotifyBeforeAndAfter{
     map.materialCollectionsWillChangeNotifier, map.materialCollectionsDidChangeNotifier};
 
   map.logger().info() << "Reloading material collections";
   // materialCollectionsDidChange will load the collections again
+}
+
+void reloadMaterial(
+  Map& map,
+  const std::filesystem::path& mtrPath,
+  const std::string& declPath,
+  const std::optional<std::filesystem::path>& movedFromMtrPath)
+{
+  if (!map.tryReloadSingleMaterial(mtrPath, declPath, movedFromMtrPath))
+  {
+    reloadMaterialCollections(map);
+  }
 }
 
 void reloadEntityDefinitions(Map& map)

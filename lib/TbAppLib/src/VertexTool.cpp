@@ -19,10 +19,12 @@
 
 #include "ui/VertexTool.h"
 
+#include "base/Logger.h"
 #include "base/Macros.h"
 #include "base/PreferenceManager.h"
 #include "mdl/BrushVertexCommands.h"
 #include "mdl/HitFilter.h"
+#include "mdl/Map.h"
 #include "mdl/Map_Geometry.h"
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
@@ -33,6 +35,9 @@
 #include "kd/contracts.h"
 #include "kd/string_format.h"
 
+#include "vm/vec.h"
+
+#include <cstddef>
 #include <tuple>
 #include <vector>
 
@@ -288,6 +293,8 @@ VertexTool::MoveResult VertexTool::move(const vm::vec3d& delta)
       m_dragHandlePosition = transform * m_dragHandlePosition;
       map.nodeHandles().selectHandle<mdl::VertexHandle>(
         mdl::VertexHandle{m_dragHandlePosition});
+      m_dragStartSelectedHandleCount =
+        map.nodeHandles().selectedHandleCount<mdl::VertexHandle>();
       notifyToolHandleSelectionChanged();
     }
     return MoveResult::Continue;
@@ -363,6 +370,48 @@ void VertexTool::removeSelection()
   const auto commandName = kdl::str_plural(
     handlePositions.size(), "Remove Brush Vertex", "Remove Brush Vertices");
   removeVertices(map, commandName, std::move(handlePositions));
+}
+
+bool VertexTool::canMergeSelection() const
+{
+  return !m_dragging && handleManager().selectedHandleCount<mdl::VertexHandle>() == 2u;
+}
+
+void VertexTool::mergeSelection()
+{
+  contract_pre(canMergeSelection());
+
+  auto& map = m_document.map();
+  const auto handlePositions = mdl::VertexHandle::getPositions(
+    map.nodeHandles().selectedHandles<mdl::VertexHandle>());
+  contract_assert(handlePositions.size() >= 2u);
+
+  auto a = handlePositions[0];
+  auto b = handlePositions[1];
+  if (handlePositions.size() > 2u)
+  {
+    auto maxDistSq = vm::squared_distance(a, b);
+    for (size_t i = 0u; i < handlePositions.size(); ++i)
+    {
+      for (size_t j = i + 1u; j < handlePositions.size(); ++j)
+      {
+        const auto distSq = vm::squared_distance(handlePositions[i], handlePositions[j]);
+        if (distSq > maxDistSq)
+        {
+          maxDistSq = distSq;
+          a = handlePositions[i];
+          b = handlePositions[j];
+        }
+      }
+    }
+  }
+
+  const auto target = (a + b) / 2.0;
+  if (!mergeVertices(map, handlePositions, target).success)
+  {
+    map.logger().warn()
+      << "Cannot merge the selected vertices: a brush would no longer be a solid";
+  }
 }
 
 void VertexTool::renderGuide(

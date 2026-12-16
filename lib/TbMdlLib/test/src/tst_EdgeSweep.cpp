@@ -381,10 +381,15 @@ TEST_CASE("EdgeSweep")
     checkAllBrushesValid(eVal);
   }
 
-  SECTION("4. Bend of a regular octagon face produces slices instead of one brush")
+  SECTION("4. Bend of a non-rectangular quad produces slices instead of one brush")
   {
-    const auto octagon = makeRegularOctagonFace(32.0, 64.0);
-    const auto input = EdgeSweepInput{octagon, vm::vec3d{0, 0, 1}, {0u}, 0u};
+    const std::vector<vm::vec3d> skewedQuad{
+      vm::vec3d{0.0, 0.0, 64.0},
+      vm::vec3d{64.0, 0.0, 64.0},
+      vm::vec3d{64.0, 64.0, 64.0},
+      vm::vec3d{0.0, 48.0, 64.0},
+    };
+    const auto input = EdgeSweepInput{skewedQuad, vm::vec3d{0, 0, 1}, {0u}, 0u};
     const double reach = edgeSweepReach(input);
     const auto res = sweepFaceEdges(input, EdgeSweepParams{reach, 0.0, 4, 0, 0.0});
     REQUIRE(res.is_success());
@@ -797,53 +802,53 @@ TEST_CASE("EdgeSweep")
 
   SECTION("15. Fix round 2: no straight sliver wedge, planar lifted side quads, dropped refused stations, and grid-snapped Dome")
   {
-    // N1: regular octagon (centre (32,32), r 32, z 64), bottom edge, across 64, lift 0,
-    // steps 4, grids 16/32/64 must not emit a 2.2-degree sliver wedge.
-    const auto octagonBottom =
-      makeRegularPolygonFace(8, 32.0, -Quarter - Quarter / 4.0, 64.0);
-    const auto octBottomInput =
-      EdgeSweepInput{octagonBottom, vm::vec3d{0, 0, 1}, {0u}, 0u};
+    // N1: non-rectangular 4-edged face (3 distinct pivot distances), across 64 and 80,
+    // lift 0, steps 4, grids 16/32/64 must not emit a sliver wedge.
+    const std::vector<vm::vec3d> skewedQuad{
+      vm::vec3d{0.0, 0.0, 64.0},
+      vm::vec3d{64.0, 0.0, 64.0},
+      vm::vec3d{64.0, 64.0, 64.0},
+      vm::vec3d{0.0, 48.0, 64.0},
+    };
+    const auto skewedInput = EdgeSweepInput{skewedQuad, vm::vec3d{0, 0, 1}, {0u}, 0u};
     for (const double g : {16.0, 32.0, 64.0})
     {
-      const auto res = sweepFaceEdges(octBottomInput, EdgeSweepParams{64.0, 0.0, 4, 0, g});
+      const auto res = sweepFaceEdges(skewedInput, EdgeSweepParams{64.0, 0.0, 4, 0, g});
       REQUIRE(res.is_success());
+      CHECK(res.value().kind == EdgeSweepKind::Bend);
       const auto brushes = checkBrushesCleanAndDisjoint(res.value());
       for (const auto& b : brushes)
       {
         CHECK(minBrushDihedralDegrees(b) >= 10.0);
       }
-      // Quarter-turn station stands square at the pivot; any straight brush is a uniform
-      // flat-sided slab rather than a tapered wedge.
-      if (res.value().straight > 1e-6)
-      {
-        CHECK(minBrushDihedralDegrees(brushes.back()) >= 85.0);
-      }
     }
+    // Quarter-turn station stands square at the pivot; a straight run is a uniform
+    // flat-sided prism rather than a tapered wedge.
+    const auto skewedRunRes =
+      sweepFaceEdges(skewedInput, EdgeSweepParams{80.0, 0.0, 4, 0, 16.0});
+    REQUIRE(skewedRunRes.is_success());
+    CHECK_THAT(skewedRunRes.value().straight, Catch::Matchers::WithinAbs(16.0, 1e-6));
+    const auto skewedRunBrushes = checkBrushesCleanAndDisjoint(skewedRunRes.value());
+    CHECK(minBrushDihedralDegrees(skewedRunBrushes.back()) >= 70.0);
 
-    // M3 remainder: parallel inner/outer snap steps keep side quads planar when lift > 0
-    // (chamfered square 52 -> 40, octagon 52 -> 40, 16-gon 138 -> 90).
-    const auto chamfered = makeChamferedSquareFace(64.0);
-    const auto chamferLiftRes = sweepFaceEdges(
-      EdgeSweepInput{chamfered, vm::vec3d{0, 0, 1}, {0u}, 0u},
-      EdgeSweepParams{64.0, 16.0, 4, 0, 1.0});
-    REQUIRE(chamferLiftRes.is_success());
-    const auto chamferLiftBrushes = checkBrushesCleanAndDisjoint(chamferLiftRes.value());
-    CHECK(totalBrushFaceCount(chamferLiftBrushes) == 40u);
+    // M3 remainder: parallel inner/outer snap steps keep Bend side quads planar when
+    // lift > 0 (4 slices x 6 faces = 24 faces, no twisted quad diagonals).
+    const auto skewedLift16Res =
+      sweepFaceEdges(skewedInput, EdgeSweepParams{80.0, 16.0, 4, 0, 1.0});
+    REQUIRE(skewedLift16Res.is_success());
+    CHECK(skewedLift16Res.value().kind == EdgeSweepKind::Bend);
+    const auto skewedLift16Brushes = checkBrushesCleanAndDisjoint(skewedLift16Res.value());
+    CHECK(totalBrushFaceCount(skewedLift16Brushes) == 24u);
 
-    const auto octLiftRes =
-      sweepFaceEdges(octBottomInput, EdgeSweepParams{96.0, 64.0, 4, 0, 1.0});
-    REQUIRE(octLiftRes.is_success());
-    const auto octLiftBrushes = checkBrushesCleanAndDisjoint(octLiftRes.value());
-    CHECK(totalBrushFaceCount(octLiftBrushes) == 40u);
+    const auto skewedLift32Res =
+      sweepFaceEdges(skewedInput, EdgeSweepParams{96.0, 32.0, 4, 0, 1.0});
+    REQUIRE(skewedLift32Res.is_success());
+    CHECK(skewedLift32Res.value().kind == EdgeSweepKind::Bend);
+    const auto skewedLift32Brushes = checkBrushesCleanAndDisjoint(skewedLift32Res.value());
+    CHECK(totalBrushFaceCount(skewedLift32Brushes) == 24u);
 
     const auto hexBottom =
       makeRegularPolygonFace(16, 32.0, -Quarter - Quarter / 8.0, 64.0);
-    const auto hexLiftRes = sweepFaceEdges(
-      EdgeSweepInput{hexBottom, vm::vec3d{0, 0, 1}, {0u}, 0u},
-      EdgeSweepParams{96.0, 32.0, 4, 0, 1.0});
-    REQUIRE(hexLiftRes.is_success());
-    const auto hexLiftBrushes = checkBrushesCleanAndDisjoint(hexLiftRes.value());
-    CHECK(totalBrushFaceCount(hexLiftBrushes) == 90u);
 
     // N4: Bend stations refused by separation or collapse are counted in result.dropped.
     const std::vector<vm::vec3d> tri{
@@ -911,6 +916,180 @@ TEST_CASE("EdgeSweep")
       // Rib-ring snapping closes cleanly at the peak without a flat z=96 cap ring.
       CHECK(peakHeightCount == 1u);
     }
+  }
+
+  SECTION("16. Round 3: many-edged faces always Dome, edgeSweepKind, panel invariance, and Bend rollNotches")
+  {
+    const auto octagon = makeRegularOctagonFace(32.0, 64.0);
+    const auto octOne = EdgeSweepInput{octagon, vm::vec3d{0, 0, 1}, {1u}, 1u};
+    const auto octTwoAdj = EdgeSweepInput{octagon, vm::vec3d{0, 0, 1}, {1u, 2u}, 1u};
+    const auto octTwoOpp = EdgeSweepInput{octagon, vm::vec3d{0, 0, 1}, {1u, 5u}, 1u};
+    const auto octThree = EdgeSweepInput{octagon, vm::vec3d{0, 0, 1}, {0u, 1u, 2u}, 1u};
+
+    CHECK(edgeSweepKind(octOne) == EdgeSweepKind::Dome);
+    CHECK(edgeSweepKind(octTwoAdj) == EdgeSweepKind::Dome);
+    CHECK(edgeSweepKind(octTwoOpp) == EdgeSweepKind::Dome);
+    CHECK(edgeSweepKind(octThree) == EdgeSweepKind::Dome);
+
+    const double octReach = edgeSweepReach(octOne);
+    CHECK_THAT(edgeSweepReach(octTwoAdj), Catch::Matchers::WithinAbs(octReach, 1e-9));
+    CHECK_THAT(edgeSweepReach(octTwoOpp), Catch::Matchers::WithinAbs(octReach, 1e-9));
+    CHECK_THAT(edgeSweepReach(octThree), Catch::Matchers::WithinAbs(octReach, 1e-9));
+
+    const double smallAcross = octReach * (1.0 - std::cos(Quarter * 0.5));
+    const std::array<std::pair<double, double>, 4> drags{{
+      {smallAcross, 0.0},
+      {octReach, 0.0},
+      {octReach, 16.0},
+      {smallAcross, 16.0},
+    }};
+    const std::array<double, 3> grids{0.0, 16.0, 32.0};
+
+    const std::array<std::pair<EdgeSweepInput, size_t>, 3> octCases{{
+      {octOne, 1u},
+      {octTwoAdj, 2u},
+      {octTwoOpp, 2u},
+    }};
+
+    for (const auto& [input, expectedBrushes] : octCases)
+    {
+      for (const auto& [across, lift] : drags)
+      {
+        for (const double g : grids)
+        {
+          const auto res = sweepFaceEdges(input, EdgeSweepParams{across, lift, 4, 0, g});
+          REQUIRE(res.is_success());
+          CHECK(res.value().kind == EdgeSweepKind::Dome);
+          CHECK(res.value().brushes.size() == expectedBrushes);
+          const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+          checkBrushesInsideFacePrism(brushes, octagon, vm::vec3d{0, 0, 1});
+        }
+      }
+    }
+
+    // One-edge panel on the regular octagon equals that same edge's panel in the
+    // three-edge result (that edge and its two neighbours) with the same parameters.
+    for (const auto& [across, lift] : drags)
+    {
+      for (const double g : grids)
+      {
+        const auto params = EdgeSweepParams{across, lift, 4, 0, g};
+        const auto resOne = sweepFaceEdges(octOne, params);
+        const auto resThree = sweepFaceEdges(octThree, params);
+        REQUIRE(resOne.is_success());
+        REQUIRE(resThree.is_success());
+        REQUIRE(resOne.value().brushes.size() == 1u);
+        REQUIRE(resThree.value().brushes.size() == 3u);
+
+        const auto& ptsOne = resOne.value().brushes[0];
+        const auto& ptsThreeMid = resThree.value().brushes[1];
+        REQUIRE(ptsOne.size() == ptsThreeMid.size());
+        for (size_t k = 0u; k < ptsOne.size(); ++k)
+        {
+          CHECK(vm::is_equal(ptsOne[k], ptsThreeMid[k], 1e-9));
+        }
+      }
+    }
+
+    // Irregular pentagon with 1 edge: Dome, clean and disjoint.
+    const std::vector<vm::vec3d> irregularPentagon{
+      vm::vec3d{0.0, 0.0, 64.0},
+      vm::vec3d{72.0, 0.0, 64.0},
+      vm::vec3d{80.0, 48.0, 64.0},
+      vm::vec3d{36.0, 76.0, 64.0},
+      vm::vec3d{-8.0, 40.0, 64.0},
+    };
+    const auto pentOne = EdgeSweepInput{irregularPentagon, vm::vec3d{0, 0, 1}, {0u}, 0u};
+    CHECK(edgeSweepKind(pentOne) == EdgeSweepKind::Dome);
+    const double pentReach = edgeSweepReach(pentOne);
+    for (const double g : grids)
+    {
+      for (const double lift : {0.0, 16.0})
+      {
+        const auto res =
+          sweepFaceEdges(pentOne, EdgeSweepParams{pentReach, lift, 4, 0, g});
+        REQUIRE(res.is_success());
+        CHECK(res.value().kind == EdgeSweepKind::Dome);
+        CHECK(res.value().brushes.size() == 1u);
+        const auto brushes = checkBrushesCleanAndDisjoint(res.value());
+        checkBrushesInsideFacePrism(brushes, irregularPentagon, vm::vec3d{0, 0, 1});
+      }
+    }
+
+    // 3- and 4-edged faces keep Bend (1 edge) and Fold (2 edges).
+    const auto square = makeSquareFace(64.0);
+    const auto sqBend = EdgeSweepInput{square, vm::vec3d{0, 0, 1}, {0u}, 0u};
+    const auto sqFold = EdgeSweepInput{square, vm::vec3d{0, 0, 1}, {0u, 2u}, 0u};
+    const std::vector<vm::vec3d> tri{
+      vm::vec3d{0.0, 0.0, 64.0},
+      vm::vec3d{64.0, 0.0, 64.0},
+      vm::vec3d{0.0, 64.0, 64.0},
+    };
+    const auto triBend = EdgeSweepInput{tri, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    CHECK(edgeSweepKind(sqBend) == EdgeSweepKind::Bend);
+    CHECK(edgeSweepKind(sqFold) == EdgeSweepKind::Fold);
+    CHECK(edgeSweepKind(triBend) == EdgeSweepKind::Bend);
+
+    const auto sqBendRes = sweepFaceEdges(sqBend, EdgeSweepParams{64.0, 0.0, 4, 0, 0.0});
+    REQUIRE(sqBendRes.is_success());
+    CHECK(sqBendRes.value().kind == EdgeSweepKind::Bend);
+    checkBrushesCleanAndDisjoint(sqBendRes.value());
+
+    const auto sqFoldRes = sweepFaceEdges(sqFold, EdgeSweepParams{32.0, 0.0, 4, 0, 0.0});
+    REQUIRE(sqFoldRes.is_success());
+    CHECK(sqFoldRes.value().kind == EdgeSweepKind::Fold);
+    checkBrushesCleanAndDisjoint(sqFoldRes.value());
+
+    const auto triBendRes = sweepFaceEdges(triBend, EdgeSweepParams{64.0, 0.0, 4, 0, 0.0});
+    REQUIRE(triBendRes.is_success());
+    CHECK(triBendRes.value().kind == EdgeSweepKind::Bend);
+    checkBrushesCleanAndDisjoint(triBendRes.value());
+
+    // Bend rollNotches at steps = 4: each notch adds one-sixteenth of a turn (Quarter / 4),
+    // stops at Quarter without creating a straight run, and rollNotches = 0 matches baseline.
+    const double sixteenthTurn = Quarter / 4.0;
+    const double baseAcross = 64.0 * (1.0 - std::cos(sixteenthTurn));
+    const auto bendNotch0 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 0, 0.0});
+    const auto bendNotch1 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 1, 0.0});
+    const auto bendNotch2 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 2, 0.0});
+    const auto bendNotch4 =
+      sweepFaceEdges(sqBend, EdgeSweepParams{baseAcross, 0.0, 4, 4, 0.0});
+    REQUIRE(bendNotch0.is_success());
+    REQUIRE(bendNotch1.is_success());
+    REQUIRE(bendNotch2.is_success());
+    REQUIRE(bendNotch4.is_success());
+
+    CHECK_THAT(bendNotch0.value().angle, Catch::Matchers::WithinAbs(sixteenthTurn, 1e-9));
+    CHECK_THAT(
+      bendNotch1.value().angle, Catch::Matchers::WithinAbs(2.0 * sixteenthTurn, 1e-9));
+    CHECK_THAT(
+      bendNotch2.value().angle, Catch::Matchers::WithinAbs(3.0 * sixteenthTurn, 1e-9));
+    CHECK_THAT(bendNotch4.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(bendNotch4.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    checkBrushesCleanAndDisjoint(bendNotch0.value());
+    checkBrushesCleanAndDisjoint(bendNotch1.value());
+    checkBrushesCleanAndDisjoint(bendNotch2.value());
+    checkBrushesCleanAndDisjoint(bendNotch4.value());
+
+    // From across = 32 (60 deg), +1 notch reaches 82.5 deg and +2 notches clamps at 90 deg
+    // while keeping innerRadius unchanged and straight = 0.
+    const double drag60 = 32.0;
+    const double angle60 = std::acos(0.5);
+    const auto b0 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 0, 0.0});
+    const auto b1 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 1, 0.0});
+    const auto b2 = sweepFaceEdges(sqBend, EdgeSweepParams{drag60, 0.0, 4, 2, 0.0});
+    REQUIRE(b0.is_success());
+    REQUIRE(b1.is_success());
+    REQUIRE(b2.is_success());
+    CHECK_THAT(b0.value().angle, Catch::Matchers::WithinAbs(angle60, 1e-9));
+    CHECK_THAT(b1.value().angle, Catch::Matchers::WithinAbs(angle60 + sixteenthTurn, 1e-9));
+    CHECK_THAT(b2.value().angle, Catch::Matchers::WithinAbs(Quarter, 1e-9));
+    CHECK_THAT(b2.value().straight, Catch::Matchers::WithinAbs(0.0, 1e-9));
+    CHECK_THAT(b2.value().innerRadius, Catch::Matchers::WithinAbs(0.0, 1e-9));
   }
 }
 

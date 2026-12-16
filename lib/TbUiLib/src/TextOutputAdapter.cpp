@@ -42,9 +42,15 @@ TextOutputAdapter::TextOutputAdapter(QTextEdit* textEdit)
 
 void TextOutputAdapter::appendString(const QString& string)
 {
+  if (string.isEmpty())
+  {
+    return;
+  }
+
   auto* scrollBar = m_textEdit->verticalScrollBar();
   const auto wasAtBottom = (scrollBar->value() >= scrollBar->maximum());
 
+  m_insertionCursor.beginEditBlock();
   const auto size = string.size();
   for (int i = 0; i < size; ++i)
   {
@@ -96,6 +102,7 @@ void TextOutputAdapter::appendString(const QString& string)
     m_insertionCursor.insertText(substring);
     i = lastToInsert;
   }
+  m_insertionCursor.endEditBlock();
 
   if (wasAtBottom)
   {

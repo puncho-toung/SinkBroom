@@ -25,6 +25,8 @@
 #include "mdl/HotspotSheet.h"
 
 #include <filesystem>
+#include <optional>
+#include <string>
 #include <vector>
 
 class QAction;
@@ -98,6 +100,9 @@ public:
   void openNewMultiSource(mdl::HotspotLayoutPreset preset);
   bool openExistingSheet(const std::filesystem::path& path);
   void openMaterialAssembler(bool startNew = false);
+  bool openMaterialInAssembler(
+    const std::filesystem::path& mtrPath,
+    const std::optional<std::string>& declName = std::nullopt);
   void importImagesToMaterialAssembler(
     const std::vector<std::filesystem::path>& paths, bool startNew);
 

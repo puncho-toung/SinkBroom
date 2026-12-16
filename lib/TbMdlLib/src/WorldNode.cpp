@@ -154,6 +154,28 @@ void WorldNode::updateGroupLinkId(
   }
 }
 
+std::vector<GroupNode*> WorldNode::groupsWithPendingChanges() const
+{
+  if (m_groupsWithPendingChanges.empty())
+  {
+    return {};
+  }
+  return {m_groupsWithPendingChanges.begin(), m_groupsWithPendingChanges.end()};
+}
+
+void WorldNode::updateGroupPendingChanges(
+  GroupNode& groupNode, const bool hasPendingChanges)
+{
+  if (hasPendingChanges)
+  {
+    m_groupsWithPendingChanges.insert(&groupNode);
+  }
+  else
+  {
+    m_groupsWithPendingChanges.erase(&groupNode);
+  }
+}
+
 LayerNode* WorldNode::defaultLayer()
 {
   contract_pre(m_defaultLayer != nullptr);
@@ -485,6 +507,10 @@ void WorldNode::doDescendantWasAdded(Node& node, const size_t /* depth */)
       {
         bucket.push_back(&groupNode);
       }
+      if (groupNode.hasPendingChanges())
+      {
+        m_groupsWithPendingChanges.insert(&groupNode);
+      }
       groupNode.visitChildren(thisLambda);
       updatePersistentId(groupNode);
     },
@@ -509,6 +535,7 @@ void WorldNode::doDescendantWillBeRemoved(Node& node, const size_t /* depth */)
     [&](auto&& thisLambda, GroupNode& groupNode) {
       contract_assert(m_groupCount > 0);
       --m_groupCount;
+      m_groupsWithPendingChanges.erase(&groupNode);
       if (const auto it = m_groupsByLinkId.find(groupNode.linkId());
           it != m_groupsByLinkId.end())
       {

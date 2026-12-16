@@ -57,12 +57,14 @@
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
+#include "mdl/GameConfigFixture.h"
 #include "mdl/Group.h"
 #include "mdl/GroupNode.h"
 #include "mdl/HotspotFitter.h"
 #include "mdl/HotspotLibrary.h"
 #include "mdl/HotspotSheet.h"
 #include "mdl/Map.h"
+#include "mdl/MapFormat.h"
 #include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
@@ -92,6 +94,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <thread>
 
 #include <catch2/catch_approx.hpp>
@@ -1664,6 +1667,87 @@ TEST_CASE("TextureDoc.perfOptimizationRegressions")
     ma->resetNewMaterial();
     docWin->close();
     delete docWin;
+  }
+
+  SECTION("MaterialAssemblerWidget enables Create Hotspot Sheet only for registered loaded materials")
+  {
+    auto fixture = SidebarContextFixture{};
+    const auto context = fixture.context();
+
+    static const auto doom3GameInfo = [] {
+      auto result = mdl::Doom3BFGGameInfo;
+      result.gameConfig.materialConfig.shaderSearchPath = "";
+      return result;
+    }();
+    REQUIRE(context.document.create(
+      context.appController.environmentConfig(),
+      doom3GameInfo,
+      mdl::MapFormat::Doom3_Valve,
+      vm::bbox3d{8192.0}));
+
+    auto mats = std::vector<gl::Material>{};
+    mats.emplace_back(
+      "crypt/old-stone", gl::createTextureResource(gl::Texture{64, 64}));
+    auto cols = std::vector<gl::MaterialCollection>{};
+    cols.emplace_back("textures/crypt", std::move(mats));
+    context.document.map().materialManager().setMaterialCollections(std::move(cols));
+
+    const auto stamp = std::chrono::steady_clock::now().time_since_epoch().count();
+    const auto tempDir =
+      std::filesystem::temp_directory_path() / ("tb_ma_hotspot_btn_" + std::to_string(stamp));
+    std::filesystem::create_directories(tempDir);
+
+    const auto missingMtr = tempDir / "unregistered.mtr";
+    {
+      auto out = std::ofstream{missingMtr, std::ios::binary};
+      out << "textures/unloaded/not_registered\n"
+          << "{\n"
+          << "  basecolormap textures/unloaded/not_registered\n"
+          << "}\n";
+    }
+
+    const auto hyphenMtr = tempDir / "hyphen.mtr";
+    {
+      auto out = std::ofstream{hyphenMtr, std::ios::binary};
+      out << "\"textures/crypt/old-stone\"\n"
+          << "{\n"
+          << "  basecolormap textures/crypt/old_stone\n"
+          << "}\n";
+    }
+
+    auto ma = MaterialAssemblerWidget{context.appController, context.document};
+    QPushButton* createHotspotBtn = nullptr;
+    for (auto* btn : ma.findChildren<QPushButton*>())
+    {
+      if (btn->text().contains("Create Hotspot Sheet"))
+      {
+        createHotspotBtn = btn;
+        break;
+      }
+    }
+    REQUIRE(createHotspotBtn != nullptr);
+    CHECK_FALSE(createHotspotBtn->isEnabled());
+
+    // Loading a decl absent from MaterialManager keeps Create Hotspot Sheet disabled
+    REQUIRE(ma.loadMaterialFromMtr(missingMtr));
+    CHECK_FALSE(createHotspotBtn->isEnabled());
+
+    // Loading a hyphenated decl registered in MaterialManager enables it with the
+    // canonical registered name (not the sanitized unsaved name)
+    REQUIRE(ma.loadMaterialFromMtr(hyphenMtr));
+    CHECK(createHotspotBtn->isEnabled());
+
+    auto requestedName = std::string{};
+    QObject::connect(
+      &ma,
+      &MaterialAssemblerWidget::createHotspotSheetRequested,
+      &ma,
+      [&](const std::string& name, double) { requestedName = name; });
+    createHotspotBtn->click();
+    CHECK(requestedName == "crypt/old-stone");
+
+    auto ec = std::error_code{};
+    std::filesystem::remove_all(tempDir, ec);
   }
 }
 

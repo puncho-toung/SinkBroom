@@ -7,6 +7,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasOverlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Autosaver.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BasicShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BezierPatch.cpp
@@ -147,6 +148,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapReader.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssembler.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialKeywords.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MissingClassnameValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MissingDefinitionValidator.cpp
@@ -212,6 +214,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SetVisibilityCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SoftMapBounds.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SoftMapBoundsValidator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/StairShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/StandardMapParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SurfaceAttributes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SwapNodeContentsCommand.cpp

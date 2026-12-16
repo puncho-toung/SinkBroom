@@ -42,8 +42,9 @@ struct EdgeSweepParams
   double across = 0.0;   // distance across the face from grabbed edge along inward a
   double lift = 0.0;     // distance lifted above the face along outward normal n
   int steps = 4;         // slices per quarter turn, 1..16
-  int rollNotches = 0;   // wheel notches, two or more edges
+  int rollNotches = 0;   // wheel notches adjusting the angle (Bend via Alt+wheel, Fold/Dome via wheel)
   double gridSize = 0.0; // > 0: snap the generated points to this grid
+  double rollAngle = 0.0; // explicit angle offset in radians added to the drag angle
 };
 
 enum class EdgeSweepKind
@@ -63,6 +64,12 @@ struct EdgeSweepResult
   double height = 0.0;      // Fold, Dome: height of the highest point above the face
   size_t dropped = 0;       // pieces left out because they would be degenerate
 };
+
+/**
+ * Sweep kind selected for the input: faces with 5 or more points always build Dome
+ * panels; 3- and 4-edged faces Bend with 1 edge, Fold with 2, and Dome with 3+.
+ */
+EdgeSweepKind edgeSweepKind(const EdgeSweepInput& input);
 
 /**
  * Distance the cursor must travel across the face from the grabbed edge for a quarter

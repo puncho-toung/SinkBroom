@@ -35,7 +35,11 @@
 #include "mdl/ExportOptions.h"
 #include "mdl/GameEngineProfile.h"
 #include "mdl/GameInfo.h"
+#include "mdl/Layer.h"
+#include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/QuickCompileConfig.h"
+#include "mdl/WorldNode.h"
 #include "ui/CompilationContext.h"
 #include "ui/CompilationVariables.h"
 #include "ui/LaunchGameEngine.h"
@@ -48,6 +52,7 @@
 #include "kd/path_utils.h"
 #include "kd/ranges/to.h"
 #include "kd/result_fold.h"
+#include "kd/string_compare.h"
 #include "kd/string_utils.h"
 
 #include "vm/vec_io.h" // IWYU pragma: keep
@@ -59,6 +64,17 @@
 #include <algorithm>
 #include <ranges>
 #include <string>
+#include <system_error>
+
+#if defined(Q_OS_WIN)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace tb::ui
 {
@@ -81,6 +97,33 @@ Result<std::string> workDir(const CompilationContext& context)
 auto makeAbsolute(const std::filesystem::path& path, const std::filesystem::path& workDir)
 {
   return path.is_absolute() ? path : workDir / path;
+}
+
+bool isSamePath(const std::filesystem::path& lhs, const std::filesystem::path& rhs)
+{
+  if (lhs.empty() || rhs.empty())
+  {
+    return false;
+  }
+  auto ec = std::error_code{};
+  if (std::filesystem::equivalent(lhs, rhs, ec) && !ec)
+  {
+    return true;
+  }
+  const auto lhsNorm = lhs.lexically_normal();
+  const auto rhsNorm = rhs.lexically_normal();
+#if defined(_WIN32)
+  return kdl::ci::str_is_equal(lhsNorm.generic_string(), rhsNorm.generic_string());
+#else
+  return lhsNorm == rhsNorm;
+#endif
+}
+
+bool hasOmitFromExportLayer(const mdl::Map& map)
+{
+  return std::ranges::any_of(map.worldNode().allLayers(), [](const auto* layerNode) {
+    return layerNode->layer().omitFromExport();
+  });
 }
 
 } // namespace
@@ -131,8 +174,38 @@ void CompilationExportMapTaskRunner::doExecute()
 
   workDir(m_context)
       .join(interpolate(m_task.targetSpec))
-      .and_then([&](const auto& workDir, const auto& interpolated) {
+      .and_then([&](const auto& workDir, const auto& interpolated) -> Result<void> {
         const auto targetPath = makeAbsolute(kdl::parse_path(interpolated), workDir);
+
+        const auto& map = m_context.map();
+        const auto& mapPath = map.path();
+        if (mapPath.is_absolute() && isSamePath(targetPath, mapPath))
+        {
+          const auto hasExportTransforms = m_task.stripTbProperties
+                                           || m_task.stripEntityPattern.has_value()
+                                           || m_task.entityToAdd.has_value();
+          if (hasExportTransforms || hasOmitFromExportLayer(map))
+          {
+            return Error{fmt::format(
+              "Refusing to overwrite the open map file '{}': it has layers marked "
+              "'Omit from Export' or export modifiers. Save the source map outside "
+              "the game's maps/ folder, or enable 'Test export at camera' to export "
+              "to _test/.",
+              targetPath)};
+          }
+          if (!map.persistent() || map.modified())
+          {
+            return Error{fmt::format(
+              "Refusing to overwrite the open map file '{}' while it has unsaved "
+              "changes. Save the map first or export to a different file.",
+              targetPath)};
+          }
+
+          m_context << "#### Skipping export: target '" << pathAsQString(targetPath)
+                    << "' is the open map file (already saved)\n";
+          return Result<void>{};
+        }
+
         m_context << "#### Exporting map file '" << pathAsQString(targetPath) << "'\n";
 
         auto entityToAdd = m_task.entityToAdd | kdl::optional_transform([&](auto entity) {
@@ -340,7 +413,12 @@ CompilationRunToolTaskRunner::CompilationRunToolTaskRunner(
 {
 }
 
-CompilationRunToolTaskRunner::~CompilationRunToolTaskRunner() = default;
+CompilationRunToolTaskRunner::~CompilationRunToolTaskRunner()
+{
+#if defined(Q_OS_WIN)
+  closeJobObject();
+#endif
+}
 
 void CompilationRunToolTaskRunner::doExecute()
 {
@@ -361,6 +439,23 @@ void CompilationRunToolTaskRunner::doTerminate()
       QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
       this,
       &CompilationRunToolTaskRunner::processFinished);
+    disconnect(
+      m_process,
+      &QProcess::readyReadStandardError,
+      this,
+      &CompilationRunToolTaskRunner::processReadyReadStandardError);
+    disconnect(
+      m_process,
+      &QProcess::readyReadStandardOutput,
+      this,
+      &CompilationRunToolTaskRunner::processReadyReadStandardOutput);
+#if defined(Q_OS_WIN)
+    if (m_jobObject)
+    {
+      TerminateJobObject(static_cast<HANDLE>(m_jobObject), 1u);
+      closeJobObject();
+    }
+#endif
     m_process->kill();
     m_context << "\n\n#### Terminated\n";
   }
@@ -414,13 +509,21 @@ void CompilationRunToolTaskRunner::startProcess()
 
             m_process->setProcessEnvironment(QProcessEnvironment::systemEnvironment());
             m_process->setWorkingDirectory(QString::fromStdString(workDir));
+#if defined(Q_OS_WIN)
+            m_process->setNativeArguments(
+              QString::fromStdString(mdl::formatWindowsNativeArguments(parameters)));
+#else
             m_process->setArguments(parameterStrList);
+#endif
             m_process->setProgram(programStr);
             m_process->start();
             if (!m_process->waitForStarted())
             {
               return Error{"Failed to start process"};
             }
+#if defined(Q_OS_WIN)
+            attachProcessToJob();
+#endif
           }
           return Result<void>{};
         })
@@ -448,9 +551,73 @@ Result<std::vector<std::string>> CompilationRunToolTaskRunner::parameters() cons
   });
 }
 
+#if defined(Q_OS_WIN)
+void CompilationRunToolTaskRunner::attachProcessToJob()
+{
+  closeJobObject();
+  if (!m_process)
+  {
+    return;
+  }
+
+  const auto pid = static_cast<DWORD>(m_process->processId());
+  if (pid == 0u)
+  {
+    return;
+  }
+
+  HANDLE job = CreateJobObjectW(nullptr, nullptr);
+  if (!job)
+  {
+    return;
+  }
+
+  auto info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION{};
+  info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
+  if (!SetInformationJobObject(
+        job,
+        JobObjectExtendedLimitInformation,
+        &info,
+        static_cast<DWORD>(sizeof(info))))
+  {
+    CloseHandle(job);
+    return;
+  }
+
+  HANDLE proc = OpenProcess(PROCESS_SET_QUOTA | PROCESS_TERMINATE, FALSE, pid);
+  if (!proc)
+  {
+    CloseHandle(job);
+    return;
+  }
+
+  const BOOL assigned = AssignProcessToJobObject(job, proc);
+  CloseHandle(proc);
+  if (!assigned)
+  {
+    CloseHandle(job);
+    return;
+  }
+
+  m_jobObject = job;
+}
+
+void CompilationRunToolTaskRunner::closeJobObject()
+{
+  if (m_jobObject)
+  {
+    CloseHandle(static_cast<HANDLE>(m_jobObject));
+    m_jobObject = nullptr;
+  }
+}
+#endif
+
 void CompilationRunToolTaskRunner::processErrorOccurred(
   const QProcess::ProcessError processError)
 {
+#if defined(Q_OS_WIN)
+  closeJobObject();
+#endif
   m_context << "#### Error '"
             << QMetaEnum::fromType<QProcess::ProcessError>().valueToKey(processError)
             << "' occurred when communicating with process\n\n";
@@ -460,6 +627,9 @@ void CompilationRunToolTaskRunner::processErrorOccurred(
 void CompilationRunToolTaskRunner::processFinished(
   const int exitCode, const QProcess::ExitStatus exitStatus)
 {
+#if defined(Q_OS_WIN)
+  closeJobObject();
+#endif
   switch (exitStatus)
   {
   case QProcess::NormalExit:

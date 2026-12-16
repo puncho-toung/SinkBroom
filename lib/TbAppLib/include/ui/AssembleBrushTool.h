@@ -86,6 +86,7 @@ public:
   std::string currentShapeName() const;
   std::optional<std::string> groupNameForCreatedBrushes() const;
   bool applyShapeToSelection();
+  void logPendingExtensionWarning();
 
   const mdl::Polyhedron3& polyhedron() const;
   void update(const mdl::Polyhedron3& polyhedron);

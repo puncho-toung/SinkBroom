@@ -19,6 +19,7 @@
 
 #include "TestPreferenceStore.h"
 #include "base/Logger.h"
+#include "base/Preference.h"
 #include "base/PreferenceManager.h"
 #include "fs/TestEnvironment.h"
 #include "mdl/GameConfig.h"
@@ -287,6 +288,59 @@ TEST_CASE("GameToolAutoDetect")
     CHECK(prefs.getPendingValue(requireTool(*gameInfo, "rbdmap").pathPreference).empty());
     CHECK(prefs.get(requireTool(*gameInfo, "rbdmap").pathPreference).empty());
     CHECK(gameInfo->gameEngineConfig.profiles.empty());
+  }
+
+  SECTION("autoDetectGameToolsAndEngines does not commit unrelated pending preferences")
+  {
+    auto env = fs::TestEnvironment{};
+    auto gameManager = createDoom3GameManager(env, std::nullopt);
+    const auto* gameInfo = gameManager.gameInfo("Doom 3 BFG");
+    REQUIRE(gameInfo != nullptr);
+
+    const auto gameDir = std::filesystem::path{"doom3_pending"};
+    env.createDirectory(gameDir);
+    env.createFile(gameDir / *rbdmapExe, "");
+    env.createFile(gameDir / *engineExe, "");
+
+    auto prefs = PreferenceManager{std::make_unique<TestPreferenceStore>(), false};
+    const auto unrelatedPref =
+      Preference<std::string>{"Test/UnrelatedPendingPref", "original"};
+    prefs.set(unrelatedPref, std::string{"modified"});
+    REQUIRE(prefs.get(unrelatedPref) == "original");
+    REQUIRE(prefs.getPendingValue(unrelatedPref) == "modified");
+
+    auto logger = CaptureLogger{};
+    const auto result = autoDetectGameToolsAndEngines(
+      gameManager, *gameInfo, env.dir() / gameDir, prefs, logger);
+
+    CHECK(kdl::ranges::contains(result.filledTools, "rbdmap"));
+    CHECK(
+      prefs.get(requireTool(*gameInfo, "rbdmap").pathPreference)
+      == env.dir() / gameDir / *rbdmapExe);
+    // Unrelated pending preference must remain uncommitted (A5-9).
+    CHECK(prefs.get(unrelatedPref) == "original");
+    CHECK(prefs.getPendingValue(unrelatedPref) == "modified");
+    CHECK(prefs.hasUnsavedChanges());
+  }
+
+  SECTION("autoDetectGameEngineProfiles populates engine without modifying tool preferences")
+  {
+    auto env = fs::TestEnvironment{};
+    auto gameManager = createDoom3GameManager(env, std::nullopt);
+    const auto* gameInfo = gameManager.gameInfo("Doom 3 BFG");
+    REQUIRE(gameInfo != nullptr);
+
+    const auto gameDir = std::filesystem::path{"doom3_engine_profile"};
+    env.createDirectory(gameDir);
+    env.createFile(gameDir / *rbdmapExe, "");
+    env.createFile(gameDir / *engineExe, "");
+
+    auto logger = CaptureLogger{};
+    CHECK(autoDetectGameEngineProfiles(gameManager, *gameInfo, env.dir() / gameDir, logger));
+    REQUIRE(gameInfo->gameEngineConfig.profiles.size() == 1u);
+    CHECK(
+      gameInfo->gameEngineConfig.profiles.front().path
+      == env.dir() / gameDir / *engineExe);
   }
 }
 

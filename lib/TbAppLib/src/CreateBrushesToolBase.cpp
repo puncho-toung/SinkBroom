@@ -102,8 +102,6 @@ void CreateBrushesToolBase::cancel()
 void CreateBrushesToolBase::render(
   render::RenderContext& renderContext, render::RenderBatch& renderBatch)
 {
-  m_brushRenderer->clear();
-
   if (!m_brushNodes.empty())
   {
     m_brushRenderer->setFaceColor(pref(Preferences::FaceColor));
@@ -118,10 +116,6 @@ void CreateBrushesToolBase::render(
     m_brushRenderer->setForceTransparent(true);
     m_brushRenderer->setTransparencyAlpha(0.7f);
 
-    for (const auto& brushNode : m_brushNodes)
-    {
-      m_brushRenderer->addBrush(*brushNode);
-    }
     m_brushRenderer->render(renderContext, renderBatch);
 
     const auto bounds = vm::bbox3d::build(
@@ -134,7 +128,12 @@ void CreateBrushesToolBase::render(
 void CreateBrushesToolBase::updateBrushes(
   std::vector<std::unique_ptr<mdl::BrushNode>> brushNodes)
 {
+  m_brushRenderer->clear();
   m_brushNodes = std::move(brushNodes);
+  for (const auto& brushNode : m_brushNodes)
+  {
+    m_brushRenderer->addBrush(*brushNode);
+  }
 }
 
 void CreateBrushesToolBase::doBrushesWereCreated() {}

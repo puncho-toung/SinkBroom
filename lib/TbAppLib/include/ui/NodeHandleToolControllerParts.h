@@ -89,6 +89,8 @@ public:
 
   void cancel(const DragState&) override {}
 
+  bool needsPickResult() const override { return false; }
+
   void render(
     const InputState&,
     const DragState&,
@@ -123,6 +125,11 @@ private:
 
   void pick(const InputState& inputState, mdl::PickResult& pickResult) override
   {
+    if (inputState.anyToolDragging())
+    {
+      return;
+    }
+
     m_tool.pick(
       inputState.pickRay(),
       inputState.camera(),
@@ -294,6 +301,8 @@ public:
   void end(const InputState&, const DragState&) override { m_tool.endMove(); }
 
   void cancel(const DragState&) override { m_tool.cancelMove(); }
+
+  bool needsPickResult() const override { return false; }
 
   void render(
     const InputState&,

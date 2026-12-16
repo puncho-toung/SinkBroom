@@ -496,12 +496,25 @@ TEST_CASE("Map")
       logger)
       | kdl::transform([&](auto map) {
           const auto warnCountBefore = logger.countMessages(LogLevel::Warn);
+          size_t willChangeCount = 0u;
+          size_t didChangeCount = 0u;
+          auto conn = NotifierConnection{};
+          conn += map->materialCollectionsWillChangeNotifier.connect([&]() {
+            CHECK(didChangeCount == 0u);
+            ++willChangeCount;
+          });
+          conn += map->materialCollectionsDidChangeNotifier.connect([&]() {
+            CHECK(willChangeCount == 1u);
+            ++didChangeCount;
+          });
 
           map->setGamePath(
             getFixtureRoot()
             / "test/mdl/LoadMaterialCollections/shaders/malformed_shader");
 
           CHECK(logger.countMessages(LogLevel::Warn) > warnCountBefore);
+          CHECK(willChangeCount == 1u);
+          CHECK(didChangeCount == 1u);
         })
       | kdl::transform_error([](const auto& e) { FAIL(e.msg); });
   }
@@ -807,6 +820,41 @@ TEST_CASE("Map.canRedoCommandAndDragPreview")
 
   deselectAll(map);
   CHECK(!map.selectionBounds().has_value());
+}
+
+TEST_CASE("Map.armedPaintSource")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create();
+
+  CHECK(map.armedPaintSource() == ArmedPaintSource::Material);
+
+  // Picking a hotspot sheet arms the sheet
+  map.setSelectedHotspotSheetKey("user/trim.hotspot");
+  CHECK(map.selectedHotspotSheetKey() == "user/trim.hotspot");
+  CHECK(map.armedPaintSource() == ArmedPaintSource::HotspotSheet);
+
+  // Arming material again does not clear the active sheet key
+  map.setArmedPaintSource(ArmedPaintSource::Material);
+  CHECK(map.armedPaintSource() == ArmedPaintSource::Material);
+  CHECK(map.selectedHotspotSheetKey() == "user/trim.hotspot");
+
+  // Re-picking the already-active hotspot sheet arms it again
+  map.setSelectedHotspotSheetKey("user/trim.hotspot");
+  CHECK(map.armedPaintSource() == ArmedPaintSource::HotspotSheet);
+
+  // Selecting a brush face updates currentMaterialName without disarming an active sheet
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+  auto* brushNode = new BrushNode{builder.createCube(64.0, "brick") | kdl::value()};
+  addNodes(map, {{&parentForNodes(map), {brushNode}}});
+  selectBrushFaces(map, {{brushNode, 0u}});
+  CHECK(map.currentMaterialName() == "brick");
+  CHECK(map.armedPaintSource() == ArmedPaintSource::HotspotSheet);
+
+  // Clearing the active hotspot sheet returns to material
+  map.setSelectedHotspotSheetKey({});
+  CHECK(map.selectedHotspotSheetKey().empty());
+  CHECK(map.armedPaintSource() == ArmedPaintSource::Material);
 }
 
 } // namespace tb::mdl

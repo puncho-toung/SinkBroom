@@ -27,6 +27,7 @@
 #include <QMenu>
 #include <QMessageBox>
 #include <QPushButton>
+#include <QTextDocument>
 #include <QTextEdit>
 
 #include "base/Logger.h"
@@ -113,7 +114,9 @@ void CompilationDialog::createGui()
   setWindowIconTB(this);
   setWindowTitle("Compile");
 
-  const auto& compilationConfig = m_document.map().gameInfo().compilationConfig;
+  const auto& gameInfo = m_document.map().gameInfo();
+  m_gameName = gameInfo.gameConfig.name;
+  const auto& compilationConfig = gameInfo.compilationConfig;
 
   m_profileManager =
     new CompilationProfileManager{m_appController, m_document, compilationConfig};
@@ -121,6 +124,8 @@ void CompilationDialog::createGui()
   auto* outputPanel = new TitledPanel{tr("Output")};
   m_output = new QTextEdit{};
   m_output->setReadOnly(true);
+  m_output->setUndoRedoEnabled(false);
+  m_output->document()->setMaximumBlockCount(50000);
   m_output->setFont(Fonts::fixedWidthFont());
   m_output->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(
@@ -332,6 +337,7 @@ void CompilationDialog::profileChanged()
 void CompilationDialog::showContextMenu(const QPoint& pos)
 {
   auto* menu = m_output->createStandardContextMenu();
+  menu->setAttribute(Qt::WA_DeleteOnClose);
   menu->addSeparator();
   menu->addAction(tr("Clear"), m_output, &QTextEdit::clear);
   menu->popup(m_output->mapToGlobal(pos));
@@ -339,8 +345,8 @@ void CompilationDialog::showContextMenu(const QPoint& pos)
 
 void CompilationDialog::saveProfile()
 {
-  const auto& map = m_document.map();
-  const auto& gameName = map.gameInfo().gameConfig.name;
+  const auto& gameName =
+    m_gameName.empty() ? m_document.map().gameInfo().gameConfig.name : m_gameName;
 
   auto& gameManager = m_appController.gameManager();
   gameManager.updateCompilationConfig(

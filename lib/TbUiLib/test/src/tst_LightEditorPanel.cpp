@@ -4489,6 +4489,152 @@ TEST_CASE("LightEditorPanel's Presets tab")
       vm::vec3d{0, 0, -1},
       1e-4));
   }
+
+  SECTION("hidden Selected page defers editor updates while Presets tab is active (A4-3)")
+  {
+    auto fixture = SidebarContextFixture{mdl::Doom3BFGFixtureConfig};
+    auto& map = fixture.document().map();
+
+    auto* lightNode = addLight(map, emitterProperties("0 0 0", "omni", "288 288 288"));
+    auto panel = LightEditorPanel{fixture.context()};
+    selectOnly(map, {lightNode});
+
+    auto& intensity = findControl<SpinControl>(panel, "Intensity");
+    auto& texture = findControl<QComboBox>(panel, "Texture");
+    REQUIRE(showsEditor(panel));
+    CHECK(intensity.value() == Catch::Approx(1.0));
+    CHECK(texture.findText("lights/reloaded_while_presets") == -1);
+
+    // Switch to Presets: edits and material reloads do not rebuild the hidden Selected page
+    clickModeTab(panel, PresetsModePage);
+
+    findPresetControl<SpinControl>(panel, "Intensity").setValue(3.0);
+    findPresetControl<QToolButton>(panel, "ApplyToAll").click();
+    QApplication::processEvents();
+
+    auto status = TestParserStatus{};
+    map.entityModelManager().setShaders(
+      std::make_shared<const mdl::IndexedShaders>(mdl::Doom3MaterialParser{R"(
+lights/reloaded_while_presets
+{
+  {
+    map _white
+  }
+}
+)"}
+                                                    .parse(status)));
+    fixture.document().materialCollectionsDidChangeNotifier();
+    QApplication::processEvents();
+
+    // Still holding the previous values while Presets is active
+    CHECK(intensity.value() == Catch::Approx(1.0));
+    CHECK(texture.findText("lights/reloaded_while_presets") == -1);
+
+    // Returning to Selected catches up immediately with the updated light and shaders
+    clickModeTab(panel, SelectedModePage);
+    CHECK(showsEditor(panel));
+    CHECK(intensity.value() == Catch::Approx(3.0));
+    CHECK(texture.findText("lights/reloaded_while_presets") != -1);
+  }
+
+  SECTION("pending debounced edit flushes to its own game on document reload/switch (A4-6)")
+  {
+    auto resourceManager = gl::ResourceManager{};
+    auto appControllerFixture = AppControllerFixture{[](const auto& writeGameConfig) {
+      const auto makeConfig = [](const std::string& name) {
+        return R"({
+          "version": 9,
+          "name": ")"
+               + name + R"(",
+          "icon": "Icon.png",
+          "fileformats": [ { "format": "Valve" } ],
+          "filesystem": {
+            "searchpath": "base",
+            "packageformat": { "extension": "pk4", "format": "zip" }
+          },
+          "materials": {
+            "root": "textures",
+            "extensions": [".tga"]
+          },
+          "entities": {
+            "definitions": [],
+            "defaultcolor": "0.6 0.6 0.6 1.0",
+            "modelformats": [ "ase" ],
+            "rotation": { "policy": "idtech4" },
+            "lightEditor": "idtech4"
+          },
+          "tags": {
+            "brush": [],
+            "brushface": []
+          }
+        })";
+      };
+      writeGameConfig(
+        "TestLightGameA", makeConfig("TestLightGameA"), std::nullopt, std::nullopt);
+      writeGameConfig(
+        "TestLightGameB", makeConfig("TestLightGameB"), std::nullopt, std::nullopt);
+    }};
+
+    auto& appController = appControllerFixture.appController();
+    const auto* gameInfoA = appController.gameManager().gameInfo("TestLightGameA");
+    const auto* gameInfoB = appController.gameManager().gameInfo("TestLightGameB");
+    REQUIRE(gameInfoA != nullptr);
+    REQUIRE(gameInfoB != nullptr);
+
+    auto documentResult = MapDocument::createDocument(
+      appController.environmentConfig(),
+      *gameInfoA,
+      mdl::MapFormat::Valve,
+      vm::bbox3d{8192.0},
+      appController.taskManager(),
+      resourceManager);
+    REQUIRE(documentResult.is_success());
+    auto document = std::move(documentResult).value();
+
+    auto page = LightPresetsPage{appController, *document};
+    auto& intensity = findPresetControl<SpinControl>(page, "Intensity");
+
+    // Queue a debounced edit for Game A, then immediately switch the document to Game B
+    intensity.setValue(2.5);
+    CHECK(
+      mdl::lightIntensity(gameInfoA->lightPresetConfig.point.properties)
+      == Catch::Approx(1.0));
+
+    REQUIRE(
+      document
+        ->create(
+          appController.environmentConfig(),
+          *gameInfoB,
+          mdl::MapFormat::Valve,
+          vm::bbox3d{8192.0})
+        .is_success());
+
+    // Game A received its pending edit; Game B was not overwritten and is now displayed
+    CHECK(
+      mdl::lightIntensity(gameInfoA->lightPresetConfig.point.properties)
+      == Catch::Approx(2.5));
+    CHECK(
+      mdl::lightIntensity(gameInfoB->lightPresetConfig.point.properties)
+      == Catch::Approx(1.0));
+    CHECK(mdl::lightIntensity(page.config().point.properties) == Catch::Approx(1.0));
+    CHECK(intensity.value() == Catch::Approx(1.0));
+
+    // Same-game document reload also flushes and retains the pending edit
+    intensity.setValue(3.5);
+    REQUIRE(
+      document
+        ->create(
+          appController.environmentConfig(),
+          *gameInfoB,
+          mdl::MapFormat::Valve,
+          vm::bbox3d{8192.0})
+        .is_success());
+    CHECK(
+      mdl::lightIntensity(gameInfoB->lightPresetConfig.point.properties)
+      == Catch::Approx(3.5));
+    CHECK(mdl::lightIntensity(page.config().point.properties) == Catch::Approx(3.5));
+    CHECK(intensity.value() == Catch::Approx(3.5));
+  }
 }
 
 } // namespace tb::ui

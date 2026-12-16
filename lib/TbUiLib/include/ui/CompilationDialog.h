@@ -24,6 +24,7 @@
 #include "ui/CompilationRun.h"
 
 #include <functional>
+#include <string>
 
 class QLabel;
 class QPushButton;
@@ -67,6 +68,7 @@ private:
   QLabel* m_currentRunLabel = nullptr;
   QTextEdit* m_output = nullptr;
   CompilationRun m_run;
+  std::string m_gameName;
 
 public:
   explicit CompilationDialog(
@@ -85,6 +87,8 @@ public:
 
   void runSelectedProfile();
   bool running() const;
+  void stopCompilation();
+  void saveProfile();
 
 signals:
   void compilationProfileStarted(const std::string& profileName);
@@ -97,7 +101,6 @@ private:
   void updateCompileButtons();
   void startCompilation(bool test);
   Result<void> runProfile(const mdl::CompilationProfile& profile, bool test);
-  void stopCompilation();
   void closeEvent(QCloseEvent* event) override;
 private slots:
   void compilationStarted();
@@ -106,9 +109,6 @@ private slots:
   void selectedProfileChanged();
   void profileChanged();
   void showContextMenu(const QPoint& pos);
-
-private:
-  void saveProfile();
 };
 
 } // namespace ui

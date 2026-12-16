@@ -29,14 +29,95 @@
 
 #include "kd/path_utils.h"
 #include "kd/ranges/to.h"
+#include "kd/string_compare.h"
+#include "kd/string_utils.h"
 #include "kd/vector_utils.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <ranges>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <vector>
 
 namespace tb::ui
 {
+namespace
+{
+
+std::filesystem::path normalizeDirectory(std::filesystem::path dir)
+{
+  dir = dir.lexically_normal();
+  while (!dir.empty() && !dir.has_filename() && dir.has_parent_path()
+         && dir.parent_path() != dir)
+  {
+    dir = dir.parent_path();
+  }
+  return dir;
+}
+
+bool sameDirectory(const std::filesystem::path& lhs, const std::filesystem::path& rhs)
+{
+  auto ec = std::error_code{};
+  if (std::filesystem::equivalent(lhs, rhs, ec) && !ec)
+  {
+    return true;
+  }
+#if defined(_WIN32)
+  return kdl::ci::str_is_equal(lhs.generic_string(), rhs.generic_string());
+#else
+  return lhs == rhs;
+#endif
+}
+
+std::string computeMapRelName(
+  const std::filesystem::path& mapPath,
+  const std::filesystem::path& gamePath,
+  const std::vector<std::string>& mods,
+  const std::string& fallbackBaseName)
+{
+  if (gamePath.empty() || !mapPath.is_absolute())
+  {
+    return fallbackBaseName;
+  }
+
+  const auto cleanGamePath =
+    kdl::parse_path(mdl::sanitizeGameDirPath(gamePath.string()));
+  const auto mapDir = normalizeDirectory(mapPath.parent_path());
+
+  for (auto modIt = mods.rbegin(); modIt != mods.rend(); ++modIt)
+  {
+    if (modIt->empty())
+    {
+      continue;
+    }
+
+    const auto mapsDir = normalizeDirectory(cleanGamePath / *modIt / "maps");
+    auto components = std::vector<std::string>{};
+    for (auto dir = mapDir;;)
+    {
+      if (sameDirectory(dir, mapsDir))
+      {
+        std::ranges::reverse(components);
+        components.push_back(fallbackBaseName);
+        return kdl::str_join(components, "/");
+      }
+
+      const auto parent = dir.parent_path();
+      if (parent == dir || parent.empty())
+      {
+        break;
+      }
+      components.push_back(dir.filename().string());
+      dir = parent;
+    }
+  }
+
+  return fallbackBaseName;
+}
+
+} // namespace
 
 CommonVariables::CommonVariables(const mdl::Map& map)
 {
@@ -47,8 +128,12 @@ CommonVariables::CommonVariables(const mdl::Map& map)
   mods.push_back(defaultMod(map));
   kdl::vec_append(mods, enabledMods(map));
 
+  const auto mapBaseName = kdl::path_remove_extension(filename).string();
+  const auto mapRelName = computeMapRelName(map.path(), gamePath, mods, mapBaseName);
+
   using namespace CompilationVariableNames;
-  set(MAP_BASE_NAME, el::Value{kdl::path_remove_extension(filename).string()});
+  set(MAP_BASE_NAME, el::Value{mapBaseName});
+  set(MAP_REL_NAME, el::Value{mapRelName});
   set(GAME_DIR_PATH, el::Value{mdl::sanitizeGameDirPath(gamePath.string())});
   set(
     MODS,

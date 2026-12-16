@@ -23,16 +23,19 @@
 #include <QWidget>
 
 #include "base/NotifierConnection.h"
+#include "mdl/ArchShapes.h"
 #include "ui/DrawShapeToolExtensionKind.h"
 
 #include <array>
 #include <filesystem>
 #include <optional>
+#include <vector>
 
 class QCheckBox;
 class QCloseEvent;
 class QComboBox;
 class QDoubleSpinBox;
+class QFormLayout;
 class QPushButton;
 class QSpinBox;
 class QStackedWidget;
@@ -60,12 +63,35 @@ private:
   QCheckBox* m_groupCheck = nullptr;
   QPushButton* m_applyButton = nullptr;
 
+  struct ArchDoubleOption
+  {
+    double mdl::ArchProfile::* member;
+    std::vector<mdl::ArchShape> shapes;
+    QDoubleSpinBox* spin = nullptr;
+    int row = -1;
+  };
+  struct ArchCountOption
+  {
+    size_t mdl::ArchProfile::* member;
+    std::vector<mdl::ArchShape> shapes;
+    QSpinBox* spin = nullptr;
+    int row = -1;
+  };
+
   // Per-shape parameter widgets synced with AssembleBrushTool::extensionManager()
+  QFormLayout* m_archForm = nullptr;
   QComboBox* m_archAxisCombo = nullptr;
   QSpinBox* m_archSidesSpin = nullptr;
   QComboBox* m_archCircleModeCombo = nullptr;
+  QComboBox* m_archStyleCombo = nullptr;
+  QComboBox* m_archShapeCombo = nullptr;
+  int m_archShapeRow = -1;
+  std::vector<ArchDoubleOption> m_archDoubleOptions;
+  std::vector<ArchCountOption> m_archCountOptions;
   QDoubleSpinBox* m_archThicknessSpin = nullptr;
+  int m_archThicknessRow = -1;
   QCheckBox* m_archSpandrelCheck = nullptr;
+  int m_archSpandrelRow = -1;
 
   QComboBox* m_cylAxisCombo = nullptr;
   QSpinBox* m_cylSidesSpin = nullptr;
@@ -82,9 +108,24 @@ private:
   QComboBox* m_uvSphereCircleModeCombo = nullptr;
   QSpinBox* m_uvSphereRingsSpin = nullptr;
 
+  QFormLayout* m_stairForm = nullptr;
   QDoubleSpinBox* m_stairStepHeightSpin = nullptr;
   QComboBox* m_stairDirCombo = nullptr;
   QComboBox* m_stairStyleCombo = nullptr;
+  QDoubleSpinBox* m_stairThicknessSpin = nullptr;
+  int m_stairThicknessRow = -1;
+  QDoubleSpinBox* m_spiralTurnSpin = nullptr;
+  int m_spiralTurnRow = -1;
+  QComboBox* m_spiralTurnDirCombo = nullptr;
+  int m_spiralTurnDirRow = -1;
+  QComboBox* m_spiralStepShapeCombo = nullptr;
+  int m_spiralStepShapeRow = -1;
+  QDoubleSpinBox* m_spiralInnerRadiusSpin = nullptr;
+  int m_spiralInnerRadiusRow = -1;
+  QDoubleSpinBox* m_alienDepthSpin = nullptr;
+  int m_alienDepthRow = -1;
+  QSpinBox* m_alienSegmentsSpin = nullptr;
+  int m_alienSegmentsRow = -1;
 
   QSpinBox* m_icoAccuracySpin = nullptr;
   QSpinBox* m_quadSphereSubdivisionsSpin = nullptr;

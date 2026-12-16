@@ -66,7 +66,12 @@ void RotateToolPage::connectObservers()
   m_notifierConnection +=
     m_document.documentDidChangeNotifier.connect([&]() { updateGui(); });
   m_notifierConnection +=
-    m_document.selectionDidChangeNotifier.connect([&](const auto&) { updateGui(); });
+    m_document.selectionDidChangeNotifier.connect([&](const auto&) {
+      if (!m_tool.active())
+      {
+        updateGui();
+      }
+    });
 
   m_notifierConnection +=
     m_tool.targetDidChangeNotifier.connect([&]() { updateGui(); });
@@ -222,7 +227,14 @@ void RotateToolPage::updateGui()
     break;
   }
 
-  m_rotateButton->setEnabled(m_tool.hasTransformTarget());
+  const auto hasTarget = m_tool.hasTransformTarget();
+  m_recentlyUsedCentersList->setEnabled(hasTarget);
+  m_resetCenterButton->setEnabled(hasTarget);
+  m_rotateButton->setEnabled(hasTarget);
+  if (!hasTarget)
+  {
+    m_recentlyUsedCentersList->setCurrentText({});
+  }
 
   m_updateAnglePropertyAfterTransformCheckBox->setChecked(
     map.worldNode().entityPropertyConfig().updateAnglePropertyAfterTransform);

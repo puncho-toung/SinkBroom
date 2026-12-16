@@ -20,6 +20,7 @@
 #include "ui/MaterialBrowser.h"
 
 #include <QAbstractItemView>
+#include <QAction>
 #include <QColor>
 #include <QComboBox>
 #include <QFontMetrics>
@@ -27,8 +28,11 @@
 #include <QHBoxLayout>
 #include <QLineEdit>
 #include <QListWidget>
+#include <QMenu>
+#include <QMessageBox>
 #include <QPainter>
 #include <QPalette>
+#include <QPoint>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSize>
@@ -43,13 +47,19 @@
 #include "gl/Material.h"
 #include "gl/MaterialCollection.h"
 #include "gl/MaterialManager.h"
+#include "mdl/Entity.h"
+#include "mdl/EntityProperties.h"
 #include "mdl/GameConfig.h"
+#include "mdl/GameFileSystem.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Assets.h"
+#include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
 #include "ui/MapDocument.h"
+#include "ui/MapWindow.h"
 #include "ui/MaterialBrowserView.h"
+#include "ui/MtrFileEditor.h"
 #include "ui/QColorUtils.h"
 #include "ui/QPathUtils.h"
 #include "ui/SearchBox.h"
@@ -62,6 +72,7 @@
 #include "kd/string_utils.h"
 
 #include <algorithm>
+#include <system_error>
 #include <unordered_map>
 
 // for use in QVariant
@@ -145,6 +156,7 @@ MaterialBrowser::MaterialBrowser(
   const MaterialBrowserScope scope,
   QWidget* parent)
   : QWidget{parent}
+  , m_appController{appController}
   , m_document{document}
   , m_scope{scope}
 {
@@ -252,6 +264,12 @@ void MaterialBrowser::createGui(
   m_fileList->setSelectionMode(QAbstractItemView::SingleSelection);
   m_fileList->setMouseTracking(true);
   m_fileList->setItemDelegate(new DeclFileItemDelegate{m_fileList});
+  m_fileList->setContextMenuPolicy(Qt::CustomContextMenu);
+  connect(
+    m_fileList,
+    &QWidget::customContextMenuRequested,
+    this,
+    &MaterialBrowser::onFileListContextMenu);
   connect(
     m_fileList,
     &QListWidget::itemClicked,
@@ -369,7 +387,12 @@ void MaterialBrowser::connectObservers()
 {
   m_notifierConnection +=
     m_document.documentWasLoadedNotifier.connect([&] { reloadWithFileList(); });
-  m_notifierConnection += m_document.documentDidChangeNotifier.connect([&] { reload(); });
+  m_notifierConnection += m_document.documentDidChangeNotifier.connect([&] {
+    if (enabledMaterialCollectionsProp() != m_enabledMaterialCollectionsProp)
+    {
+      reloadWithFileList();
+    }
+  });
   m_notifierConnection +=
     m_document.materialCollectionsDidChangeNotifier.connect([&] { reloadWithFileList(); });
   m_notifierConnection += m_document.currentMaterialNameDidChangeNotifier.connect(
@@ -384,6 +407,13 @@ void MaterialBrowser::connectObservers()
       }
       else if (path == Preferences::MaterialBrowserIconSize.path)
       {
+        reload();
+      }
+      else if (
+        path == Preferences::BrowserFontSize.path
+        || path == Preferences::RendererFontPath.path)
+      {
+        updateFileListStyle();
         reload();
       }
       else
@@ -406,12 +436,24 @@ void MaterialBrowser::reload()
 
 void MaterialBrowser::reloadWithFileList()
 {
+  m_enabledMaterialCollectionsProp = enabledMaterialCollectionsProp();
   if (m_view)
   {
     updateSplitterForGame(false);
     rebuildFileList();
     reload();
   }
+}
+
+std::optional<std::string> MaterialBrowser::enabledMaterialCollectionsProp() const
+{
+  if (
+    const auto* prop = m_document.map().worldNode().entity().property(
+      mdl::EntityPropertyKeys::TbEnabledMaterialCollections))
+  {
+    return *prop;
+  }
+  return std::nullopt;
 }
 
 void MaterialBrowser::updateSelectedMaterial()
@@ -686,6 +728,94 @@ void MaterialBrowser::onFileItemActivated(QListWidgetItem* item)
   {
     setActiveDeclFile(pathFromQString(item->data(DeclFilePathRole).toString()));
   }
+}
+
+void MaterialBrowser::onFileListContextMenu(const QPoint& pos)
+{
+  if (!m_fileList)
+  {
+    return;
+  }
+
+  const auto* item = m_fileList->itemAt(pos);
+  if (!item || !item->data(HasDeclFilterRole).toBool())
+  {
+    return;
+  }
+
+  const auto declPathStr = item->data(DeclFilePathRole).toString();
+  if (declPathStr.isEmpty())
+  {
+    return;
+  }
+
+  const auto declFile = pathFromQString(declPathStr);
+  auto menu = QMenu{this};
+  auto* editAction = menu.addAction(tr("Edit .mtr"));
+  editAction->setObjectName("MaterialBrowser_EditMtrAction");
+  connect(editAction, &QAction::triggered, this, [this, declFile]() {
+    openMtrFileEditor(declFile);
+  });
+  menu.exec(m_fileList->viewport()->mapToGlobal(pos));
+}
+
+void MaterialBrowser::openMtrFileEditor(const std::filesystem::path& declFile)
+{
+  const auto& map = m_document.map();
+  auto diskPath = std::filesystem::path{};
+  auto ec = std::error_code{};
+
+  if (const auto absRes = map.gameFileSystem().makeAbsolute(declFile);
+      absRes.is_success() && std::filesystem::is_regular_file(absRes.value(), ec))
+  {
+    diskPath = absRes.value();
+  }
+  else if (const auto gamePath = map.gamePath(); !gamePath.empty())
+  {
+    const auto& defaultMod = map.gameInfo().gameConfig.fileSystemConfig.searchPath;
+    if (!defaultMod.empty())
+    {
+      const auto candidate = gamePath / defaultMod / declFile;
+      ec.clear();
+      if (std::filesystem::is_regular_file(candidate, ec))
+      {
+        diskPath = candidate;
+      }
+    }
+    if (diskPath.empty())
+    {
+      const auto candidate = gamePath / declFile;
+      ec.clear();
+      if (std::filesystem::is_regular_file(candidate, ec))
+      {
+        diskPath = candidate;
+      }
+    }
+  }
+
+  if (diskPath.empty())
+  {
+    QMessageBox::information(
+      this,
+      tr("Edit .mtr"),
+      tr("'%1' is not an editable file on disk (it may be inside an archive such as a "
+         ".pk4) and cannot be modified directly.")
+        .arg(pathAsQString(declFile.filename())));
+    return;
+  }
+
+  QWidget* ownerWindow = window();
+  for (auto* w = static_cast<QWidget*>(this); w != nullptr; w = w->parentWidget())
+  {
+    if (auto* mapWin = qobject_cast<MapWindow*>(w))
+    {
+      ownerWindow = mapWin;
+      break;
+    }
+  }
+
+  MtrFileEditor::openOrRaise(
+    m_appController, m_document, declFile, diskPath, ownerWindow);
 }
 
 } // namespace tb::ui

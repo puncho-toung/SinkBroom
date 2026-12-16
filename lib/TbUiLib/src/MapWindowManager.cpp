@@ -330,6 +330,10 @@ bool MapWindowManager::prepareDocumentWindow(MapWindow& mapWindow)
   {
     return false;
   }
+  if (!mapWindow.confirmStopRunningCompilesAndFlushDialogs())
+  {
+    return false;
+  }
   if (&mapWindow != topMapWindow())
   {
     moveToTop(mapWindow);

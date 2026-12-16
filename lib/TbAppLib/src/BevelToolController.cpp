@@ -404,6 +404,8 @@ public:
     m_tool.beginDrag(BevelTool::MinSegments, 0.0);
   }
 
+  bool needsPickResult() const override { return false; }
+
   bool update(const InputState& inputState) override
   {
     if (!m_tool.dragging())
@@ -473,8 +475,12 @@ public:
 
     const int curSteps = std::clamp(
       m_autoSteps + m_wheelStepOffset, BevelTool::MinSegments, BevelTool::MaxSegments);
+    const int baseSteps =
+      (notchDelta < 0 && m_tool.hasPreview())
+        ? std::min(curSteps, m_tool.previewSegments())
+        : curSteps;
     const int nextSteps =
-      std::clamp(curSteps + notchDelta, BevelTool::MinSegments, BevelTool::MaxSegments);
+      std::clamp(baseSteps + notchDelta, BevelTool::MinSegments, BevelTool::MaxSegments);
     m_wheelStepOffset = nextSteps - m_autoSteps;
     m_tool.updateDrag(nextSteps, m_currentRadius);
   }

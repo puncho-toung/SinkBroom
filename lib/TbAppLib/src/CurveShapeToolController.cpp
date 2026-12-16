@@ -232,6 +232,8 @@ public:
   {
   }
 
+  bool needsPickResult() const override { return false; }
+
   HandlePositionProposer start(
     const InputState&,
     const vm::vec3d& initialHandlePosition,
@@ -425,7 +427,7 @@ void renderCurveTool(
     renderService.setForegroundColor(pref(Preferences::HandleColor));
     for (size_t i = 0u; i < points.size(); ++i)
     {
-      if (i == 0u && hoveringStartPoint)
+      if (i == 0u && hoveringStartPoint && !tool.closed() && points.size() >= 3u)
       {
         renderService.renderHandleHighlight(vm::vec3f{points[i]});
       }
@@ -512,6 +514,12 @@ void renderCurveTool(
 CurveShapeToolController2D::CurveShapeToolController2D(CurveShapeTool& tool)
   : m_tool{tool}
 {
+  m_notifierConnection +=
+    m_tool.toolActivatedNotifier.connect([this](Tool&) { resetHoverState(); });
+  m_notifierConnection +=
+    m_tool.toolDeactivatedNotifier.connect([this](Tool&) { resetHoverState(); });
+  m_notifierConnection +=
+    m_tool.undoStateDidChangeNotifier.connect([this]() { syncHoverStateFromTool(); });
 }
 
 Tool& CurveShapeToolController2D::tool()
@@ -522,6 +530,16 @@ Tool& CurveShapeToolController2D::tool()
 const Tool& CurveShapeToolController2D::tool() const
 {
   return m_tool;
+}
+
+const std::optional<vm::vec3d>& CurveShapeToolController2D::hoverPoint() const
+{
+  return m_hoverPoint;
+}
+
+bool CurveShapeToolController2D::hoveringStartPoint() const
+{
+  return m_hoveringStartPoint;
 }
 
 bool CurveShapeToolController2D::shiftHoverBand() const
@@ -652,9 +670,44 @@ bool CurveShapeToolController2D::cancel()
   return cancelCurveTool(m_tool, toolActive());
 }
 
+void CurveShapeToolController2D::resetHoverState()
+{
+  m_hoverPoint.reset();
+  m_hoveringStartPoint = false;
+  m_shiftHoverBand = false;
+}
+
+void CurveShapeToolController2D::syncHoverStateFromTool()
+{
+  if (m_tool.points().empty())
+  {
+    resetHoverState();
+    return;
+  }
+  if (m_tool.closed())
+  {
+    m_hoverPoint.reset();
+    m_hoveringStartPoint = false;
+  }
+  else if (m_tool.points().size() < 3u)
+  {
+    m_hoveringStartPoint = false;
+  }
+  if (m_tool.points().size() < 2u)
+  {
+    m_shiftHoverBand = false;
+  }
+}
+
 CurveShapeToolController3D::CurveShapeToolController3D(CurveShapeTool& tool)
   : m_tool{tool}
 {
+  m_notifierConnection +=
+    m_tool.toolActivatedNotifier.connect([this](Tool&) { resetHoverState(); });
+  m_notifierConnection +=
+    m_tool.toolDeactivatedNotifier.connect([this](Tool&) { resetHoverState(); });
+  m_notifierConnection +=
+    m_tool.undoStateDidChangeNotifier.connect([this]() { syncHoverStateFromTool(); });
 }
 
 Tool& CurveShapeToolController3D::tool()
@@ -665,6 +718,16 @@ Tool& CurveShapeToolController3D::tool()
 const Tool& CurveShapeToolController3D::tool() const
 {
   return m_tool;
+}
+
+const std::optional<vm::vec3d>& CurveShapeToolController3D::hoverPoint() const
+{
+  return m_hoverPoint;
+}
+
+bool CurveShapeToolController3D::hoveringStartPoint() const
+{
+  return m_hoveringStartPoint;
 }
 
 bool CurveShapeToolController3D::shiftHoverBand() const
@@ -799,6 +862,35 @@ void CurveShapeToolController3D::render(
 bool CurveShapeToolController3D::cancel()
 {
   return cancelCurveTool(m_tool, toolActive());
+}
+
+void CurveShapeToolController3D::resetHoverState()
+{
+  m_hoverPoint.reset();
+  m_hoveringStartPoint = false;
+  m_shiftHoverBand = false;
+}
+
+void CurveShapeToolController3D::syncHoverStateFromTool()
+{
+  if (m_tool.points().empty())
+  {
+    resetHoverState();
+    return;
+  }
+  if (m_tool.closed())
+  {
+    m_hoverPoint.reset();
+    m_hoveringStartPoint = false;
+  }
+  else if (m_tool.points().size() < 3u)
+  {
+    m_hoveringStartPoint = false;
+  }
+  if (m_tool.points().size() < 2u)
+  {
+    m_shiftHoverBand = false;
+  }
 }
 
 } // namespace tb::ui

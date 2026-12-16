@@ -26,7 +26,9 @@
 #include "kd/flat_map.h"
 #include "kd/flat_set.h"
 
+#include <algorithm>
 #include <limits>
+#include <utility>
 #include <vector>
 
 namespace tb::mdl
@@ -75,32 +77,43 @@ private:
 
   using VertexRelation = kdl::binary_relation<Vertex*, Vertex*>;
 
+  struct InitializedRelation
+  {
+    VertexRelation relation;
+    bool hasMergedVertices = false;
+  };
+
   const P& m_left;
   const P& m_right;
   const VertexRelation m_vertexRelation;
+  const bool m_hasMergedVertices;
+
+  PolyhedronMatcher(const P& left, const P& right, InitializedRelation initialized)
+    : m_left{left}
+    , m_right{right}
+    , m_vertexRelation{std::move(initialized.relation)}
+    , m_hasMergedVertices{initialized.hasMergedVertices}
+  {
+  }
 
 public:
   PolyhedronMatcher(const P& left, const P& right)
-    : m_left{left}
-    , m_right{right}
-    , m_vertexRelation{buildVertexRelation(m_left, m_right)}
+    : PolyhedronMatcher{left, right, buildVertexRelation(left, right)}
   {
   }
 
   PolyhedronMatcher(
     const P& left, const P& right, const std::vector<V>& vertices, const V& delta)
-    : m_left{left}
-    , m_right{right}
-    , m_vertexRelation{buildVertexRelation(m_left, m_right, vertices, delta)}
+    : PolyhedronMatcher{left, right, buildVertexRelation(left, right, vertices, delta)}
   {
   }
 
   PolyhedronMatcher(const P& left, const P& right, const VMap& vertexMap)
-    : m_left{left}
-    , m_right{right}
-    , m_vertexRelation{buildVertexRelation(m_left, m_right, vertexMap)}
+    : PolyhedronMatcher{left, right, buildVertexRelation(left, right, vertexMap)}
   {
   }
+
+  bool hasMergedVertices() const { return m_hasMergedVertices; }
 
 public:
   /**
@@ -198,6 +211,23 @@ private:
     return result;
   }
 
+  /**
+   * The number of distinct vertices of the given right face that are related to a vertex
+   * of the given left face.
+   */
+  std::size_t countMatchedRightVertices(Face* leftFace, Face* rightFace) const
+  {
+    auto matched = std::vector<Vertex*>{};
+    visitMatchingVertexPairs(
+      leftFace, rightFace, [&matched](auto* /* leftVertex */, auto* rightVertex) {
+        if (std::ranges::find(matched, rightVertex) == matched.end())
+        {
+          matched.push_back(rightVertex);
+        }
+      });
+    return matched.size();
+  }
+
 public:
   /**
    * Visits all pairs of vertices in the vertex relation where the left vertex is in the
@@ -259,6 +289,14 @@ private:
       return std::numeric_limits<std::size_t>::max();
     }
 
+    if (m_hasMergedVertices)
+    {
+      // During a vertex merge, multiple vertices of a collapsed left face map onto one
+      // right vertex; score by distinct matched right vertices so a 4+-vertex collapsed
+      // face (<= 2 right vertices) cannot outscore or tie a surviving face (>= 3).
+      return countMatchedRightVertices(leftFace, rightFace);
+    }
+
     std::size_t result = 0;
     visitMatchingVertexPairs(
       leftFace, rightFace, [&result](auto* /* leftVertex */, auto* /* rightVertex */) {
@@ -280,7 +318,7 @@ private:
    * @param right the right polyhedron
    * @return the vertex relation
    */
-  static VertexRelation buildVertexRelation(const P& left, const P& right)
+  static InitializedRelation buildVertexRelation(const P& left, const P& right)
   {
     auto result = VertexRelation{};
 
@@ -316,7 +354,7 @@ private:
    * @param delta the move delta
    * @return the vertex relation
    */
-  static VertexRelation buildVertexRelation(
+  static InitializedRelation buildVertexRelation(
     const P& left, const P& right, const std::vector<V>& vertices, const V& delta)
   {
     auto vertexMap = VMap{};
@@ -357,7 +395,7 @@ private:
    * @param vertexMap a set of corresponding vertices for which to build the relation
    * @return the vertex relation
    */
-  static VertexRelation buildVertexRelation(
+  static InitializedRelation buildVertexRelation(
     const P& left, const P& right, const VMap& vertexMap)
   {
     auto result = VertexRelation{};
@@ -387,13 +425,36 @@ private:
    * @param initialRelation the initial vertex relation
    * @return the expanded vertex relation
    */
-  static VertexRelation expandVertexRelation(
+  static bool relationHasMergedVertices(
+    const P& right, const VertexRelation& initialRelation)
+  {
+    if (right.vertices().empty())
+    {
+      return false;
+    }
+
+    auto* firstVertex = right.vertices().front();
+    auto* currentVertex = firstVertex;
+    do
+    {
+      if (initialRelation.count_left(currentVertex) >= 2u)
+      {
+        return true;
+      }
+      currentVertex = currentVertex->next();
+    } while (currentVertex != firstVertex);
+
+    return false;
+  }
+
+  static InitializedRelation expandVertexRelation(
     const P& left, const P& right, const VertexRelation& initialRelation)
   {
+    const auto hasMergedVertices = relationHasMergedVertices(right, initialRelation);
     auto result = initialRelation;
     result.insert(addedVertexRelation(right, initialRelation));
     result.insert(removedVertexRelation(left, initialRelation));
-    return result;
+    return InitializedRelation{std::move(result), hasMergedVertices};
   }
 
   /**

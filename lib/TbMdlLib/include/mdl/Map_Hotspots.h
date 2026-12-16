@@ -31,6 +31,7 @@
 namespace tb::mdl
 {
 class BezierPatch;
+class BrushNode;
 struct HotspotEntry;
 class Map;
 class Node;
@@ -163,6 +164,13 @@ HotspotFitReport refitChangedSheetFaces(
  * transaction, HS D21).
  */
 HotspotFitReport refitSelectedHotspotFittedFaces(Map& map);
+
+/**
+ * Re-evaluates fitted faces on the specified brushes (called at drag release when the
+ * drag tracked the specific brushes edited, avoiding an O(B_selected) scan).
+ */
+HotspotFitReport refitHotspotFittedFaces(
+  Map& map, const std::vector<BrushNode*>& brushes);
 
 /**
  * Returns true if `face` is currently detected as fitted to any hotspot sheet in

@@ -104,6 +104,12 @@ struct MoveHandleDragTrackerDelegate
   virtual void mouseScroll(const InputState& inputState, const DragState& dragState);
 
   /**
+   * Returns whether this move delegate requires an up-to-date pick result during drag
+   * updates and rendering.
+   */
+  virtual bool needsPickResult() const { return true; }
+
+  /**
    * Called once prior to rendering. The given input state and render context correspond
    * to the view being rendered, which may be a different view than the one in which the
    * drag is taking place.
@@ -317,6 +323,8 @@ public:
   {
     m_delegate.mouseScroll(inputState, dragState);
   }
+
+  bool needsPickResult() const override { return m_delegate.needsPickResult(); }
 
   /**
    * Forwards to the delegate's setRenderOptions() function.

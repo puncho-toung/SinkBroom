@@ -347,6 +347,8 @@ private:
   std::string m_selectedSheetKey;
   std::unordered_map<std::string, std::string, CiStringHash, CiStringEqual>
     m_lastUsedSheetByMaterial;
+  bool m_allowTurns = true;
+  bool m_treatAdjoiningAsOne = true;
 
 public:
   bool isIslandEnabled(const std::string& sheetKey, uint32_t islandId) const;
@@ -370,6 +372,12 @@ public:
 
   const std::string& selectedSheetKey() const;
   void setSelectedSheetKey(std::string sheetKey);
+
+  bool allowTurns() const;
+  void setAllowTurns(bool allowTurns);
+
+  bool treatAdjoiningAsOne() const;
+  void setTreatAdjoiningAsOne(bool treatAdjoiningAsOne);
 
   std::string lastUsedSheetForMaterial(std::string_view materialName) const;
   void setLastUsedSheetForMaterial(

@@ -735,6 +735,16 @@ void HotspotLibrary::processPendingResults()
 
   if (changed)
   {
+    if (
+      const auto& selectedKey = m_map.selectedHotspotSheetKey();
+      !selectedKey.empty())
+    {
+      const auto* activeEntry = entryForKey(selectedKey);
+      if (!activeEntry || !activeEntry->isValid())
+      {
+        m_map.setSelectedHotspotSheetKey({});
+      }
+    }
     libraryDidChangeNotifier();
   }
 }

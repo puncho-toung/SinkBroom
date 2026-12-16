@@ -70,9 +70,9 @@
 #include "kd/vector_utils.h"
 
 #include "vm/constants.h"
+#include "vm/mat_ext.h"
 
 #include <algorithm>
-#include <atomic>
 #include <bit>
 #include <cmath>
 #include <cstdint>
@@ -329,9 +329,19 @@ bool transformSelection(
             selectedVertexPositions.size(), "Rotate Brush Vertex", "Rotate Brush Vertices")
       : commandName == "Translate Objects" ? std::string{}
                                            : commandName;
-    return transformVertices(
-             map, selectedVertexPositions, transformation, vertexCommandName)
-      .success;
+    const auto success =
+      transformVertices(map, selectedVertexPositions, transformation, vertexCommandName)
+        .success;
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<VertexHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
   }
   if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
   {
@@ -343,7 +353,18 @@ bool transformSelection(
             selectedEdgePositions.size(), "Rotate Brush Edge", "Rotate Brush Edges")
       : commandName == "Translate Objects" ? std::string{}
                                            : commandName;
-    return transformEdges(map, selectedEdgePositions, transformation, edgeCommandName);
+    const auto success =
+      transformEdges(map, selectedEdgePositions, transformation, edgeCommandName);
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<EdgeHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
   }
   if (map.nodeHandles().anyHandleSelected<FaceHandle>())
   {
@@ -355,7 +376,18 @@ bool transformSelection(
             selectedFacePositions.size(), "Rotate Brush Face", "Rotate Brush Faces")
       : commandName == "Translate Objects" ? std::string{}
                                            : commandName;
-    return transformFaces(map, selectedFacePositions, transformation, faceCommandName);
+    const auto success =
+      transformFaces(map, selectedFacePositions, transformation, faceCommandName);
+    if (success)
+    {
+      map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+        if (map.nodeHandles().anyHandleSelected<FaceHandle>())
+        {
+          transformSelection(map, commandName, transformation, allowCompactUndo);
+        }
+      });
+    }
+    return success;
   }
 
   auto nodesToTransform = std::vector<Node*>{};
@@ -414,7 +446,10 @@ bool transformSelection(
   {
     TransformEntry entry;
     BrushNode* hotspotBrush = nullptr;
+    uint64_t preDragGeometryId = 0u;
+    std::optional<HotspotFitVec> preDragHotspotFits;
     std::optional<HotspotFitVec> updatedHotspotFits;
+    bool hotspotGeometryEdited = false;
   };
   using TransformResult = Result<TransformItem>;
 
@@ -441,7 +476,6 @@ bool transformSelection(
     map.editorContext().hotspotKeepFitted() && !map.hotspotLibrary().entries().empty();
   const bool dragInProgress = map.editorContext().hotspotDragInProgress();
   const bool allowHotspotIslandChange = !dragInProgress && !isPureTranslation;
-  auto anyHotspotFittedEdited = std::atomic<bool>{false};
 
   // Pre-fetch cached hotspot fits on the main thread so parallel brush workers never
   // contend on HotspotDragCache's mutex during live drags.
@@ -505,6 +539,7 @@ bool transformSelection(
             auto beforeHotspotFits = HotspotFitVec{};
             const bool needHotspotCapture =
               hotspotKeepFitted && !(isPureTranslation && lockAlignment && allFacesParallel);
+            bool capturedPreDragFits = false;
             if (needHotspotCapture)
             {
               if (
@@ -516,14 +551,14 @@ bool transformSelection(
               else
               {
                 beforeHotspotFits = captureBrushHotspotFits(map, oldBrush);
+                capturedPreDragFits = dragInProgress;
               }
             }
 
+            const auto preDragGeometryId =
+              capturedPreDragFits ? oldBrush.geometryId() : 0u;
             const bool hasHotspotFits = !beforeHotspotFits.empty();
-            if (hasHotspotFits && !isPureTranslation)
-            {
-              anyHotspotFittedEdited.store(true, std::memory_order_relaxed);
-            }
+            const bool geometryEdited = hasHotspotFits && !isPureTranslation;
 
             // On pure translations, if every fitted face uses ParallelUvCoordSystem, locking
             // UV alignment per fitted face reproduces the exact island fit with zero drift
@@ -570,12 +605,18 @@ bool transformSelection(
                     ? buildCompactMoveState(oldBrush, *moveDelta, lockForFace)
                     : buildCompactMoveState(oldBrush, *moveDelta, lockAlignment))
               {
+                auto preFitsOpt = capturedPreDragFits
+                                    ? std::optional<HotspotFitVec>{beforeHotspotFits}
+                                    : std::nullopt;
                 return TransformItem{
                   TransformEntry{CompactEntry{&brushNode, std::move(*state)}},
                   (needHotspotCapture && dragInProgress) ? &brushNode : nullptr,
+                  preDragGeometryId,
+                  std::move(preFitsOpt),
                   (needHotspotCapture && dragInProgress)
                     ? std::optional<HotspotFitVec>{std::move(beforeHotspotFits)}
-                    : std::nullopt};
+                    : std::nullopt,
+                  false};
               }
             }
 
@@ -590,6 +631,10 @@ bool transformSelection(
                        oldBrush, map.worldBounds(), transformation, lockAlignment)
                      | kdl::and_then([&](auto&& pair) -> TransformResult {
                          auto& [brush, newToOld] = pair;
+                         auto preFitsOpt =
+                           capturedPreDragFits
+                             ? std::optional<HotspotFitVec>{HotspotFitVec{}}
+                             : std::nullopt;
                          auto cacheOpt = (needHotspotCapture && dragInProgress)
                                            ? std::optional<HotspotFitVec>{HotspotFitVec{}}
                                            : std::nullopt;
@@ -610,13 +655,19 @@ bool transformSelection(
                              TransformEntry{CompactTransformSwap{
                                &brushNode, std::move(state), std::move(brush)}},
                              cacheBrush,
-                             std::move(cacheOpt)};
+                             preDragGeometryId,
+                             std::move(preFitsOpt),
+                             std::move(cacheOpt),
+                             false};
                          }
                          return TransformItem{
                            TransformEntry{
                              FullEntry{&brushNode, NodeContents{std::move(brush)}}},
                            cacheBrush,
-                           std::move(cacheOpt)};
+                           preDragGeometryId,
+                           std::move(preFitsOpt),
+                           std::move(cacheOpt),
+                           false};
                        });
             }
 
@@ -661,9 +712,14 @@ bool transformSelection(
                            TransformEntry{
                              FullEntry{&brushNode, NodeContents{std::move(brush)}}},
                            dragInProgress ? &brushNode : nullptr,
+                           preDragGeometryId,
+                           capturedPreDragFits
+                             ? std::optional<HotspotFitVec>{std::move(beforeHotspotFits)}
+                             : std::nullopt,
                            dragInProgress
                              ? std::optional<HotspotFitVec>{std::move(permutedFits)}
-                             : std::nullopt};
+                             : std::nullopt,
+                           geometryEdited};
                        });
             }
 
@@ -690,7 +746,12 @@ bool transformSelection(
                            TransformEntry{
                              FullEntry{&brushNode, NodeContents{std::move(brush)}}},
                            &brushNode,
-                           std::optional<HotspotFitVec>{std::move(permutedFits)}};
+                           preDragGeometryId,
+                           capturedPreDragFits
+                             ? std::optional<HotspotFitVec>{std::move(beforeHotspotFits)}
+                             : std::nullopt,
+                           std::optional<HotspotFitVec>{std::move(permutedFits)},
+                           false};
                        });
             }
 
@@ -706,9 +767,14 @@ bool transformSelection(
                          TransformEntry{
                            FullEntry{&brushNode, NodeContents{std::move(brush)}}},
                          (needHotspotCapture && dragInProgress) ? &brushNode : nullptr,
+                         preDragGeometryId,
+                         capturedPreDragFits
+                           ? std::optional<HotspotFitVec>{HotspotFitVec{}}
+                           : std::nullopt,
                          (needHotspotCapture && dragInProgress)
                            ? std::optional<HotspotFitVec>{HotspotFitVec{}}
-                           : std::nullopt};
+                           : std::nullopt,
+                         false};
                      });
           },
           [&](PatchNode& patchNode) -> TransformResult {
@@ -723,26 +789,35 @@ bool transformSelection(
   const auto success =
     map.taskManager().run_tasks_and_wait(tasks) | kdl::fold
     | kdl::transform([&](auto items) {
-        if (
-          anyHotspotFittedEdited.load(std::memory_order_relaxed)
-          && map.editorContext().hotspotDragInProgress())
-        {
-          map.editorContext().setHotspotGeometryEditedDuringDrag(true);
-        }
         auto fullNodes = std::vector<FullEntry>{};
         auto compactNodes = std::vector<CompactEntry>{};
         auto compactTransformNodes = std::vector<CompactTransformSwap>{};
-        auto postDragFits = std::vector<std::pair<BrushNode*, HotspotFitVec>>{};
+        struct DragCacheUpdate
+        {
+          BrushNode* brushNode = nullptr;
+          uint64_t preGeometryId = 0u;
+          std::optional<HotspotFitVec> preFits;
+          std::optional<HotspotFitVec> postFits;
+          bool geometryEdited = false;
+        };
+        auto postDragFits = std::vector<DragCacheUpdate>{};
         if (hotspotKeepFitted && dragInProgress)
         {
           postDragFits.reserve(items.size());
         }
         for (auto& item : items)
         {
-          if (item.hotspotBrush && item.updatedHotspotFits)
+          if (
+            item.hotspotBrush
+            && (item.preDragHotspotFits || item.updatedHotspotFits
+                || item.hotspotGeometryEdited))
           {
-            postDragFits.emplace_back(
-              item.hotspotBrush, std::move(*item.updatedHotspotFits));
+            postDragFits.push_back(DragCacheUpdate{
+              item.hotspotBrush,
+              item.preDragGeometryId,
+              std::move(item.preDragHotspotFits),
+              std::move(item.updatedHotspotFits),
+              item.hotspotGeometryEdited});
           }
           std::visit(
             kdl::overload(
@@ -764,10 +839,24 @@ bool transformSelection(
           std::move(compactTransformNodes));
         if (updated && hotspotKeepFitted && dragInProgress)
         {
-          for (auto& [brushNode, fits] : postDragFits)
+          for (auto& entry : postDragFits)
           {
-            map.storeHotspotDragFits(
-              brushNode, brushNode->brush().geometryId(), std::move(fits));
+            if (entry.preGeometryId != 0u && entry.preFits)
+            {
+              map.storeHotspotDragFits(
+                entry.brushNode, entry.preGeometryId, std::move(*entry.preFits));
+            }
+            if (entry.postFits)
+            {
+              map.storeHotspotDragFits(
+                entry.brushNode,
+                entry.brushNode->brush().geometryId(),
+                std::move(*entry.postFits));
+            }
+            if (entry.geometryEdited)
+            {
+              map.markHotspotDragBrushEdited(entry.brushNode);
+            }
           }
         }
         return updated;
@@ -776,8 +865,14 @@ bool transformSelection(
 
   if (success)
   {
-    map.pushRepeatableCommand([&, commandName, transformation, allowCompactUndo]() {
-      transformSelection(map, commandName, transformation, allowCompactUndo);
+    map.pushRepeatableCommand([&map, commandName, transformation, allowCompactUndo]() {
+      if (
+        !map.nodeHandles().anyHandleSelected<VertexHandle>()
+        && !map.nodeHandles().anyHandleSelected<EdgeHandle>()
+        && !map.nodeHandles().anyHandleSelected<FaceHandle>())
+      {
+        transformSelection(map, commandName, transformation, allowCompactUndo);
+      }
     });
   }
 
@@ -899,14 +994,6 @@ struct BboxBuilder
     m_bounds = m_bounds ? vm::merge(*m_bounds, point) : vm::bbox3d{point, point};
   }
 
-  void add(const std::vector<vm::vec3d>& points)
-  {
-    for (const auto& point : points)
-    {
-      add(point);
-    }
-  }
-
   std::optional<vm::bbox3d> bounds() const { return m_bounds; }
 };
 
@@ -1022,7 +1109,7 @@ TransformVerticesResult transformVertices(
               map, brush, beforeFits, !map.editorContext().hotspotDragInProgress(), false, false);
             if (map.editorContext().hotspotDragInProgress())
             {
-              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+              map.markHotspotDragBrushEdited(brushNode);
             }
           }
           auto newPositions =
@@ -1081,23 +1168,51 @@ TransformVerticesResult transformVertices(
   return {true, hasRemainingVertices};
 }
 
+TransformVerticesResult mergeVertices(
+  Map& map,
+  const std::vector<vm::vec3d>& vertexPositions,
+  const vm::vec3d& target,
+  const std::string& commandName)
+{
+  if (vertexPositions.size() < 2u)
+  {
+    return TransformVerticesResult{false, false};
+  }
+
+  // Singular on purpose: maps every point to `target` so all selected vertices collapse
+  // onto it under the same brush rules as a vertex move.
+  const auto collapse =
+    vm::translation_matrix(target) * vm::scaling_matrix(vm::vec3d{0, 0, 0});
+  const auto name =
+    commandName.empty() ? std::string{"Merge Brush Vertices"} : commandName;
+
+  // A merge is one deliberate step: do not let it join a vertex move or another merge of
+  // the same brush that was committed a moment before.
+  const auto wasCollationEnabled = map.isCommandCollationEnabled();
+  map.setIsCommandCollationEnabled(false);
+  const auto result = transformVertices(map, vertexPositions, collapse, name);
+  map.setIsCommandCollationEnabled(wasCollationEnabled);
+  return result;
+}
+
 bool transformEdges(
   Map& map,
   const std::vector<vm::segment3d>& edgePositions,
   const vm::mat4x4d& transform,
   const std::string& commandName)
 {
-  const auto queryBounds =
-    buildHandleQueryBounds(edgePositions.size(), [&](const size_t i, auto& builder) {
-      builder.add(edgePositions[i].start());
-      builder.add(edgePositions[i].end());
-    });
-  if (!queryBounds)
+  auto anchorVertices = std::vector<vm::vec3d>{};
+  anchorVertices.reserve(edgePositions.size());
+  for (const auto& edge : edgePositions)
+  {
+    anchorVertices.push_back(edge.start());
+  }
+  if (anchorVertices.empty())
   {
     return true;
   }
 
-  const auto candidates = collectCandidateSelectedBrushes(map, *queryBounds);
+  const auto candidates = collectCandidateSelectedBrushesForVertices(map, anchorVertices);
   auto newEdgePositions = std::vector<vm::segment3d>{};
   auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
   newNodes.reserve(candidates.size());
@@ -1130,7 +1245,7 @@ bool transformEdges(
               map, brush, beforeFits, !map.editorContext().hotspotDragInProgress(), false, false);
             if (map.editorContext().hotspotDragInProgress())
             {
-              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+              map.markHotspotDragBrushEdited(brushNode);
             }
           }
           auto newPositions = brush.findClosestEdgePositions(
@@ -1187,16 +1302,21 @@ bool transformFaces(
   const vm::mat4x4d& transform,
   const std::string& commandName)
 {
-  const auto queryBounds =
-    buildHandleQueryBounds(facePositions.size(), [&](const size_t i, auto& builder) {
-      builder.add(facePositions[i].vertices());
-    });
-  if (!queryBounds)
+  auto anchorVertices = std::vector<vm::vec3d>{};
+  anchorVertices.reserve(facePositions.size());
+  for (const auto& face : facePositions)
+  {
+    if (!face.vertices().empty())
+    {
+      anchorVertices.push_back(face.vertices().front());
+    }
+  }
+  if (anchorVertices.empty())
   {
     return true;
   }
 
-  const auto candidates = collectCandidateSelectedBrushes(map, *queryBounds);
+  const auto candidates = collectCandidateSelectedBrushesForVertices(map, anchorVertices);
   auto newFacePositions = std::vector<vm::polygon3d>{};
   auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
   newNodes.reserve(candidates.size());
@@ -1229,7 +1349,7 @@ bool transformFaces(
               map, brush, beforeFits, !map.editorContext().hotspotDragInProgress(), false, false);
             if (map.editorContext().hotspotDragInProgress())
             {
-              map.editorContext().setHotspotGeometryEditedDuringDrag(true);
+              map.markHotspotDragBrushEdited(brushNode);
             }
           }
           auto newPositions = brush.findClosestFacePositions(

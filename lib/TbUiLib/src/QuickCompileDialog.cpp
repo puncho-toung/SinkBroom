@@ -41,6 +41,7 @@
 #include <QString>
 #include <QStringList>
 #include <QTabWidget>
+#include <QTextDocument>
 #include <QTextEdit>
 #include <QTimer>
 #include <QVBoxLayout>
@@ -63,6 +64,7 @@
 #include "ui/FixedWidthFont.h"
 #include "ui/FormWithSectionsLayout.h"
 #include "ui/GameEngineDialog.h"
+#include "ui/GameToolAutoDetect.h"
 #include "ui/ImageUtils.h"
 #include "ui/LaunchGameEngine.h"
 #include "ui/MapDocument.h"
@@ -435,6 +437,12 @@ void QuickCompileDialog::stopCompilation()
   }
 }
 
+void QuickCompileDialog::flushPendingEdits()
+{
+  commitPendingControlEdits();
+  saveConfig();
+}
+
 void QuickCompileDialog::reloadForDocument()
 {
   stopCompilation();
@@ -517,6 +525,8 @@ void QuickCompileDialog::createGui()
   c.output = new QTextEdit{};
   c.output->setObjectName("QuickCompileDialog_Output");
   c.output->setReadOnly(true);
+  c.output->setUndoRedoEnabled(false);
+  c.output->document()->setMaximumBlockCount(50000);
   c.output->setFont(Fonts::fixedWidthFont());
   c.output->setContextMenuPolicy(Qt::CustomContextMenu);
   connect(
@@ -1718,10 +1728,19 @@ void QuickCompileDialog::connectControls()
 void QuickCompileDialog::connectObservers()
 {
   auto& prefs = PreferenceManager::instance();
-  m_notifierConnection +=
-    prefs.preferenceDidChangeNotifier.connect([this](const std::filesystem::path&) {
-      updateWarningBanner();
-      updateRunButtons();
+  m_notifierConnection += prefs.preferenceDidChangeNotifier.connect(
+    [this](const std::filesystem::path& prefPath) {
+      const auto& gameInfo = m_document.map().gameInfo();
+      const auto isRelevant =
+        prefPath == gameInfo.gamePathPreference.path
+        || std::ranges::any_of(
+          gameInfo.gameConfig.compilationTools,
+          [&](const auto& tool) { return prefPath == tool.pathPreference.path; });
+      if (isRelevant)
+      {
+        updateWarningBanner();
+        updateRunButtons();
+      }
     });
 
   auto& gameManager = m_appController.gameManager();
@@ -1751,6 +1770,7 @@ void QuickCompileDialog::loadFromGameInfo()
 {
   m_spinSaveTimer->stop();
   const auto& mapGameInfo = m_document.map().gameInfo();
+  m_loadedGameName = mapGameInfo.gameConfig.name;
   if (
     const auto* managedInfo =
       m_appController.gameManager().gameInfo(mapGameInfo.gameConfig.name))
@@ -2005,6 +2025,13 @@ void QuickCompileDialog::updateEnabledStates()
   // Launch
   c.launchBody->setEnabled(m_config.launch.enabled);
   c.launchMapCommand->setEnabled(m_config.launch.loadMap);
+  c.launchTestExport->setEnabled(m_config.dmap.enabled);
+  c.launchTestExport->setToolTip(
+    m_config.dmap.enabled
+      ? tr("Export to maps/_test/<map>.map, strip existing info_player_start entities, "
+           "and insert one at the current 3D camera position.")
+      : tr("Disabled while Map compile (dmap) is off: _test/<map> requires dmap to "
+           "build or update _test/<map>.proc and .cm."));
   c.launchInlineBakes->setEnabled(
     m_config.lightGrid.enabled || m_config.envProbes.enabled);
 }
@@ -2016,7 +2043,6 @@ void QuickCompileDialog::updateWarningBanner()
   const auto gamePath = PreferenceManager::instance().get(gameInfo.gamePathPreference);
   const auto rbdmapPath = toolPathValue(gameInfo, "rbdmap");
   const auto engineToolPath = toolPathValue(gameInfo, "rbdoom3bfg");
-  const auto routerBakePath = toolPathValue(gameInfo, "aasrouterbake");
 
   const auto hasAnyEngineProfilePath = std::ranges::any_of(
     gameInfo.gameEngineConfig.profiles,
@@ -2095,7 +2121,8 @@ void QuickCompileDialog::updateWarningBanner()
 
   if (
     m_config.aas.enabled && m_config.aas.routerBake
-    && findTool(gameInfo, "aasrouterbake") != nullptr && routerBakePath.empty())
+    && findTool(gameInfo, "aasrouterbake") != nullptr
+    && !findToolExecutable(gamePath, "aasrouterbake").has_value())
   {
     warnings << tr("aasrouterbake was not found in the game folder; router list baking "
                    "(aas_routerBake 1) may fail unless aasrouterbake is present.");
@@ -2215,8 +2242,9 @@ void QuickCompileDialog::saveConfig()
     m_spinSaveTimer->stop();
   }
 
-  const auto& map = m_document.map();
-  const auto& gameName = map.gameInfo().gameConfig.name;
+  const auto& gameName = m_loadedGameName.empty()
+                           ? m_document.map().gameInfo().gameConfig.name
+                           : m_loadedGameName;
 
   auto& gameManager = m_appController.gameManager();
   const auto resetCommitting = kdl::invoke_later{[&]() { m_committing = false; }};
@@ -2464,6 +2492,7 @@ void QuickCompileDialog::compilationEnded()
 void QuickCompileDialog::showOutputContextMenu(const QPoint& pos)
 {
   auto* menu = m_controls->output->createStandardContextMenu();
+  menu->setAttribute(Qt::WA_DeleteOnClose);
   menu->addSeparator();
   menu->addAction(tr("Clear"), m_controls->output, &QTextEdit::clear);
   menu->popup(m_controls->output->mapToGlobal(pos));

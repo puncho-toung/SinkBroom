@@ -139,6 +139,7 @@ public:
 
   const gl::Material* selectedMaterial() const;
   void setSelectedMaterial(const gl::Material* selectedMaterial);
+  std::vector<const gl::Material*> displayedMaterials() const;
 
   void revealMaterial(const gl::Material* material);
 

@@ -102,7 +102,7 @@ TEST_CASE("QuickCompileConfig")
 
       CHECK(
         params
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +dmap verbose customFlag test_box +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +dmap verbose customFlag test_box +quit)");
     }
 
     SECTION("quotes map names with spaces, EL variables, and multi-token aasTypes")
@@ -130,6 +130,18 @@ TEST_CASE("QuickCompileConfig")
       CHECK(
         elParams
         == R"(-nogui +set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" "${MAP_BASE_NAME}")");
+
+      // '+'-separated aasTypes normalizes to space-separated and quoted; map names with
+      // idLexer punctuation outside [A-Za-z0-9_-/:.\ ] are quoted too (A5-3).
+      opts.aasTypes = "aas48+aas96";
+      const auto expectedRoomParams = std::string{
+        R"raw(-nogui +set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" aasTypes "aas48 aas96" "room(1)")raw"};
+      CHECK(buildDmapParameters(opts, false, "room(1)") == expectedRoomParams);
+      const auto expectedApostropheParams = std::string{
+        R"raw(-nogui +set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" "bob's_crypt")raw"};
+      CHECK(
+        buildDmapParameters(DmapOptions{}, false, "bob's_crypt")
+        == expectedApostropheParams);
     }
 
     SECTION("preserves single backslashes in subfolder map names and sanitizes trailing backslash on game path")
@@ -306,7 +318,12 @@ TEST_CASE("QuickCompileConfig")
 
       CHECK(
         buildAasParameters(opts, "my map")
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set aas_routerBake 1 +runAAS -aasTypes "aas48 aas96" -noOptimize "my map" +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set aas_routerBake 1 +runAAS -aasTypes "aas48 aas96" -noOptimize "my map" +quit)");
+
+      opts.aasTypes = "aas48+aas96";
+      CHECK(
+        buildAasParameters(opts, "my map")
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set aas_routerBake 1 +runAAS -aasTypes "aas48 aas96" -noOptimize "my map" +quit)");
     }
 
     SECTION("runReach in engine omits type filter and ends with +quit")
@@ -319,7 +336,7 @@ TEST_CASE("QuickCompileConfig")
 
       CHECK(
         buildAasParameters(opts, "e1m1")
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set aas_routerBake 1 +runReach -writeBrushMap e1m1 +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set aas_routerBake 1 +runReach -writeBrushMap e1m1 +quit)");
     }
 
     SECTION("routerMap with rbdmap uses -nogui and omits runAAS-only and extra switches")
@@ -343,12 +360,12 @@ TEST_CASE("QuickCompileConfig")
     opts.enabled = true;
     CHECK(
       buildAcousticsParameters(opts, "hall")
-      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +bakeAcoustics hall +quit)");
+      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +bakeAcoustics hall +quit)");
 
     opts.fast = true;
     CHECK(
       buildAcousticsParameters(opts, "big hall")
-      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +bakeAcoustics fast "big hall" +quit)");
+      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +bakeAcoustics fast "big hall" +quit)");
   }
 
   SECTION("buildLightGridBakeSwitches and buildEnvProbeBakeSwitches")
@@ -424,16 +441,16 @@ TEST_CASE("QuickCompileConfig")
 
       CHECK(
         buildLightingBakesParameters(lg, env, "sanctum")
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set r_bakeRayTracing 1 +devmap sanctum +wait 120 +bakeLightGrids rays exactSh rayFace256 raySub2 rayBounceBC6H lightSetWindow0.25 raySeeWorldBackFaces rayBatch128 rayLight0 rayLight5 rayLight12 extraLg +wait 60 +bakeEnvironmentProbes mt6 noBounce exactGgx +wait 60 +wait 10 +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set com_waitPerFrame 1 +set r_bakeRayTracing 1 +devmap sanctum +wait 120 +bakeLightGrids rays exactSh rayFace256 raySub2 rayBounceBC6H lightSetWindow0.25 raySeeWorldBackFaces rayBatch128 rayLight0 rayLight5 rayLight12 extraLg +wait 60 +bakeEnvironmentProbes mt6 noBounce exactGgx +wait 60 +wait 10 +quit)");
 
-      // Single-bake variants emit +wait 120 after +devmap, +wait 60 after the enabled
-      // bake, and +wait 10 before +quit.
+      // Single-bake variants emit +set com_waitPerFrame 1 before +devmap, +wait 120 after
+      // +devmap, +wait 60 after the enabled bake, and +wait 10 before +quit.
       auto lgOnly = LightGridBakeOptions{};
       lgOnly.enabled = true;
       const auto envOff = EnvProbeBakeOptions{};
       CHECK(
         buildLightingBakesParameters(lgOnly, envOff, "sanctum")
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +devmap sanctum +wait 120 +bakeLightGrids +wait 60 +wait 10 +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set com_waitPerFrame 1 +devmap sanctum +wait 120 +bakeLightGrids +wait 60 +wait 10 +quit)");
 
       const auto lgOff = LightGridBakeOptions{};
       auto envOnly = EnvProbeBakeOptions{};
@@ -441,7 +458,7 @@ TEST_CASE("QuickCompileConfig")
       envOnly.noBounce = true;
       CHECK(
         buildLightingBakesParameters(lgOff, envOnly, "sanctum")
-        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +devmap sanctum +wait 120 +bakeEnvironmentProbes noBounce +wait 60 +wait 10 +quit)");
+        == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set com_waitPerFrame 1 +devmap sanctum +wait 120 +bakeEnvironmentProbes noBounce +wait 60 +wait 10 +quit)");
     }
   }
 
@@ -455,10 +472,11 @@ TEST_CASE("QuickCompileConfig")
 
     CHECK(
       buildLaunchParameters(cfg, "arena")
-      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +map arena +set r_fullscreen 0)");
+      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +map arena +set r_fullscreen 0)");
 
-    // Folding lighting bakes into the launch session adds r_bakeRayTracing, +wait 120
-    // after the map command, and +wait 60 after each bake command, with no +quit.
+    // Folding lighting bakes into the launch session adds com_waitPerFrame,
+    // r_bakeRayTracing, +wait 120 after the map command, and +wait 60 after each bake
+    // command, with no +quit.
     cfg.lightGrid.enabled = true;
     cfg.lightGrid.useBackend = true;
     cfg.lightGrid.backend = LightGridBackend::Rays;
@@ -469,7 +487,7 @@ TEST_CASE("QuickCompileConfig")
 
     CHECK(
       buildLaunchParameters(cfg, "arena")
-      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set r_bakeRayTracing 1 +devmap arena +wait 120 +bakeLightGrids rays +wait 60 +bakeEnvironmentProbes noBounce +wait 60 +set r_fullscreen 0)");
+      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set com_waitPerFrame 1 +set r_bakeRayTracing 1 +devmap arena +wait 120 +bakeLightGrids rays +wait 60 +bakeEnvironmentProbes noBounce +wait 60 +set r_fullscreen 0)");
 
     // With +map and only one bake enabled.
     cfg.lightGrid = LightGridBakeOptions{};
@@ -479,7 +497,7 @@ TEST_CASE("QuickCompileConfig")
     cfg.launch.extraSwitches.clear();
     CHECK(
       buildLaunchParameters(cfg, "arena")
-      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +map arena +wait 120 +bakeLightGrids +wait 60)");
+      == R"(+set fs_basepath "${GAME_DIR_PATH}" +set fs_game "${MODS[-1]}" +set win_allowMultipleInstances 1 +set com_waitPerFrame 1 +map arena +wait 120 +bakeLightGrids +wait 60)");
   }
 
   SECTION("buildQuickCompilePlan")
@@ -576,7 +594,7 @@ TEST_CASE("QuickCompileConfig")
       REQUIRE(exportTask != nullptr);
       CHECK(
         exportTask->targetSpec
-        == "${GAME_DIR_PATH}/${MODS[-1]}/maps/_test/${MAP_BASE_NAME}.map");
+        == "${GAME_DIR_PATH}/${MODS[-1]}/maps/_test/${MAP_REL_NAME}.map");
       CHECK(exportTask->stripEntityPattern == "info_player_start");
       CHECK(
         exportTask->entityToAdd
@@ -584,14 +602,14 @@ TEST_CASE("QuickCompileConfig")
 
       const auto* dmapTask = std::get_if<CompilationRunTool>(&plan.profile.tasks[1]);
       REQUIRE(dmapTask != nullptr);
-      CHECK(dmapTask->parameterSpec.ends_with(R"("_test/${MAP_BASE_NAME}")"));
+      CHECK(dmapTask->parameterSpec.ends_with(R"("_test/${MAP_REL_NAME}")"));
       REQUIRE(plan.launch.has_value());
       CHECK(
-        plan.launch->parameterSpec.find(R"(+devmap "_test/${MAP_BASE_NAME}")")
+        plan.launch->parameterSpec.find(R"(+devmap "_test/${MAP_REL_NAME}")")
         != std::string::npos);
     }
 
-    SECTION("test export at camera is ignored when launch is disabled")
+    SECTION("test export at camera is ignored when launch or dmap is disabled")
     {
       auto cfg = QuickCompileConfig{};
       cfg.dmap.enabled = true;
@@ -606,13 +624,13 @@ TEST_CASE("QuickCompileConfig")
       REQUIRE(exportTask != nullptr);
       CHECK(
         exportTask->targetSpec
-        == "${GAME_DIR_PATH}/${MODS[-1]}/maps/${MAP_BASE_NAME}.map");
+        == "${GAME_DIR_PATH}/${MODS[-1]}/maps/${MAP_REL_NAME}.map");
       CHECK_FALSE(exportTask->stripEntityPattern.has_value());
       CHECK_FALSE(exportTask->entityToAdd.has_value());
 
       const auto* dmapTask = std::get_if<CompilationRunTool>(&plan.profile.tasks[1]);
       REQUIRE(dmapTask != nullptr);
-      CHECK(dmapTask->parameterSpec.ends_with(R"("${MAP_BASE_NAME}")"));
+      CHECK(dmapTask->parameterSpec.ends_with(R"("${MAP_REL_NAME}")"));
       CHECK(dmapTask->parameterSpec.find("_test/") == std::string::npos);
 
       // With compile steps also off, testExportAtCamera alone does not trigger an export.
@@ -620,6 +638,17 @@ TEST_CASE("QuickCompileConfig")
       const auto emptyPlan = buildQuickCompilePlan(cfg, gameInfo);
       CHECK(emptyPlan.profile.tasks.empty());
       CHECK_FALSE(emptyPlan.launch.has_value());
+
+      // With launch enabled but dmap disabled, testExportAtCamera is ignored so an
+      // uncompiled _test/<map>.map is never exported or launched (A5-6).
+      cfg.launch.enabled = true;
+      const auto launchOnlyPlan = buildQuickCompilePlan(cfg, gameInfo);
+      CHECK(launchOnlyPlan.profile.tasks.empty());
+      REQUIRE(launchOnlyPlan.launch.has_value());
+      CHECK(launchOnlyPlan.launch->parameterSpec.find("_test/") == std::string::npos);
+      CHECK(
+        launchOnlyPlan.launch->parameterSpec.find(R"(+devmap "${MAP_REL_NAME}")")
+        != std::string::npos);
     }
 
     SECTION("explicit dmap acoustic mode is preserved when Acoustics tab is enabled")
@@ -658,6 +687,27 @@ TEST_CASE("QuickCompileConfig")
     CHECK(countEngineCommandLineWords(escapedInnerQuotes) == 4u);
     CHECK(countEngineCommandLineWords(emptyAndSpaces) == 6u);
 
+    // Unquoted punctuation outside idLexer::ReadName's [A-Za-z0-9_-/:.\ ] splits tokens;
+    // quoted forms stay a single word (A5-3).
+    CHECK(countEngineCommandLineWords("aas48+aas96") == 2u);
+    CHECK(countEngineCommandLineWords("room(1)") == 3u);
+    const auto quotedPunctuation = std::string{R"raw("aas48+aas96" "room(1)")raw"};
+    CHECK(countEngineCommandLineWords(quotedPunctuation) == 2u);
+    const auto winArgs = std::vector<std::string>{
+      "+set",
+      "fs_basepath",
+      R"raw(W:\Games\Doom3(BFG))raw",
+      "aas48+aas96",
+      "bob's_crypt",
+      "(",
+      "32",
+      ")",
+      "plain_map",
+    };
+    const auto expectedWinArgs = std::string{
+      R"raw(+set fs_basepath "W:\Games\Doom3(BFG)" "aas48+aas96" "bob's_crypt" ( 32 ) plain_map)raw"};
+    CHECK(formatWindowsNativeArguments(winArgs) == expectedWinArgs);
+
     auto vars = el::VariableTable{};
     vars.set("GAME_DIR_PATH", el::Value{R"(C:\Program Files\Doom 3 BFG)"});
     vars.set("MODS", el::Value{el::ArrayType{el::Value{"base"}}});
@@ -686,24 +736,25 @@ TEST_CASE("QuickCompileConfig")
       cfg.dmap.enabled = false;
       cfg.launch.enabled = true;
       cfg.launch.loadMap = true;
-      // Base launch line has 8 words:
-      // +set fs_basepath "C:\Program Files\Doom 3 BFG" +set fs_game "base" +devmap "my cool map"
+      // Base launch line has 11 words:
+      // +set fs_basepath "C:\Program Files\Doom 3 BFG" +set fs_game "base"
+      // +set win_allowMultipleInstances 1 +devmap "my cool map"
       REQUIRE(
         countEngineCommandLineWords(
-          R"(+set fs_basepath "C:\Program Files\Doom 3 BFG" +set fs_game "base" +devmap "my cool map")")
-        == 8u);
+          R"(+set fs_basepath "C:\Program Files\Doom 3 BFG" +set fs_game "base" +set win_allowMultipleInstances 1 +devmap "my cool map")")
+        == 11u);
 
-      auto extra56 = std::string{};
-      for (int i = 0; i < 56; ++i)
+      auto extra53 = std::string{};
+      for (int i = 0; i < 53; ++i)
       {
-        extra56 += " a" + std::to_string(i);
+        extra53 += " a" + std::to_string(i);
       }
-      cfg.launch.extraSwitches = extra56;
+      cfg.launch.extraSwitches = extra53;
       CHECK(findOverlongEngineCommandLines(cfg, vars).empty());
 
       // Adding 1 more word (via an interpolated EL variable) crosses 64 -> 65.
       vars.set("EXTRA_FLAG", el::Value{"oneMore"});
-      cfg.launch.extraSwitches = extra56 + " ${EXTRA_FLAG}";
+      cfg.launch.extraSwitches = extra53 + " ${EXTRA_FLAG}";
       const auto overlong = findOverlongEngineCommandLines(cfg, vars);
       REQUIRE(overlong.size() == 1u);
       CHECK(overlong[0].stepName == "Launch");
@@ -729,9 +780,9 @@ TEST_CASE("QuickCompileConfig")
       const auto overlong = findOverlongEngineCommandLines(cfg, vars);
       REQUIRE(overlong.size() == 2u);
       CHECK(overlong[0].stepName == "Map compile (dmap)");
-      CHECK(overlong[0].wordCount == 69u);
+      CHECK(overlong[0].wordCount == 72u);
       CHECK(overlong[1].stepName == "Lighting bakes");
-      CHECK(overlong[1].wordCount == 76u);
+      CHECK(overlong[1].wordCount == 82u);
     }
 
     SECTION("counts lighting bake +wait words in inline launch and handles trailing backslash on GAME_DIR_PATH")
@@ -749,8 +800,9 @@ TEST_CASE("QuickCompileConfig")
       cfg.launch.loadMap = true;
       cfg.launch.runLightingBakesInLaunchSession = true;
 
-      // Inline launch with both bakes has 16 base words (including +wait 120, +wait 60,
-      // +wait 60); adding 50 extras gives 66 words (> 64).
+      // Inline launch with both bakes has 22 base words (including
+      // win_allowMultipleInstances, com_waitPerFrame, +wait 120, +wait 60, +wait 60);
+      // adding 50 extras gives 72 words (> 64).
       for (int i = 0; i < 50; ++i)
       {
         cfg.launch.extraSwitches += " e" + std::to_string(i);
@@ -759,7 +811,7 @@ TEST_CASE("QuickCompileConfig")
       const auto overlong = findOverlongEngineCommandLines(cfg, trailingVars);
       REQUIRE(overlong.size() == 1u);
       CHECK(overlong[0].stepName == "Launch");
-      CHECK(overlong[0].wordCount == 66u);
+      CHECK(overlong[0].wordCount == 72u);
     }
   }
 

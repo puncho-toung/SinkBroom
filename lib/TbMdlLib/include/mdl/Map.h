@@ -99,6 +99,12 @@ class WorldNode;
 
 enum class VisualEffect;
 
+enum class ArmedPaintSource
+{
+  Material,
+  HotspotSheet,
+};
+
 struct EnvironmentConfig;
 struct GameInfo;
 struct HotspotFittedFaceRecord;
@@ -167,10 +173,13 @@ private:
 
   size_t m_preserveNodeIndexDepth = 0u;
   bool m_lastNodesChangeAffectedVisibilityFilters = true;
+  bool m_rebuildBrushVertexIndexOnTransactionEnd = false;
+  bool m_suppressMaterialCollectionsReload = false;
 
   NodeHandleManager m_nodeHandles;
 
   std::string m_currentMaterialName;
+  ArmedPaintSource m_armedPaintSource = ArmedPaintSource::Material;
 
   /*
    * All actions pushed to this stack can be repeated later. The stack must be
@@ -407,10 +416,16 @@ public: // misc
     const BrushNode* brushNode,
     uint64_t geometryId,
     std::vector<std::optional<HotspotFittedFaceRecord>> records);
+  void markHotspotDragBrushEdited(BrushNode* brushNode);
   void clearHotspotDragCache();
 
   gl::MaterialManager& materialManager();
   const gl::MaterialManager& materialManager() const;
+
+  bool tryReloadSingleMaterial(
+    const std::filesystem::path& mtrPath,
+    const std::string& declPath,
+    const std::optional<std::filesystem::path>& movedFromMtrPath = std::nullopt);
 
   TagManager& tagManager();
   const TagManager& tagManager() const;
@@ -437,6 +452,9 @@ public: // misc
 
   const std::string& currentMaterialName() const;
   void setCurrentMaterialName(const std::string& currentMaterialName);
+
+  ArmedPaintSource armedPaintSource() const;
+  void setArmedPaintSource(ArmedPaintSource armedPaintSource);
 
   CommandProcessor& commandProcessor();
   const CommandProcessor& commandProcessor() const;
@@ -622,6 +640,7 @@ public: // command processing
   const std::string* undoCommandName() const;
   const std::string* redoCommandName() const;
   void undoCommand();
+  void discardLastUndoCommand();
   void redoCommand();
 
   bool isCommandCollationEnabled() const;

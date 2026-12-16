@@ -1,0 +1,657 @@
+/*
+ Copyright (C) 2026 Kristian Duske
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "mdl/StairShapes.h"
+
+#include "vm/constants.h"
+#include "vm/scalar.h"
+
+#include <algorithm>
+#include <cmath>
+#include <cstddef>
+#include <limits>
+
+namespace tb::mdl
+{
+namespace
+{
+
+using Polygon = std::vector<vm::vec2d>;
+
+constexpr double TwoPi = 2.0 * vm::Cd::pi();
+
+double sanitizeStepHeight(const double stepHeight)
+{
+  return std::max(1.0, std::abs(stepHeight));
+}
+
+double cross2(const vm::vec2d& a, const vm::vec2d& b)
+{
+  return a.x() * b.y() - a.y() * b.x();
+}
+
+double signedArea(const Polygon& poly)
+{
+  auto area = 0.0;
+  for (size_t i = 0; i < poly.size(); ++i)
+  {
+    area += cross2(poly[i], poly[(i + 1) % poly.size()]);
+  }
+  return area / 2.0;
+}
+
+/** Keeps the part of a convex polygon where dot(normal, p) >= offset. */
+Polygon clipHalfPlane(const Polygon& poly, const vm::vec2d& normal, const double offset)
+{
+  auto result = Polygon{};
+  for (size_t i = 0; i < poly.size(); ++i)
+  {
+    const auto& a = poly[i];
+    const auto& b = poly[(i + 1) % poly.size()];
+    const auto da = vm::dot(normal, a) - offset;
+    const auto db = vm::dot(normal, b) - offset;
+    if (da >= 0.0)
+    {
+      result.push_back(a);
+    }
+    if ((da >= 0.0) != (db >= 0.0))
+    {
+      result.push_back(a + (b - a) * (da / (da - db)));
+    }
+  }
+  return result;
+}
+
+Polygon clipToRect(Polygon poly, const vm::vec2d& min, const vm::vec2d& max)
+{
+  poly = clipHalfPlane(poly, vm::vec2d{1, 0}, min.x());
+  poly = clipHalfPlane(poly, vm::vec2d{-1, 0}, -max.x());
+  poly = clipHalfPlane(poly, vm::vec2d{0, 1}, min.y());
+  poly = clipHalfPlane(poly, vm::vec2d{0, -1}, -max.y());
+  return poly;
+}
+
+double triangleArea(const vm::vec2d& a, const vm::vec2d& b, const vm::vec2d& c)
+{
+  return std::abs(cross2(b - a, c - a)) / 2.0;
+}
+
+double minWidth(const Polygon& poly)
+{
+  auto result = std::numeric_limits<double>::max();
+  for (size_t i = 0; i < poly.size(); ++i)
+  {
+    const auto& a = poly[i];
+    const auto dir = vm::normalize(poly[(i + 1) % poly.size()] - a);
+    auto farthest = 0.0;
+    for (const auto& p : poly)
+    {
+      farthest = std::max(farthest, cross2(dir, p - a));
+    }
+    result = std::min(result, farthest);
+  }
+  return result;
+}
+
+/**
+ * Turns a convex polygon into one that makes a clean brush: counter-clockwise, no
+ * nearly collinear corners (within chordTol of their neighbours' chord), no edge
+ * shorter than StairMinFeature and nowhere thinner than that. Corners are only ever
+ * removed, never moved, so the result lies inside the input. Returns an empty polygon
+ * if nothing clean is left.
+ */
+Polygon cleanPolygon(Polygon poly, const double chordTol)
+{
+  if (poly.size() < 3)
+  {
+    return {};
+  }
+  if (signedArea(poly) < 0.0)
+  {
+    std::reverse(poly.begin(), poly.end());
+  }
+
+  const auto removeAt = [&](const size_t i) {
+    poly.erase(poly.begin() + std::ptrdiff_t(i));
+  };
+
+  for (auto changed = true; changed && poly.size() >= 3;)
+  {
+    changed = false;
+
+    // remove nearly coincident and nearly collinear corners, flattest first
+    while (poly.size() >= 3)
+    {
+      const auto n = poly.size();
+      auto minDist = std::numeric_limits<double>::max();
+      auto minIndex = size_t{0};
+      for (size_t i = 0; i < n; ++i)
+      {
+        const auto& prev = poly[(i + n - 1) % n];
+        const auto& cur = poly[i];
+        const auto& next = poly[(i + 1) % n];
+        const auto chord = next - prev;
+        const auto base = vm::length(chord);
+        const auto dist =
+          (vm::length(cur - prev) < 1e-6 || vm::length(next - cur) < 1e-6 || base < 1e-9)
+            ? 0.0
+            : std::abs(cross2(chord, cur - prev)) / base;
+        if (dist < minDist)
+        {
+          minDist = dist;
+          minIndex = i;
+        }
+      }
+      if (minDist >= chordTol)
+      {
+        break;
+      }
+      removeAt(minIndex);
+      changed = true;
+    }
+
+    // remove short edges, dropping the corner whose removal loses less area
+    if (poly.size() >= 3)
+    {
+      auto shortest = std::numeric_limits<double>::max();
+      auto shortestIndex = size_t{0};
+      for (size_t i = 0; i < poly.size(); ++i)
+      {
+        const auto length = vm::length(poly[(i + 1) % poly.size()] - poly[i]);
+        if (length < shortest)
+        {
+          shortest = length;
+          shortestIndex = i;
+        }
+      }
+      if (shortest < StairMinFeature - 1e-9)
+      {
+        const auto n = poly.size();
+        const auto i = shortestIndex;
+        const auto j = (i + 1) % n;
+        const auto lossI = triangleArea(poly[(i + n - 1) % n], poly[i], poly[j]);
+        const auto lossJ = triangleArea(poly[i], poly[j], poly[(j + 1) % n]);
+        removeAt(lossI <= lossJ ? i : j);
+        changed = true;
+      }
+    }
+  }
+
+  if (
+    poly.size() < 3 || signedArea(poly) <= 0.0
+    || minWidth(poly) < StairMinFeature - 1e-9)
+  {
+    return {};
+  }
+  return poly;
+}
+
+class Builder
+{
+private:
+  StairShapeResult& m_result;
+
+public:
+  explicit Builder(StairShapeResult& result)
+    : m_result{result}
+  {
+  }
+
+  /** Adds the prism of the given polygon between bottom and top, if it is clean. */
+  void add(const Polygon& poly, const double bottom, const double top, const size_t step)
+  {
+    const auto height = top - bottom;
+    if (poly.size() < 3 || height < StairMinFeature - 1e-9)
+    {
+      ++m_result.dropped;
+      return;
+    }
+
+    auto polyBounds = vm::bbox2d{poly.front(), poly.front()};
+    for (const auto& p : poly)
+    {
+      polyBounds = vm::merge(polyBounds, p);
+    }
+    const auto maxExtent =
+      std::max({polyBounds.size().x(), polyBounds.size().y(), height});
+    const auto chordTol = std::max(
+      1e-3,
+      4.0 * std::max(vm::constants<double>::point_status_epsilon(), maxExtent / 100000.0));
+
+    const auto clean = cleanPolygon(poly, chordTol);
+    if (clean.empty())
+    {
+      ++m_result.dropped;
+      return;
+    }
+
+    auto points = std::vector<vm::vec3d>{};
+    points.reserve(clean.size() * 2);
+    for (const auto& p : clean)
+    {
+      points.emplace_back(p.x(), p.y(), bottom);
+    }
+    for (const auto& p : clean)
+    {
+      points.emplace_back(p.x(), p.y(), top);
+    }
+    m_result.brushes.push_back(std::move(points));
+    m_result.stepOfBrush.push_back(step);
+  }
+};
+
+size_t stairAxis(const StairPlanDirection direction)
+{
+  return direction == StairPlanDirection::PosY || direction == StairPlanDirection::NegY
+           ? 1u
+           : 0u;
+}
+
+bool isPositive(const StairPlanDirection direction)
+{
+  return direction == StairPlanDirection::PosX || direction == StairPlanDirection::PosY;
+}
+
+double directionAngle(const StairPlanDirection direction)
+{
+  switch (direction)
+  {
+  case StairPlanDirection::PosX:
+    return 0.0;
+  case StairPlanDirection::PosY:
+    return vm::Cd::half_pi();
+  case StairPlanDirection::NegX:
+    return vm::Cd::pi();
+  case StairPlanDirection::NegY:
+    return 3.0 * vm::Cd::half_pi();
+  }
+  return 0.0;
+}
+
+vm::vec2d unit(const double angle)
+{
+  return vm::vec2d{std::cos(angle), std::sin(angle)};
+}
+
+/** Distance from p (inside the rectangle) along the unit vector d to its border. */
+double rayExit(
+  const vm::vec2d& p, const vm::vec2d& d, const vm::vec2d& min, const vm::vec2d& max)
+{
+  auto result = std::numeric_limits<double>::max();
+  for (size_t i = 0; i < 2; ++i)
+  {
+    if (d[i] > 1e-12)
+    {
+      result = std::min(result, (max[i] - p[i]) / d[i]);
+    }
+    else if (d[i] < -1e-12)
+    {
+      result = std::min(result, (min[i] - p[i]) / d[i]);
+    }
+  }
+  return std::max(0.0, result);
+}
+
+/** Whether the angular ranges of two spiral steps cover a common angle, one or more
+ * turns apart. */
+bool sectorsOverlap(const size_t upper, const size_t lower, const double delta)
+{
+  const auto diff = delta * double(upper - lower);
+  const auto m = std::round(diff / TwoPi);
+  for (const auto turns : {m - 1.0, m, m + 1.0})
+  {
+    if (turns >= 1.0 && std::abs(diff - TwoPi * turns) < delta - 1e-9)
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool hasUsableBounds(const vm::bbox3d& bounds)
+{
+  const auto size = bounds.size();
+  return size.x() >= StairMinFeature - 1e-9 && size.y() >= StairMinFeature - 1e-9
+         && size.z() >= StairMinFeature - 1e-9;
+}
+
+} // namespace
+
+size_t stairStepCount(const vm::bbox3d& bounds, const double stepHeight)
+{
+  const auto height = bounds.size().z();
+  if (!std::isfinite(height) || height <= 0.0)
+  {
+    return size_t{1};
+  }
+  return std::max(size_t{1}, size_t(std::ceil(height / sanitizeStepHeight(stepHeight))));
+}
+
+double stairStepTop(const vm::bbox3d& bounds, const double stepHeight, const size_t i)
+{
+  return std::min(
+    bounds.min.z() + sanitizeStepHeight(stepHeight) * double(i + 1), bounds.max.z());
+}
+
+StairShapeResult makeFloatingStairs(
+  const vm::bbox3d& bounds, const FloatingStairParams& params)
+{
+  auto result = StairShapeResult{};
+  auto builder = Builder{result};
+
+  const auto numSteps = stairStepCount(bounds, params.stepHeight);
+  result.stepCount = numSteps;
+  if (!hasUsableBounds(bounds))
+  {
+    result.dropped = result.stepCount;
+    return result;
+  }
+
+  const auto axis = stairAxis(params.direction);
+  const auto positive = isPositive(params.direction);
+  const auto treadDepth = bounds.size()[axis] / double(numSteps);
+  const auto thickness = std::max(StairMinFeature, params.thickness);
+
+  for (size_t i = 0; i < numSteps; ++i)
+  {
+    auto min = vm::vec2d{bounds.min.x(), bounds.min.y()};
+    auto max = vm::vec2d{bounds.max.x(), bounds.max.y()};
+    if (positive)
+    {
+      min[axis] = bounds.min[axis] + treadDepth * double(i);
+      max[axis] = i + 1 == numSteps ? bounds.max[axis]
+                                    : bounds.min[axis] + treadDepth * double(i + 1);
+    }
+    else
+    {
+      max[axis] = bounds.max[axis] - treadDepth * double(i);
+      min[axis] = i + 1 == numSteps ? bounds.min[axis]
+                                    : bounds.max[axis] - treadDepth * double(i + 1);
+    }
+
+    const auto top = stairStepTop(bounds, params.stepHeight, i);
+    const auto bottom = std::max(bounds.min.z(), top - thickness);
+    builder.add(
+      {min, vm::vec2d{max.x(), min.y()}, max, vm::vec2d{min.x(), max.y()}}, bottom, top, i);
+  }
+
+  return result;
+}
+
+StairShapeResult makeSpiralStairs(
+  const vm::bbox3d& bounds, const SpiralStairParams& params)
+{
+  auto result = StairShapeResult{};
+  auto builder = Builder{result};
+
+  const auto numSteps = stairStepCount(bounds, params.stepHeight);
+  result.stepCount = numSteps;
+  if (!hasUsableBounds(bounds))
+  {
+    result.dropped = result.stepCount;
+    return result;
+  }
+
+  const auto rectMin = vm::vec2d{bounds.min.x(), bounds.min.y()};
+  const auto rectMax = vm::vec2d{bounds.max.x(), bounds.max.y()};
+  const auto rect = Polygon{
+    rectMin, vm::vec2d{rectMax.x(), rectMin.y()}, rectMax, vm::vec2d{rectMin.x(), rectMax.y()}};
+  const auto center = (rectMin + rectMax) / 2.0;
+  const auto halfX = (rectMax.x() - rectMin.x()) / 2.0;
+  const auto halfY = (rectMax.y() - rectMin.y()) / 2.0;
+  const auto radius = std::min(halfX, halfY);
+
+  // one step covers at most a full turn
+  const auto turn = std::clamp(
+    vm::to_radians(std::abs(params.turnDegrees)), 1e-3, TwoPi * double(numSteps));
+  const auto delta = turn / double(numSteps);
+  const auto sign = params.clockwise ? -1.0 : 1.0;
+  const auto startAngle = directionAngle(params.direction);
+  const auto innerRadius =
+    std::clamp(params.innerRadius, 0.0, std::max(0.0, radius - StairMinFeature));
+
+  const auto ellipsePoint = [&](const double angle) {
+    const auto d = unit(angle);
+    const auto r =
+      1.0
+      / std::sqrt(
+        (d.x() * d.x()) / (halfX * halfX) + (d.y() * d.y()) / (halfY * halfY));
+    return center + d * r;
+  };
+
+  const auto overlapOffsetMin = std::max(1.0, std::floor(TwoPi / delta) - 1.0);
+  for (size_t i = 0; i < numSteps; ++i)
+  {
+    const auto top = stairStepTop(bounds, params.stepHeight, i);
+    auto bottom = bounds.min.z();
+    if (overlapOffsetMin <= double(i))
+    {
+      const auto offsetMin = size_t(overlapOffsetMin);
+      const auto offsetMax = std::min(i, offsetMin + size_t{3});
+      for (size_t offset = offsetMin; offset <= offsetMax; ++offset)
+      {
+        const auto j = i - offset;
+        if (sectorsOverlap(i, j, delta))
+        {
+          bottom = std::max(bottom, stairStepTop(bounds, params.stepHeight, j));
+        }
+      }
+    }
+
+    const auto a0 = startAngle + sign * delta * double(i);
+    const auto a1 = a0 + sign * delta;
+    const auto lo = std::min(a0, a1);
+    const auto hi = std::max(a0, a1);
+
+    if (params.shape == SpiralStepShape::RotatedBlocks)
+    {
+      const auto mid = (lo + hi) / 2.0;
+      const auto d = unit(mid);
+      const auto n = vm::vec2d{-d.y(), d.x()};
+      const auto halfWidth =
+        std::min(radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
+      const auto left = center + n * halfWidth;
+      const auto right = center - n * halfWidth;
+      const auto outer =
+        std::min(rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
+      const auto inner = std::max(0.0, params.innerRadius);
+      if (outer - inner < StairMinFeature)
+      {
+        ++result.dropped;
+        continue;
+      }
+      builder.add(
+        {right + d * inner, right + d * outer, left + d * outer, left + d * inner},
+        bottom,
+        top,
+        i);
+      continue;
+    }
+
+    // split the step into convex pieces of at most a quarter turn
+    const auto numPieces =
+      std::max(size_t{1}, size_t(std::ceil((hi - lo) / vm::Cd::half_pi() - 1e-9)));
+    for (size_t k = 0; k < numPieces; ++k)
+    {
+      const auto b0 = lo + (hi - lo) * double(k) / double(numPieces);
+      const auto b1 = lo + (hi - lo) * double(k + 1) / double(numPieces);
+      const auto d0 = unit(b0);
+      const auto d1 = unit(b1);
+
+      auto poly = Polygon{};
+      if (params.shape == SpiralStepShape::BoxWedges)
+      {
+        poly = clipHalfPlane(rect, vm::vec2d{-d0.y(), d0.x()}, cross2(d0, center));
+        poly = clipHalfPlane(poly, vm::vec2d{d1.y(), -d1.x()}, -cross2(d1, center));
+        if (innerRadius > 0.0)
+        {
+          const auto dm = unit((b0 + b1) / 2.0);
+          poly = clipHalfPlane(
+            poly, dm, vm::dot(dm, center) + innerRadius * std::cos((b1 - b0) / 2.0));
+        }
+      }
+      else
+      {
+        const auto numSegments =
+          std::max(size_t{1}, size_t(std::ceil((b1 - b0) / (vm::Cd::pi() / 12.0))));
+        poly.push_back(innerRadius > 0.0 ? center + d0 * innerRadius : center);
+        for (size_t s = 0; s <= numSegments; ++s)
+        {
+          poly.push_back(
+            ellipsePoint(b0 + (b1 - b0) * double(s) / double(numSegments)));
+        }
+        if (innerRadius > 0.0)
+        {
+          poly.push_back(center + d1 * innerRadius);
+        }
+        poly = clipToRect(poly, rectMin, rectMax);
+      }
+      builder.add(poly, bottom, top, i);
+    }
+  }
+
+  return result;
+}
+
+StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParams& params)
+{
+  auto result = StairShapeResult{};
+  auto builder = Builder{result};
+
+  const auto numSteps = stairStepCount(bounds, params.stepHeight);
+  result.stepCount = numSteps;
+  if (!hasUsableBounds(bounds))
+  {
+    result.dropped = result.stepCount;
+    return result;
+  }
+
+  const auto axis = stairAxis(params.direction);
+  const auto lateral = 1u - axis;
+  const auto risePositive = isPositive(params.direction);
+  const auto tipsPositive = params.tipsTowardPositive;
+
+  const auto length = bounds.size()[axis];
+  const auto width = bounds.size()[lateral];
+  const auto halfWidth = width / 2.0;
+
+  // the C may be at most so deep that every step keeps a tread of the minimum size
+  const auto maxDepth = std::max(0.0, length - double(numSteps) * StairMinFeature);
+  auto depth =
+    halfWidth < StairMinFeature
+      ? 0.0
+      : std::min(std::clamp(params.depthPercent, 0.0, 100.0) / 100.0 * length, maxDepth);
+
+  // fewer pieces if the outermost ones would be too narrow
+  auto numSegments = depth > 0.0 ? std::max(size_t{2}, params.segments) : size_t{1};
+  while (numSegments > 2
+         && halfWidth * (1.0 - std::cos(vm::Cd::pi() / double(numSegments)))
+              < StairMinFeature)
+  {
+    --numSegments;
+  }
+
+  const auto cMax = numSegments > 1 && numSegments % 2 == 1
+                      ? std::cos(vm::Cd::pi() / (2.0 * double(numSegments)))
+                      : 1.0;
+
+  // a shallower C if the steepest piece of a step would be too thin across
+  const auto thinnest = [&](const double d) {
+    const auto treadDepth = (length - d) / double(numSteps);
+    auto minTread = treadDepth;
+    for (size_t j = 0; numSegments > 1 && j < numSegments; ++j)
+    {
+      const auto phi0 = -vm::Cd::half_pi() + vm::Cd::pi() * double(j) / double(numSegments);
+      const auto phi1 =
+        -vm::Cd::half_pi() + vm::Cd::pi() * double(j + 1) / double(numSegments);
+      const auto dx = halfWidth * std::abs(std::sin(phi1) - std::sin(phi0));
+      const auto df = d * std::abs(std::cos(phi1) - std::cos(phi0)) / cMax;
+      minTread = std::min(minTread, treadDepth * dx / std::sqrt(dx * dx + df * df));
+    }
+    return minTread;
+  };
+  for (size_t attempt = 0; depth > 0.0 && attempt < 64
+                           && thinnest(depth) < StairMinFeature + 1e-6;
+       ++attempt)
+  {
+    depth = attempt + 1 == 64 ? 0.0 : depth * 0.85;
+  }
+  if (depth <= 0.0)
+  {
+    depth = 0.0;
+    numSegments = 1;
+  }
+
+  // the C: lateral position (from -1 to 1) and offset along the axis toward the tips
+  auto cu = std::vector<double>{};
+  auto cf = std::vector<double>{};
+  for (size_t j = 0; j <= numSegments; ++j)
+  {
+    if (numSegments == 1)
+    {
+      cu.push_back(j == 0 ? -1.0 : 1.0);
+      cf.push_back(0.0);
+      continue;
+    }
+    const auto phi =
+      -vm::Cd::half_pi() + vm::Cd::pi() * double(j) / double(numSegments);
+    cu.push_back(j == 0 ? -1.0 : j == numSegments ? 1.0 : std::sin(phi));
+    const auto c = std::cos(phi);
+    const auto normalized = j == 0 || j == numSegments ? 1.0
+                            : std::abs(c - cMax) < 1e-12 ? 0.0
+                                                         : std::max(0.0, 1.0 - c / cMax);
+    cf.push_back(depth * normalized);
+  }
+
+  const auto tread = (length - depth) / double(numSteps);
+
+  const auto toPlan = [&](const double u, const double q) {
+    auto p = vm::vec2d{};
+    p[lateral] =
+      std::clamp(bounds.min[lateral] + (u + 1.0) * halfWidth, bounds.min[lateral], bounds.max[lateral]);
+    p[axis] = std::clamp(
+      tipsPositive ? bounds.min[axis] + q : bounds.max[axis] - q,
+      bounds.min[axis],
+      bounds.max[axis]);
+    return p;
+  };
+
+  for (size_t k = 0; k < numSteps; ++k)
+  {
+    const auto step = risePositive == tipsPositive ? k : numSteps - 1 - k;
+    const auto top = stairStepTop(bounds, params.stepHeight, step);
+    const auto g0 = tread * double(k);
+    const auto g1 = k + 1 == numSteps ? length - depth : tread * double(k + 1);
+    for (size_t j = 0; j < numSegments; ++j)
+    {
+      builder.add(
+        {toPlan(cu[j], g0 + cf[j]),
+         toPlan(cu[j + 1], g0 + cf[j + 1]),
+         toPlan(cu[j + 1], g1 + cf[j + 1]),
+         toPlan(cu[j], g1 + cf[j])},
+        bounds.min.z(),
+        top,
+        step);
+    }
+  }
+
+  return result;
+}
+
+} // namespace tb::mdl

@@ -148,6 +148,8 @@ public:
 
   void cancel(const DragState&) override { m_session->cancel(); }
 
+  bool needsPickResult() const override { return false; }
+
   void setRenderOptions(
     const InputState&, render::RenderContext& renderContext) const override
   {
@@ -368,6 +370,8 @@ public:
   {
     m_delegate.setHandlePosition(dragState.initialHandlePosition);
   }
+
+  bool needsPickResult() const override { return false; }
 
   void render(
     const InputState&,
@@ -621,6 +625,8 @@ public:
   void end(const InputState&, const DragState&) override { m_session->end(); }
 
   void cancel(const DragState&) override { m_session->cancel(); }
+
+  bool needsPickResult() const override { return false; }
 
   std::optional<UpdateDragConfig> modifierKeyChange(
     const InputState& inputState, const DragState& dragState) override

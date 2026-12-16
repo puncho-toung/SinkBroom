@@ -46,6 +46,8 @@
 #include "gl/TestUtils.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "mdl/BrushBuilder.h"
+#include "mdl/BrushNode.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GameConfigFixture.h"
@@ -57,6 +59,8 @@
 #include "mdl/MapFormat.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/NodeHandleManager.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
 #include "mdl/Selection.h"
 #include "mdl/WorldNode.h"
@@ -68,6 +72,8 @@
 #include "ui/Console.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
+#include "ui/GestureTracker.h"
+#include "ui/InputState.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LightEditorPanel.h"
 #include "ui/LightVolumeTool.h"
@@ -78,11 +84,15 @@
 #include "ui/MapViewBase.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
+#include "ui/MoveObjectsTool.h"
 #include "ui/PrefabPanel.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
 #include "ui/SwitchableMapViewContainer.h"
+#include "ui/ToolChain.h"
+#include "ui/ToolController.h"
 #include "ui/ToolSidebar.h"
+#include "ui/VertexTool.h"
 
 #ifdef TB_ENABLE_LIT_PREVIEW
 #include "ui/LitPreviewPanel.h"
@@ -90,7 +100,9 @@
 
 #include "kd/invoke.h"
 #include "kd/ranges/contains.h"
+#include "kd/result.h"
 
+#include "vm/bbox.h"
 #include "vm/ray.h"
 #include "vm/vec.h"
 
@@ -1703,6 +1715,76 @@ TEST_CASE("MapWindow")
     // the same docks as a map window's; the map inspector has no compile page to hide
     // (H-PF3-2)
     findSidebarDocks(prefabEditor);
+  }
+
+  SECTION("canDoCsgConvexMerge is false while dragging")
+  {
+    auto& map = window.document().map();
+    auto& toolBox = window.toolBox();
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* brush1 = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "m") | kdl::value()};
+    auto* brush2 = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {96, 32, 32}}, "m") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush1, brush2}}});
+    mdl::selectNodes(map, {brush1, brush2});
+
+    REQUIRE(window.canDoCsgConvexMerge());
+
+    struct NoOpTracker : public GestureTracker
+    {
+      bool update(const InputState&) override { return true; }
+      void end(const InputState&) override {}
+      void cancel() override {}
+    };
+    struct AlwaysDragController : public ToolController
+    {
+      Tool& m_tool;
+      explicit AlwaysDragController(Tool& tool)
+        : m_tool{tool}
+      {
+      }
+      Tool& tool() override { return m_tool; }
+      const Tool& tool() const override { return m_tool; }
+      std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState&) override
+      {
+        return std::make_unique<NoOpTracker>();
+      }
+    };
+
+    auto chain = ToolChain{};
+    chain.append(std::make_unique<AlwaysDragController>(toolBox.moveObjectsTool()));
+    auto inputState = InputState{0.0f, 0.0f};
+    toolBox.startMouseDrag(chain, inputState);
+    REQUIRE(toolBox.dragging());
+
+    CHECK_FALSE(window.canDoCsgConvexMerge());
+    window.csgConvexMerge();
+    CHECK(map.selection().brushes.size() == 2u);
+
+    toolBox.cancelMouseDrag();
+    REQUIRE_FALSE(toolBox.dragging());
+    CHECK(window.canDoCsgConvexMerge());
+
+    // Also gated while VertexTool itself is mid-drag on a single brush's vertices
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brush1});
+    toolBox.toggleVertexTool();
+    REQUIRE(toolBox.vertexToolActive());
+
+    const auto v1 = mdl::VertexHandle{vm::vec3d{32, 32, 32}};
+    const auto v2 = mdl::VertexHandle{vm::vec3d{0, 32, 32}};
+    map.nodeHandles().selectHandle<mdl::VertexHandle>(v1);
+    map.nodeHandles().selectHandle<mdl::VertexHandle>(v2);
+    CHECK(window.canDoCsgConvexMerge());
+
+    const auto hit = mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, v1.position, v1};
+    REQUIRE(toolBox.vertexTool().startMove({hit}));
+    CHECK_FALSE(window.canDoCsgConvexMerge());
+    toolBox.vertexTool().cancelMove();
+    CHECK(window.canDoCsgConvexMerge());
   }
 }
 

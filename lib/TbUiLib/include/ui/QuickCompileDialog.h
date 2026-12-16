@@ -28,6 +28,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 
 class QCloseEvent;
 class QKeyEvent;
@@ -65,6 +66,7 @@ private:
   std::unique_ptr<Controls> m_controls;
   QTimer* m_spinSaveTimer = nullptr;
   mdl::QuickCompileConfig m_config;
+  std::string m_loadedGameName;
   CompilationRun m_run;
   std::optional<mdl::QuickCompileLaunchCommand> m_pendingLaunch;
   bool m_updatingControls = false;
@@ -85,6 +87,7 @@ public:
   bool running() const;
   void startCompileAndLaunch(bool runPrepareCallback = true);
   void stopCompilation();
+  void flushPendingEdits();
   void reloadForDocument();
 
 signals:

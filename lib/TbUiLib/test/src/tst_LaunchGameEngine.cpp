@@ -71,6 +71,28 @@ str
 string with spaces
 )");
   }
+
+  SECTION("preserves punctuation arguments outside idLexer ReadName")
+  {
+    auto profile = mdl::GameEngineProfile{
+      .id = generateUuid(),
+      .name = "some_name",
+      .path = CMD_TOOL_PATH,
+      .parameterSpec = R"(--printArgs aas48+aas96 W:/Games/Doom3(BFG) bob's_crypt)",
+    };
+
+    auto logFile = kdl::tmp_file{};
+
+    CHECK(launchGameEngineProfile(profile, variables, logFile) == Result<void>{});
+
+    // wait for cmd-tool to finish
+    std::this_thread::sleep_for(std::chrono::milliseconds{500});
+
+    CHECK(kdl::read_file(logFile) == R"(aas48+aas96
+W:/Games/Doom3(BFG)
+bob's_crypt
+)");
+  }
 }
 
 } // namespace tb::ui

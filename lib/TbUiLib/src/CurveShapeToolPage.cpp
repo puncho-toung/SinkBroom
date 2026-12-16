@@ -69,11 +69,11 @@ public:
     }
     QObject::connect(
       &spinBox, &QAbstractSpinBox::editingFinished, this, [this]() {
-        if (m_spinBox)
+        if (m_spinBox && m_spinBox->hasFocus())
         {
           m_spinBox->clearFocus();
+          m_returnFocus();
         }
-        m_returnFocus();
       });
   }
 

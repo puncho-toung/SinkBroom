@@ -18,14 +18,21 @@
  */
 
 #include <QPushButton>
+#include <QScrollBar>
 
 #include "SidebarTestUtils.h"
+#include "base/PreferenceManager.h"
+#include "mdl/GameInfo.h"
+#include "mdl/Map.h"
+#include "prefs/Preferences.h"
 #include "ui/CatchConfig.h"
 #include "ui/CellLayout.h"
 #include "ui/EntityBrowser.h"
 #include "ui/EntityBrowserView.h"
+#include "ui/MapDocument.h"
 
 #include <any>
+#include <filesystem>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -103,9 +110,11 @@ TEST_CASE("EntityBrowserView")
       layout.cellAt(cellBounds.left() + 1.0f, cellBounds.top() + 1.0f)
       == &groupC.rows().front().cells().front());
 
-    // rowPosition skips empty groups cleanly to the next real row, and steps back up into
-    // closed headings above the first open group
-    CHECK(layout.rowPosition(0.0f, 1) == groupC.rows().front().bounds().top());
+    // rowPosition steps one closed heading or item row at a time in both directions
+    CHECK(layout.rowPosition(0.0f, 1) == groupB.titleBounds().top());
+    CHECK(
+      layout.rowPosition(groupB.titleBounds().top(), 1)
+      == groupC.rows().front().bounds().top());
     CHECK(
       layout.rowPosition(groupC.rows().front().bounds().top(), -1)
       == groupB.titleBounds().top());
@@ -175,6 +184,36 @@ TEST_CASE("EntityBrowserView")
     CHECK(openThenClosed.rowPosition(openRowTop, 1) == closedBTop);
     CHECK(openThenClosed.rowPosition(closedBTop, 1) == closedCTop);
     CHECK(openThenClosed.rowPosition(closedCTop, 1) == closedCTop);
+
+    // Closed groups between two open groups are stepped through in both directions
+    auto openClosedOpen = CellLayout{};
+    openClosedOpen.setOuterMargin(5.0f);
+    openClosedOpen.setGroupMargin(5.0f);
+    openClosedOpen.setRowMargin(10.0f);
+    openClosedOpen.setCellMargin(5.0f);
+    openClosedOpen.setCellWidth(64.0f, 64.0f);
+    openClosedOpen.setCellHeight(64.0f, 64.0f);
+    openClosedOpen.setWidth(200.0f);
+
+    openClosedOpen.addGroup("[-] OpenA (1)", 15.0f);
+    openClosedOpen.addItem(std::any{1}, "itemA", 64.0f, 64.0f, 40.0f, 12.0f);
+    openClosedOpen.addGroup("[+] ClosedB (2)", 15.0f);
+    openClosedOpen.addGroup("[+] ClosedC (3)", 15.0f);
+    openClosedOpen.addGroup("[-] OpenD (1)", 15.0f);
+    openClosedOpen.addItem(std::any{2}, "itemD", 64.0f, 64.0f, 40.0f, 12.0f);
+
+    REQUIRE(openClosedOpen.groups().size() == 4u);
+    const auto rowATop = openClosedOpen.groups()[0].rows().front().bounds().top();
+    const auto headBTop = openClosedOpen.groups()[1].titleBounds().top();
+    const auto headCTop = openClosedOpen.groups()[2].titleBounds().top();
+    const auto rowDTop = openClosedOpen.groups()[3].rows().front().bounds().top();
+
+    CHECK(openClosedOpen.rowPosition(rowATop, 1) == headBTop);
+    CHECK(openClosedOpen.rowPosition(headBTop, 1) == headCTop);
+    CHECK(openClosedOpen.rowPosition(headCTop, 1) == rowDTop);
+    CHECK(openClosedOpen.rowPosition(rowDTop, -1) == headCTop);
+    CHECK(openClosedOpen.rowPosition(headCTop, -1) == headBTop);
+    CHECK(openClosedOpen.rowPosition(headBTop, -1) == rowATop);
   }
 
   SECTION("EntityBrowser starts with Group enabled")

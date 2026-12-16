@@ -1130,14 +1130,16 @@ void HotspotInspector::createGui(AppController& appController)
   actionsRow->addWidget(m_enableAllButton);
   actionsRow->addWidget(m_releaseButton);
 
+  const auto& session = m_document.map().hotspotSessionState();
+
   m_allowTurnsCheck = new QCheckBox{tr("Allow Turns")};
   m_allowTurnsCheck->setObjectName("HotspotInspector_AllowTurnsCheck");
-  m_allowTurnsCheck->setChecked(true);
+  m_allowTurnsCheck->setChecked(session.allowTurns());
   m_allowTurnsCheck->setToolTip(tr("Allow 90-degree rotations when matching UV regions"));
 
   m_adjoiningCheck = new QCheckBox{tr("Adjoining")};
   m_adjoiningCheck->setObjectName("HotspotInspector_AdjoiningCheck");
-  m_adjoiningCheck->setChecked(true);
+  m_adjoiningCheck->setChecked(session.treatAdjoiningAsOne());
   m_adjoiningCheck->setToolTip(
     tr("Treat coplanar adjoining faces as one combined rectangle when fitting"));
 
@@ -1239,6 +1241,12 @@ void HotspotInspector::createGui(AppController& appController)
     &QPushButton::clicked,
     this,
     &HotspotInspector::selectUnmatchedClicked);
+  connect(m_allowTurnsCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_document.map().hotspotSessionState().setAllowTurns(checked);
+  });
+  connect(m_adjoiningCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_document.map().hotspotSessionState().setTreatAdjoiningAsOne(checked);
+  });
   connect(m_keepFittedCheck, &QCheckBox::toggled, this, [this](const bool checked) {
     PreferenceManager::instance().set(Preferences::HotspotKeepFitted, checked);
     m_document.map().editorContext().setHotspotKeepFitted(checked);
@@ -1356,6 +1364,16 @@ void HotspotInspector::updateFastControls()
   const auto& map = m_document.map();
   const auto& lib = map.hotspotLibrary();
   const auto& session = map.hotspotSessionState();
+  if (m_allowTurnsCheck)
+  {
+    const auto blockAllowTurns = QSignalBlocker{m_allowTurnsCheck};
+    m_allowTurnsCheck->setChecked(session.allowTurns());
+  }
+  if (m_adjoiningCheck)
+  {
+    const auto blockAdjoining = QSignalBlocker{m_adjoiningCheck};
+    m_adjoiningCheck->setChecked(session.treatAdjoiningAsOne());
+  }
   const auto activeKey = activeHotspotSheetKey();
   const auto* entry = !activeKey.empty() ? lib.entryForKey(activeKey) : nullptr;
   const bool hasValidSheet = entry != nullptr && entry->isValid();

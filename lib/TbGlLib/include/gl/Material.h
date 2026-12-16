@@ -232,6 +232,7 @@ public:
   size_t usageCount() const;
   void incUsageCount() const;
   void decUsageCount() const;
+  void setUsageCount(size_t usageCount);
 
   void activate(Gl& gl, int minFilter, int magFilter) const;
   void deactivate(Gl& gl) const;

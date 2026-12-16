@@ -120,6 +120,18 @@ public:
     }
   }
 
+  template <typename T, typename U>
+    requires(std::is_convertible_v<U, T>)
+  void setAndSave(const Preference<T>& preference, U&& value)
+  {
+    contract_assert(
+      preference.persistencePolicy != PreferencePersistencePolicy::ReadOnly);
+
+    auto tValue = T{std::forward<U>(value)};
+    m_pendingValues.erase(preference.path);
+    setValueInstantly(preference, std::move(tValue));
+  }
+
   template <typename T>
   void resetToDefault(Preference<T>& preference)
   {

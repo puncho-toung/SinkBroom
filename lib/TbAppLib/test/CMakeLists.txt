@@ -11,7 +11,9 @@ target_sources(TbAppLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CreatePrefabTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CurveShapeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolArchStyles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolExtensions.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolStairStyles.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ExtrudeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ExtrudeToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GeometryTools.cpp

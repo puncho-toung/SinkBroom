@@ -55,6 +55,7 @@ private:
   bool m_draggedHeightWithAlt = false;
   mutable vm::bbox3d m_lastFootprint;
   mutable vm::vec3d m_lastCorner;
+  vm::vec3d m_initialStairDragDirection;
 
 public:
   DrawShapeDragDelegate(
@@ -70,6 +71,8 @@ public:
     , m_extrusionAxis{extrusionAxis}
     , m_preferredSign{preferredSign}
     , m_use3DVolume{use3DVolume}
+    , m_initialStairDragDirection{
+        tool.extensionManager().parameters().stairDragDirection()}
   {
   }
 
@@ -80,6 +83,8 @@ public:
   {
     const auto currentBounds =
       makeBounds(inputState, initialHandlePosition, initialHandlePosition);
+    m_tool.extensionManager().parameters().setStairDragDirection(
+      vm::step(initialHandlePosition, initialHandlePosition));
     m_tool.update(currentBounds);
     m_tool.refreshViews();
 
@@ -98,6 +103,8 @@ public:
 
       if (!currentBounds.is_empty())
       {
+        m_tool.extensionManager().parameters().setStairDragDirection(
+          vm::step(dragState.initialHandlePosition, dragState.currentHandlePosition));
         m_tool.update(currentBounds);
         m_tool.refreshViews();
       }
@@ -162,10 +169,14 @@ public:
       return;
     }
     m_tool.createBrushes(m_tool.groupNameForCreatedBrushes());
+    m_tool.logPendingExtensionWarning();
   }
 
   void cancel(const DragState&) override
   {
+    m_tool.extensionManager().parameters().setStairDragDirection(
+      m_initialStairDragDirection);
+    static_cast<void>(m_tool.extensionManager().takeLastWarning());
     m_tool.clearBrushes();
     m_tool.refreshViews();
   }
@@ -190,12 +201,18 @@ private:
       makeBounds(inputState, initialHandlePosition, lastHandlePosition);
     const auto currentBounds =
       makeBounds(inputState, initialHandlePosition, currentHandlePosition);
+    const auto lastDragDir = vm::step(initialHandlePosition, lastHandlePosition);
+    const auto currentDragDir = vm::step(initialHandlePosition, currentHandlePosition);
 
-    if (currentBounds.is_empty() || currentBounds == lastBounds)
+    if (
+      currentBounds.is_empty()
+      || (currentBounds == lastBounds && currentDragDir == lastDragDir))
     {
       return false;
     }
 
+    // the alien stairs follow the drag: which way it went from where it started
+    m_tool.extensionManager().parameters().setStairDragDirection(currentDragDir);
     m_tool.update(currentBounds);
     return true;
   }

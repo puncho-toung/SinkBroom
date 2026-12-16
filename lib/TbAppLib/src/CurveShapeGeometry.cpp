@@ -874,11 +874,15 @@ CurveBandGeometry buildCurveBandGeometry(
     auto rawPoly = std::vector<vm::vec2d>{startRight, endRight, endLeft, startLeft};
 
     // Bisector clip for clamped corners so adjacent straight pieces meet flush
-    if (startCorner.active && !startCorner.mergedMitre && startCorner.clamped)
+    if (
+      startCorner.active && !startCorner.mergedMitre && startCorner.clamped
+      && startCorner.theta < vm::Cd::pi() - EpsZero)
     {
       rawPoly = clipPolygonHalfPlane(rawPoly, startCorner.p, startCorner.bSep, true);
     }
-    if (endCorner.active && !endCorner.mergedMitre && endCorner.clamped)
+    if (
+      endCorner.active && !endCorner.mergedMitre && endCorner.clamped
+      && endCorner.theta < vm::Cd::pi() - EpsZero)
     {
       rawPoly = clipPolygonHalfPlane(rawPoly, endCorner.p, endCorner.bSep, false);
     }

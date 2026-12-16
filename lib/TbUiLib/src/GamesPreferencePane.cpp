@@ -376,6 +376,10 @@ void GamePreferencePane::updateGamePath(const QString& str)
 
   auto& prefs = PreferenceManager::instance();
   const auto gamePath = pathFromQString(str);
+  if (!gamePath.empty() && supportsDoom3ToolAutoDetect(m_gameInfo))
+  {
+    m_appController.markGameToolsAutoDetected(m_gameInfo.gameConfig.name, gamePath);
+  }
   prefs.set(m_gameInfo.gamePathPreference, gamePath);
   autoDetectToolPreferences(m_gameInfo, gamePath, prefs);
   emit requestUpdate();
@@ -459,6 +463,13 @@ void GamePreferencePane::updateHotspotPathIcon()
 void GamePreferencePane::configureEnginesClicked()
 {
   auto& logger = m_document ? m_document->logger() : FileLogger::instance();
+  const auto gamePath =
+    PreferenceManager::instance().getPendingValue(m_gameInfo.gamePathPreference);
+  if (!gamePath.empty() && supportsDoom3ToolAutoDetect(m_gameInfo))
+  {
+    autoDetectGameEngineProfiles(
+      m_appController.gameManager(), m_gameInfo, gamePath, logger);
+  }
   auto dialog = GameEngineDialog{m_appController, m_gameInfo, logger, this};
   dialog.exec();
 }

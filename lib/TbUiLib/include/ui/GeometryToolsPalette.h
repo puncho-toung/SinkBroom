@@ -31,6 +31,7 @@ class QCloseEvent;
 class QDoubleSpinBox;
 class QLabel;
 class QPushButton;
+class QShowEvent;
 class QSpinBox;
 class QStackedWidget;
 class QToolButton;
@@ -97,6 +98,7 @@ private:
   QPushButton* m_insetSubtractBtn = nullptr;
   QPushButton* m_insetClearBtn = nullptr;
 
+  bool m_syncPending = false;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -109,9 +111,13 @@ public:
 signals:
   void requestMapViewFocus();
 
+protected:
+  void showEvent(QShowEvent* event) override;
+
 private:
   void createGui();
   void connectObservers();
+  void requestSyncFromTools();
   void syncFromTools();
   void toggleToolSlot(ToolSlot slot);
 };

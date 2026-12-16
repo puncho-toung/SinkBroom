@@ -32,6 +32,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSize>
 #include <QSpinBox>
@@ -73,8 +74,9 @@ constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
   {GeometryToolsPalette::ToolSlot::Sweep,
    "Sweep",
    "SweepTool.svg",
-   "Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ make "
-   "a dome"},
+   "Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 edge "
+   "bends and 2 fold; 3+ edges, or any edges of a face with 5 or more edges, raise "
+   "panels of a dome"},
   {GeometryToolsPalette::ToolSlot::Bevel,
    "Bevel",
    "BevelTool.svg",
@@ -109,8 +111,11 @@ public:
     }
     QObject::connect(
       &m_spinBox, &QAbstractSpinBox::editingFinished, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
+        if (m_spinBox.hasFocus())
+        {
+          m_spinBox.clearFocus();
+          m_returnFocus();
+        }
       });
   }
 
@@ -243,8 +248,10 @@ void GeometryToolsPalette::createGui()
   m_sweepSnapCheck = new QCheckBox{tr("Snap to grid"), sweepPage};
   m_sweepSnapCheck->setFocusPolicy(Qt::NoFocus);
   auto* sweepHint = new QLabel{
-    tr("Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ "
-       "make a dome (Alt: lift; Wheel: steps or roll; Esc: cancel)."),
+    tr("Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 "
+       "edge bends and 2 fold; 3+ edges, or any edges of a face with 5 or more edges, "
+       "raise panels of a dome (Alt: lift; Wheel: steps or roll; Alt+Wheel: angle; Esc: "
+       "cancel)."),
     sweepPage};
   sweepHint->setWordWrap(true);
   sweepForm->addRow(tr("Steps"), m_sweepStepsSpin);
@@ -490,27 +497,50 @@ void GeometryToolsPalette::createGui()
 void GeometryToolsPalette::connectObservers()
 {
   m_notifierConnection += m_toolBox.toolActivatedNotifier.connect([this](Tool&) {
-    syncFromTools();
+    requestSyncFromTools();
   });
   m_notifierConnection += m_toolBox.toolDeactivatedNotifier.connect([this](Tool&) {
-    syncFromTools();
+    requestSyncFromTools();
   });
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
-    [this](const mdl::SelectionChange&) { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.bevelTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.bevelTool().selectionDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.sweepTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.twistTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.bendTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.insetTool().parametersDidChangeNotifier.connect([this]() { syncFromTools(); });
-  m_notifierConnection +=
-    m_toolBox.insetTool().volumeDidChangeNotifier.connect([this]() { syncFromTools(); });
+    [this](const mdl::SelectionChange&) { requestSyncFromTools(); });
+  m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
+    [this](const std::vector<mdl::Node*>&) { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.bevelTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.bevelTool().selectionDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.sweepTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.twistTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.bendTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.insetTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.insetTool().volumeDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+}
+
+void GeometryToolsPalette::showEvent(QShowEvent* event)
+{
+  QWidget::showEvent(event);
+  if (m_syncPending)
+  {
+    m_syncPending = false;
+    syncFromTools();
+  }
+}
+
+void GeometryToolsPalette::requestSyncFromTools()
+{
+  if (parentWidget() != nullptr && !isVisible())
+  {
+    m_syncPending = true;
+    return;
+  }
+  m_syncPending = false;
+  syncFromTools();
 }
 
 void GeometryToolsPalette::syncFromTools()

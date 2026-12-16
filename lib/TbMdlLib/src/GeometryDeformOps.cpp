@@ -415,6 +415,53 @@ struct BevelEdgeSpec
   double phi = 0.0;
 };
 
+std::optional<BevelEdgeSpec> makeBevelEdgeSpec(
+  const Brush& origBrush, const BrushEdge& edge)
+{
+  if (!edge.firstFace() || !edge.secondFace())
+  {
+    return std::nullopt;
+  }
+  const auto fAIdx = edge.firstFace()->payload();
+  const auto fBIdx = edge.secondFace()->payload();
+  if (!fAIdx || !fBIdx)
+  {
+    return std::nullopt;
+  }
+  const vm::vec3d nA = origBrush.face(*fAIdx).normal();
+  const vm::vec3d nB = origBrush.face(*fBIdx).normal();
+  if (vm::dot(nA, nB) > 0.999)
+  {
+    return std::nullopt; // near-coplanar edge
+  }
+  const vm::segment3d edgeSeg = edge.segment();
+  const vm::vec3d edgeVec = edgeSeg.end() - edgeSeg.start();
+  const vm::vec3d bisectorSum = nA + nB;
+  const vm::vec3d perpDiff = nB - nA;
+  if (
+    vm::is_zero(edgeVec, 1e-6) || vm::is_zero(bisectorSum, 1e-6)
+    || vm::is_zero(perpDiff, 1e-6))
+  {
+    return std::nullopt;
+  }
+  const vm::vec3d uBisector = vm::normalize(bisectorSum);
+  const vm::vec3d uPerp = vm::normalize(perpDiff);
+  const double cosPhi = std::clamp(
+    std::sqrt(std::max(1e-4, 0.5 * (1.0 + vm::dot(nA, nB)))), 0.05, 0.999);
+  const double sinPhi = std::sqrt(std::max(1e-4, 1.0 - cosPhi * cosPhi));
+  const double phi = std::acos(cosPhi);
+
+  return BevelEdgeSpec{
+    edgeSeg,
+    edge.center(),
+    edgeVec,
+    uBisector,
+    uPerp,
+    cosPhi,
+    sinPhi,
+    phi};
+}
+
 std::vector<BevelEdgeSpec> collectBevelEdgeSpecs(
   const Brush& origBrush, const std::vector<vm::segment3d>& selectedEdges)
 {
@@ -424,48 +471,14 @@ std::vector<BevelEdgeSpec> collectBevelEdgeSpecs(
   for (const auto& seg : selectedEdges)
   {
     const BrushEdge* edge = findMatchingEdge(origBrush, seg);
-    if (!edge || !edge->firstFace() || !edge->secondFace())
+    if (!edge)
     {
       continue;
     }
-    const auto fAIdx = edge->firstFace()->payload();
-    const auto fBIdx = edge->secondFace()->payload();
-    if (!fAIdx || !fBIdx)
+    if (auto spec = makeBevelEdgeSpec(origBrush, *edge))
     {
-      continue;
+      specs.push_back(std::move(*spec));
     }
-    const vm::vec3d nA = origBrush.face(*fAIdx).normal();
-    const vm::vec3d nB = origBrush.face(*fBIdx).normal();
-    if (vm::dot(nA, nB) > 0.999)
-    {
-      continue; // near-coplanar edge
-    }
-    const vm::segment3d edgeSeg = edge->segment();
-    const vm::vec3d edgeVec = edgeSeg.end() - edgeSeg.start();
-    const vm::vec3d bisectorSum = nA + nB;
-    const vm::vec3d perpDiff = nB - nA;
-    if (
-      vm::is_zero(edgeVec, 1e-6) || vm::is_zero(bisectorSum, 1e-6)
-      || vm::is_zero(perpDiff, 1e-6))
-    {
-      continue;
-    }
-    const vm::vec3d uBisector = vm::normalize(bisectorSum);
-    const vm::vec3d uPerp = vm::normalize(perpDiff);
-    const double cosPhi = std::clamp(
-      std::sqrt(std::max(1e-4, 0.5 * (1.0 + vm::dot(nA, nB)))), 0.05, 0.999);
-    const double sinPhi = std::sqrt(std::max(1e-4, 1.0 - cosPhi * cosPhi));
-    const double phi = std::acos(cosPhi);
-
-    specs.push_back(BevelEdgeSpec{
-      edgeSeg,
-      edge->center(),
-      edgeVec,
-      uBisector,
-      uPerp,
-      cosPhi,
-      sinPhi,
-      phi});
   }
 
   return specs;
@@ -851,9 +864,10 @@ Result<Brush> clipBrushWithBevelProfile(
   return working;
 }
 
-Result<BevelBrushResult> bevelBrushEdgesImpl(
+Result<BevelBrushResult> bevelBrushEdgesWithSpecs(
   const Brush& origBrush,
-  const std::vector<vm::segment3d>& selectedEdges,
+  const std::vector<BevelEdgeSpec>& specs,
+  const double origVol,
   const int segments,
   const double effRadius,
   const bool snapProfile,
@@ -862,13 +876,10 @@ Result<BevelBrushResult> bevelBrushEdgesImpl(
   const vm::bbox3d& worldBounds)
 {
   const int reqSegs = std::clamp(segments, 1, 16);
-  const auto specs = collectBevelEdgeSpecs(origBrush, selectedEdges);
   if (specs.empty())
   {
     return Error{"No matching brush edges selected"};
   }
-
-  const double origVol = brushVolume(origBrush);
 
   if (!snapProfile)
   {
@@ -928,6 +939,33 @@ Result<BevelBrushResult> bevelBrushEdgesImpl(
   const int usedSegs =
     countBuiltBevelSegments(origBrush, working, specs.size(), maxChainFacets);
   return BevelBrushResult{std::move(working), usedSegs, effRadius};
+}
+
+Result<BevelBrushResult> bevelBrushEdgesImpl(
+  const Brush& origBrush,
+  const std::vector<vm::segment3d>& selectedEdges,
+  const int segments,
+  const double effRadius,
+  const bool snapProfile,
+  const double step,
+  const MapFormat mapFormat,
+  const vm::bbox3d& worldBounds)
+{
+  const auto specs = collectBevelEdgeSpecs(origBrush, selectedEdges);
+  if (specs.empty())
+  {
+    return Error{"No matching brush edges selected"};
+  }
+  return bevelBrushEdgesWithSpecs(
+    origBrush,
+    specs,
+    brushVolume(origBrush),
+    segments,
+    effRadius,
+    snapProfile,
+    step,
+    mapFormat,
+    worldBounds);
 }
 
 } // namespace
@@ -1126,39 +1164,25 @@ BevelAllBrushResult bevelAllBrushEdges(
     return BevelAllBrushResult{std::nullopt, BevelAllBrushStatus::RefusedTooSmall, 0.0, 1};
   }
 
-  std::vector<vm::segment3d> allEdges;
-  allEdges.reserve(origBrush.edgeCount());
+  std::vector<BevelEdgeSpec> allSpecs;
+  allSpecs.reserve(origBrush.edgeCount());
   double minArcPerUnitR = std::numeric_limits<double>::max();
 
   for (const auto* edge : origBrush.edges())
   {
-    if (!edge || !edge->firstFace() || !edge->secondFace())
+    if (!edge)
     {
       continue;
     }
-    const auto fAIdx = edge->firstFace()->payload();
-    const auto fBIdx = edge->secondFace()->payload();
-    if (!fAIdx || !fBIdx)
+    if (auto spec = makeBevelEdgeSpec(origBrush, *edge))
     {
-      continue;
+      const double arcPerUnitR = 2.0 * spec->phi * (spec->cosPhi / spec->sinPhi);
+      minArcPerUnitR = std::min(minArcPerUnitR, arcPerUnitR);
+      allSpecs.push_back(std::move(*spec));
     }
-    const vm::vec3d nA = origBrush.face(*fAIdx).normal();
-    const vm::vec3d nB = origBrush.face(*fBIdx).normal();
-    if (vm::dot(nA, nB) > 0.999 || vm::is_zero(nA + nB, 1e-6))
-    {
-      continue;
-    }
-    allEdges.push_back(edge->segment());
-
-    const double cosPhi =
-      std::clamp(std::sqrt(std::max(1e-4, 0.5 * (1.0 + vm::dot(nA, nB)))), 0.05, 0.999);
-    const double sinPhi = std::sqrt(std::max(1e-4, 1.0 - cosPhi * cosPhi));
-    const double phi = std::acos(cosPhi);
-    const double arcPerUnitR = 2.0 * phi * (cosPhi / sinPhi);
-    minArcPerUnitR = std::min(minArcPerUnitR, arcPerUnitR);
   }
 
-  if (allEdges.empty())
+  if (allSpecs.empty())
   {
     return BevelAllBrushResult{std::nullopt, BevelAllBrushStatus::RefusedTooSmall, 0.0, 1};
   }
@@ -1183,6 +1207,7 @@ BevelAllBrushResult bevelAllBrushEdges(
   // 0..64 and centered cubes) and face cut lines remain on the grid.
   const double minEdgeLen = 0.5;
   const double minFacetWidth = 1.0;
+  const double origVol = brushVolume(origBrush);
 
   double tryRadius = targetR;
   for (int radiusAttempt = 0; radiusAttempt < 4; ++radiusAttempt)
@@ -1198,9 +1223,10 @@ BevelAllBrushResult bevelAllBrushEdges(
     int trySegs = std::max(1, maxSegsForRadius);
     while (true)
     {
-      auto res = bevelBrushEdgesImpl(
+      auto res = bevelBrushEdgesWithSpecs(
         origBrush,
-        allEdges,
+        allSpecs,
+        origVol,
         trySegs,
         tryRadius,
         false,

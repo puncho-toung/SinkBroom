@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "base/NotifierConnection.h"
 #include "ui/ToolController.h"
 
 #include "vm/vec.h"
@@ -37,6 +38,7 @@ private:
   std::optional<vm::vec3d> m_hoverPoint;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
+  NotifierConnection m_notifierConnection;
 
 public:
   explicit CurveShapeToolController2D(CurveShapeTool& tool);
@@ -44,6 +46,8 @@ public:
   Tool& tool() override;
   const Tool& tool() const override;
 
+  const std::optional<vm::vec3d>& hoverPoint() const;
+  bool hoveringStartPoint() const;
   bool shiftHoverBand() const;
 
   void modifierKeyChange(const InputState& inputState) override;
@@ -57,6 +61,10 @@ public:
     render::RenderBatch& renderBatch) override;
 
   bool cancel() override;
+
+private:
+  void resetHoverState();
+  void syncHoverStateFromTool();
 };
 
 class CurveShapeToolController3D : public ToolController
@@ -66,6 +74,7 @@ private:
   std::optional<vm::vec3d> m_hoverPoint;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
+  NotifierConnection m_notifierConnection;
 
 public:
   explicit CurveShapeToolController3D(CurveShapeTool& tool);
@@ -73,6 +82,8 @@ public:
   Tool& tool() override;
   const Tool& tool() const override;
 
+  const std::optional<vm::vec3d>& hoverPoint() const;
+  bool hoveringStartPoint() const;
   bool shiftHoverBand() const;
 
   void modifierKeyChange(const InputState& inputState) override;
@@ -86,6 +97,10 @@ public:
     render::RenderBatch& renderBatch) override;
 
   bool cancel() override;
+
+private:
+  void resetHoverState();
+  void syncHoverStateFromTool();
 };
 
 } // namespace tb::ui

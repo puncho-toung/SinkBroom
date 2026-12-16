@@ -18,6 +18,8 @@
  */
 
 #include <QApplication>
+#include <QComboBox>
+#include <QPushButton>
 #include <QStackedLayout>
 #include <QWidget>
 
@@ -48,6 +50,7 @@
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
 #include "ui/GestureTracker.h"
+#include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
@@ -57,6 +60,7 @@
 #include "ui/MoveObjectsTool.h"
 #include "ui/RotateTool.h" // IWYU pragma: keep
 #include "ui/RotateToolController.h"
+#include "ui/RotateToolPage.h"
 #include "ui/ScaleTool.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
@@ -70,6 +74,7 @@
 #include "vm/bbox.h"
 #include "vm/plane.h"
 #include "vm/ray.h"
+#include "vm/scalar.h"
 #include "vm/segment.h"
 #include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
@@ -647,6 +652,104 @@ TEST_CASE("MapViewToolBox")
       mdl::deselectAll(map);
       mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, 0}});
       CHECK_FALSE(toolBox.canToggleSweepTool());
+    }
+
+    SECTION("manual hinge pivot survives component commands and tracks direct vertex drag")
+    {
+      toolBox.toggleVertexTool();
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.vertexToolActive());
+      REQUIRE(toolBox.rotateToolActive());
+
+      const auto corner = mdl::VertexHandle{vm::vec3d{64, 64, 64}};
+      const auto hit =
+        mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, corner.position, corner};
+      REQUIRE(toolBox.vertexTool().select({hit}, false));
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{64, 64, 64}});
+
+      // Direct VertexTool drag on an already-selected handle moves the default pivot
+      REQUIRE(toolBox.vertexTool().startMove({hit}));
+      CHECK(
+        toolBox.vertexTool().move(vm::vec3d{16, 0, 0}) == VertexTool::MoveResult::Continue);
+      toolBox.vertexTool().endMove();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{80, 64, 64}});
+
+      // Set a manual hinge pivot; arrow nudge, fixed rotation, ring drag and their undos
+      // must keep it intact
+      toolBox.rotateTool().setRotationCenter(vm::vec3d{0, 0, 0});
+
+      toolBox.vertexTool().moveSelection(vm::vec3d{0, 0, -8});
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+
+      toolBox.rotateTool().applyFixedRotation(
+        vm::vec3d{0, 0, 0}, vm::vec3d{0, 0, 1}, vm::to_radians(15.0));
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+      map.undoCommand();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+
+      toolBox.rotateTool().beginRotation();
+      CHECK(toolBox.rotateTool().applyRotation(
+        vm::vec3d{0, 0, 0}, vm::vec3d{0, 0, 1}, vm::to_radians(15.0)));
+      toolBox.rotateTool().commitRotation();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+      map.undoCommand();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{0, 0, 0}});
+
+      // Translate drag followed by undo still resets the shifted manual pivot
+      toolBox.rotateTool().beginTranslate();
+      CHECK(
+        toolBox.rotateTool().applyTranslate(vm::vec3d{16, 0, 0}) == DragStatus::Continue);
+      toolBox.rotateTool().commitTranslate();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{16, 0, 0}});
+      map.undoCommand();
+      CHECK(toolBox.rotateToolCenter() == vm::approx{vm::vec3d{80, 64, 56}});
+    }
+
+    SECTION("RotateToolPage disables center controls and clears center text without a target")
+    {
+      toolBox.toggleRotateTool();
+      REQUIRE(toolBox.rotateToolActive());
+
+      auto* rotatePage = qobject_cast<RotateToolPage*>(toolPageLayout->currentWidget());
+      REQUIRE(rotatePage != nullptr);
+
+      QComboBox* centerCombo = nullptr;
+      for (auto* combo : rotatePage->findChildren<QComboBox*>())
+      {
+        if (combo->isEditable())
+        {
+          centerCombo = combo;
+          break;
+        }
+      }
+      QPushButton* resetButton = nullptr;
+      QPushButton* applyButton = nullptr;
+      for (auto* button : rotatePage->findChildren<QPushButton*>())
+      {
+        if (button->text() == "Reset")
+        {
+          resetButton = button;
+        }
+        else if (button->text() == "Apply")
+        {
+          applyButton = button;
+        }
+      }
+      REQUIRE(centerCombo != nullptr);
+      REQUIRE(resetButton != nullptr);
+      REQUIRE(applyButton != nullptr);
+
+      (void)toolBox.rotateTool().handle();
+      CHECK(centerCombo->isEnabled());
+      CHECK(resetButton->isEnabled());
+      CHECK(applyButton->isEnabled());
+      CHECK_FALSE(centerCombo->currentText().isEmpty());
+
+      mdl::deselectAll(map);
+      CHECK_FALSE(centerCombo->isEnabled());
+      CHECK_FALSE(resetButton->isEnabled());
+      CHECK_FALSE(applyButton->isEnabled());
+      CHECK(centerCombo->currentText().isEmpty());
     }
   }
 }

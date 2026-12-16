@@ -270,6 +270,16 @@ public:
   bool undo();
 
   /**
+   * Undoes the most recently executed command and discards it without pushing it onto
+   * the redo stack.
+   *
+   * @return the result of undoing the command
+   *
+   * Precondition: No transaction is currently executing and the undo stack is not empty.
+   */
+  bool undoAndDiscard();
+
+  /**
    * Redoes the most recently undone comment by calling its `performDo` method and stores
    * the command on the undo stack if it could be executed successfully, i.e. its
    * `performDo` method returned a successful command result.

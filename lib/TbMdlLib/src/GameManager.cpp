@@ -27,6 +27,7 @@
 #include "fs/VirtualFileSystem.h"
 #include "mdl/GameInfo.h"
 #include "mdl/LightPresets.h"
+#include "mdl/MaterialKeywords.h"
 #include "mdl/ParseCompilationConfig.h"
 #include "mdl/ParseGameConfig.h"
 #include "mdl/ParseGameEngineConfig.h"
@@ -51,6 +52,7 @@ const auto gameConfigFilename = "GameConfig.cfg";
 const auto compilationConfigFilename = "CompilationProfiles.cfg";
 const auto gameEngineConfigFilename = "GameEngineProfiles.cfg";
 const auto lightPresetsFilename = "LightPresets.cfg";
+const auto materialKeywordsFilename = "MaterialKeywords.cfg";
 const auto quickCompileConfigFilename = "QuickCompileConfig.cfg";
 
 struct LoadConfigError
@@ -176,6 +178,27 @@ LoadConfigResult<void> loadLightPresetConfig(
   return LoadConfigResult<void>{};
 }
 
+LoadConfigResult<void> loadMaterialKeywordConfig(
+  const fs::FileSystem& fs, GameInfo& gameInfo)
+{
+  const auto path = gameInfo.gameConfig.configFileFolder() / materialKeywordsFilename;
+  if (fs.pathInfo(path) == fs::PathInfo::File)
+  {
+    return fs.openFile(path) | kdl::and_then([&](auto keywordsFile) {
+             auto reader = keywordsFile->reader().buffer();
+             return parseMaterialKeywordConfig(reader.stringView());
+           })
+           | toLoadConfigResult<MaterialKeywordConfig>(path)
+           | kdl::transform([&](auto materialKeywordConfig) {
+               gameInfo.materialKeywordConfig = std::move(materialKeywordConfig);
+             })
+           | kdl::if_error(
+             [&](const auto&) { gameInfo.materialKeywordConfigParseFailed = true; });
+  }
+
+  return LoadConfigResult<void>{};
+}
+
 LoadConfigResult<void> loadQuickCompileConfig(
   const fs::FileSystem& fs, GameInfo& gameInfo)
 {
@@ -232,6 +255,7 @@ LoadConfigResult<GameInfo> loadGameInfo(
            loadCompilationConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
            loadGameEngineConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
            loadLightPresetConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
+           loadMaterialKeywordConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
            loadQuickCompileConfig(fs, gameInfo) | kdl::transform_error(saveWarning);
 
            return gameInfo;
@@ -380,6 +404,36 @@ Result<bool> writeLightPresetConfig(
     logger);
 }
 
+Result<bool> writeMaterialKeywordConfig(
+  fs::WritableFileSystem& fs,
+  GameInfo& gameInfo,
+  MaterialKeywordConfig materialKeywordConfig,
+  Logger& logger)
+{
+  if (
+    !gameInfo.materialKeywordConfigParseFailed
+    && gameInfo.materialKeywordConfig == materialKeywordConfig)
+  {
+    logger.debug() << "Skipping writing unchanged material keyword config for "
+                   << gameInfo.gameConfig.name;
+    return false;
+  }
+
+  const auto configPath =
+    gameInfo.gameConfig.configFileFolder() / materialKeywordsFilename;
+  backupFile(fs, configPath, gameInfo.materialKeywordConfigParseFailed, logger);
+
+  return fs.createDirectory(configPath.parent_path()) | kdl::and_then([&](auto) {
+           return fs.createFileAtomic(
+             configPath, serializeMaterialKeywordConfig(materialKeywordConfig));
+         })
+         | kdl::transform([&]() {
+             gameInfo.materialKeywordConfig = std::move(materialKeywordConfig);
+             logger.debug() << "Wrote material keyword config to " << configPath;
+             return true;
+           });
+}
+
 Result<bool> writeQuickCompileConfig(
   fs::WritableFileSystem& fs,
   GameInfo& gameInfo,
@@ -482,6 +536,64 @@ Result<void> GameManager::updateLightPresetConfig(
                  lightPresetConfigDidChangeNotifier(*info);
                }
              });
+  }
+  return Error{fmt::format("Unknown game: {}", gameName)};
+}
+
+Result<void> GameManager::updateMaterialKeywordConfig(
+  const std::string_view gameName,
+  MaterialKeywordConfig materialKeywordConfig,
+  Logger& logger)
+{
+  if (auto* info = gameInfo(gameName))
+  {
+    return writeMaterialKeywordConfig(
+             *m_configFs, *info, std::move(materialKeywordConfig), logger)
+           | kdl::transform([&](const auto changed) {
+               if (changed)
+               {
+                 materialKeywordConfigDidChangeNotifier(*info);
+               }
+             });
+  }
+  return Error{fmt::format("Unknown game: {}", gameName)};
+}
+
+Result<std::filesystem::path> GameManager::ensureMaterialKeywordsFile(
+  const std::string_view gameName, Logger& logger)
+{
+  if (auto* info = gameInfo(gameName))
+  {
+    const auto relPath = info->gameConfig.configFileFolder() / materialKeywordsFilename;
+    if (m_configFs->pathInfo(relPath) != fs::PathInfo::File)
+    {
+      return m_configFs->createDirectory(relPath.parent_path())
+             | kdl::and_then([&](auto) {
+                 return m_configFs->createFileAtomic(
+                   relPath,
+                   serializeMaterialKeywordConfig(defaultMaterialKeywordConfig()));
+               })
+             | kdl::and_then([&]() {
+                 logger.debug() << "Created default material keyword config at " << relPath;
+                 return m_configFs->makeAbsolute(relPath);
+               });
+    }
+    return m_configFs->makeAbsolute(relPath);
+  }
+  return Error{fmt::format("Unknown game: {}", gameName)};
+}
+
+Result<void> GameManager::reloadMaterialKeywordConfig(const std::string_view gameName)
+{
+  if (auto* info = gameInfo(gameName))
+  {
+    std::ignore = m_configFs->reload();
+    info->materialKeywordConfig = defaultMaterialKeywordConfig();
+    info->materialKeywordConfigParseFailed = false;
+    auto loadRes = loadMaterialKeywordConfig(*m_configFs, *info);
+    materialKeywordConfigDidChangeNotifier(*info);
+    return std::move(loadRes)
+           | kdl::or_else([](auto e) -> Result<void> { return Error{std::move(e.msg)}; });
   }
   return Error{fmt::format("Unknown game: {}", gameName)};
 }

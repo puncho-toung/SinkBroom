@@ -1194,11 +1194,7 @@ void LightPresetsPage::connectControls()
 void LightPresetsPage::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
-    if (m_commitTimer)
-    {
-      m_commitTimer->stop();
-    }
-    m_commitPending = false;
+    flushPendingCommit();
     loadFromGameInfo();
     updateControls();
   });
@@ -1206,9 +1202,7 @@ void LightPresetsPage::connectObservers()
   m_notifierConnection +=
     m_appController.gameManager().lightPresetConfigDidChangeNotifier.connect(
       [this](const mdl::GameInfo& gameInfo) {
-        if (
-          !m_committing
-          && gameInfo.gameConfig.name == m_document.map().gameInfo().gameConfig.name)
+        if (!m_committing && gameInfo.gameConfig.name == m_gameName)
         {
           if (m_commitTimer)
           {
@@ -1224,9 +1218,9 @@ void LightPresetsPage::connectObservers()
 void LightPresetsPage::loadFromGameInfo()
 {
   const auto& mapGameInfo = m_document.map().gameInfo();
+  m_gameName = mapGameInfo.gameConfig.name;
   if (
-    const auto* managedInfo =
-      m_appController.gameManager().gameInfo(mapGameInfo.gameConfig.name))
+    const auto* managedInfo = m_appController.gameManager().gameInfo(m_gameName))
   {
     m_config = managedInfo->lightPresetConfig;
   }
@@ -1397,15 +1391,14 @@ void LightPresetsPage::commitConfig()
   }
   m_commitPending = false;
 
-  const auto& gameName = m_document.map().gameInfo().gameConfig.name;
   auto& gameManager = m_appController.gameManager();
-  if (!gameManager.gameInfo(gameName))
+  if (!gameManager.gameInfo(m_gameName))
   {
     return;
   }
 
   m_committing = true;
-  gameManager.updateLightPresetConfig(gameName, m_config, m_document.logger())
+  gameManager.updateLightPresetConfig(m_gameName, m_config, m_document.logger())
     | kdl::transform_error([this](const auto& e) {
         m_document.logger().error()
           << "Could not save light presets: " << e.msg;

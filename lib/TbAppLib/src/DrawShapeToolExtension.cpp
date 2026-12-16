@@ -29,4 +29,9 @@ DrawShapeToolExtension::DrawShapeToolExtension(MapDocument& document)
 
 DrawShapeToolExtension::~DrawShapeToolExtension() = default;
 
+std::string DrawShapeToolExtension::takeLastWarning() const
+{
+  return {};
+}
+
 } // namespace tb::ui

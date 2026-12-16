@@ -88,6 +88,7 @@ void AssembleBrushTool::setShapeKind(const std::optional<DrawShapeToolExtensionK
 
   m_shapeKind = kind;
   m_pendingShapeVolume.reset();
+  static_cast<void>(m_extensionManager.takeLastWarning());
   if (m_shapeKind)
   {
     m_extensionManager.setCurrentExtensionIndex(static_cast<size_t>(*m_shapeKind));
@@ -135,6 +136,15 @@ const std::optional<ShapeVolumeDraft>& AssembleBrushTool::pendingShapeVolume() c
 void AssembleBrushTool::beginShapeVolumeExtrusion(ShapeVolumeDraft draft)
 {
   m_pendingShapeVolume = std::move(draft);
+  {
+    auto dragDir = m_extensionManager.parameters().stairDragDirection();
+    const auto axis = m_pendingShapeVolume->extrusionAxis;
+    dragDir[axis] =
+      m_pendingShapeVolume->currentBounds.center()[axis] >= m_pendingShapeVolume->baseCoord
+        ? 1.0
+        : 0.0;
+    m_extensionManager.parameters().setStairDragDirection(dragDir);
+  }
   updateShapePreview(m_pendingShapeVolume->currentBounds);
   refreshViews();
 }
@@ -155,6 +165,15 @@ bool AssembleBrushTool::updateShapeVolumeExtrusion(
   {
     return false;
   }
+  {
+    auto dragDir = m_extensionManager.parameters().stairDragDirection();
+    const auto axis = m_pendingShapeVolume->extrusionAxis;
+    dragDir[axis] =
+      m_pendingShapeVolume->currentBounds.center()[axis] >= m_pendingShapeVolume->baseCoord
+        ? 1.0
+        : 0.0;
+    m_extensionManager.parameters().setStairDragDirection(dragDir);
+  }
   updateShapePreview(m_pendingShapeVolume->currentBounds);
   refreshViews();
   return true;
@@ -173,6 +192,7 @@ bool AssembleBrushTool::commitPendingShapeVolume()
     updateShapePreview(bounds);
   }
   createBrushes(groupNameForCreatedBrushes());
+  logPendingExtensionWarning();
   return true;
 }
 
@@ -183,6 +203,7 @@ bool AssembleBrushTool::cancelPendingShapeVolume()
     return false;
   }
   m_pendingShapeVolume.reset();
+  static_cast<void>(m_extensionManager.takeLastWarning());
   clearBrushes();
   refreshViews();
   return true;
@@ -275,6 +296,11 @@ bool AssembleBrushTool::applyShapeToSelection()
                | kdl::ranges::to<std::vector>();
       })
     | kdl::transform([&](auto brushNodes) {
+        if (brushNodes.empty())
+        {
+          logPendingExtensionWarning();
+          return;
+        }
         auto transaction = mdl::Transaction{map, "Apply Brush Shape"};
         mdl::removeSelectedNodes(map);
         const auto addedNodes = mdl::addNodes(
@@ -289,6 +315,7 @@ bool AssembleBrushTool::applyShapeToSelection()
           mdl::groupSelectedNodes(map, m_extensionManager.currentExtension().name());
         }
         ok = transaction.commit();
+        logPendingExtensionWarning();
       })
     | kdl::transform_error([&](auto e) {
         m_document.logger().error() << "Could not apply brush shape: " << e;
@@ -434,6 +461,7 @@ bool AssembleBrushTool::doActivate()
 bool AssembleBrushTool::doDeactivate()
 {
   m_pendingShapeVolume.reset();
+  static_cast<void>(m_extensionManager.takeLastWarning());
   clearHistory();
   update(mdl::Polyhedron3{});
   return true;
@@ -441,9 +469,21 @@ bool AssembleBrushTool::doDeactivate()
 
 void AssembleBrushTool::doBrushesWereCreated()
 {
+  if (m_shapeKind)
+  {
+    logPendingExtensionWarning();
+  }
   m_pendingShapeVolume.reset();
   clearHistory();
   update(mdl::Polyhedron3{});
+}
+
+void AssembleBrushTool::logPendingExtensionWarning()
+{
+  if (const auto warning = m_extensionManager.takeLastWarning(); !warning.empty())
+  {
+    m_document.logger().warn() << warning;
+  }
 }
 
 } // namespace tb::ui

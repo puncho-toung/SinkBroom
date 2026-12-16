@@ -19,10 +19,12 @@
 
 #include "ui/DrawShapeToolExtensions.h"
 
+#include "mdl/ArchShapes.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/GameConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
+#include "mdl/StairShapes.h"
 #include "mdl/WorldNode.h"
 #include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/DrawShapeToolParameters.h"
@@ -35,6 +37,8 @@
 #include <algorithm>
 #include <cmath>
 #include <ranges>
+#include <string>
+#include <utility>
 
 namespace tb::ui
 {
@@ -54,6 +58,169 @@ vm::axis::type stairDirectionToAxis(const StairDirection direction)
 bool isPositiveStairDirection(const StairDirection direction)
 {
   return direction == StairDirection::PosX || direction == StairDirection::PosY;
+}
+
+mdl::StairPlanDirection toStairPlanDirection(const StairDirection direction)
+{
+  switch (direction)
+  {
+  case StairDirection::PosX:
+    return mdl::StairPlanDirection::PosX;
+  case StairDirection::NegX:
+    return mdl::StairPlanDirection::NegX;
+  case StairDirection::PosY:
+    return mdl::StairPlanDirection::PosY;
+  case StairDirection::NegY:
+    return mdl::StairPlanDirection::NegY;
+  }
+  return mdl::StairPlanDirection::PosX;
+}
+
+mdl::SpiralStepShape toSpiralStepShape(
+  const DrawShapeToolParameters::SpiralStepShape shape)
+{
+  switch (shape)
+  {
+  case DrawShapeToolParameters::SpiralStepShape::BoxWedges:
+    return mdl::SpiralStepShape::BoxWedges;
+  case DrawShapeToolParameters::SpiralStepShape::CircleWedges:
+    return mdl::SpiralStepShape::CircleWedges;
+  case DrawShapeToolParameters::SpiralStepShape::RotatedBlocks:
+    return mdl::SpiralStepShape::RotatedBlocks;
+  }
+  return mdl::SpiralStepShape::BoxWedges;
+}
+
+std::string formatMissingStepsWarning(
+  const vm::bbox3d& bounds,
+  const DrawShapeToolParameters& parameters,
+  const size_t stepCount,
+  const size_t missingSteps)
+{
+  if (missingSteps == 0u || stepCount == 0u)
+  {
+    return {};
+  }
+
+  const auto size = bounds.size();
+  const auto reason = [&]() -> std::string {
+    if (
+      size.x() < mdl::StairMinFeature - 1e-9 || size.y() < mdl::StairMinFeature - 1e-9
+      || size.z() < mdl::StairMinFeature - 1e-9)
+    {
+      return "the box is smaller than 0.5 units";
+    }
+    switch (parameters.stairStyle())
+    {
+    case DrawShapeToolParameters::StairStyle::Floating:
+      return size[stairDirectionToAxis(parameters.stairDirection())] / double(stepCount)
+                 < mdl::StairMinFeature - 1e-9
+               ? "the step treads would be narrower than 0.5 units"
+               : "the step brushes could not be built cleanly";
+    case DrawShapeToolParameters::StairStyle::Spiral:
+      if (
+        parameters.spiralStepShape()
+          == DrawShapeToolParameters::SpiralStepShape::RotatedBlocks
+        && parameters.spiralInnerRadius() > 0.0)
+      {
+        return "the steps would be shorter than 0.5 units or inside the inner radius";
+      }
+      return "the step pieces would be narrower than 0.5 units";
+    case DrawShapeToolParameters::StairStyle::Alien:
+      return size[stairDirectionToAxis(parameters.stairDirection())] / double(stepCount)
+                 < mdl::StairMinFeature - 1e-9
+               ? "the step treads would be narrower than 0.5 units"
+               : "the step pieces would be narrower than 0.5 units";
+    case DrawShapeToolParameters::StairStyle::HorizontalLayers:
+    case DrawShapeToolParameters::StairStyle::VerticalColumns:
+      break;
+    }
+    return "the steps would be smaller than 0.5 units";
+  }();
+
+  if (missingSteps >= stepCount)
+  {
+    return stepCount == 1u
+             ? "Stairs: 1 step was left out because " + reason + "."
+             : "Stairs: all " + std::to_string(stepCount)
+                 + " steps were left out because " + reason + ".";
+  }
+  return missingSteps == 1u
+           ? "Stairs: 1 of " + std::to_string(stepCount)
+               + " steps was left out because " + reason + "."
+           : "Stairs: " + std::to_string(missingSteps) + " of "
+               + std::to_string(stepCount) + " steps were left out because " + reason
+               + ".";
+}
+
+/**
+ * Builds the floating, spiral and alien stair styles. A piece that cannot become a
+ * valid brush is left out instead of failing the whole shape.
+ */
+std::vector<mdl::Brush> createStairShapeBrushes(
+  const mdl::BrushBuilder& builder,
+  const vm::bbox3d& bounds,
+  const DrawShapeToolParameters& parameters,
+  const std::string& materialName,
+  std::string& warning)
+{
+  const auto direction = toStairPlanDirection(parameters.stairDirection());
+  const auto shape = [&]() {
+    switch (parameters.stairStyle())
+    {
+    case DrawShapeToolParameters::StairStyle::Floating:
+      return mdl::makeFloatingStairs(
+        bounds,
+        mdl::FloatingStairParams{
+          parameters.stepHeight(), direction, parameters.stairThickness()});
+    case DrawShapeToolParameters::StairStyle::Spiral:
+      return mdl::makeSpiralStairs(
+        bounds,
+        mdl::SpiralStairParams{
+          parameters.stepHeight(),
+          direction,
+          parameters.spiralTurn(),
+          parameters.spiralClockwise(),
+          toSpiralStepShape(parameters.spiralStepShape()),
+          parameters.spiralInnerRadius()});
+    case DrawShapeToolParameters::StairStyle::Alien: {
+      const auto axis = stairDirectionToAxis(parameters.stairDirection());
+      return mdl::makeAlienStairs(
+        bounds,
+        mdl::AlienStairParams{
+          parameters.stepHeight(),
+          direction,
+          parameters.alienDepth(),
+          parameters.alienSegments(),
+          parameters.stairDragDirection()[axis] > 0.5});
+    }
+    case DrawShapeToolParameters::StairStyle::HorizontalLayers:
+    case DrawShapeToolParameters::StairStyle::VerticalColumns:
+      break;
+    }
+    return mdl::StairShapeResult{};
+  }();
+
+  auto brushes = std::vector<mdl::Brush>{};
+  brushes.reserve(shape.brushes.size());
+  auto stepBuilt = std::vector<bool>(shape.stepCount, false);
+  for (size_t i = 0; i < shape.brushes.size(); ++i)
+  {
+    if (auto brush = builder.createBrush(shape.brushes[i], materialName);
+        brush.is_success())
+    {
+      brushes.push_back(std::move(brush).value());
+      if (i < shape.stepOfBrush.size() && shape.stepOfBrush[i] < shape.stepCount)
+      {
+        stepBuilt[shape.stepOfBrush[i]] = true;
+      }
+    }
+  }
+  const auto builtSteps = static_cast<size_t>(std::ranges::count(stepBuilt, true));
+  const auto missingSteps =
+    shape.stepCount > builtSteps ? shape.stepCount - builtSteps : size_t{0};
+  warning = formatMissingStepsWarning(bounds, parameters, shape.stepCount, missingSteps);
+  return brushes;
 }
 
 std::unique_ptr<DrawShapeToolExtension> createExtension(
@@ -314,6 +481,7 @@ const std::filesystem::path& DrawShapeToolStairsExtension::iconPath() const
 Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
   const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const
 {
+  m_lastWarning.clear();
   auto& map = m_document.map();
 
   const auto builder = mdl::BrushBuilder{
@@ -329,17 +497,30 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
   const auto positiveDirection = isPositiveStairDirection(stairDirection);
   const auto size = bounds.size();
 
-  const auto numSteps = std::max(size_t{1}, size_t(std::ceil(size.z() / stepHeight)));
+  const auto numSteps = mdl::stairStepCount(bounds, stepHeight);
   const auto treadDepth = size[axis] / double(numSteps);
   const auto stairStyle = parameters.stairStyle();
 
-  return std::views::iota(0u, numSteps) | std::views::transform([&](const auto i) {
+  if (
+    stairStyle != DrawShapeToolParameters::StairStyle::HorizontalLayers
+    && stairStyle != DrawShapeToolParameters::StairStyle::VerticalColumns)
+  {
+    return createStairShapeBrushes(
+      builder, bounds, parameters, materialName, m_lastWarning);
+  }
+
+  // An iota over two 64-bit values has a difference type wider than any built-in integer,
+  // which kdl::fold's iterator_traits cannot use: count in 32 bits.
+  return std::views::iota(0u, static_cast<unsigned int>(numSteps))
+         | std::views::transform([&](const auto i) {
+           const auto stepBottom =
+             i == 0u ? bounds.min.z() : mdl::stairStepTop(bounds, stepHeight, i - 1u);
+           const auto stepTop = mdl::stairStepTop(bounds, stepHeight, i);
            if (stairStyle == DrawShapeToolParameters::StairStyle::HorizontalLayers)
            {
              auto stepBounds = bounds;
-             stepBounds.min[vm::axis::z] = bounds.min.z() + stepHeight * double(i);
-             stepBounds.max[vm::axis::z] =
-               std::min(bounds.min.z() + stepHeight * double(i + 1), bounds.max.z());
+             stepBounds.min[vm::axis::z] = stepBottom;
+             stepBounds.max[vm::axis::z] = stepTop;
              if (positiveDirection)
              {
                stepBounds.min[axis] = bounds.min[axis] + treadDepth * double(i);
@@ -355,8 +536,7 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
 
            auto stepBounds = vm::bbox3d{
              bounds.min,
-             {bounds.max.xy(),
-              std::min(bounds.min.z() + stepHeight * double(i + 1), bounds.max.z())},
+             {bounds.max.xy(), stepTop},
            };
 
            const auto treadMin = positiveDirection
@@ -372,6 +552,11 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
            return builder.createCuboid(stepBounds, materialName);
          })
          | kdl::fold;
+}
+
+std::string DrawShapeToolStairsExtension::takeLastWarning() const
+{
+  return std::exchange(m_lastWarning, {});
 }
 
 DrawShapeToolArchExtension::DrawShapeToolArchExtension(MapDocument& document)
@@ -406,6 +591,21 @@ Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
   const auto thickness = parameters.thickness();
   const auto& circleShape = parameters.circleShape();
   const auto axis = parameters.axis();
+
+  // The styled shapes have their own builder; the round arch below stays as it was.
+  if (const auto& profile = parameters.archProfile();
+      profile.shape != mdl::ArchShape::Round)
+  {
+    return mdl::createArchShapeBrushes(
+      builder,
+      bounds,
+      thickness,
+      circleShape,
+      axis,
+      parameters.createSpandrel(),
+      profile,
+      materialName);
+  }
 
   return builder.createArch(bounds, thickness, circleShape, axis, materialName)
          | kdl::and_then([&](auto archBrushes) -> Result<std::vector<mdl::Brush>> {

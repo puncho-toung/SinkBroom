@@ -120,6 +120,7 @@ struct SweepFaceFrame
   vm::vec3d a{0.0, 1.0, 0.0};
   vm::vec3d n{0.0, 0.0, 1.0};
   MeasureMode mode = MeasureMode::CrossSection;
+  mdl::EdgeSweepKind kind = mdl::EdgeSweepKind::Bend;
   double reach = 0.0;
 };
 
@@ -210,6 +211,7 @@ std::optional<SweepFaceFrame> makeFaceFrame(
 
   if (const auto input = tool.buildSweepInput(grabbedEdge.brushNode, faceIndex, grabbedEdge))
   {
+    frame.kind = mdl::edgeSweepKind(*input);
     frame.reach = mdl::edgeSweepReach(*input);
   }
   return frame;
@@ -268,6 +270,7 @@ private:
   double m_across = 0.0;
   double m_lift = 0.0;
   int m_rollNotches = 0;
+  double m_rollAngle = 0.0;
   float m_scrollAccumulator = 0.0f;
 
   bool m_inAltLift = false;
@@ -301,41 +304,7 @@ public:
 
   void modifierKeyChange(const InputState& inputState) override
   {
-    const bool altDown =
-      inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
-    if (altDown == m_inAltLift)
-    {
-      return;
-    }
-    m_inAltLift = altDown;
-
-    if (!m_tool.dragging() || !m_frame || m_frame->mode != MeasureMode::FacePlane)
-    {
-      return;
-    }
-
-    if (altDown)
-    {
-      if (const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin))
-      {
-        m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
-      }
-      else
-      {
-        m_altLiftOffset = 0.0;
-      }
-    }
-    else
-    {
-      if (const auto hit = intersectPlane(inputState, m_frame->n, facePlaneMinDenom()))
-      {
-        m_faceAcrossOffset = m_across - vm::dot(*hit - m_grabPoint, m_frame->a);
-      }
-      else
-      {
-        m_faceAcrossOffset = 0.0;
-      }
-    }
+    syncAltLiftMode(inputState);
   }
 
   bool update(const InputState& inputState) override
@@ -356,7 +325,7 @@ public:
     }
 
     measureCursor(inputState);
-    m_tool.updateDrag(m_across, m_lift, m_rollNotches);
+    m_tool.updateDrag(m_across, m_lift, m_rollNotches, m_rollAngle);
     return true;
   }
 
@@ -405,25 +374,56 @@ public:
       return;
     }
 
-    if (m_tool.selectedEdgeCount() == 1u)
+    const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
+    if (!m_frame)
+    {
+      if (!altDown && m_tool.selectedEdgeCount() == 1u)
+      {
+        m_tool.setSteps(m_tool.steps() + notchDelta);
+      }
+      return;
+    }
+
+    if (!altDown && m_frame->kind == mdl::EdgeSweepKind::Bend)
     {
       m_tool.setSteps(m_tool.steps() + notchDelta);
+      return;
     }
-    else if (m_frame)
+
+    const double quarter = vm::Cd::half_pi();
+    const double stepAngle = quarter / static_cast<double>(std::max(1, m_tool.steps()));
+    const double effectiveReach =
+      m_frame->kind == mdl::EdgeSweepKind::Bend
+        ? (m_frame->reach + m_lift)
+        : m_frame->reach;
+    const double thetaDrag =
+      effectiveReach > 1e-9
+        ? (m_across <= effectiveReach
+             ? std::acos(std::clamp(1.0 - m_across / effectiveReach, 0.0, 1.0))
+             : quarter)
+        : 0.0;
+    const double minRoll = -thetaDrag;
+    const double maxRoll = quarter - thetaDrag;
+    const double clampedBefore = std::clamp(m_rollAngle, minRoll, maxRoll);
+    m_rollAngle = std::clamp(
+      clampedBefore + static_cast<double>(notchDelta) * stepAngle, minRoll, maxRoll);
+    if (std::abs(m_rollAngle) <= 1e-9)
     {
-      const double quarter = vm::Cd::half_pi();
-      const double stepAngle = quarter / static_cast<double>(std::max(1, m_tool.steps()));
-      const double thetaDrag =
-        m_frame->reach > 1e-9
-          ? std::acos(std::clamp(1.0 - m_across / m_frame->reach, 0.0, 1.0))
-          : 0.0;
-      const int minNotch =
-        -static_cast<int>(std::ceil(std::max(0.0, thetaDrag / stepAngle - 1e-9)));
-      const int maxNotch = static_cast<int>(
-        std::ceil(std::max(0.0, (quarter - thetaDrag) / stepAngle - 1e-9)));
-      m_rollNotches = std::clamp(m_rollNotches + notchDelta, minNotch, maxNotch);
-      m_tool.updateDrag(m_across, m_lift, m_rollNotches);
+      m_rollAngle = 0.0;
     }
+    if (m_rollAngle > 1e-9)
+    {
+      m_rollNotches = static_cast<int>(std::ceil(m_rollAngle / stepAngle - 1e-9));
+    }
+    else if (m_rollAngle < -1e-9)
+    {
+      m_rollNotches = -static_cast<int>(std::ceil(-m_rollAngle / stepAngle - 1e-9));
+    }
+    else
+    {
+      m_rollNotches = 0;
+    }
+    m_tool.updateDrag(m_across, m_lift, m_rollNotches, m_rollAngle);
   }
 
   void end(const InputState&) override
@@ -549,6 +549,45 @@ private:
     return vm::point_at_distance(ray, s);
   }
 
+  void syncAltLiftMode(const InputState& inputState)
+  {
+    const bool altDown =
+      inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
+    if (altDown == m_inAltLift)
+    {
+      return;
+    }
+    m_inAltLift = altDown;
+
+    if (!m_tool.dragging() || !m_frame || m_frame->mode != MeasureMode::FacePlane)
+    {
+      return;
+    }
+
+    if (altDown)
+    {
+      if (const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin))
+      {
+        m_altLiftOffset = m_lift - vm::dot(*hit - m_grabPoint, m_frame->n);
+      }
+      else
+      {
+        m_altLiftOffset = 0.0;
+      }
+    }
+    else
+    {
+      if (const auto hit = intersectPlane(inputState, m_frame->n, facePlaneMinDenom()))
+      {
+        m_faceAcrossOffset = m_across - vm::dot(*hit - m_grabPoint, m_frame->a);
+      }
+      else
+      {
+        m_faceAcrossOffset = 0.0;
+      }
+    }
+  }
+
   void measureCursor(const InputState& inputState)
   {
     if (!m_frame)
@@ -584,9 +623,8 @@ private:
       break;
     }
     case MeasureMode::FacePlane: {
-      const bool altDown =
-        inputState.checkModifierKey(ModifierKeyPressed::Yes, ModifierKeys::Alt);
-      if (altDown)
+      syncAltLiftMode(inputState);
+      if (m_inAltLift)
       {
         const auto hit = intersectPlane(inputState, m_frame->a, GrazingSin);
         if (!hit)

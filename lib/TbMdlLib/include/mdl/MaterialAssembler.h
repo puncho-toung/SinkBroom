@@ -105,6 +105,7 @@ struct MaterialAssemblerSpec
   std::array<std::filesystem::path, MaterialComponentSlotCount> sourcePaths;
   std::string mtrFile; // .mtr filename under materials/ this material was loaded from or last saved to
   std::filesystem::path loadedMtrPath; // full disk path loaded from or last saved to (empty if new)
+  std::string loadedDeclPath; // exact decl name loaded from or last saved to (empty if new)
 
   bool operator==(const MaterialAssemblerSpec&) const = default;
 };
@@ -248,6 +249,18 @@ std::string removeMaterialDecl(std::string_view mtrText, std::string_view declPa
  * Returns true if `mtrText` contains only whitespace and comments (no decls left).
  */
 bool mtrTextHasNoDecl(std::string_view mtrText);
+
+/**
+ * Reads a `.mtr` text file from disk in binary mode without altering line endings.
+ */
+Result<std::string> readMtrTextFile(const std::filesystem::path& path);
+
+/**
+ * Atomically writes `text` to `path` via a sibling `<name>.tmp` file and rename.
+ * On failure, removes any temporary file and leaves the original file untouched.
+ */
+Result<void> writeMtrTextFileAtomic(
+  const std::filesystem::path& path, std::string_view text);
 
 /**
  * Returns the relative texture path (without `.png` extension) for a suffixed image.

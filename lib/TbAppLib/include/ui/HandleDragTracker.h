@@ -192,6 +192,13 @@ struct HandleDragTrackerDelegate
   virtual void mouseScroll(const InputState& inputState, const DragState& dragState);
 
   /**
+   * Returns whether this delegate requires an up-to-date pick result during drag updates
+   * and rendering. Delegates whose handle proposer only reads inputState.pickRay() can
+   * override this to return false.
+   */
+  virtual bool needsPickResult() const;
+
+  /**
    * Called once prior to rendering. The given input state and render context correspond
    * to the view being rendered, which may be a different view than the one in which the
    * drag is taking place.
@@ -350,6 +357,12 @@ public:
    * delegate should undo any changes made in result of the drag.
    */
   void cancel() override { m_delegate.cancel(m_dragState); }
+
+  /**
+   * Returns whether the delegate requires an up-to-date pick result during drag updates
+   * and rendering.
+   */
+  bool needsPickResult() const override { return m_delegate.needsPickResult(); }
 
   /**
    * Called during the drag to allow the delegate to set render options.

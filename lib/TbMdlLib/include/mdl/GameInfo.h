@@ -24,6 +24,7 @@
 #include "mdl/GameConfig.h"
 #include "mdl/GameEngineConfig.h"
 #include "mdl/LightPresets.h"
+#include "mdl/MaterialKeywords.h"
 #include "mdl/QuickCompileConfig.h"
 
 #include "kd/reflection_decl.h"
@@ -47,10 +48,12 @@ struct GameInfo
   CompilationConfig compilationConfig = {};
   GameEngineConfig gameEngineConfig = {};
   LightPresetConfig lightPresetConfig = defaultLightPresetConfig();
+  MaterialKeywordConfig materialKeywordConfig = defaultMaterialKeywordConfig();
   QuickCompileConfig quickCompileConfig = {};
   bool compilationConfigParseFailed = false;
   bool gameEngineConfigParseFailed = false;
   bool lightPresetConfigParseFailed = false;
+  bool materialKeywordConfigParseFailed = false;
   bool quickCompileConfigParseFailed = false;
 
   kdl_reflect_decl(
@@ -63,10 +66,12 @@ struct GameInfo
     compilationConfig,
     gameEngineConfig,
     lightPresetConfig,
+    materialKeywordConfig,
     quickCompileConfig,
     compilationConfigParseFailed,
     gameEngineConfigParseFailed,
     lightPresetConfigParseFailed,
+    materialKeywordConfigParseFailed,
     quickCompileConfigParseFailed);
 };
 

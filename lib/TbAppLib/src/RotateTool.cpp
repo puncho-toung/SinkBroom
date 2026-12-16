@@ -238,16 +238,23 @@ void RotateTool::setComponentMode(const ComponentMode mode)
   }
 }
 
-void RotateTool::onComponentSelectionChanged()
+void RotateTool::onComponentSelectionChanged(const bool resetManualPivot)
 {
   if (!active() || m_dragging)
   {
     return;
   }
 
-  m_pivotMovedManually = false;
-  m_pivotShiftedByTranslate = false;
-  m_rotationCenterDirty = true;
+  if (resetManualPivot || !hasTransformTarget())
+  {
+    m_pivotMovedManually = false;
+    m_pivotShiftedByTranslate = false;
+    m_rotationCenterDirty = true;
+  }
+  else if (!m_pivotMovedManually)
+  {
+    m_rotationCenterDirty = true;
+  }
   targetDidChangeNotifier();
   refreshViews();
 }
@@ -376,6 +383,7 @@ void RotateTool::beginRotation()
 void RotateTool::commitRotation()
 {
   auto& map = m_document.map();
+  const auto usedCenter = m_handle.position();
   if (m_pictureMode)
   {
     const auto busy = MapDocument::ScopedBusy{m_document};
@@ -395,19 +403,25 @@ void RotateTool::commitRotation()
       map.cancelTransaction();
       m_dragging = false;
       refreshViews();
-      rotationCenterWasUsedNotifier(rotationCenter());
+      rotationCenterWasUsedNotifier(usedCenter);
       return;
     }
-    map.commitTransaction();
-    m_dragging = false;
-    refreshViews();
-    rotationCenterWasUsedNotifier(rotationCenter());
-    return;
   }
   map.commitTransaction();
   m_dragging = false;
+  rotationCenterWasUsedNotifier(usedCenter);
+  if (!hasTransformTarget())
+  {
+    m_pivotMovedManually = false;
+    m_pivotShiftedByTranslate = false;
+    m_rotationCenterDirty = true;
+    targetDidChangeNotifier();
+  }
+  else if (!m_pivotMovedManually)
+  {
+    m_rotationCenterDirty = true;
+  }
   refreshViews();
-  rotationCenterWasUsedNotifier(rotationCenter());
 }
 
 void RotateTool::cancelRotation()
@@ -604,10 +618,10 @@ DragStatus RotateTool::applyTranslate(const vm::vec3d& delta)
 void RotateTool::commitTranslate()
 {
   auto& map = m_document.map();
+  const auto delta = m_translateAccumDelta;
   if (m_pictureMode)
   {
     const auto busy = MapDocument::ScopedBusy{m_document};
-    const auto delta = m_translateAccumDelta;
     map.endDragPreview();
     m_pictureMode = false;
     if (
@@ -622,21 +636,24 @@ void RotateTool::commitTranslate()
       updateRotationCenter(m_translateStartCenter);
       return;
     }
-    map.commitTransaction();
-    if (!vm::is_zero(delta, vm::Cd::almost_zero()) && m_pivotMovedManually)
-    {
-      m_pivotShiftedByTranslate = true;
-    }
-    m_dragging = false;
-    refreshViews();
-    return;
   }
   map.commitTransaction();
-  if (!vm::is_zero(m_translateAccumDelta, vm::Cd::almost_zero()) && m_pivotMovedManually)
+  if (!vm::is_zero(delta, vm::Cd::almost_zero()) && m_pivotMovedManually)
   {
     m_pivotShiftedByTranslate = true;
   }
   m_dragging = false;
+  if (!hasTransformTarget())
+  {
+    m_pivotMovedManually = false;
+    m_pivotShiftedByTranslate = false;
+    m_rotationCenterDirty = true;
+    targetDidChangeNotifier();
+  }
+  else if (!m_pivotMovedManually)
+  {
+    m_rotationCenterDirty = true;
+  }
   refreshViews();
 }
 
@@ -848,11 +865,14 @@ void RotateTool::onNodesDidChange()
     return;
   }
 
-  if (!m_pivotMovedManually && hasTransformTarget())
+  if (!m_pivotMovedManually)
   {
     m_rotationCenterDirty = true;
   }
-  targetDidChangeNotifier();
+  if (!m_document.map().isTransactionActive())
+  {
+    targetDidChangeNotifier();
+  }
   refreshViews();
 }
 
@@ -863,8 +883,15 @@ void RotateTool::onTransactionDone(const bool)
     return;
   }
 
-  if (m_rotationCenterDirty && !m_document.map().isTransactionActive())
+  if (!m_document.map().isTransactionActive())
   {
+    if (m_pivotMovedManually && !hasTransformTarget())
+    {
+      m_pivotMovedManually = false;
+      m_pivotShiftedByTranslate = false;
+      m_rotationCenterDirty = true;
+      targetDidChangeNotifier();
+    }
     refreshViews();
   }
 }
@@ -883,7 +910,7 @@ void RotateTool::onTransactionUndone(const bool isModification)
     m_rotationCenterDirty = true;
     refreshViews();
   }
-  else if (m_rotationCenterDirty && !m_document.map().isTransactionActive())
+  else if (!m_document.map().isTransactionActive())
   {
     refreshViews();
   }

@@ -30,6 +30,7 @@
 #include <memory>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace tb::mdl
@@ -55,6 +56,7 @@ private:
   size_t m_entityCount = 0u;
   size_t m_worldBrushCount = 0u;
   std::unordered_map<std::string, std::vector<GroupNode*>> m_groupsByLinkId;
+  std::unordered_set<GroupNode*> m_groupsWithPendingChanges;
   IdType m_nextPersistentId = 1;
 
 public:
@@ -79,6 +81,8 @@ public:
   size_t linkedGroupCount(const std::string& linkId) const;
   void updateGroupLinkId(
     GroupNode& groupNode, const std::string& oldLinkId, const std::string& newLinkId);
+  std::vector<GroupNode*> groupsWithPendingChanges() const;
+  void updateGroupPendingChanges(GroupNode& groupNode, bool hasPendingChanges);
 
 public: // layer management
   LayerNode* defaultLayer();

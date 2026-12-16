@@ -51,6 +51,7 @@
 #include "kd/string_compare.h"
 
 #include <algorithm>
+#include <utility>
 #include <vector>
 
 namespace tb::ui
@@ -93,6 +94,44 @@ TabBookPage* createTabPage(const QString& name, QWidget* content)
   page->setObjectName(name);
   page->setLayout(layout);
   return page;
+}
+
+struct ScopedDisableCollation
+{
+  mdl::Map& map;
+  bool wasEnabled;
+
+  explicit ScopedDisableCollation(mdl::Map& i_map)
+    : map{i_map}
+    , wasEnabled{i_map.isCommandCollationEnabled()}
+  {
+    map.setIsCommandCollationEnabled(false);
+  }
+
+  ~ScopedDisableCollation() { map.setIsCommandCollationEnabled(wasEnabled); }
+};
+
+void applyMaterialToSelection(
+  mdl::Map& map,
+  const std::string& materialName,
+  const bool hasFaces,
+  const bool hasPatches)
+{
+  if (hasFaces && hasPatches)
+  {
+    auto transaction = mdl::Transaction{map, "Set Material"};
+    mdl::setBrushFaceAttributes(map, {.materialName = materialName});
+    mdl::setPatchMaterial(map, materialName);
+    transaction.commit();
+  }
+  else if (hasFaces)
+  {
+    mdl::setBrushFaceAttributes(map, {.materialName = materialName});
+  }
+  else if (hasPatches)
+  {
+    mdl::setPatchMaterial(map, materialName);
+  }
 }
 
 } // namespace
@@ -184,10 +223,20 @@ void FaceInspector::createGui(AppController& appController)
     this,
     &FaceInspector::materialSelected);
   connect(
+    m_materialBrowser,
+    &MaterialBrowser::materialActivated,
+    this,
+    &FaceInspector::materialActivated);
+  connect(
     m_utilityMaterialBrowser,
     &MaterialBrowser::materialSelected,
     this,
     &FaceInspector::materialSelected);
+  connect(
+    m_utilityMaterialBrowser,
+    &MaterialBrowser::materialActivated,
+    this,
+    &FaceInspector::materialActivated);
 
   updateUtilityPage();
   restoreWidgetState(m_splitter);
@@ -306,6 +355,11 @@ void FaceInspector::materialSelected(const gl::Material* material)
 
   if (material)
   {
+    const auto wasMaterialArmed =
+      map.armedPaintSource() == mdl::ArmedPaintSource::Material;
+    map.setArmedPaintSource(mdl::ArmedPaintSource::Material);
+    m_lastMaterialToggleOff.reset();
+
     if (!faces.empty() || !patches.empty())
     {
       const auto allFacesHaveMaterial = std::ranges::all_of(
@@ -321,29 +375,78 @@ void FaceInspector::materialSelected(const gl::Material* material)
 
       map.setCurrentMaterialName(materialNameToSet);
 
-      if (!faces.empty() && !patches.empty())
+      const auto modCountBefore = map.modificationCount();
+      if (allHaveMaterial)
       {
-        auto transaction = mdl::Transaction{map, "Set Material"};
-        mdl::setBrushFaceAttributes(map, {.materialName = materialNameToSet});
-        mdl::setPatchMaterial(map, materialNameToSet);
-        transaction.commit();
-      }
-      else if (!faces.empty())
-      {
-        mdl::setBrushFaceAttributes(map, {.materialName = materialNameToSet});
+        const auto disableCollation = ScopedDisableCollation{map};
+        applyMaterialToSelection(
+          map, materialNameToSet, !faces.empty(), !patches.empty());
       }
       else
       {
-        mdl::setPatchMaterial(map, materialNameToSet);
+        applyMaterialToSelection(
+          map, materialNameToSet, !faces.empty(), !patches.empty());
+      }
+
+      if (allHaveMaterial && map.modificationCount() != modCountBefore)
+      {
+        m_lastMaterialToggleOff = LastMaterialToggleOff{
+          material->name(),
+          map.modificationCount(),
+        };
       }
     }
     else
     {
-      const auto nextName = map.currentMaterialName() != material->name()
-                              ? material->name()
-                              : mdl::BrushFace::NoMaterialName;
+      const auto nextName =
+        (!wasMaterialArmed || map.currentMaterialName() != material->name())
+          ? material->name()
+          : mdl::BrushFace::NoMaterialName;
       map.setCurrentMaterialName(nextName);
     }
+  }
+}
+
+void FaceInspector::materialActivated(const gl::Material* material)
+{
+  if (!material)
+  {
+    return;
+  }
+
+  auto& map = m_document.map();
+  const auto lastToggleOff = std::exchange(m_lastMaterialToggleOff, std::nullopt);
+  const auto& materialName = material->name();
+
+  map.setArmedPaintSource(mdl::ArmedPaintSource::Material);
+  map.setCurrentMaterialName(materialName);
+
+  if (!map.selection().hasAnyBrushFaces() && map.selection().allPatches().empty())
+  {
+    return;
+  }
+
+  if (
+    lastToggleOff && lastToggleOff->materialName == materialName
+    && lastToggleOff->modificationCount == map.modificationCount()
+    && map.canUndoCommand())
+  {
+    map.discardLastUndoCommand();
+    map.setCurrentMaterialName(materialName);
+  }
+
+  const auto faces = map.selection().allBrushFaces();
+  const auto& patches = map.selection().allPatches();
+  const auto allFacesHaveMaterial = std::ranges::all_of(
+    faces,
+    [&](const auto& faceHandle) { return faceHandle.face().materialName() == materialName; });
+  const auto allPatchesHaveMaterial = std::ranges::all_of(
+    patches,
+    [&](const auto* patchNode) { return patchNode->patch().materialName() == materialName; });
+
+  if (!allFacesHaveMaterial || !allPatchesHaveMaterial)
+  {
+    applyMaterialToSelection(map, materialName, !faces.empty(), !patches.empty());
   }
 }
 
@@ -355,6 +458,7 @@ void FaceInspector::connectObservers()
 
 void FaceInspector::documentWasLoaded()
 {
+  m_lastMaterialToggleOff.reset();
   resetMaterialBrowserInfo(m_document.map(), m_materialBrowserInfo);
   updateUtilityPage();
 }

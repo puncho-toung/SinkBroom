@@ -17,7 +17,10 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QApplication>
 #include <QCheckBox>
+#include <QDoubleSpinBox>
+#include <QFocusEvent>
 #include <QLabel>
 #include <QPushButton>
 #include <QSpinBox>
@@ -35,6 +38,7 @@
 #include "mdl/Map_Selection.h"
 #include "mdl/PatchNode.h"
 #include "mdl/Polyhedron3.h"
+#include "mdl/SetLockStateCommand.h"
 #include "mdl/WorldNode.h"
 #include "ui/Action.h"
 #include "ui/ActionContext.h"
@@ -264,8 +268,9 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(toolBox.sweepToolActive());
     CHECK(
       palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->toolTip()
-      == "Select edges of one face, then drag across the face: 1 edge bends, 2 fold, 3+ "
-         "make a dome");
+      == "Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 "
+         "edge bends and 2 fold; 3+ edges, or any edges of a face with 5 or more edges, "
+         "raise panels of a dome");
 
     auto* stack = palette.findChild<QStackedWidget*>();
     REQUIRE(stack != nullptr);
@@ -370,6 +375,66 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     patchPalette.applyButton()->click();
     CHECK(map.selection().groups.empty());
     REQUIRE(map.selection().patches.size() == 6u);
+  }
+
+  SECTION("Bevel spinbox FocusOut does not steal focus back to map view")
+  {
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Bevel)->click();
+    auto* stack = palette.findChild<QStackedWidget*>();
+    REQUIRE(stack != nullptr);
+    auto* bevelPage = stack->widget(3);
+    REQUIRE(bevelPage != nullptr);
+    auto* segmentsSpin = bevelPage->findChild<QSpinBox*>();
+    auto* radiusSpin = bevelPage->findChild<QDoubleSpinBox*>();
+    REQUIRE(segmentsSpin != nullptr);
+    REQUIRE(radiusSpin != nullptr);
+
+    size_t focusRequests = 0u;
+    QObject::connect(
+      &palette, &GeometryToolsPalette::requestMapViewFocus, [&]() { ++focusRequests; });
+
+    // Simulate FocusOut -> editingFinished when moving focus from Segments to Radius:
+    // segmentsSpin no longer has focus, so requestMapViewFocus must not fire.
+    QFocusEvent focusOut{QEvent::FocusOut, Qt::MouseFocusReason};
+    QApplication::sendEvent(segmentsSpin, &focusOut);
+    CHECK(focusRequests == 0u);
+  }
+
+  SECTION("GeometryToolsPalette observes nodeLockingDidChange and defers sync while hidden in dock")
+  {
+    toolBox.bevelTool().setRadius(8.0);
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Bevel)->click();
+    QPushButton* bevelAllBtn = nullptr;
+    for (auto* btn : palette.findChildren<QPushButton*>())
+    {
+      if (btn->text() == "Bevel All Edges")
+      {
+        bevelAllBtn = btn;
+        break;
+      }
+    }
+    REQUIRE(bevelAllBtn != nullptr);
+    CHECK(bevelAllBtn->isEnabled());
+
+    REQUIRE(map.executeAndStore(mdl::SetLockStateCommand::lock({brushNode})));
+    CHECK_FALSE(bevelAllBtn->isEnabled());
+
+    REQUIRE(map.executeAndStore(mdl::SetLockStateCommand::unlock({brushNode})));
+    CHECK(bevelAllBtn->isEnabled());
+
+    GeometryToolsDockWidget dock;
+    auto* dockedPalette = new GeometryToolsPalette{document, toolBox, &dock};
+    dock.setWidget(dockedPalette);
+    dock.hideFromTool();
+
+    toolBox.toggleTwistTool();
+    REQUIRE(toolBox.twistToolActive());
+    CHECK(dockedPalette->currentPageIndex() == 3);
+
+    dock.show();
+    QApplication::processEvents();
+    CHECK(dockedPalette->currentPageIndex() == 4);
+    dock.hideFromTool();
   }
 }
 

@@ -25,8 +25,11 @@
 
 #include "kd/const_overload.h"
 #include "kd/ranges/to.h"
+#include "kd/string_compare_natural.h"
 #include "kd/string_format.h"
 
+#include <algorithm>
+#include <filesystem>
 #include <ranges>
 #include <string>
 #include <unordered_set>
@@ -54,6 +57,60 @@ void MaterialManager::setMaterialCollections(std::vector<MaterialCollection> col
     addMaterialCollection(std::move(collection));
   }
   updateMaterials();
+}
+
+Material* MaterialManager::replaceMaterialInPlace(Material material)
+{
+  auto* existing = this->material(material.name());
+  if (!existing || existing->collectionName() != material.collectionName())
+  {
+    return nullptr;
+  }
+
+  const auto usageCount = existing->usageCount();
+  *existing = std::move(material);
+  existing->setUsageCount(usageCount);
+  return existing;
+}
+
+Material* MaterialManager::insertMaterial(Material material)
+{
+  const auto collectionPath = std::filesystem::path{material.collectionName()};
+  const auto nameKey = kdl::str_to_lower(material.name());
+
+  auto colIt = std::ranges::find_if(m_collections, [&](const auto& collection) {
+    return collection.path() == collectionPath;
+  });
+
+  if (colIt == m_collections.end())
+  {
+    auto collectionMaterials = std::vector<Material>{};
+    collectionMaterials.push_back(std::move(material));
+    auto newCollection = MaterialCollection{collectionPath, std::move(collectionMaterials)};
+    const auto insertPos = std::ranges::upper_bound(
+      m_collections,
+      newCollection,
+      [](const auto& lhs, const auto& rhs) {
+        return kdl::ci::string_less_natural{}(
+          lhs.path().generic_string(), rhs.path().generic_string());
+      });
+    m_collections.insert(insertPos, std::move(newCollection));
+  }
+  else
+  {
+    auto& colMaterials = colIt->materials();
+    const auto insertPos = std::ranges::upper_bound(
+      colMaterials,
+      material,
+      [](const auto& lhs, const auto& rhs) {
+        return lhs.relativePath() < rhs.relativePath();
+      });
+    colMaterials.insert(insertPos, std::move(material));
+  }
+
+  updateMaterials();
+  auto it = m_materialsByName.find(nameKey);
+  return it != m_materialsByName.end() ? it->second : nullptr;
 }
 
 void MaterialManager::clear()

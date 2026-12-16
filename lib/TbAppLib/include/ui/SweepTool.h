@@ -80,10 +80,13 @@ struct SweepSharedFace
  * Edge-driven Sweep tool for brushes.
  *
  * Select one or more edges sharing a single brush face and drag across that face:
- * 1 edge builds a Bend elbow (with optional inner radius from lift and straight run past
- * the far edge), 2 edges Fold about their halfway line, and 3+ edges build a Dome of
- * panels meeting over the face centroid. Preview brushes are added as new brush nodes
- * under the source brush's parent in one "Sweep" transaction on LMB release.
+ * on a 3- or 4-edged face, 1 edge builds a Bend elbow (with optional inner radius from
+ * lift and straight run past the far edge) and 2 edges Fold about their halfway line;
+ * 3+ edges, or any edges of a face with 5 or more edges, raise Dome panels meeting over
+ * the face centroid. During a drag, the mouse wheel changes Steps for a Bend and rolls
+ * the angle for a Fold or Dome; Alt+Wheel adjusts the angle in every kind. Preview
+ * brushes are added as new brush nodes under the source brush's parent in one "Sweep"
+ * transaction on LMB release.
  */
 class SweepTool : public Tool
 {
@@ -103,6 +106,7 @@ private:
   double m_dragAcross = 0.0;
   double m_dragLift = 0.0;
   int m_dragRollNotches = 0;
+  double m_dragRollAngle = 0.0;
   mdl::BrushNode* m_dragSourceBrush = nullptr;
   std::optional<size_t> m_dragFaceIndex;
   std::optional<SweepBrushEdge> m_dragGrabbedEdge;
@@ -115,6 +119,7 @@ private:
     double across = 0.0;
     double lift = 0.0;
     int rollNotches = 0;
+    double rollAngle = 0.0;
     int steps = DefaultSteps;
     bool snapToGrid = true;
     double gridSize = 0.0;
@@ -188,7 +193,7 @@ public:
   void beginDrag(
     const SweepBrushEdge& grabbedEdge, std::optional<size_t> resolvedFaceIndex);
   void setDragFaceIndex(size_t faceIndex);
-  void updateDrag(double across, double lift, int rollNotches);
+  void updateDrag(double across, double lift, int rollNotches, double rollAngle = 0.0);
   bool endDrag();
   void cancelDrag();
   bool cancel();

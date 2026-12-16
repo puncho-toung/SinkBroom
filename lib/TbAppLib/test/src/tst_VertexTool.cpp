@@ -19,16 +19,20 @@
 
 #include "gl/Camera.h"
 #include "gl/PerspectiveCamera.h"
+#include "base/NotifierConnection.h"
 #include "mdl/Brush.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/EditorContext.h"
 #include "mdl/Hit.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Geometry.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/NodeContents.h"
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
@@ -410,6 +414,97 @@ TEST_CASE("VertexTool")
       CHECK(brushNode->brush().vertexCount() == 7u);
     }
 
+    SECTION("mergeSelection merges two selected vertices to their midpoint")
+    {
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{-16, 16, 16}});
+      REQUIRE(tool.canMergeSelection());
+
+      tool.mergeSelection();
+
+      CHECK(brushNode->brush().hasVertex(vm::vec3d{0, 16, 16}));
+      CHECK(!brushNode->brush().hasVertex(vm::vec3d{16, 16, 16}));
+      CHECK(!brushNode->brush().hasVertex(vm::vec3d{-16, 16, 16}));
+      CHECK(brushNode->brush().vertexCount() == 7u);
+      CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+      CHECK(map.nodeHandles().isHandleSelected<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{0, 16, 16}}));
+    }
+
+    SECTION("a merge and its undo tell the listeners that the handle selection changed")
+    {
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{-16, 16, 16}});
+      REQUIRE(tool.canMergeSelection());
+
+      auto notifications = 0;
+      auto connection = NotifierConnection{};
+      connection +=
+        tool.toolHandleSelectionChangedNotifier.connect([&](Tool&) { ++notifications; });
+
+      tool.mergeSelection();
+      CHECK(notifications == 1);
+      CHECK(!tool.canMergeSelection());
+
+      // the menu state follows these notifications: without one after the undo, the
+      // shortcut would stay switched off with both handles selected again
+      map.undoCommand();
+      CHECK(notifications == 2);
+      CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 2u);
+      CHECK(tool.canMergeSelection());
+
+      map.redoCommand();
+      CHECK(notifications == 3);
+      CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+    }
+
+    SECTION("a vertex drag does not notify on every move")
+    {
+      const auto handle = mdl::VertexHandle{vm::vec3d{16, 16, 16}};
+      const auto hit =
+        mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, handle.position, handle};
+      REQUIRE(tool.startMove({hit}));
+
+      auto notifications = 0;
+      auto connection = NotifierConnection{};
+      connection +=
+        tool.toolHandleSelectionChangedNotifier.connect([&](Tool&) { ++notifications; });
+
+      CHECK(tool.move(vm::vec3d{0, 0, -4}) == VertexTool::MoveResult::Continue);
+      CHECK(tool.move(vm::vec3d{0, 0, -4}) == VertexTool::MoveResult::Continue);
+      tool.endMove();
+      CHECK(notifications == 0);
+    }
+
+    SECTION("canMergeSelection is false unless two vertex handles are selected and idle")
+    {
+      CHECK(!tool.canMergeSelection());
+
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+      CHECK(!tool.canMergeSelection());
+
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{-16, 16, 16}});
+      CHECK(tool.canMergeSelection());
+
+      const auto handle = mdl::VertexHandle{vm::vec3d{16, 16, 16}};
+      const auto hit =
+        mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, handle.position, handle};
+      REQUIRE(tool.startMove({hit}));
+      CHECK(!tool.canMergeSelection());
+      tool.cancelMove();
+      CHECK(tool.canMergeSelection());
+
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, -16, 16}});
+      CHECK(!tool.canMergeSelection());
+    }
+
     SECTION("actionName reflects the selected vertex count")
     {
       // zero selected handles is plural, matching kdl::str_plural(0, ...)
@@ -422,6 +517,135 @@ TEST_CASE("VertexTool")
       map.nodeHandles().selectHandle<mdl::VertexHandle>(
         mdl::VertexHandle{vm::vec3d{-16, 16, 16}});
       CHECK(tool.actionName() == "Move Vertices");
+    }
+
+    SECTION("moveSelection keeps handle count unchanged and does not notify")
+    {
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+
+      auto notifications = 0;
+      auto connection = NotifierConnection{};
+      connection +=
+        tool.toolHandleSelectionChangedNotifier.connect([&](Tool&) { ++notifications; });
+
+      tool.moveSelection(vm::vec3d{0, 0, -4});
+      CHECK(notifications == 0);
+      CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+      CHECK(map.nodeHandles().isHandleSelected<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 12}}));
+    }
+
+    SECTION("a drag that drops handles notifies at endMove and cancelMove")
+    {
+      SECTION("absorbing a dragged vertex into the hull notifies at endMove")
+      {
+        const auto handle = mdl::VertexHandle{vm::vec3d{16, 16, 16}};
+        const auto hit =
+          mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, handle.position, handle};
+        REQUIRE(tool.startMove({hit}));
+
+        auto notifications = 0;
+        auto connection = NotifierConnection{};
+        connection += tool.toolHandleSelectionChangedNotifier.connect(
+          [&](Tool&) { ++notifications; });
+
+        CHECK(tool.move(vm::vec3d{-16, -16, -16}) == VertexTool::MoveResult::Cancel);
+        CHECK(notifications == 0);
+        tool.endMove();
+
+        CHECK(notifications == 1);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 0u);
+      }
+
+      SECTION("cancelling an edge split after vertex creation notifies at cancelMove")
+      {
+        const auto edgeHandle =
+          mdl::EdgeHandle{vm::segment3d{{16, 16, -16}, {16, 16, 16}}};
+        const auto data =
+          mdl::EdgeHandle::GridHandleHitData{edgeHandle, vm::vec3d{16, 16, 0}};
+        const auto hit =
+          mdl::Hit{mdl::EdgeHandle::HandleHitType, 0.0, vm::vec3d{16, 16, 0}, data};
+        REQUIRE(tool.startMove({hit}));
+
+        auto notifications = 0;
+        auto connection = NotifierConnection{};
+        connection += tool.toolHandleSelectionChangedNotifier.connect(
+          [&](Tool&) { ++notifications; });
+
+        CHECK(tool.move(vm::vec3d{8, 0, 0}) == VertexTool::MoveResult::Continue);
+        CHECK(notifications == 1);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+
+        tool.cancelMove();
+        CHECK(notifications == 2);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 0u);
+      }
+    }
+
+    SECTION("canDoCsgConvexMerge is false while dragging")
+    {
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{-16, 16, 16}});
+      CHECK(tool.canDoCsgConvexMerge());
+
+      const auto handle = mdl::VertexHandle{vm::vec3d{16, 16, 16}};
+      const auto hit =
+        mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, handle.position, handle};
+      REQUIRE(tool.startMove({hit}));
+      CHECK_FALSE(tool.canDoCsgConvexMerge());
+      tool.cancelMove();
+      CHECK(tool.canDoCsgConvexMerge());
+    }
+
+    SECTION("deselecting or externally changing brush geometry notifies handle listeners")
+    {
+      map.nodeHandles().selectHandle<mdl::VertexHandle>(
+        mdl::VertexHandle{vm::vec3d{16, 16, 16}});
+
+      auto notifications = 0;
+      auto connection = NotifierConnection{};
+      connection +=
+        tool.toolHandleSelectionChangedNotifier.connect([&](Tool&) { ++notifications; });
+
+      SECTION("deselecting the brush")
+      {
+        mdl::deselectAll(map);
+        CHECK(notifications == 1);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 0u);
+      }
+
+      SECTION("external geometry modification drops handles and notifies")
+      {
+        tool.moveSelection(vm::vec3d{0, 0, -4});
+        REQUIRE(notifications == 0);
+        REQUIRE(mdl::snapVertices(map, 16.0));
+        CHECK(notifications == 1);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 0u);
+      }
+
+      SECTION("geometry-invariant attribute swap preserves selected handles across undo and redo")
+      {
+        auto updatedBrush = brushNode->brush();
+        updatedBrush.face(0).setMaterialName("other");
+        REQUIRE(mdl::updateNodeContents(
+          map, "Set Material", {{brushNode, mdl::NodeContents{std::move(updatedBrush)}}}));
+
+        CHECK(notifications == 0);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+        CHECK(map.nodeHandles().isHandleSelected<mdl::VertexHandle>(
+          mdl::VertexHandle{vm::vec3d{16, 16, 16}}));
+
+        map.undoCommand();
+        CHECK(notifications == 0);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+
+        map.redoCommand();
+        CHECK(notifications == 0);
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+      }
     }
   }
 }

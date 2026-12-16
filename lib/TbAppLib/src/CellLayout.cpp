@@ -754,44 +754,8 @@ float CellLayout::rowPosition(const float y, const int offset)
     return y;
   }
 
-  // First try stepping across real item rows so a line step from closed groups passes
-  // over them to the next real row when one exists in that direction.
-  {
-    auto realGroupIndex = groupIndex;
-    auto rowIndex = m_groups[realGroupIndex].indexOfRowAt(y);
-    int newIndex = int(rowIndex) + offset;
-    if (m_groups[realGroupIndex].rows().empty() && offset > 0)
-    {
-      // a closed group has no row to count from: the next row is the first one after it
-      newIndex = offset - 1;
-    }
-    if (newIndex < 0)
-    {
-      while (newIndex < 0 && realGroupIndex > 0)
-      {
-        newIndex += int(m_groups[--realGroupIndex].rows().size());
-      }
-    }
-    else if (newIndex >= int(m_groups[realGroupIndex].rows().size()))
-    {
-      while (realGroupIndex < m_groups.size() - 1
-             && newIndex >= int(m_groups[realGroupIndex].rows().size()))
-      {
-        newIndex -= int(m_groups[realGroupIndex++].rows().size());
-      }
-    }
-
-    if (
-      realGroupIndex < m_groups.size() && newIndex >= 0
-      && size_t(newIndex) < m_groups[realGroupIndex].rows().size())
-    {
-      return m_groups[realGroupIndex].rows()[size_t(newIndex)].bounds().top();
-    }
-  }
-
-  // Otherwise (e.g. every group is closed, or stepping into closed headings above the
-  // first / below the last open group), count each closed titled group as one navigable
-  // row at its heading.
+  // Count each closed titled group as one navigable step at its heading alongside open
+  // item rows, so line steps move one heading or row at a time in both directions.
   const auto stepCount = [](const LayoutGroup& group) -> int {
     if (!group.rows().empty())
     {

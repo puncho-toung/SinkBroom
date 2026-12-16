@@ -107,6 +107,9 @@ public:
 
   bool saveMaterial();
   bool loadExistingMaterial();
+  bool loadMaterialFromMtr(
+    const std::filesystem::path& mtrPath,
+    const std::optional<std::string>& declName = std::nullopt);
   bool confirmDiscardChanges();
 
   // Internal helpers for QUndoCommand subclasses
@@ -215,6 +218,10 @@ private:
   void syncDockButtons();
   void setDirty(bool dirty);
   bool hasAnyNonIdentityFilters() const;
+  bool loadMaterialFromMtrUnchecked(
+    const std::filesystem::path& modRoot,
+    const std::filesystem::path& mtrPath,
+    const std::optional<std::string>& declName);
 
   AppController& m_appController;
   MapDocument& m_document;

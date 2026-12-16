@@ -172,7 +172,8 @@ bool isMtrNameChar(const char c)
          || c == '.';
 }
 
-void skipMtrWhitespaceAndComments(const std::string_view str, size_t& pos)
+void skipMtrWhitespaceAndComments(
+  const std::string_view str, size_t& pos, bool* unclosedBlockComment = nullptr)
 {
   while (pos < str.size())
   {
@@ -191,12 +192,23 @@ void skipMtrWhitespaceAndComments(const std::string_view str, size_t& pos)
     }
     else if (c == '/' && pos + 1 < str.size() && str[pos + 1] == '*')
     {
-      auto p = pos + 2;
+      auto p = pos + 3;
       while (p < str.size() && !(str[p] == '/' && str[p - 1] == '*'))
       {
         ++p;
       }
-      pos = p < str.size() ? p + 1 : str.size();
+      if (p < str.size())
+      {
+        pos = p + 1;
+      }
+      else
+      {
+        if (unclosedBlockComment)
+        {
+          *unclosedBlockComment = true;
+        }
+        pos = str.size();
+      }
     }
     else
     {
@@ -205,7 +217,8 @@ void skipMtrWhitespaceAndComments(const std::string_view str, size_t& pos)
   }
 }
 
-std::vector<MtrToken> tokenizeMtr(const std::string_view str)
+std::vector<MtrToken> tokenizeMtr(
+  const std::string_view str, bool* hasUnclosedBlockComment = nullptr)
 {
   auto tokens = std::vector<MtrToken>{};
   tokens.reserve(str.size() / 4 + 1);
@@ -213,7 +226,7 @@ std::vector<MtrToken> tokenizeMtr(const std::string_view str)
 
   while (true)
   {
-    skipMtrWhitespaceAndComments(str, pos);
+    skipMtrWhitespaceAndComments(str, pos, hasUnclosedBlockComment);
     if (pos >= str.size())
     {
       tokens.push_back(MtrToken{MtrTokenKind::Eof, {}, str.size(), str.size()});
@@ -301,9 +314,12 @@ SkippedMtrSection skipMtrBraced(
   return {i, tokens[i - 1].rawEnd, true};
 }
 
-std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
+std::vector<MtrDeclSpan> splitMtrDecls(
+  const std::string_view mtrText,
+  bool* hasUnterminatedBrace = nullptr,
+  bool* hasUnclosedBlockComment = nullptr)
 {
-  const auto tokens = tokenizeMtr(mtrText);
+  const auto tokens = tokenizeMtr(mtrText, hasUnclosedBlockComment);
   auto result = std::vector<MtrDeclSpan>{};
 
   size_t i = 0;
@@ -320,7 +336,12 @@ std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
     }
     else if (first.text == "{")
     {
-      i = skipMtrBraced(tokens, i + 1, 1).nextIndex;
+      const auto section = skipMtrBraced(tokens, i + 1, 1);
+      if (!section.terminated && hasUnterminatedBrace)
+      {
+        *hasUnterminatedBrace = true;
+      }
+      i = section.nextIndex;
       continue;
     }
 
@@ -333,13 +354,22 @@ std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
 
     if (nameToken.text == "{")
     {
-      i = skipMtrBraced(tokens, i, 1).nextIndex;
+      const auto section = skipMtrBraced(tokens, i, 1);
+      if (!section.terminated && hasUnterminatedBrace)
+      {
+        *hasUnterminatedBrace = true;
+      }
+      i = section.nextIndex;
       continue;
     }
 
     if (typeIt != MtrDeclTypes.end() && *typeIt == "export")
     {
       const auto section = skipMtrBraced(tokens, i, 0);
+      if (!section.terminated && hasUnterminatedBrace)
+      {
+        *hasUnterminatedBrace = true;
+      }
       i = section.nextIndex;
       result.push_back(MtrDeclSpan{
         .name = std::string{nameToken.text},
@@ -366,6 +396,10 @@ std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
     const auto section = open.kind == MtrTokenKind::Punct
                            ? skipMtrBraced(tokens, i, 1)
                            : SkippedMtrSection{i, open.rawEnd, true};
+    if (!section.terminated && hasUnterminatedBrace)
+    {
+      *hasUnterminatedBrace = true;
+    }
     i = section.nextIndex;
 
     const auto isMaterial = (typeIt == MtrDeclTypes.end() || *typeIt == "material");
@@ -379,6 +413,27 @@ std::vector<MtrDeclSpan> splitMtrDecls(const std::string_view mtrText)
   }
 
   return result;
+}
+
+Result<void> validateMtrTextForSave(
+  const std::filesystem::path& mtrPath, const std::string_view mtrText)
+{
+  auto hasUnterminatedBrace = false;
+  auto hasUnclosedBlockComment = false;
+  (void)splitMtrDecls(mtrText, &hasUnterminatedBrace, &hasUnclosedBlockComment);
+  if (hasUnclosedBlockComment)
+  {
+    return Error{fmt::format(
+      "Cannot save into '{}': file ends inside an unclosed '/*' block comment",
+      mtrPath.filename().string())};
+  }
+  if (hasUnterminatedBrace)
+  {
+    return Error{fmt::format(
+      "Cannot save into '{}': file has an unterminated '{{' block",
+      mtrPath.filename().string())};
+  }
+  return kdl::void_success;
 }
 
 std::string_view detectLineEnding(const std::string_view text)
@@ -1281,6 +1336,17 @@ bool mtrTextHasNoDecl(const std::string_view mtrText)
   return pos >= mtrText.size();
 }
 
+Result<std::string> readMtrTextFile(const std::filesystem::path& path)
+{
+  return readTextFile(path);
+}
+
+Result<void> writeMtrTextFileAtomic(
+  const std::filesystem::path& path, const std::string_view text)
+{
+  return writeTextFileAtomic(path, text);
+}
+
 std::string materialTextureStagePath(
   const std::string_view folder,
   const std::string_view name,
@@ -1707,6 +1773,22 @@ Result<SavedMaterialResult> saveAssembledMaterial(
   result.declPath = declPath;
   result.mtrPath = matDir / mtrFilename;
 
+  auto existingMtrText = std::string{};
+  if (std::filesystem::is_regular_file(result.mtrPath, ec))
+  {
+    auto readRes = readTextFile(result.mtrPath);
+    if (readRes.is_error())
+    {
+      return std::get<Error>(readRes.error());
+    }
+    existingMtrText = std::move(readRes.value());
+    if (auto validRes = validateMtrTextForSave(result.mtrPath, existingMtrText);
+        validRes.is_error())
+    {
+      return std::get<Error>(validRes.error());
+    }
+  }
+
   auto saveStage = [&](const std::string& filename, const img::Image& image) -> Result<void> {
     const auto destPath = texDir / filename;
     auto saveRes = img::savePng(image, destPath);
@@ -1773,16 +1855,6 @@ Result<SavedMaterialResult> saveAssembledMaterial(
   }
 
   const auto mtrText = generateMaterialMtrText(spec, presence);
-  auto existingMtrText = std::string{};
-  if (std::filesystem::is_regular_file(result.mtrPath, ec))
-  {
-    auto readRes = readTextFile(result.mtrPath);
-    if (readRes.is_error())
-    {
-      return std::get<Error>(readRes.error());
-    }
-    existingMtrText = std::move(readRes.value());
-  }
 
   const auto updatedMtrText = upsertMaterialDecl(existingMtrText, declPath, mtrText);
   if (auto writeRes = writeTextFileAtomic(result.mtrPath, updatedMtrText);
@@ -1799,7 +1871,11 @@ Result<SavedMaterialResult> saveAssembledMaterial(
       auto eqEc = std::error_code{};
       const auto isSameFile =
         std::filesystem::equivalent(oldMtrPath, result.mtrPath, eqEc) && !eqEc;
-      if (std::filesystem::is_regular_file(oldMtrPath, ec) && !isSameFile)
+      const auto isSameDecl =
+        !spec.loadedDeclPath.empty()
+        && canonicalIdTech4DeclName(spec.loadedDeclPath)
+             == canonicalIdTech4DeclName(declPath);
+      if (std::filesystem::is_regular_file(oldMtrPath, ec) && !isSameFile && isSameDecl)
       {
         auto oldReadRes = readTextFile(oldMtrPath);
         if (oldReadRes.is_error())
@@ -2240,12 +2316,27 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
     spec.keywords.advancedRawText = joined.str();
   }
 
+  auto fallbackRoot = std::filesystem::path{};
+  if (
+    const auto mtrParent = mtrPath.parent_path();
+    !mtrParent.empty()
+    && kdl::ci::str_is_equal(mtrParent.filename().string(), "materials")
+    && mtrParent.has_parent_path())
+  {
+    fallbackRoot = mtrParent.parent_path();
+  }
+
   auto tryLoadSlot = [&](const MaterialComponentSlot slot, const std::string& rel) {
     if (rel.empty())
     {
       return;
     }
-    if (const auto full = resolveImagePathInModRoot(modRoot, rel))
+    auto full = resolveImagePathInModRoot(modRoot, rel);
+    if (!full && !fallbackRoot.empty())
+    {
+      full = resolveImagePathInModRoot(fallbackRoot, rel);
+    }
+    if (full)
     {
       if (auto imgRes = loadImageFromDiskPath(*full); imgRes.is_success())
       {
@@ -2262,6 +2353,7 @@ Result<LoadedMaterialResult> loadAssembledMaterialFromMtr(
   tryLoadSlot(MaterialComponentSlot::Emissive, emissivePath);
 
   spec.loadedMtrPath = mtrPath;
+  spec.loadedDeclPath = loaded.loadedDeclPath;
   spec.mtrFile = isDirectlyInDirectory(mtrPath, modRoot / "materials")
                    ? mtrPath.filename().string()
                    : std::string{};

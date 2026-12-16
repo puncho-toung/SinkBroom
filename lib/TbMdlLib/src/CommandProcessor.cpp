@@ -304,6 +304,24 @@ bool CommandProcessor::undo()
   return result;
 }
 
+bool CommandProcessor::undoAndDiscard()
+{
+  contract_pre(m_transactionStack.empty());
+  contract_pre(!m_undoStack.empty());
+
+  auto command = popFromUndoStack();
+  const auto result = undoCommand(*command);
+  if (result)
+  {
+    const auto commandName = command->name();
+    const auto isModification = command->isModification();
+
+    transactionUndoneNotifier(
+      commandName, isCurrentDocumentStateObservable(), isModification);
+  }
+  return result;
+}
+
 bool CommandProcessor::redo()
 {
   contract_pre(m_transactionStack.empty());
@@ -453,7 +471,11 @@ bool CommandProcessor::pushToUndoStack(
   contract_pre(m_transactionStack.empty());
 
   const auto timestamp = std::chrono::system_clock::now();
-  const auto setLastCommandTimestamp = kdl::set_later{m_lastCommandTimestamp, timestamp};
+  const auto nextTimestamp = m_isCollationEnabled
+                               ? timestamp
+                               : std::chrono::time_point<std::chrono::system_clock>{};
+  const auto setLastCommandTimestamp =
+    kdl::set_later{m_lastCommandTimestamp, nextTimestamp};
 
   if (collatable(collate, timestamp))
   {

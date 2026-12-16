@@ -120,11 +120,11 @@ TEST_CASE("MaterialCollectionEditor")
 
     SECTION("follows the collections when they change outside of a transaction")
     {
-      // Map::setGamePath replaces the collections without a notification, so the rows
-      // outlive them until the collections are reloaded
+      // Map::setGamePath replaces the collections and says so (it did not use to, and
+      // the rows outlived them until the next reload): the rows follow at once
       map.setGamePath(getFixtureRoot() / "test/ui");
       REQUIRE(mdl::enabledMaterialCollections(map).empty());
-      CHECK(enabledList->count() == 3);
+      CHECK(enabledList->count() == 0);
 
       mdl::reloadMaterialCollections(map);
       CHECK(enabledList->count() == 0);

@@ -252,6 +252,9 @@ constexpr auto SliderSteps = 1000;
 // slider's end, as the engine's ctrl+click does)
 constexpr auto SliderMaximumProperty = "LightEditorPanel_SliderMaximum";
 
+// the top-level Selected page of m_modeTabs
+constexpr auto SelectedModePageIndex = 0;
+
 // the pages of the two kinds of light, and the Fog page, which is no kind
 constexpr auto EmitterPageIndex = 0;
 constexpr auto TexturePageIndex = 1;
@@ -1061,6 +1064,8 @@ struct LightEditorPanel::Controls
   FormWithSectionsLayout* textureForm = nullptr;
   FormWithSectionsLayout* fogForm = nullptr;
   FormWithSectionsLayout* miscForm = nullptr;
+  // the top-level page of m_modeTabs (Selected or Presets)
+  int modePage = SelectedModePageIndex;
   // the page that the tab book shows; the Fog page stays shown while the selection is the
   // same (V7)
   int page = EmitterPageIndex;
@@ -2359,6 +2364,14 @@ void LightEditorPanel::connectEditor()
     this,
     &LightEditorPanel::convertLightOrigins);
 
+  connect(m_modeTabs, &TabBook::pageChanged, this, [this](const int index) {
+    m_controls->modePage = index;
+    if (index == SelectedModePageIndex && !isOutOfSight())
+    {
+      updateControls();
+    }
+  });
+
   connect(c.tabs, &TabBook::pageChanged, this, [this](const int index) {
     auto& controls = *m_controls;
     controls.page = index;
@@ -2464,25 +2477,33 @@ void LightEditorPanel::updateControls()
     return;
   }
 
-  switch (panelState(m_document.map()))
+  if (!mdl::hasLightEditor(m_document.map().gameInfo().gameConfig))
   {
-  case PanelState::NoLightEditor:
     m_messageLabel->setText(tr("This game has no light editor"));
     m_stack->setCurrentIndex(0);
     m_rootStack->setCurrentIndex(0);
+    return;
+  }
+
+  m_rootStack->setCurrentIndex(1);
+  if (m_controls->modePage != SelectedModePageIndex)
+  {
+    return;
+  }
+
+  switch (panelState(m_document.map()))
+  {
+  case PanelState::NoLightEditor:
     break;
   case PanelState::NoLightSelected:
-    m_rootStack->setCurrentIndex(1);
     m_messageLabel->setText(tr("Select a light"));
     m_stack->setCurrentIndex(0);
     break;
   case PanelState::NotOnlyLightsSelected:
-    m_rootStack->setCurrentIndex(1);
     m_messageLabel->setText(tr("Select only lights"));
     m_stack->setCurrentIndex(0);
     break;
   case PanelState::OnlyLightsSelected:
-    m_rootStack->setCurrentIndex(1);
     updateEditor();
     m_stack->setCurrentIndex(1);
     break;

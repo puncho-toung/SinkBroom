@@ -35,6 +35,7 @@ class QComboBox;
 class QLineEdit;
 class QListWidget;
 class QListWidgetItem;
+class QPoint;
 class QScrollBar;
 
 namespace tb
@@ -71,6 +72,7 @@ private:
     bool operator==(const DeclFileEntry&) const = default;
   };
 
+  AppController& m_appController;
   MapDocument& m_document;
   MaterialBrowserScope m_scope;
   QComboBox* m_sortOrderChoice = nullptr;
@@ -86,6 +88,7 @@ private:
   MaterialBrowserView* m_view = nullptr;
 
   std::optional<std::filesystem::path> m_activeDeclFile;
+  std::optional<std::string> m_enabledMaterialCollectionsProp;
   std::vector<DeclFileEntry> m_fileEntries;
   size_t m_totalMaterialCount = 0;
   size_t m_noDeclFileCount = 0;
@@ -121,6 +124,7 @@ private:
 
   void reload();
   void reloadWithFileList();
+  std::optional<std::string> enabledMaterialCollectionsProp() const;
   void updateSelectedMaterial();
   void rebuildFileList();
   void populateFileListWidget();
@@ -129,6 +133,8 @@ private:
   bool isActiveDeclFile(const std::optional<std::filesystem::path>& declFile) const;
   void setActiveDeclFile(std::optional<std::filesystem::path> declFile);
   void onFileItemActivated(QListWidgetItem* item);
+  void onFileListContextMenu(const QPoint& pos);
+  void openMtrFileEditor(const std::filesystem::path& declFile);
 };
 
 } // namespace ui

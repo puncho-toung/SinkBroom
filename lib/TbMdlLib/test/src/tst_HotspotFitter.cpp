@@ -17,6 +17,7 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "base/NotifierConnection.h"
 #include "gl/Material.h"
 #include "gl/MaterialCollection.h"
 #include "gl/MaterialManager.h"
@@ -41,6 +42,8 @@
 #include "mdl/Map_Hotspots.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/NodeHandleManager.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PatchNode.h"
 #include "mdl/Transaction.h"
 #include "mdl/TransactionScope.h"
@@ -49,6 +52,7 @@
 
 #include "vm/bbox.h"
 #include "vm/mat_ext.h"
+#include "vm/scalar.h"
 #include "vm/vec.h"
 
 #include <chrono>
@@ -2949,6 +2953,166 @@ TEST_CASE("HotspotFitter.bugFixRegressions")
 
     auto ec = std::error_code{};
     std::filesystem::remove_all(tempDir, ec);
+  }
+
+  SECTION("LongRunning commit refits only edited hotspot brushes and preserves selected handles")
+  {
+    map.editorContext().setHotspotKeepFitted(true);
+    installMaterials(map, {{"textures/metal/trim_atlas", 2048, 2048}});
+
+    auto sheet = HotspotSheet{};
+    sheet.name = "SelectiveRefitSheet";
+    sheet.materials = {"textures/metal/trim_atlas"};
+    sheet.imageWidth = 2048;
+    sheet.imageHeight = 2048;
+    sheet.density = 1.0;
+    sheet.inset = 0;
+    sheet.islands = {
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 64, .height = 64, .name = "Small"},
+      HotspotIsland{.id = 2, .x = 64, .y = 0, .width = 128, .height = 128, .name = "Big"},
+    };
+    sheet.nextIslandId = 3u;
+
+    ScopedTempDir tempDir{"a1_6"};
+    auto& lib = map.hotspotLibrary();
+    lib.setUserRoot(tempDir.path);
+    REQUIRE(saveHotspotSheet(
+              lib,
+              sheet,
+              SaveHotspotOptions{.name = "selective_refit", .root = HotspotRoot::User})
+              .is_success());
+    lib.rescan();
+    drainScan(lib);
+    const auto* entry = lib.defaultSheetForMaterial("textures/metal/trim_atlas");
+    REQUIRE(entry != nullptr);
+
+    auto* brushA = addBoxBrush(
+      map, vm::bbox3d{{0.0, 0.0, 0.0}, {64.0, 64.0, 64.0}}, "textures/metal/trim_atlas");
+    auto* brushB = addBoxBrush(
+      map, vm::bbox3d{{256.0, 0.0, 0.0}, {384.0, 64.0, 128.0}}, "textures/metal/trim_atlas");
+    const auto frontA = *brushA->brush().findFace(vm::vec3d{0.0, -1.0, 0.0});
+    const auto frontB = *brushB->brush().findFace(vm::vec3d{0.0, -1.0, 0.0});
+    REQUIRE(
+      fitFacesToHotspotSheet(
+        map, {{brushA, frontA}, {brushB, frontB}}, *entry, HotspotFitOptions{.forceIslandId = 1u})
+        .fittedFaces
+      == 2u);
+    REQUIRE(
+      detectHotspotFit(brushB->brush().face(frontB), entry->sheet, &map.materialManager())
+        ->islandId
+      == 1u);
+
+    deselectAll(map);
+    selectNodes(map, {brushA, brushB});
+
+    map.startTransaction("Vertex Drag", TransactionScope::LongRunning);
+    REQUIRE(
+      transformVertices(
+        map,
+        {{64, 0, 0}, {64, 64, 0}, {64, 0, 64}, {64, 64, 64}},
+        vm::translation_matrix(vm::vec3d{64, 0, 0}))
+        .success);
+    REQUIRE(
+      transformVertices(
+        map,
+        {{0, 0, 64}, {0, 64, 64}, {128, 0, 64}, {128, 64, 64}},
+        vm::translation_matrix(vm::vec3d{0, 0, 64}))
+        .success);
+
+    const auto corner = VertexHandle{vm::vec3d{128, 0, 128}};
+    map.nodeHandles().addHandles<VertexHandle>(*brushA);
+    map.nodeHandles().selectHandle<VertexHandle>(corner);
+    REQUIRE(map.nodeHandles().isHandleSelected<VertexHandle>(corner));
+
+    // Simulate a handle tool removing/re-adding handles on node swap during commit refit
+    auto conn = NotifierConnection{};
+    conn += map.nodesWillChangeNotifier.connect(
+      [&](const auto& nodes) { map.nodeHandles().removeHandles<VertexHandle>(nodes); });
+    conn += map.nodesDidChangeNotifier.connect(
+      [&](const auto& nodes) { map.nodeHandles().addHandles<VertexHandle>(nodes); });
+
+    REQUIRE(map.commitTransaction());
+
+    // Edited brushA refitted to island #2 (Big); untouched brushB kept island #1 (Small)
+    const auto afterFrontA = *brushA->brush().findFace(vm::vec3d{0.0, -1.0, 0.0});
+    const auto afterFrontB = *brushB->brush().findFace(vm::vec3d{0.0, -1.0, 0.0});
+    const auto detA =
+      detectHotspotFit(brushA->brush().face(afterFrontA), entry->sheet, &map.materialManager());
+    const auto detB =
+      detectHotspotFit(brushB->brush().face(afterFrontB), entry->sheet, &map.materialManager());
+    REQUIRE(detA.has_value());
+    REQUIRE(detB.has_value());
+    CHECK(detA->islandId == 2u);
+    CHECK(detB->islandId == 1u);
+    CHECK(map.nodeHandles().isHandleSelected<VertexHandle>(corner));
+  }
+
+  SECTION("HotspotDragCache retains pre-drag geometryId across rollback drag ticks")
+  {
+    map.editorContext().setHotspotKeepFitted(true);
+    installMaterials(map, {{"textures/metal/trim_atlas", 2048, 2048}});
+
+    auto sheet = HotspotSheet{};
+    sheet.name = "RollbackCacheSheet";
+    sheet.materials = {"textures/metal/trim_atlas"};
+    sheet.imageWidth = 2048;
+    sheet.imageHeight = 2048;
+    sheet.density = 1.0;
+    sheet.inset = 0;
+    sheet.islands = {
+      HotspotIsland{.id = 1, .x = 0, .y = 0, .width = 64, .height = 64, .name = "Small"},
+      HotspotIsland{.id = 2, .x = 64, .y = 0, .width = 128, .height = 128, .name = "Big"},
+    };
+    sheet.nextIslandId = 3u;
+
+    ScopedTempDir tempDir{"a1_7"};
+    auto& lib = map.hotspotLibrary();
+    lib.setUserRoot(tempDir.path);
+    REQUIRE(saveHotspotSheet(
+              lib,
+              sheet,
+              SaveHotspotOptions{.name = "rollback_cache", .root = HotspotRoot::User})
+              .is_success());
+    lib.rescan();
+    drainScan(lib);
+    const auto* entry = lib.defaultSheetForMaterial("textures/metal/trim_atlas");
+    REQUIRE(entry != nullptr);
+
+    auto* brush = addBoxBrush(
+      map, vm::bbox3d{{0.0, 0.0, 0.0}, {64.0, 64.0, 64.0}}, "textures/metal/trim_atlas");
+    const auto frontIdx = *brush->brush().findFace(vm::vec3d{0.0, -1.0, 0.0});
+    REQUIRE(
+      fitFacesToHotspotSheet(
+        map, {{brush, frontIdx}}, *entry, HotspotFitOptions{.forceIslandId = 1u})
+        .fittedFaces
+      == 1u);
+
+    deselectAll(map);
+    selectNodes(map, {brush});
+
+    const auto g0 = brush->brush().geometryId();
+    auto cached = std::vector<std::optional<HotspotFittedFaceRecord>>{};
+
+    map.startTransaction("Rotate Drag", TransactionScope::LongRunning);
+    REQUIRE(
+      rotateSelection(map, vm::vec3d{32, 32, 32}, vm::vec3d{0, 0, 1}, vm::to_radians(15.0)));
+    const auto g1 = brush->brush().geometryId();
+    REQUIRE(g1 != g0);
+    CHECK(map.lookupHotspotDragFits(brush, g0, cached));
+    CHECK(map.lookupHotspotDragFits(brush, g1, cached));
+
+    map.rollbackTransaction();
+    REQUIRE(brush->brush().geometryId() == g0);
+    REQUIRE(
+      rotateSelection(map, vm::vec3d{32, 32, 32}, vm::vec3d{0, 0, 1}, vm::to_radians(30.0)));
+    const auto g2 = brush->brush().geometryId();
+    REQUIRE(g2 != g0);
+    REQUIRE(g2 != g1);
+    CHECK(map.lookupHotspotDragFits(brush, g0, cached));
+    CHECK(map.lookupHotspotDragFits(brush, g2, cached));
+
+    REQUIRE(map.commitTransaction());
+    CHECK_FALSE(map.lookupHotspotDragFits(brush, g0, cached));
   }
 }
 

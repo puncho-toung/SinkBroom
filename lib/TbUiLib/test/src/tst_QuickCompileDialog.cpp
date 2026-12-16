@@ -26,6 +26,7 @@
 #include <QPushButton>
 #include <QSpinBox>
 #include <QTabWidget>
+#include <QTextDocument>
 #include <QTextEdit>
 #include <QtTest/QSignalSpy>
 
@@ -46,6 +47,7 @@
 #include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
 #include "ui/CompilationVariables.h"
+#include "ui/GameToolAutoDetect.h"
 #include "ui/MapDocument.h"
 #include "ui/QuickCompileDialog.h"
 
@@ -409,7 +411,7 @@ TEST_CASE("QuickCompileDialog")
 
     CHECK_FALSE(banner->isHidden());
     CHECK_THAT(warningLabel->text().toStdString(), ContainsSubstring("Lighting bakes"));
-    CHECK_THAT(warningLabel->text().toStdString(), ContainsSubstring("76 words"));
+    CHECK_THAT(warningLabel->text().toStdString(), ContainsSubstring("82 words"));
 
     auto startedSpy = QSignalSpy{&dialog, &QuickCompileDialog::runStarted};
     auto endedSpy = QSignalSpy{&dialog, &QuickCompileDialog::runEnded};
@@ -421,7 +423,7 @@ TEST_CASE("QuickCompileDialog")
     CHECK(endedSpy.count() == 0);
     CHECK_FALSE(dialog.running());
     CHECK_THAT(output->toPlainText().toStdString(), ContainsSubstring("Lighting bakes"));
-    CHECK_THAT(output->toPlainText().toStdString(), ContainsSubstring("76 words"));
+    CHECK_THAT(output->toPlainText().toStdString(), ContainsSubstring("82 words"));
   }
 
   SECTION("sanitizes trailing backslash on game path in CompilationVariables")
@@ -533,6 +535,117 @@ TEST_CASE("QuickCompileDialog")
     CHECK_THAT(
       output->toPlainText().toStdString(),
       ContainsSubstring("skipping game launch"));
+  }
+
+  SECTION("preserves maps/ subfolder in MAP_REL_NAME and falls back outside maps/")
+  {
+    auto env = fs::TestEnvironment{};
+    env.createDirectory("base/maps/game");
+    prefs.set(gamePathPref, env.dir());
+    prefs.saveChanges();
+
+    const auto nestedMapPath = env.dir() / "base/maps/game/mars_city1.map";
+    REQUIRE(document->map().saveAs(nestedMapPath).is_success());
+
+    const auto nestedVars = CompilationVariables{document->map(), env.dir().string()};
+    CHECK(el::interpolate(nestedVars, "${MAP_BASE_NAME}") == Result<std::string>{"mars_city1"});
+    CHECK(
+      el::interpolate(nestedVars, "${MAP_REL_NAME}")
+      == Result<std::string>{"game/mars_city1"});
+
+    const auto outsideMapPath = env.dir() / "work/standalone.map";
+    env.createDirectory("work");
+    REQUIRE(document->map().saveAs(outsideMapPath).is_success());
+
+    const auto outsideVars = CompilationVariables{document->map(), env.dir().string()};
+    CHECK(
+      el::interpolate(outsideVars, "${MAP_REL_NAME}")
+      == Result<std::string>{"standalone"});
+  }
+
+  SECTION("disables Test export at camera while dmap is off and bounds output pane")
+  {
+    auto dialog = QuickCompileDialog{appController, *document, cameraProvider};
+
+    auto* dmapEnabled = dialog.findChild<QCheckBox*>("QuickCompileDialog_DmapEnabled");
+    auto* testExport =
+      dialog.findChild<QCheckBox*>("QuickCompileDialog_LaunchTestExport");
+    auto* output = dialog.findChild<QTextEdit*>("QuickCompileDialog_Output");
+    REQUIRE(dmapEnabled != nullptr);
+    REQUIRE(testExport != nullptr);
+    REQUIRE(output != nullptr);
+
+    CHECK(testExport->isEnabled());
+    dmapEnabled->setChecked(false);
+    CHECK_FALSE(testExport->isEnabled());
+    dmapEnabled->setChecked(true);
+    CHECK(testExport->isEnabled());
+
+    CHECK_FALSE(output->isUndoRedoEnabled());
+    CHECK(output->document()->maximumBlockCount() == 50000);
+  }
+
+  SECTION("checks aasrouterbake directly in Game Path rather than the tool preference")
+  {
+    const auto routerExe = expectedToolExecutableFilename("aasrouterbake");
+    REQUIRE(routerExe.has_value());
+
+    auto env = fs::TestEnvironment{};
+    prefs.set(gamePathPref, env.dir());
+    prefs.set(rbdmapPref, std::filesystem::path{CMD_TOOL_PATH});
+    prefs.set(enginePref, std::filesystem::path{CMD_TOOL_PATH});
+    // Pointing the preference outside Game Path must NOT silence the warning (A5-7).
+    prefs.set(routerPref, std::filesystem::path{CMD_TOOL_PATH});
+    prefs.saveChanges();
+
+    auto cfg = mdl::QuickCompileConfig{};
+    cfg.dmap.enabled = false;
+    cfg.aas.enabled = true;
+    cfg.aas.command = mdl::AasCommand::RunAasRbdmap;
+    cfg.aas.routerBake = true;
+    cfg.launch.enabled = false;
+    auto logger = NullLogger{};
+    REQUIRE(
+      appController.gameManager()
+        .updateQuickCompileConfig("Doom 3 BFG", cfg, logger)
+        .is_success());
+
+    auto dialog = QuickCompileDialog{appController, *document, cameraProvider};
+    auto* banner = dialog.findChild<QFrame*>("QuickCompileDialog_WarningBanner");
+    auto* warningLabel = dialog.findChild<QLabel*>("QuickCompileDialog_WarningLabel");
+    REQUIRE(banner != nullptr);
+    REQUIRE(warningLabel != nullptr);
+
+    CHECK_FALSE(banner->isHidden());
+    CHECK_THAT(warningLabel->text().toStdString(), ContainsSubstring("aasrouterbake"));
+
+    // Placing aasrouterbake inside Game Path clears the warning even with an empty pref.
+    env.createFile(*routerExe, "");
+    prefs.set(routerPref, std::filesystem::path{});
+    prefs.saveChanges();
+
+    CHECK(banner->isHidden());
+  }
+
+  SECTION("flushPendingEdits saves uncommitted line-edit and spinbox changes")
+  {
+    auto dialog = QuickCompileDialog{appController, *document, cameraProvider};
+
+    auto* launchExtra =
+      dialog.findChild<QLineEdit*>("QuickCompileDialog_LaunchExtraSwitches");
+    auto* maxVertsSpin =
+      dialog.findChild<QSpinBox*>("QuickCompileDialog_DmapMaxSurfaceVerts");
+    REQUIRE(launchExtra != nullptr);
+    REQUIRE(maxVertsSpin != nullptr);
+
+    launchExtra->setText("+set r_fullscreen 0");
+    maxVertsSpin->stepDown();
+    CHECK(gameInfo->quickCompileConfig.launch.extraSwitches.empty());
+
+    dialog.flushPendingEdits();
+
+    CHECK(gameInfo->quickCompileConfig.launch.extraSwitches == "+set r_fullscreen 0");
+    CHECK(gameInfo->quickCompileConfig.dmap.maxSurfaceVerts == maxVertsSpin->value());
   }
 }
 

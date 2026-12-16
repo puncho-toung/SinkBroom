@@ -50,6 +50,11 @@ std::optional<UpdateDragConfig> HandleDragTrackerDelegate::modifierKeyChange(
 
 void HandleDragTrackerDelegate::mouseScroll(const InputState&, const DragState&) {}
 
+bool HandleDragTrackerDelegate::needsPickResult() const
+{
+  return true;
+}
+
 void HandleDragTrackerDelegate::setRenderOptions(
   const InputState&, render::RenderContext&) const
 {

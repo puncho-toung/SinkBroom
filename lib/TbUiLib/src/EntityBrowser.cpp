@@ -32,6 +32,7 @@
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
 #include "mdl/WorldNode.h"
+#include "prefs/Preferences.h"
 #include "ui/EntityBrowserView.h"
 #include "ui/MapDocument.h"
 #include "ui/SearchBox.h"
@@ -60,6 +61,7 @@ void EntityBrowser::reload()
       m_document.map().worldNode().entityPropertyConfig().defaultModelScaleExpression);
 
     m_view->invalidate();
+    m_view->update();
   }
 }
 
@@ -148,7 +150,10 @@ void EntityBrowser::connectObservers()
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
     prefs.preferenceDidChangeNotifier.connect([&](const auto& path) {
-      if (path == pref(m_document.map().gameInfo().gamePathPreference))
+      if (
+        path == m_document.map().gameInfo().gamePathPreference.path
+        || path == Preferences::BrowserFontSize.path
+        || path == Preferences::RendererFontPath.path)
       {
         reload();
       }

@@ -465,6 +465,8 @@ QuickCompilePlan buildQuickCompilePlan(
 
 std::string sanitizeGameDirPath(std::string_view path);
 
+std::string formatWindowsNativeArguments(const std::vector<std::string>& args);
+
 size_t countEngineCommandLineWords(std::string_view commandLine);
 
 std::vector<EngineCommandLineWordCount> findOverlongEngineCommandLines(

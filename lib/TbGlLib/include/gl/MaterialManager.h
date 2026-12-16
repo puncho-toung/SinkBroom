@@ -53,6 +53,9 @@ public:
 
   void setMaterialCollections(std::vector<MaterialCollection> collections);
 
+  Material* replaceMaterialInPlace(Material material);
+  Material* insertMaterial(Material material);
+
   void clear();
 
   const Material* material(const std::string& name) const;

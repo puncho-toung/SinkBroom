@@ -33,9 +33,12 @@ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
 #include "mdl/EntityNode.h"
 #include "mdl/EntityProperties.h"
 #include "mdl/GameEngineProfile.h"
+#include "mdl/Layer.h"
+#include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFixture.h"
 #include "mdl/Map_Nodes.h"
+#include "mdl/WorldNode.h"
 #include "ui/CatchConfig.h"
 #include "ui/CompilationContext.h"
 #include "ui/CompilationRunner.h"
@@ -240,6 +243,30 @@ TEST_CASE("CompilationRunToolTaskRunner")
 2
 str
 escaped str)"));
+  }
+
+  SECTION("argumentPassingWithEnginePunctuation")
+  {
+    auto variables = el::NullVariableStore{};
+    auto output = QTextEdit{};
+    auto outputAdapter = TextOutputAdapter{&output};
+
+    auto context = CompilationContext{map, camera, variables, outputAdapter, false};
+
+    auto task = mdl::CompilationRunTool{
+      true, CMD_TOOL_PATH, R"(--printArgs aas48+aas96 W:/Games/Doom3(BFG) bob's_crypt)", false};
+    auto runner = CompilationRunToolTaskRunner{context, task};
+
+    auto exec = ExecuteTask{runner};
+    REQUIRE(exec.executeAndWait(5000ms));
+
+    REQUIRE(exec.started);
+    REQUIRE_FALSE(exec.errored);
+    REQUIRE(exec.ended);
+
+    CHECK_THAT(output.toPlainText().toStdString(), ContainsSubstring(R"(aas48+aas96
+W:/Games/Doom3(BFG)
+bob's_crypt)"));
   }
 
 #if !defined(Q_OS_WIN)
@@ -509,6 +536,63 @@ TEST_CASE("CompilationExportMapTaskRunner")
     REQUIRE_NOTHROW(runner.execute());
 
     CHECK(!testEnvironment.fileExists("exported.map"));
+  }
+
+  SECTION("skips redundant export when target is open saved map without omitFromExport")
+  {
+    const auto savedPath = testEnvironment.dir() / "saved.map";
+    REQUIRE(map.saveAs(savedPath).is_success());
+    const auto contentBefore = testEnvironment.loadFile("saved.map");
+    REQUIRE(contentBefore.find("// Game:") != std::string::npos);
+
+    auto task = mdl::CompilationExportMap{
+      K(enabled),
+      !K(stripTbProperties),
+      std::nullopt,
+      std::nullopt,
+      "saved.map",
+    };
+
+    auto runner = CompilationExportMapTaskRunner{context, task};
+    auto exec = ExecuteTask{runner};
+    REQUIRE(exec.executeAndWait(5000ms));
+
+    CHECK(exec.started);
+    CHECK_FALSE(exec.errored);
+    CHECK(exec.ended);
+    CHECK(testEnvironment.loadFile("saved.map") == contentBefore);
+    CHECK_THAT(output.toPlainText().toStdString(), ContainsSubstring("Skipping export"));
+  }
+
+  SECTION("refuses to overwrite open map file when a layer is marked omitFromExport")
+  {
+    auto layer = mdl::Layer{"blockout"};
+    layer.setOmitFromExport(true);
+    auto* layerNode = new mdl::LayerNode{std::move(layer)};
+    addNodes(map, {{&map.worldNode(), {layerNode}}});
+
+    const auto savedPath = testEnvironment.dir() / "omit_saved.map";
+    REQUIRE(map.saveAs(savedPath).is_success());
+    const auto contentBefore = testEnvironment.loadFile("omit_saved.map");
+    REQUIRE(contentBefore.find("blockout") != std::string::npos);
+
+    auto task = mdl::CompilationExportMap{
+      K(enabled),
+      !K(stripTbProperties),
+      std::nullopt,
+      std::nullopt,
+      "omit_saved.map",
+    };
+
+    auto runner = CompilationExportMapTaskRunner{context, task};
+    auto exec = ExecuteTask{runner};
+    REQUIRE(exec.executeAndWait(5000ms));
+
+    CHECK(exec.started);
+    CHECK(exec.errored);
+    CHECK_FALSE(exec.ended);
+    CHECK(testEnvironment.loadFile("omit_saved.map") == contentBefore);
+    CHECK_THAT(output.toPlainText().toStdString(), ContainsSubstring("Refusing to overwrite"));
   }
 }
 

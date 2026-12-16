@@ -29,9 +29,12 @@
 #include "mdl/Map_NodeVisibility.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/TransactionScope.h"
 #include "mdl/VisibilityState.h"
 
 #include "kd/result.h"
+
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/matchers/catch_matchers_vector.hpp>
@@ -140,6 +143,50 @@ TEST_CASE("BrushVertexIndex")
       CHECK(cluster.brushes.size() == 2u);
       CHECK(cluster.sharedWithUnselected);
     }
+  }
+
+  SECTION("bulk LongRunning transaction suspends incremental updates and rebuilds on commit and cancel")
+  {
+    auto bulkNodes = std::vector<Node*>{};
+    bulkNodes.reserve(260u);
+    auto* firstBrush = static_cast<BrushNode*>(nullptr);
+    for (int i = 0; i < 260; ++i)
+    {
+      const auto x = static_cast<double>((i % 16) * 32);
+      const auto y = static_cast<double>((i / 16) * 32);
+      auto* brushNode = new BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, y, 128}, {x + 16, y + 16, 144}}, "m")
+        | kdl::value()};
+      if (i == 0)
+      {
+        firstBrush = brushNode;
+      }
+      bulkNodes.push_back(brushNode);
+    }
+    addNodes(map, {{&parentForNodes(map), bulkNodes}});
+    selectNodes(map, bulkNodes);
+    REQUIRE(index.isBuilt());
+
+    map.startTransaction("Bulk Drag", TransactionScope::LongRunning);
+    REQUIRE(translateSelection(map, vm::vec3d{16, 0, 0}));
+    CHECK_FALSE(index.isBuilt());
+    REQUIRE(map.commitTransaction());
+
+    CHECK(index.isBuilt());
+    CHECK(index.findBrushesAtVertex(vm::vec3d{0, 0, 128}, 0.0).empty());
+    CHECK_THAT(
+      index.findBrushesAtVertex(vm::vec3d{16, 0, 128}, 0.0),
+      UnorderedEquals(std::vector<BrushNode*>{firstBrush}));
+
+    map.startTransaction("Cancelled Bulk Drag", TransactionScope::LongRunning);
+    REQUIRE(translateSelection(map, vm::vec3d{16, 0, 0}));
+    CHECK_FALSE(index.isBuilt());
+    map.cancelTransaction();
+
+    CHECK(index.isBuilt());
+    CHECK_THAT(
+      index.findBrushesAtVertex(vm::vec3d{16, 0, 128}, 0.0),
+      UnorderedEquals(std::vector<BrushNode*>{firstBrush}));
   }
 }
 

@@ -22,6 +22,8 @@
 #include "base/NotifierConnection.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
+#include "mdl/Brush.h"
+#include "mdl/BrushNode.h"
 #include "mdl/Command.h"
 #include "mdl/CommandProcessor.h"
 #include "mdl/Hit.h"
@@ -56,9 +58,12 @@
 #include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
+#include <algorithm>
+#include <cstdint>
 #include <ranges>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace tb
@@ -96,10 +101,16 @@ protected:
 private:
   size_t m_changeCount = 0;
   size_t m_ignoreChangeNotifications = 0;
+  size_t m_commandPreSelectedHandleCount = 0;
+  size_t m_selectedHandleCountBeforeNodesChange = 0;
+  std::vector<HandleType> m_selectedHandlesBeforeNodesChange;
+  std::vector<std::pair<const mdl::BrushNode*, uint64_t>> m_nodeChangePreGeometryIds;
+  bool m_notifyingCommandHandleChange = false;
   NotifierConnection m_notifierConnection;
 
 protected:
   typename HandleType::Position m_dragHandlePosition;
+  size_t m_dragStartSelectedHandleCount = 0;
   bool m_dragging = false;
 
 protected:
@@ -274,6 +285,8 @@ public:
     return m_document.map().nodeHandles();
   }
 
+  bool isNotifyingCommandHandleChange() const { return m_notifyingCommandHandleChange; }
+
 public: // performing moves
   virtual std::tuple<vm::vec3d, vm::vec3d> handlePositionAndHitPoint(
     const std::vector<mdl::Hit>& hits) const = 0;
@@ -313,6 +326,8 @@ public: // performing moves
       notifyToolHandleSelectionChanged();
     }
 
+    m_dragStartSelectedHandleCount =
+      handleManager().template selectedHandleCount<HandleType>();
     m_document.map().startTransaction(actionName(), mdl::TransactionScope::LongRunning);
 
     m_dragHandlePosition = getHandlePosition(hits.front());
@@ -328,6 +343,13 @@ public: // performing moves
     m_document.map().commitTransaction();
     m_dragging = false;
     --m_ignoreChangeNotifications;
+    if (
+      handleManager().template selectedHandleCount<HandleType>()
+      != m_dragStartSelectedHandleCount)
+    {
+      const auto notifying = kdl::set_temp{m_notifyingCommandHandleChange};
+      notifyToolHandleSelectionChanged();
+    }
   }
 
   virtual void cancelMove()
@@ -335,6 +357,13 @@ public: // performing moves
     m_document.map().cancelTransaction();
     m_dragging = false;
     --m_ignoreChangeNotifications;
+    if (
+      handleManager().template selectedHandleCount<HandleType>()
+      != m_dragStartSelectedHandleCount)
+    {
+      const auto notifying = kdl::set_temp{m_notifyingCommandHandleChange};
+      notifyToolHandleSelectionChanged();
+    }
   }
 
   virtual bool allowAbsoluteSnapping() const
@@ -519,6 +548,7 @@ protected: // Tool interface
   bool doActivate() override
   {
     m_changeCount = 0;
+    m_document.map().clearRepeatableCommands();
     connectObservers();
 
     handleManager().template clear<HandleType>();
@@ -530,6 +560,8 @@ protected: // Tool interface
   bool doDeactivate() override
   {
     m_notifierConnection.disconnect();
+    m_selectedHandlesBeforeNodesChange.clear();
+    m_nodeChangePreGeometryIds.clear();
     handleManager().template clear<HandleType>();
     return true;
   }
@@ -579,6 +611,8 @@ private: // Observers and state management
       auto* nodeHandleCommand =
         dynamic_cast<mdl::NodeHandleCommand<HandleType>*>(&command))
     {
+      m_commandPreSelectedHandleCount =
+        handleManager().template selectedHandleCount<HandleType>();
       deselectHandles();
       removeHandles(*nodeHandleCommand);
       ++m_ignoreChangeNotifications;
@@ -594,6 +628,7 @@ private: // Observers and state management
       addHandles(*nodeHandleCommand);
       selectNewHandlePositions(*nodeHandleCommand);
       --m_ignoreChangeNotifications;
+      notifyHandleSelectionChangedByCommand();
     }
   }
 
@@ -606,23 +641,84 @@ private: // Observers and state management
       addHandles(*nodeHandleCommand);
       selectOldHandlePositions(*nodeHandleCommand);
       --m_ignoreChangeNotifications;
+      notifyHandleSelectionChangedByCommand();
+    }
+  }
+
+  /**
+   * A handle command (done, undone or redone) deselects its old handles and selects its
+   * new ones without the mapper touching the selection: a merge leaves one handle of two,
+   * an undo brings both back. Notify listeners only when the selected handle count
+   * actually changed (not on every mouse move of a drag or on commands that keep the same
+   * count), and mark the notification as command-driven so RotateTool preserves manual
+   * hinge pivots while handles remain selected.
+   */
+  void notifyHandleSelectionChangedByCommand()
+  {
+    if (
+      !m_dragging
+      && handleManager().template selectedHandleCount<HandleType>()
+           != m_commandPreSelectedHandleCount)
+    {
+      const auto notifying = kdl::set_temp{m_notifyingCommandHandleChange};
+      notifyToolHandleSelectionChanged();
     }
   }
 
   void selectionDidChange(const mdl::SelectionChange& selectionChange)
   {
+    const auto selectedCountBefore =
+      handleManager().template selectedHandleCount<HandleType>();
     addHandles(selectionChange.selectedNodes);
     removeHandles(selectionChange.deselectedNodes);
+    if (
+      handleManager().template selectedHandleCount<HandleType>() != selectedCountBefore)
+    {
+      notifyToolHandleSelectionChanged();
+    }
   }
 
   void nodesWillChange(const std::vector<mdl::Node*>& nodes)
   {
     if (m_ignoreChangeNotifications == 0u)
     {
-      const auto selectedNodes =
+      m_selectedHandleCountBeforeNodesChange =
+        handleManager().template selectedHandleCount<HandleType>();
+      m_selectedHandlesBeforeNodesChange.clear();
+      m_nodeChangePreGeometryIds.clear();
+      const auto changedSelectedNodes =
         nodes | std::views::filter([](const auto* node) { return node->selected(); })
         | kdl::ranges::to<std::vector>();
-      removeHandles(selectedNodes);
+      if (m_selectedHandleCountBeforeNodesChange > 0u && !changedSelectedNodes.empty())
+      {
+        bool allBrushesWithGeometryId = true;
+        m_nodeChangePreGeometryIds.reserve(changedSelectedNodes.size());
+        for (const auto* node : changedSelectedNodes)
+        {
+          if (
+            const auto* brushNode = dynamic_cast<const mdl::BrushNode*>(node);
+            brushNode && brushNode->brush().geometryId() != 0u)
+          {
+            m_nodeChangePreGeometryIds.emplace_back(
+              brushNode, brushNode->brush().geometryId());
+          }
+          else
+          {
+            allBrushesWithGeometryId = false;
+            break;
+          }
+        }
+        if (allBrushesWithGeometryId)
+        {
+          m_selectedHandlesBeforeNodesChange =
+            handleManager().template selectedHandles<HandleType>();
+        }
+        else
+        {
+          m_nodeChangePreGeometryIds.clear();
+        }
+      }
+      removeHandles(changedSelectedNodes);
     }
   }
 
@@ -630,10 +726,33 @@ private: // Observers and state management
   {
     if (m_ignoreChangeNotifications == 0u)
     {
-      const auto selectedNodes =
+      const auto changedSelectedNodes =
         nodes | std::views::filter([](const auto* node) { return node->selected(); })
         | kdl::ranges::to<std::vector>();
-      addHandles(selectedNodes);
+      addHandles(changedSelectedNodes);
+      if (
+        !m_selectedHandlesBeforeNodesChange.empty()
+        && !m_nodeChangePreGeometryIds.empty()
+        && std::ranges::all_of(m_nodeChangePreGeometryIds, [](const auto& pair) {
+             return pair.first->brush().geometryId() == pair.second;
+           }))
+      {
+        for (const auto& handle : m_selectedHandlesBeforeNodesChange)
+        {
+          if (handleManager().template containsHandle<HandleType>(handle))
+          {
+            handleManager().template selectHandle<HandleType>(handle);
+          }
+        }
+      }
+      m_selectedHandlesBeforeNodesChange.clear();
+      m_nodeChangePreGeometryIds.clear();
+      if (
+        handleManager().template selectedHandleCount<HandleType>()
+        != m_selectedHandleCountBeforeNodesChange)
+      {
+        notifyToolHandleSelectionChanged();
+      }
     }
   }
 

@@ -46,7 +46,8 @@ protected:
 public:
   bool canDoCsgConvexMerge() const
   {
-    return this->handleManager().template selectedHandleCount<HandleType>() > 1;
+    return !this->m_dragging
+           && this->handleManager().template selectedHandleCount<HandleType>() > 1;
   }
 
   void csgConvexMerge()

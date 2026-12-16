@@ -847,6 +847,85 @@ TEST_CASE("MaterialAssembler.sharedMtrFileSaveMoveAndMultiDeclLoad")
   CHECK(blockedRes.is_error());
   CHECK(std::filesystem::is_directory(blockedPath));
   CHECK_FALSE(std::filesystem::exists(matDir / "blocked.mtr.tmp"));
+
+  // 6. Renaming a loaded material while changing its .mtr file does not delete an
+  // unrelated sibling declaration with the new name in the source file
+  const auto cryptWallsPath = matDir / "crypt_walls.mtr";
+  const auto initialCryptWallsText = std::string{
+    "textures/crypt/stone_a\n"
+    "{\n"
+    "  stone\n"
+    "  basecolormap textures/wall/stone\n"
+    "}\n"
+    "\n"
+    "textures/crypt/stone_b\n"
+    "{\n"
+    "  metal\n"
+    "  basecolormap textures/wall/stone\n"
+    "}\n"};
+  {
+    auto out = std::ofstream{cryptWallsPath, std::ios::binary};
+    out << initialCryptWallsText;
+  }
+
+  const auto loadARes =
+    loadAssembledMaterialFromMtr(modDir.path, cryptWallsPath, "textures/crypt/stone_a");
+  REQUIRE(loadARes.is_success());
+  CHECK(loadARes.value().spec.loadedDeclPath == "textures/crypt/stone_a");
+
+  auto renamedSpec = loadARes.value().spec;
+  renamedSpec.name = "stone_b";
+  const auto saveRenamedRes =
+    saveAssembledMaterial(modDir.path, renamedSpec, loadARes.value().images, "dungeon.mtr");
+  REQUIRE(saveRenamedRes.is_success());
+  CHECK(saveRenamedRes.value().mtrPath == matDir / "dungeon.mtr");
+  CHECK_FALSE(saveRenamedRes.value().movedFromMtrPath.has_value());
+  CHECK(readAll(cryptWallsPath) == initialCryptWallsText);
+  CHECK(
+    listMaterialDeclNames(readAll(cryptWallsPath))
+    == std::vector<std::string>{"textures/crypt/stone_a", "textures/crypt/stone_b"});
+  CHECK(
+    listMaterialDeclNames(readAll(matDir / "dungeon.mtr"))
+    == std::vector<std::string>{"textures/crypt/stone_b"});
+
+  // 7. Refuses to append into a .mtr file ending in an unterminated '{' block or
+  // unclosed '/*' block comment, leaving the file untouched
+  const auto unterminatedBracePath = matDir / "unterminated_brace.mtr";
+  const auto unterminatedBraceText = std::string{
+    "textures/broken/open\n"
+    "{\n"
+    "  diffusemap textures/broken/open\n"};
+  {
+    auto out = std::ofstream{unterminatedBracePath, std::ios::binary};
+    out << unterminatedBraceText;
+  }
+  CHECK(saveAssembledMaterial(modDir.path, spec, images, "unterminated_brace.mtr").is_error());
+  CHECK(readAll(unterminatedBracePath) == unterminatedBraceText);
+  CHECK_FALSE(std::filesystem::exists(matDir / "unterminated_brace.mtr.tmp"));
+
+  const auto unclosedCommentPath = matDir / "unclosed_comment.mtr";
+  const auto unclosedCommentText = std::string{
+    "textures/ok/wall\n"
+    "{\n"
+    "  diffusemap textures/ok/wall\n"
+    "}\n"
+    "/* unclosed trailing comment\n"};
+  {
+    auto out = std::ofstream{unclosedCommentPath, std::ios::binary};
+    out << unclosedCommentText;
+  }
+  CHECK(saveAssembledMaterial(modDir.path, spec, images, "unclosed_comment.mtr").is_error());
+  CHECK(readAll(unclosedCommentPath) == unclosedCommentText);
+  CHECK_FALSE(std::filesystem::exists(matDir / "unclosed_comment.mtr.tmp"));
+
+  const auto slashStarSlashPath = matDir / "slash_star_slash.mtr";
+  const auto slashStarSlashText = std::string{"/*/"};
+  {
+    auto out = std::ofstream{slashStarSlashPath, std::ios::binary};
+    out << slashStarSlashText;
+  }
+  CHECK(saveAssembledMaterial(modDir.path, spec, images, "slash_star_slash.mtr").is_error());
+  CHECK(readAll(slashStarSlashPath) == slashStarSlashText);
 }
 
 TEST_CASE("MaterialAssembler.outsideModMtrAndNonTexturesDecl")
@@ -1086,6 +1165,53 @@ TEST_CASE("MaterialAssembler.canonicalDeclNamesAndQuotedTokens")
     CHECK(loadExt.value().spec.name == "stone");
     CHECK(loadExt.value().images.hasSlot(MaterialComponentSlot::BaseColor));
   }
+}
+
+TEST_CASE("MaterialAssembler.loadFromBaseMtrFallsBackToMtrRootForImages")
+{
+  auto rootDir = TempDirGuard{"mod_fallback"};
+  const auto baseRoot = rootDir.path / "base";
+  const auto modRoot = rootDir.path / "mymod";
+  std::filesystem::create_directories(baseRoot / "materials");
+  std::filesystem::create_directories(modRoot / "materials");
+
+  auto spec = MaterialAssemblerSpec{};
+  spec.name = "cliff_a";
+  spec.folder = "rock";
+  spec.workflow = MaterialWorkflowMode::PbrRmao;
+
+  auto images = MaterialAssemblerImages{};
+  images.setSlotImage(MaterialComponentSlot::BaseColor, makeSolid(4, 4, 80, 90, 100));
+
+  const auto saveRes = saveAssembledMaterial(baseRoot, spec, images, "rock.mtr");
+  REQUIRE(saveRes.is_success());
+  const auto baseMtrPath = saveRes.value().mtrPath;
+  const auto baseTexPath = baseRoot / "textures" / "rock" / "cliff_a.png";
+  REQUIRE(std::filesystem::is_regular_file(baseTexPath));
+
+  // Loading base/materials/rock.mtr while modRoot is mymod/ falls back to base/ for images
+  const auto fallbackLoad =
+    loadAssembledMaterialFromMtr(modRoot, baseMtrPath, "textures/rock/cliff_a");
+  REQUIRE(fallbackLoad.is_success());
+  CHECK(fallbackLoad.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+  CHECK(
+    fallbackLoad.value().spec.sourcePaths[static_cast<size_t>(
+      MaterialComponentSlot::BaseColor)]
+    == baseTexPath);
+
+  // If mymod/ overrides the texture, modRoot still wins over the fallback root
+  const auto modTexPath = modRoot / "textures" / "rock" / "cliff_a.png";
+  std::filesystem::create_directories(modTexPath.parent_path());
+  REQUIRE(img::savePng(makeSolid(4, 4, 200, 10, 10), modTexPath).is_success());
+
+  const auto overrideLoad =
+    loadAssembledMaterialFromMtr(modRoot, baseMtrPath, "textures/rock/cliff_a");
+  REQUIRE(overrideLoad.is_success());
+  CHECK(overrideLoad.value().images.hasSlot(MaterialComponentSlot::BaseColor));
+  CHECK(
+    overrideLoad.value().spec.sourcePaths[static_cast<size_t>(
+      MaterialComponentSlot::BaseColor)]
+    == modTexPath);
 }
 
 } // namespace tb::mdl

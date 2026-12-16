@@ -2,6 +2,7 @@ add_executable(TbMdlLibTest)
 EMBED_UTF8_MANIFEST(TbMdlLibTest)
 
 target_sources(TbMdlLibTest PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ArchShapes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AssetLoadingBenchmark.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AssetUtils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_AsyncSaveAndCache.cpp
@@ -107,6 +108,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MapFormat.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MapHeader.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MaterialAssembler.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MaterialKeywords.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MaterialUtils.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ModelDefinition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ModelUtils.cpp
@@ -145,6 +147,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Quake3ShaderParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QuickCompileConfig.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Selection.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_StairShapes.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Tagging.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Transaction.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_UpdateBrushFaceAttributes.cpp

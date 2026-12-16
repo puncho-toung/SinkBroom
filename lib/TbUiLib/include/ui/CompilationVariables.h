@@ -38,6 +38,7 @@ namespace CompilationVariableNames
 inline const std::string WORK_DIR_PATH = "WORK_DIR_PATH";
 inline const std::string MAP_DIR_PATH = "MAP_DIR_PATH";
 inline const std::string MAP_BASE_NAME = "MAP_BASE_NAME";
+inline const std::string MAP_REL_NAME = "MAP_REL_NAME";
 inline const std::string MAP_FULL_NAME = "MAP_FULL_NAME";
 inline const std::string CPU_COUNT = "CPU_COUNT";
 inline const std::string GAME_DIR_PATH = "GAME_DIR_PATH";

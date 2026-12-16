@@ -26,6 +26,7 @@
 
 #include "el/Interpolate.h"
 #include "mdl/GameEngineProfile.h"
+#include "mdl/QuickCompileConfig.h"
 #include "ui/QPathUtils.h"
 
 #include "kd/cmd_utils.h"
@@ -40,14 +41,8 @@ namespace
 auto arguments(const mdl::GameEngineProfile& profile, const el::VariableStore& variables)
 {
   return el::interpolate(variables, profile.parameterSpec)
-         | kdl::transform([](const auto parameters) {
-             auto result = QStringList{};
-             for (const auto& parameter : kdl::cmd_parse_args(parameters))
-             {
-               result.push_back(QString::fromStdString(parameter));
-             }
-             return result;
-           });
+         | kdl::transform(
+           [](const auto& parameters) { return kdl::cmd_parse_args(parameters); });
 }
 
 } // namespace
@@ -58,7 +53,7 @@ Result<void> launchGameEngineProfile(
   const std::optional<std::filesystem::path>& logFilePath)
 {
   const auto workDir = pathAsQString(profile.path.parent_path());
-  return arguments(profile, variables) | kdl::and_then([&](const auto& engineArguments) {
+  return arguments(profile, variables) | kdl::and_then([&](const auto& engineArgStrings) {
            auto process = QProcess{};
            process.setWorkingDirectory(workDir);
 
@@ -67,6 +62,17 @@ Result<void> launchGameEngineProfile(
              const auto qLogFilePath = pathAsQString(*logFilePath);
              process.setStandardOutputFile(qLogFilePath);
              process.setStandardErrorFile(qLogFilePath);
+           }
+
+#if defined(Q_OS_WIN)
+           process.setProgram(pathAsQString(profile.path));
+           process.setNativeArguments(
+             QString::fromStdString(mdl::formatWindowsNativeArguments(engineArgStrings)));
+#else
+           auto engineArguments = QStringList{};
+           for (const auto& parameter : engineArgStrings)
+           {
+             engineArguments.push_back(QString::fromStdString(parameter));
            }
 
            constexpr auto isMacOs =
@@ -92,6 +98,7 @@ Result<void> launchGameEngineProfile(
              process.setProgram(pathAsQString(profile.path));
              process.setArguments(engineArguments);
            }
+#endif
 
            if (!process.startDetached())
            {

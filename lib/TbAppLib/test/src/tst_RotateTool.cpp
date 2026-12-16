@@ -54,6 +54,7 @@
 #include "ui/RotateTool.h"
 #include "ui/RotateToolController.h"
 #include "ui/ToolController.h"
+#include "ui/VertexTool.h"
 
 #include "kd/result.h"
 
@@ -66,6 +67,7 @@
 #include "vm/segment.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -810,6 +812,145 @@ TEST_CASE("RotateTool")
     CHECK(busyTransitions.empty());
     CHECK(brushNode->logicalBounds().min == vm::approx{originalBounds.min});
     CHECK(brushNode->logicalBounds().max == vm::approx{originalBounds.max});
+  }
+
+  SECTION("Direct VertexTool drag updates RotateTool center and hides widget during external transaction")
+  {
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    auto vertexTool = VertexTool{document};
+    REQUIRE(vertexTool.activate());
+    auto conn = NotifierConnection{};
+    conn += vertexTool.toolHandleSelectionChangedNotifier.connect([&](Tool&) {
+      tool.onComponentSelectionChanged(!vertexTool.isNotifyingCommandHandleChange());
+    });
+    tool.setComponentMode(RotateTool::ComponentMode::Vertex);
+
+    const auto corner = mdl::VertexHandle{vm::vec3d{64, 64, 64}};
+    const auto hit =
+      mdl::Hit{mdl::VertexHandle::HandleHitType, 0.0, corner.position, corner};
+    REQUIRE(vertexTool.select({hit}, false));
+    CHECK(tool.hasVisibleHandle());
+    CHECK(tool.rotationCenter() == vm::approx{vm::vec3d{64, 64, 64}});
+    CHECK_FALSE(tool.isExternalTransactionActive());
+
+    REQUIRE(vertexTool.startMove({hit}));
+    CHECK(tool.isExternalTransactionActive());
+    CHECK(vertexTool.move(vm::vec3d{16, 0, 0}) == VertexTool::MoveResult::Continue);
+    vertexTool.endMove();
+
+    CHECK_FALSE(tool.isExternalTransactionActive());
+    CHECK(tool.rotationCenter() == vm::approx{vm::vec3d{80, 64, 64}});
+
+    vertexTool.deactivate();
+  }
+
+  SECTION("commitRotation and commitTranslate mark default pivot dirty and report used center")
+  {
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* tetraNode = new mdl::BrushNode{
+      builder.createBrush(
+        std::vector<vm::vec3d>{{0, 0, 0}, {60, 0, 0}, {0, 60, 0}, {0, 0, 60}},
+        "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {tetraNode}}});
+    selectNodes(map, {tetraNode});
+
+    auto usedCenters = std::vector<vm::vec3d>{};
+    auto conn = NotifierConnection{};
+    conn += tool.rotationCenterWasUsedNotifier.connect(
+      [&](const auto& c) { usedCenters.push_back(c); });
+
+    const auto wasSnapping = map.grid().snap();
+    struct RestoreSnap
+    {
+      mdl::Grid& grid;
+      bool snap;
+      ~RestoreSnap()
+      {
+        if (grid.snap() != snap)
+        {
+          grid.toggleSnap();
+        }
+      }
+    } restoreSnap{map.grid(), wasSnapping};
+
+    if (map.grid().snap())
+    {
+      map.grid().toggleSnap();
+    }
+    tool.resetRotationCenter();
+    REQUIRE(tool.rotationCenter() == vm::approx{vm::vec3d{15, 15, 15}});
+
+    tool.beginRotation();
+    CHECK(tool.applyRotation({15, 15, 15}, {0, 0, 1}, vm::Cd::half_pi()));
+    tool.commitRotation();
+
+    REQUIRE(usedCenters.size() == 1u);
+    CHECK(usedCenters.front() == vm::approx{vm::vec3d{15, 15, 15}});
+    CHECK(tool.hasPendingCenterUpdate());
+    CHECK(tool.rotationCenter() == vm::approx{vm::vec3d{15, 15, 15}});
+
+    tool.beginTranslate();
+    CHECK(tool.applyTranslate({10, 0, 0}) == DragStatus::Continue);
+    tool.commitTranslate();
+
+    CHECK(tool.hasPendingCenterUpdate());
+    CHECK(tool.rotationCenter() == vm::approx{vm::vec3d{25, 15, 15}});
+  }
+
+  SECTION("RotateToolController3D drag trackers do not require per-move pick results")
+  {
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "material")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+    tool.resetRotationCenter();
+
+    auto controller3D = RotateToolController3D{tool};
+    const auto camPos = vm::vec3f{0.0f, -256.0f, 128.0f};
+    const auto cam3D = gl::PerspectiveCamera{
+      90.0f,
+      1.0f,
+      1000.0f,
+      gl::Camera::Viewport{0, 0, 1024, 768},
+      camPos,
+      vm::normalize(vm::vec3f{32.0f, 32.0f, 32.0f} - camPos),
+      vm::vec3f{0.0f, 0.0f, 1.0f}};
+    const auto ray3D = vm::ray3d{
+      vm::vec3d{camPos}, vm::normalize(vm::vec3d{32, 32, 32} - vm::vec3d{camPos})};
+
+    const auto makeState = [&](const RotateHandle::HitArea area, const vm::vec3d& hitPt) {
+      auto inputState = InputState{0.0f, 0.0f};
+      inputState.mouseDown(MouseButtons::Left);
+      inputState.setPickRequest(PickRequest{ray3D, cam3D});
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(mdl::Hit{RotateHandle::HandleHitType, 10.0, hitPt, area});
+      inputState.setPickResult(std::move(pickResult));
+      return inputState;
+    };
+
+    for (const auto& [area, hitPt] : std::vector<std::pair<RotateHandle::HitArea, vm::vec3d>>{
+           {RotateHandle::HitArea::Center, {32, 32, 32}},
+           {RotateHandle::HitArea::ZAxis, {48, 32, 32}},
+           {RotateHandle::HitArea::TranslateX, {64, 32, 32}},
+         })
+    {
+      auto tracker = controller3D.acceptMouseDrag(makeState(area, hitPt));
+      REQUIRE(tracker != nullptr);
+      CHECK_FALSE(tracker->needsPickResult());
+      tracker->cancel();
+    }
   }
 }
 

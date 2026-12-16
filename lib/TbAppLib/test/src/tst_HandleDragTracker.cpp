@@ -53,6 +53,7 @@ struct TestDelegateData
   std::optional<UpdateDragConfig> updateDragConfigToReturn;
 
   std::vector<DragState> mouseScrollArguments;
+  bool needsPickResultToReturn = true;
 
   explicit TestDelegateData(HandlePositionProposer i_initialGetHandlePositionToReturn)
     : initialGetHandlePositionToReturn{std::move(i_initialGetHandlePositionToReturn)}
@@ -108,6 +109,8 @@ struct TestDelegate : public HandleDragTrackerDelegate
   {
     data.mouseScrollArguments.emplace_back(dragState);
   }
+
+  bool needsPickResult() const override { return data.needsPickResultToReturn; }
 };
 
 auto makeHandleTracker(
@@ -282,6 +285,9 @@ TEST_CASE("HandleDragTracker")
         })};
 
       auto tracker = makeHandleTracker(data, initialHandlePosition, initialHitPoint);
+
+      CHECK(
+        tracker.needsPickResult());
 
       WHEN("drag is called for the first time")
       {
@@ -753,6 +759,15 @@ TEST_CASE("DragHandleSnapper")
         DragState{initialHandlePosition, vm::vec3d{0, 0, 0}, vm::vec3d{0, 0, 0}},
         proposedHandlePosition)
       == vm::approx{radius * expectedHandlePosition});
+  }
+
+  SECTION("needsPickResult forwards delegate preference")
+  {
+    auto data = TestDelegateData{makeHandlePositionProposer(
+      [](const auto&) { return vm::vec3d{0, 0, 0}; }, makeIdentityHandleSnapper())};
+    data.needsPickResultToReturn = false;
+    auto tracker = makeHandleTracker(data, vm::vec3d{0, 0, 0}, vm::vec3d{0, 0, 0});
+    CHECK_FALSE(tracker.needsPickResult());
   }
 }
 

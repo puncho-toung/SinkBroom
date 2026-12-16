@@ -31,7 +31,10 @@
 #include "mdl/GameInfo.h"
 #include "mdl/HotspotLibrary.h"
 #include "mdl/Map.h"
+#include "mdl/Map_Nodes.h"
 #include "mdl/Node.h"
+#include "mdl/NodeHandleManager.h"
+#include "mdl/NodeHandles.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PatchUv.h"
 #include "mdl/Selection.h"
@@ -461,18 +464,44 @@ HotspotFitReport fitFacesToHotspotSheet(
     return report;
   }
 
-  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
-  newNodes.reserve(brushes.size());
-  for (auto& [brushNode, brush] : brushes)
+  auto touchedNodes = std::vector<Node*>{};
+  touchedNodes.reserve(brushes.size());
+  for (const auto& brushEntry : brushes)
   {
-    newNodes.emplace_back(brushNode, NodeContents{std::move(brush)});
+    touchedNodes.push_back(brushEntry.first);
+  }
+  auto changedLinkedGroups = collectContainingGroups(touchedNodes);
+
+  bool applied = false;
+  if (effectiveOptions.strokeId != 0u)
+  {
+    auto updatedBrushes = std::vector<std::pair<BrushNode*, Brush>>{};
+    updatedBrushes.reserve(brushes.size());
+    for (auto& brushEntry : brushes)
+    {
+      updatedBrushes.emplace_back(brushEntry.first, std::move(brushEntry.second));
+    }
+    applied = applyGeometryStrokeStep(
+      map,
+      commandName,
+      effectiveOptions.strokeId,
+      std::move(updatedBrushes),
+      {},
+      std::move(changedLinkedGroups));
+  }
+  else
+  {
+    auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+    newNodes.reserve(brushes.size());
+    for (auto& brushEntry : brushes)
+    {
+      newNodes.emplace_back(brushEntry.first, NodeContents{std::move(brushEntry.second)});
+    }
+    applied = updateNodeContents(
+      map, std::move(commandName), std::move(newNodes), std::move(changedLinkedGroups));
   }
 
-  auto changedLinkedGroups = collectContainingGroups(
-    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
-
-  if (!updateNodeContents(
-        map, std::move(commandName), std::move(newNodes), std::move(changedLinkedGroups)))
+  if (!applied)
   {
     report.fittedFaces = 0u;
     report.unmatchedFaces = 0u;
@@ -516,8 +545,8 @@ HotspotFitReport fitPatchesToHotspotSheet(
     effectiveOptions.applicationSalt = map.hotspotSessionState().advanceApplicationCounter();
   }
 
-  auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
-  newNodes.reserve(patches.size());
+  auto updatedPatches = std::vector<std::pair<PatchNode*, BezierPatch>>{};
+  updatedPatches.reserve(patches.size());
 
   bool loggedDisabledWarning = false;
   bool loggedUnloadedWarning = false;
@@ -550,7 +579,7 @@ HotspotFitReport fitPatchesToHotspotSheet(
       {
         lastAppliedIslandId = fitRes.choice->islandId;
       }
-      newNodes.emplace_back(patchNode, NodeContents{std::move(patchCopy)});
+      updatedPatches.emplace_back(patchNode, std::move(patchCopy));
       if (!fitRes.withinTolerance)
       {
         ++report.unmatchedPatches;
@@ -589,15 +618,43 @@ HotspotFitReport fitPatchesToHotspotSheet(
     }
   }
 
-  if (newNodes.empty())
+  if (updatedPatches.empty())
   {
     return report;
   }
 
-  auto changedLinkedGroups = collectContainingGroups(
-    newNodes | std::views::keys | kdl::ranges::to<std::vector>());
-  if (!updateNodeContents(
-        map, std::move(commandName), std::move(newNodes), std::move(changedLinkedGroups)))
+  auto touchedNodes = std::vector<Node*>{};
+  touchedNodes.reserve(updatedPatches.size());
+  for (const auto& patchEntry : updatedPatches)
+  {
+    touchedNodes.push_back(patchEntry.first);
+  }
+  auto changedLinkedGroups = collectContainingGroups(touchedNodes);
+
+  bool applied = false;
+  if (effectiveOptions.strokeId != 0u)
+  {
+    applied = applyGeometryStrokeStep(
+      map,
+      commandName,
+      effectiveOptions.strokeId,
+      {},
+      std::move(updatedPatches),
+      std::move(changedLinkedGroups));
+  }
+  else
+  {
+    auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
+    newNodes.reserve(updatedPatches.size());
+    for (auto& patchEntry : updatedPatches)
+    {
+      newNodes.emplace_back(patchEntry.first, NodeContents{std::move(patchEntry.second)});
+    }
+    applied = updateNodeContents(
+      map, std::move(commandName), std::move(newNodes), std::move(changedLinkedGroups));
+  }
+
+  if (!applied)
   {
     report.fittedPatches = 0u;
     report.unmatchedPatches = 0u;
@@ -1203,34 +1260,27 @@ HotspotFitReport refitChangedSheetFaces(
     map, editableFaces, entry, {}, "Update Faces for Changed Hotspot Sheet");
 }
 
-HotspotFitReport refitSelectedHotspotFittedFaces(Map& map)
+namespace
+{
+
+HotspotFitReport refitHotspotFittedFacesImpl(
+  Map& map, const std::unordered_set<BrushNode*>& brushes)
 {
   auto report = HotspotFitReport{};
-  if (!map.editorContext().hotspotKeepFitted() || map.hotspotLibrary().entries().empty())
-  {
-    return report;
-  }
-
-  auto selectedBrushes = std::unordered_set<BrushNode*>{};
-  for (auto* b : map.selection().allBrushes())
-  {
-    selectedBrushes.insert(b);
-  }
-  for (const auto& fh : map.selection().brushFaces)
-  {
-    if (fh.node())
-    {
-      selectedBrushes.insert(fh.node());
-    }
-  }
-  if (selectedBrushes.empty())
+  if (
+    !map.editorContext().hotspotKeepFitted() || map.hotspotLibrary().entries().empty()
+    || brushes.empty())
   {
     return report;
   }
 
   auto newNodes = std::vector<std::pair<Node*, NodeContents>>{};
-  for (auto* brushNode : selectedBrushes)
+  for (auto* brushNode : brushes)
   {
+    if (!brushNode)
+    {
+      continue;
+    }
     const auto beforeFits = captureBrushHotspotFits(map, brushNode->brush());
     if (!hasAnyCapturedHotspotFits(beforeFits))
     {
@@ -1252,6 +1302,17 @@ HotspotFitReport refitSelectedHotspotFittedFaces(Map& map)
     return report;
   }
 
+  auto& handles = map.nodeHandles();
+  const auto selectedVertices = handles.anyHandleSelected<VertexHandle>()
+                                  ? handles.selectedHandles<VertexHandle>()
+                                  : std::vector<VertexHandle>{};
+  const auto selectedEdges = handles.anyHandleSelected<EdgeHandle>()
+                               ? handles.selectedHandles<EdgeHandle>()
+                               : std::vector<EdgeHandle>{};
+  const auto selectedFaces = handles.anyHandleSelected<FaceHandle>()
+                               ? handles.selectedHandles<FaceHandle>()
+                               : std::vector<FaceHandle>{};
+
   auto changedLinkedGroups = collectContainingGroups(
     newNodes | std::views::keys | kdl::ranges::to<std::vector>());
   if (!updateNodeContents(
@@ -1259,7 +1320,67 @@ HotspotFitReport refitSelectedHotspotFittedFaces(Map& map)
   {
     report.fittedFaces = 0u;
   }
+
+  for (const auto& h : selectedVertices)
+  {
+    if (handles.containsHandle<VertexHandle>(h))
+    {
+      handles.selectHandle<VertexHandle>(h);
+    }
+  }
+  for (const auto& h : selectedEdges)
+  {
+    if (handles.containsHandle<EdgeHandle>(h))
+    {
+      handles.selectHandle<EdgeHandle>(h);
+    }
+  }
+  for (const auto& h : selectedFaces)
+  {
+    if (handles.containsHandle<FaceHandle>(h))
+    {
+      handles.selectHandle<FaceHandle>(h);
+    }
+  }
+
   return report;
+}
+
+} // namespace
+
+HotspotFitReport refitSelectedHotspotFittedFaces(Map& map)
+{
+  if (!map.editorContext().hotspotKeepFitted() || map.hotspotLibrary().entries().empty())
+  {
+    return HotspotFitReport{};
+  }
+
+  auto selectedBrushes = std::unordered_set<BrushNode*>{};
+  for (auto* b : map.selection().allBrushes())
+  {
+    selectedBrushes.insert(b);
+  }
+  for (const auto& fh : map.selection().brushFaces)
+  {
+    if (fh.node())
+    {
+      selectedBrushes.insert(fh.node());
+    }
+  }
+  return refitHotspotFittedFacesImpl(map, selectedBrushes);
+}
+
+HotspotFitReport refitHotspotFittedFaces(Map& map, const std::vector<BrushNode*>& brushes)
+{
+  if (
+    !map.editorContext().hotspotKeepFitted() || map.hotspotLibrary().entries().empty()
+    || brushes.empty())
+  {
+    return HotspotFitReport{};
+  }
+
+  auto brushSet = std::unordered_set<BrushNode*>{brushes.begin(), brushes.end()};
+  return refitHotspotFittedFacesImpl(map, brushSet);
 }
 
 bool isFaceHotspotFitted(const Map& map, const BrushFace& face)

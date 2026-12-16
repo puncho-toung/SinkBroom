@@ -74,6 +74,14 @@ TEST_CASE("TextOutputAdapter")
     adapter << "abc\rABC\nline 2";
     CHECK(textEdit.toPlainText() == "ABC\nline 2");
   }
+  SECTION("empty string and multi-line chunk with edit block")
+  {
+    adapter << "";
+    CHECK(textEdit.toPlainText().isEmpty());
+
+    adapter << "line 1\r\nline 2\nprogress 10%\rprogress 50%\nline 4";
+    CHECK(textEdit.toPlainText() == "line 1\nline 2\nprogress 50%\nline 4");
+  }
 }
 
 } // namespace tb::ui

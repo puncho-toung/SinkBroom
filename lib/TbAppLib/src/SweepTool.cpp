@@ -87,23 +87,25 @@ bool segmentsMatch(const vm::segment3d& lhs, const vm::segment3d& rhs)
              && vm::is_equal(lhs.end(), rhs.start(), Eps));
 }
 
-bool rayCouldHitBounds(
+std::optional<double> rayCouldHitBoundsDist(
   const vm::ray3d& pickRay,
   const gl::Camera& camera,
   const vm::bbox3d& bounds,
   const double handleRadius)
 {
-  const auto center = bounds.center();
-  const auto halfDiag = vm::length(bounds.size()) * 0.5;
-  const auto farPoint =
-    vm::vec3f{center} + camera.direction() * static_cast<float>(halfDiag);
-  const auto maxScale = std::max(
-    static_cast<double>(camera.perspectiveScalingFactor(vm::vec3f{center})),
-    static_cast<double>(camera.perspectiveScalingFactor(farPoint)));
+  const auto& camDir = camera.direction();
+  const auto farCorner = vm::vec3f{
+    static_cast<float>(camDir.x() >= 0.0f ? bounds.max.x() : bounds.min.x()),
+    static_cast<float>(camDir.y() >= 0.0f ? bounds.max.y() : bounds.min.y()),
+    static_cast<float>(camDir.z() >= 0.0f ? bounds.max.z() : bounds.min.z())};
+  const auto maxScale = static_cast<double>(camera.perspectiveScalingFactor(farCorner));
   const auto pad = std::max(4.0, 2.5 * handleRadius * std::max(0.0, maxScale));
   const auto expanded = bounds.expand(pad);
-  return expanded.contains(pickRay.origin)
-         || vm::intersect_ray_bbox(pickRay, expanded).has_value();
+  if (expanded.contains(pickRay.origin))
+  {
+    return 0.0;
+  }
+  return vm::intersect_ray_bbox(pickRay, expanded);
 }
 
 std::optional<double> pickSegmentWith2DFallback(
@@ -266,6 +268,7 @@ bool SweepTool::doActivate()
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
+  m_dragRollAngle = 0.0;
   m_dragSourceBrush = nullptr;
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
@@ -284,6 +287,7 @@ bool SweepTool::doDeactivate()
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
+  m_dragRollAngle = 0.0;
   m_dragSourceBrush = nullptr;
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
@@ -543,21 +547,29 @@ void SweepTool::clearSelection()
 std::optional<mdl::Hit> SweepTool::pickEdge(
   const vm::ray3d& pickRay, const gl::Camera& camera, const double handleRadius) const
 {
+  constexpr size_t SpatialPickThreshold = 64u;
+
   const auto& map = m_document.map();
   const auto& selection = map.selection();
 
   std::optional<mdl::Hit> bestHit;
   double bestRayDist = std::numeric_limits<double>::max();
 
-  for (auto* brushNode : selection.brushes)
-  {
+  const auto boundsPredicate = [&](const vm::bbox3d& bounds) {
+    const auto hitDist = rayCouldHitBoundsDist(pickRay, camera, bounds, handleRadius);
+    return hitDist.has_value()
+           && (bestRayDist == std::numeric_limits<double>::max()
+               || *hitDist <= bestRayDist + 1.0);
+  };
+
+  const auto testBrush = [&](mdl::BrushNode* brushNode) {
     if (!brushNode || brushNode->locked() || !map.editorContext().visible(*brushNode))
     {
-      continue;
+      return;
     }
-    if (!rayCouldHitBounds(pickRay, camera, brushNode->logicalBounds(), handleRadius))
+    if (!boundsPredicate(brushNode->logicalBounds()))
     {
-      continue;
+      return;
     }
 
     for (const auto* edge : brushNode->brush().edges())
@@ -578,6 +590,27 @@ std::optional<mdl::Hit> SweepTool::pickEdge(
             SweepBrushEdge{brushNode, canonicalizeSegment(seg)}};
         }
       }
+    }
+  };
+
+  if (selection.brushes.size() > SpatialPickThreshold && !map.worldNode().nodeTree().empty())
+  {
+    map.worldNode().nodeTree().visit_intersecting(
+      boundsPredicate, [&](mdl::Node* node) {
+        if (node && node->selected())
+        {
+          if (auto* brushNode = dynamic_cast<mdl::BrushNode*>(node))
+          {
+            testBrush(brushNode);
+          }
+        }
+      });
+  }
+  else
+  {
+    for (auto* brushNode : selection.brushes)
+    {
+      testBrush(brushNode);
     }
   }
 
@@ -646,6 +679,7 @@ void SweepTool::beginDrag(
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
+  m_dragRollAngle = 0.0;
   m_dragSourceBrush = grabbedEdge.brushNode;
   m_dragFaceIndex = resolvedFaceIndex;
   m_dragGrabbedEdge = grabbedEdge;
@@ -661,7 +695,10 @@ void SweepTool::setDragFaceIndex(const size_t faceIndex)
 }
 
 void SweepTool::updateDrag(
-  const double across, const double lift, const int rollNotches)
+  const double across,
+  const double lift,
+  const int rollNotches,
+  const double rollAngle)
 {
   if (!m_dragging)
   {
@@ -670,12 +707,14 @@ void SweepTool::updateDrag(
   m_dragAcross = std::max(0.0, across);
   m_dragLift = std::max(0.0, lift);
   m_dragRollNotches = rollNotches;
+  m_dragRollAngle = rollAngle;
 
   const auto nextKey = currentPreviewKey();
   const bool unchanged =
     m_builtPreviewKey && std::abs(m_builtPreviewKey->across - nextKey.across) <= 1e-9
     && std::abs(m_builtPreviewKey->lift - nextKey.lift) <= 1e-9
     && m_builtPreviewKey->rollNotches == nextKey.rollNotches
+    && std::abs(m_builtPreviewKey->rollAngle - nextKey.rollAngle) <= 1e-9
     && m_builtPreviewKey->steps == nextKey.steps
     && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
     && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
@@ -695,6 +734,7 @@ bool SweepTool::endDrag()
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
+  m_dragRollAngle = 0.0;
   m_dragSourceBrush = nullptr;
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
@@ -763,6 +803,7 @@ void SweepTool::cancelDrag()
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
+  m_dragRollAngle = 0.0;
   m_dragSourceBrush = nullptr;
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
@@ -812,6 +853,7 @@ SweepTool::PreviewKey SweepTool::currentPreviewKey() const
     m_dragAcross,
     m_dragLift,
     m_dragRollNotches,
+    m_dragRollAngle,
     m_steps,
     m_snapToGrid,
     m_snapToGrid ? gridStep() : 0.0,
@@ -844,8 +886,9 @@ void SweepTool::updatePreview()
     m_dragAcross,
     m_dragLift,
     m_steps,
-    m_dragRollNotches,
+    0,
     m_snapToGrid ? gridStep() : 0.0,
+    m_dragRollAngle,
   };
 
   auto sweepRes = mdl::sweepFaceEdges(*input, params);

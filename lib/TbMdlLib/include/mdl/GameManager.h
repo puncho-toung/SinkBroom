@@ -23,6 +23,7 @@
 #include "mdl/CompilationConfig.h"
 #include "mdl/GameInfo.h"
 #include "mdl/LightPresets.h"
+#include "mdl/MaterialKeywords.h"
 #include "mdl/QuickCompileConfig.h"
 
 #include <map>
@@ -52,6 +53,7 @@ public:
   Notifier<const GameInfo&> compilationConfigDidChangeNotifier;
   Notifier<const GameInfo&> gameEngineConfigDidChangeNotifier;
   Notifier<const GameInfo&> lightPresetConfigDidChangeNotifier;
+  Notifier<const GameInfo&> materialKeywordConfigDidChangeNotifier;
   Notifier<const GameInfo&> quickCompileConfigDidChangeNotifier;
 
   GameManager(
@@ -75,6 +77,16 @@ public:
 
   Result<void> updateLightPresetConfig(
     std::string_view gameName, LightPresetConfig lightPresetConfig, Logger& logger);
+
+  Result<void> updateMaterialKeywordConfig(
+    std::string_view gameName,
+    MaterialKeywordConfig materialKeywordConfig,
+    Logger& logger);
+
+  Result<std::filesystem::path> ensureMaterialKeywordsFile(
+    std::string_view gameName, Logger& logger);
+
+  Result<void> reloadMaterialKeywordConfig(std::string_view gameName);
 
   Result<void> updateQuickCompileConfig(
     std::string_view gameName, QuickCompileConfig quickCompileConfig, Logger& logger);

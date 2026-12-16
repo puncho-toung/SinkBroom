@@ -526,8 +526,31 @@ Result<LightPreset> parsePreset(
       {
         return takeError(std::move(parsed));
       }
-      e.start = clampEmitterStart(std::max(parsed.value(), 0.0), emitterRange(p.radius));
+      e.start = std::clamp(parsed.value(), 0.0, 131072.0);
     }
+
+    const auto hasRange = hasKey("range") || hasKey("radius");
+    const auto hasSize = hasKey("size");
+    const auto hasReach =
+      hasColor || hasIntensity || hasKey("falloff") || hasKey("autoRange") || hasSize
+      || hasKey("start");
+    if (hasRange && hasSize)
+    {
+      if (emitterRangeSetByHand(p))
+      {
+        e.autoRange = false;
+      }
+    }
+    else if (hasRange)
+    {
+      p = applyEmitterAutoRange(p, EmitterEdit::Range);
+    }
+    else if (hasReach)
+    {
+      p = applyEmitterAutoRange(p, EmitterEdit::Reach);
+    }
+
+    e.start = clampEmitterStart(e.start, emitterRange(p.radius));
   }
 
   // Pattern, energy clamp, effect
@@ -1113,7 +1136,9 @@ std::optional<Entity> applyLightPresetToExistingEntity(
       base.emitter.falloff = src.emitter.falloff;
       reachEdited = true;
     }
-    if (presetCurveHasReach && has(LightPresetField::AutoRange))
+    const auto applyReachFields =
+      presetCurveHasReach && emitterCurveHasReach(base.emitter.falloff);
+    if (applyReachFields && has(LightPresetField::AutoRange))
     {
       base.emitter.autoRange = src.emitter.autoRange;
       if (base.emitter.autoRange)
@@ -1121,7 +1146,7 @@ std::optional<Entity> applyLightPresetToExistingEntity(
         reachEdited = true;
       }
     }
-    if (presetCurveHasReach && has(LightPresetField::Size))
+    if (applyReachFields && has(LightPresetField::Size))
     {
       base.emitter.size = src.emitter.size;
       reachEdited = true;
@@ -1164,7 +1189,9 @@ std::optional<Entity> applyLightPresetToExistingEntity(
   {
     base.emitter.pattern = src.emitter.pattern;
   }
-  if (src.emitter.pattern != LightPattern::None)
+  if (
+    src.emitter.pattern != LightPattern::None
+    && base.emitter.pattern != LightPattern::None)
   {
     if (has(LightPresetField::PatternStrength))
     {
@@ -1189,7 +1216,7 @@ std::optional<Entity> applyLightPresetToExistingEntity(
   {
     base.emitter.effect = src.emitter.effect;
   }
-  if (src.emitter.effect != 0)
+  if (src.emitter.effect != 0 && base.emitter.effect != 0)
   {
     if (has(LightPresetField::EffectSpeed))
     {

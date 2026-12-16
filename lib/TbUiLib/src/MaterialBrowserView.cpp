@@ -122,6 +122,13 @@ std::vector<const gl::Material*> filterMaterials(
   const std::vector<mdl::UtilityMaterialConfig>& utilityMaterials,
   const std::optional<std::filesystem::path>& declFileFilter)
 {
+  if (declFileFilter.has_value())
+  {
+    const auto& target = *declFileFilter;
+    std::erase_if(materials, [&](const auto* material) {
+      return !declFilesEqual(material->declFile(), target);
+    });
+  }
   if (hideUnused)
   {
     std::erase_if(
@@ -148,13 +155,6 @@ std::vector<const gl::Material*> filterMaterials(
     std::erase_if(materials, [&](const auto* material) {
       return mdl::isUtilityMaterial(utilityMaterials, material->name())
              != keepUtilityMaterials;
-    });
-  }
-  if (declFileFilter.has_value())
-  {
-    const auto& target = *declFileFilter;
-    std::erase_if(materials, [&](const auto* material) {
-      return !declFilesEqual(material->declFile(), target);
     });
   }
   return materials;
@@ -214,8 +214,16 @@ MaterialBrowserView::MaterialBrowserView(
   , m_document{document}
   , m_scope{scope}
 {
-  m_notifierConnection += m_document.materialUsageCountsDidChangeNotifier.connect(
-    this, &MaterialBrowserView::reloadMaterials);
+  m_notifierConnection += m_document.materialUsageCountsDidChangeNotifier.connect([this]() {
+    if (m_hideUnused || m_sortOrder == MaterialSortOrder::Usage)
+    {
+      reloadMaterials();
+    }
+    else
+    {
+      update();
+    }
+  });
   m_notifierConnection += m_document.resourcesWereProcessedNotifier.connect(
     this, &MaterialBrowserView::resourcesWereProcessed);
 }
@@ -307,9 +315,18 @@ void MaterialBrowserView::revealMaterial(const gl::Material* material)
   });
 }
 
-void MaterialBrowserView::resourcesWereProcessed(const std::vector<gl::ResourceId>&)
+void MaterialBrowserView::resourcesWereProcessed(
+  const std::vector<gl::ResourceId>& resourceIds)
 {
-  reloadMaterials();
+  if (
+    !resourceIds.empty()
+    && !m_document.map()
+          .materialManager()
+          .findMaterialsByTextureResourceId(resourceIds)
+          .empty())
+  {
+    reloadMaterials();
+  }
 }
 
 void MaterialBrowserView::reloadMaterials()
@@ -436,6 +453,11 @@ std::vector<const gl::Material*> MaterialBrowserView::getMaterials(
   return sortMaterials(filterMaterials(
     collection.materials() | std::views::transform([](const auto& t) { return &t; })
     | kdl::ranges::to<std::vector>()));
+}
+
+std::vector<const gl::Material*> MaterialBrowserView::displayedMaterials() const
+{
+  return getMaterials();
 }
 
 std::vector<const gl::Material*> MaterialBrowserView::getMaterials() const

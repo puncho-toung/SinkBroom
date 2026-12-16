@@ -92,6 +92,20 @@ void DrawShapeToolParameters::setCreateSpandrel(const bool createSpandrel)
   }
 }
 
+const mdl::ArchProfile& DrawShapeToolParameters::archProfile() const
+{
+  return m_archProfile;
+}
+
+void DrawShapeToolParameters::setArchProfile(mdl::ArchProfile archProfile)
+{
+  if (archProfile != m_archProfile)
+  {
+    m_archProfile = std::move(archProfile);
+    parametersDidChangeNotifier();
+  }
+}
+
 size_t DrawShapeToolParameters::numRings() const
 {
   return m_numRings;
@@ -174,6 +188,114 @@ void DrawShapeToolParameters::setStairStyle(const StairStyle stairStyle)
     m_stairStyle = stairStyle;
     parametersDidChangeNotifier();
   }
+}
+
+double DrawShapeToolParameters::stairThickness() const
+{
+  return m_stairThickness;
+}
+
+void DrawShapeToolParameters::setStairThickness(const double stairThickness)
+{
+  if (stairThickness != m_stairThickness)
+  {
+    m_stairThickness = stairThickness;
+    parametersDidChangeNotifier();
+  }
+}
+
+double DrawShapeToolParameters::spiralTurn() const
+{
+  return m_spiralTurn;
+}
+
+void DrawShapeToolParameters::setSpiralTurn(const double spiralTurn)
+{
+  if (spiralTurn != m_spiralTurn)
+  {
+    m_spiralTurn = spiralTurn;
+    parametersDidChangeNotifier();
+  }
+}
+
+bool DrawShapeToolParameters::spiralClockwise() const
+{
+  return m_spiralClockwise;
+}
+
+void DrawShapeToolParameters::setSpiralClockwise(const bool spiralClockwise)
+{
+  if (spiralClockwise != m_spiralClockwise)
+  {
+    m_spiralClockwise = spiralClockwise;
+    parametersDidChangeNotifier();
+  }
+}
+
+DrawShapeToolParameters::SpiralStepShape DrawShapeToolParameters::spiralStepShape() const
+{
+  return m_spiralStepShape;
+}
+
+void DrawShapeToolParameters::setSpiralStepShape(const SpiralStepShape spiralStepShape)
+{
+  if (spiralStepShape != m_spiralStepShape)
+  {
+    m_spiralStepShape = spiralStepShape;
+    parametersDidChangeNotifier();
+  }
+}
+
+double DrawShapeToolParameters::spiralInnerRadius() const
+{
+  return m_spiralInnerRadius;
+}
+
+void DrawShapeToolParameters::setSpiralInnerRadius(const double spiralInnerRadius)
+{
+  if (spiralInnerRadius != m_spiralInnerRadius)
+  {
+    m_spiralInnerRadius = spiralInnerRadius;
+    parametersDidChangeNotifier();
+  }
+}
+
+double DrawShapeToolParameters::alienDepth() const
+{
+  return m_alienDepth;
+}
+
+void DrawShapeToolParameters::setAlienDepth(const double alienDepth)
+{
+  if (alienDepth != m_alienDepth)
+  {
+    m_alienDepth = alienDepth;
+    parametersDidChangeNotifier();
+  }
+}
+
+size_t DrawShapeToolParameters::alienSegments() const
+{
+  return m_alienSegments;
+}
+
+void DrawShapeToolParameters::setAlienSegments(const size_t alienSegments)
+{
+  if (alienSegments != m_alienSegments)
+  {
+    m_alienSegments = alienSegments;
+    parametersDidChangeNotifier();
+  }
+}
+
+const vm::vec3d& DrawShapeToolParameters::stairDragDirection() const
+{
+  return m_stairDragDirection;
+}
+
+void DrawShapeToolParameters::setStairDragDirection(const vm::vec3d& stairDragDirection)
+{
+  m_stairDragDirection = stairDragDirection;
 }
 
 } // namespace tb::ui

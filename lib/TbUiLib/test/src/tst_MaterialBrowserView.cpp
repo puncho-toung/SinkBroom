@@ -19,6 +19,7 @@
 
 #include <QLineEdit>
 #include <QListWidget>
+#include <QScrollBar>
 
 #include "SidebarTestUtils.h"
 #include "gl/ResourceId.h"
@@ -31,6 +32,7 @@
 #include "mdl/GameConfigFixture.h"
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
+#include "mdl/Map_Assets.h"
 #include "mdl/UtilityMaterialConfig.h"
 #include "ui/CatchConfig.h"
 #include "ui/MapDocument.h"
@@ -362,6 +364,86 @@ TEST_CASE("MaterialBrowserView")
     context.document.documentWasLoadedNotifier();
     REQUIRE(fileList->count() == 7);
     CHECK(fileList->item(3)->text() == "[+] delta_wall.mtr (1)");
+  }
+
+  SECTION("MaterialBrowser updates file list when collections are toggled and skips unrelated edits")
+  {
+    auto fixture = SidebarContextFixture{};
+    const auto context = fixture.context();
+
+    static const auto doom3GameInfo = [] {
+      auto result = mdl::Doom3BFGGameInfo;
+      result.gameConfig.materialConfig.root = "no_materials";
+      return result;
+    }();
+    REQUIRE(context.document.create(
+      context.appController.environmentConfig(),
+      doom3GameInfo,
+      mdl::MapFormat::Doom3_Valve,
+      vm::bbox3d{8192.0}));
+
+    auto baseMats = std::vector<gl::Material>{};
+    {
+      auto m = gl::Material{"base/wall1", gl::createTextureResource(gl::Texture{4, 4})};
+      m.setDeclFile("materials/alpha_wall.mtr");
+      baseMats.push_back(std::move(m));
+    }
+    auto extraMats = std::vector<gl::Material>{};
+    {
+      auto m = gl::Material{"extra/trim1", gl::createTextureResource(gl::Texture{4, 4})};
+      m.setDeclFile("materials/extra_trim.mtr");
+      extraMats.push_back(std::move(m));
+    }
+    auto cols = std::vector<gl::MaterialCollection>{};
+    cols.emplace_back("textures/base", std::move(baseMats));
+    cols.emplace_back("textures/extra", std::move(extraMats));
+    context.document.map().materialManager().setMaterialCollections(std::move(cols));
+
+    auto browser = MaterialBrowser{
+      context.appController, context.document, MaterialBrowserScope::Regular};
+    auto* fileList = browser.findChild<QListWidget*>("MaterialBrowser_FileList");
+    auto* view = browser.findChild<MaterialBrowserView*>();
+    REQUIRE(fileList != nullptr);
+    REQUIRE(view != nullptr);
+    auto* scrollBar = view->parentWidget()->findChild<QScrollBar*>();
+    REQUIRE(scrollBar != nullptr);
+
+    REQUIRE(fileList->count() == 3);
+    CHECK(fileList->item(0)->text() == "[-] All materials (2)");
+    CHECK(fileList->item(1)->text() == "[+] alpha_wall.mtr (1)");
+    CHECK(fileList->item(2)->text() == "[+] extra_trim.mtr (1)");
+
+    // Select extra_trim.mtr as the active file filter
+    emit fileList->itemClicked(fileList->item(2));
+    REQUIRE(view->declFileFilter() == std::filesystem::path{"materials/extra_trim.mtr"});
+
+    // Disabling textures/extra updates the file list and resets the vanished active filter
+    mdl::setEnabledMaterialCollections(
+      context.document.map(), {std::filesystem::path{"textures/base"}});
+    REQUIRE(fileList->count() == 2);
+    CHECK(fileList->item(0)->text() == "[-] All materials (1)");
+    CHECK(fileList->item(1)->text() == "[+] alpha_wall.mtr (1)");
+    CHECK_FALSE(view->declFileFilter().has_value());
+
+    // Re-enabling both collections restores the file list entry
+    mdl::setEnabledMaterialCollections(
+      context.document.map(),
+      {std::filesystem::path{"textures/base"}, std::filesystem::path{"textures/extra"}});
+    REQUIRE(fileList->count() == 3);
+    CHECK(fileList->item(0)->text() == "[-] All materials (2)");
+
+    // An unrelated documentDidChangeNotifier neither invalidates the view nor clobbers selection
+    const auto* pickedMat = context.document.map().materialManager().material("base/wall1");
+    REQUIRE(pickedMat != nullptr);
+    browser.setSelectedMaterial(pickedMat);
+    REQUIRE(browser.selectedMaterial() == pickedMat);
+
+    view->clear();
+    scrollBar->setMaximum(12345);
+    context.document.documentDidChangeNotifier();
+    view->scrollToCell([](const auto&) { return false; });
+    CHECK(scrollBar->maximum() == 12345);
+    CHECK(browser.selectedMaterial() == pickedMat);
   }
 
   SECTION("wrapWords")

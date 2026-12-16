@@ -258,6 +258,8 @@ void ToolBoxConnector::updateModifierKeys()
     }
     else
     {
+      m_inputState.setPickRequest(
+        pickRequest(m_inputState.mouseX(), m_inputState.mouseY()));
       invalidatePickResult();
     }
     m_toolBox->modifierKeyChange(*m_toolChain, m_inputState);
@@ -429,6 +431,8 @@ void ToolBoxConnector::processDrag(const MouseEvent& event)
   }
   else
   {
+    m_inputState.setPickRequest(
+      pickRequest(m_inputState.mouseX(), m_inputState.mouseY()));
     invalidatePickResult();
   }
   if (m_toolBox->dragging() && !m_toolBox->mouseDrag(m_inputState))

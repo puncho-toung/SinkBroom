@@ -27,6 +27,7 @@
 #include <QImage>
 #include <QImageReader>
 #include <QLabel>
+#include <QLineEdit>
 #include <QPointer>
 #include <QSettings>
 #include <QSize>
@@ -43,6 +44,8 @@
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GameConfigFixture.h"
+#include "mdl/GameInfo.h"
+#include "mdl/GameManager.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
@@ -52,8 +55,10 @@
 #include "mdl/PrefabFile.h"
 #include "mdl/PrefabLibrary.h"
 #include "mdl/WorldNode.h"
+#include "ui/AppController.h"
 #include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
+#include "ui/CompilationDialog.h"
 #include "ui/CreatePrefabTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -62,6 +67,7 @@
 #include "ui/PrefabBrowserView.h"
 #include "ui/PrefabPanel.h"
 #include "ui/QPathUtils.h"
+#include "ui/QuickCompileDialog.h"
 #include "ui/RenderView.h"
 #include "ui/SavePrefabDialog.h"
 #include "ui/ToolSidebar.h"
@@ -78,6 +84,7 @@
 #include <fstream>
 #include <iterator>
 #include <map>
+#include <optional>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -969,6 +976,97 @@ TEST_CASE("MapWindowManager")
       }
     }
   }
+}
+
+TEST_CASE("MapWindowManager SDI compile dialog lifecycle")
+{
+  const auto settingsSnapshot = SettingsSnapshot{{"Windows", "RecentDocuments"}};
+
+  constexpr auto gameAConfig = R"json({
+      "version": 9,
+      "name": "GameA",
+      "icon": "Icon.png",
+      "fileformats": [{ "format": "Standard" }],
+      "filesystem": { "searchpath": "base", "packageformat": { "extension": ".pak", "format": "idpak" } },
+      "materials": { "root": "textures", "extensions": [".tga"] },
+      "entities": { "definitions": [], "defaultcolor": "0.6 0.6 0.6 1.0" },
+      "tags": { "brush": [], "brushface": [] }
+  })json";
+  constexpr auto gameBConfig = R"json({
+      "version": 9,
+      "name": "GameB",
+      "icon": "Icon.png",
+      "fileformats": [{ "format": "Standard" }],
+      "filesystem": { "searchpath": "base", "packageformat": { "extension": ".pak", "format": "idpak" } },
+      "materials": { "root": "textures", "extensions": [".tga"] },
+      "entities": { "definitions": [], "defaultcolor": "0.6 0.6 0.6 1.0" },
+      "tags": { "brush": [], "brushface": [] }
+  })json";
+  constexpr auto gameAProfiles = R"json({
+      "version": 1,
+      "profiles": [{ "name": "GameA Profile", "workdir": "${MAP_DIR_PATH}", "tasks": [] }]
+  })json";
+  constexpr auto gameBProfiles = R"json({
+      "version": 1,
+      "profiles": [{ "name": "GameB Profile", "workdir": "${MAP_DIR_PATH}", "tasks": [] }]
+  })json";
+
+  auto appControllerFixture = AppControllerFixture{[&](const auto& writeGameConfig) {
+    writeGameConfig("GameA", gameAConfig, gameAProfiles, std::nullopt);
+    writeGameConfig("GameB", gameBConfig, gameBProfiles, std::nullopt);
+  }};
+  auto& appController = appControllerFixture.appController();
+  auto& manager = appController.mapWindowManager();
+  manager.setSingleMapWindowForTesting(true);
+  manager.setShowMapWindowForTesting([](MapWindow&) {});
+
+  const auto* infoA = appController.gameManager().gameInfo("GameA");
+  const auto* infoB = appController.gameManager().gameInfo("GameB");
+  REQUIRE(infoA != nullptr);
+  REQUIRE(infoB != nullptr);
+
+  const auto closeWindows = kdl::invoke_later{[&] {
+    for (auto* mapWindow : manager.mapWindows())
+    {
+      mapWindow->close();
+    }
+    deleteClosedWindows();
+  }};
+
+  REQUIRE(
+    manager.createDocument(*infoA, mdl::MapFormat::Standard, vm::bbox3d{8192.0})
+    | kdl::is_success());
+  auto* host = manager.topMapWindow();
+  REQUIRE(host != nullptr);
+
+  // Open both CompilationDialog and QuickCompileDialog on GameA, edit a pending
+  // QuickCompileDialog field without defocusing it, then replace the SDI document with
+  // GameB (A5-5, A5-8).
+  host->showCompileDialog();
+  host->showQuickCompileDialog();
+  auto compileDialog = QPointer<CompilationDialog>{host->findChild<CompilationDialog*>()};
+  auto* quickDialog = host->findChild<QuickCompileDialog*>();
+  REQUIRE(compileDialog != nullptr);
+  REQUIRE(quickDialog != nullptr);
+
+  auto* launchExtra =
+    quickDialog->findChild<QLineEdit*>("QuickCompileDialog_LaunchExtraSwitches");
+  REQUIRE(launchExtra != nullptr);
+  launchExtra->setText("+set r_fullscreen 0");
+
+  REQUIRE(
+    manager.createDocument(*infoB, mdl::MapFormat::Standard, vm::bbox3d{8192.0})
+    | kdl::is_success());
+  deleteClosedWindows();
+
+  // CompilationDialog is closed and deleted on SDI replacement; GameB's profiles are
+  // untouched, and GameA's pending QuickCompileDialog edit was flushed before switch.
+  CHECK(compileDialog == nullptr);
+  REQUIRE(infoB->compilationConfig.profiles.size() == 1u);
+  CHECK(infoB->compilationConfig.profiles.front().name == "GameB Profile");
+  CHECK(infoA->quickCompileConfig.launch.extraSwitches == "+set r_fullscreen 0");
+  CHECK(infoB->quickCompileConfig.launch.extraSwitches.empty());
+  CHECK(launchExtra->text().isEmpty());
 }
 
 } // namespace tb::ui

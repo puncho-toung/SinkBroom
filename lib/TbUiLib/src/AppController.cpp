@@ -432,6 +432,17 @@ void AppController::debugShowCrashReportDialog()
   dialog.exec();
 }
 
+void AppController::markGameToolsAutoDetected(
+  const std::string& gameName, const std::filesystem::path& gamePath)
+{
+  m_stagedAutoDetectedGamePaths[gameName] = gamePath;
+}
+
+void AppController::clearStagedAutoDetectedGamePaths()
+{
+  m_stagedAutoDetectedGamePaths.clear();
+}
+
 void AppController::autoDetectConfiguredGameTools()
 {
   auto& prefs = PreferenceManager::instance();
@@ -480,8 +491,20 @@ void AppController::connectObservers()
             && supportsDoom3ToolAutoDetect(gameInfo))
           {
             const auto gameName = gameInfo.gameConfig.name;
+            const auto committedGamePath =
+              PreferenceManager::instance().get(gameInfo.gamePathPreference);
+            auto detectTools = true;
+            if (const auto it = m_stagedAutoDetectedGamePaths.find(gameName);
+                it != m_stagedAutoDetectedGamePaths.end())
+            {
+              if (it->second == committedGamePath)
+              {
+                detectTools = false;
+              }
+              m_stagedAutoDetectedGamePaths.erase(it);
+            }
             // Defer past PreferenceManager::saveChanges() iteration over pending values.
-            QTimer::singleShot(0, this, [this, gameName]() {
+            QTimer::singleShot(0, this, [this, gameName, detectTools]() {
               if (const auto* info = m_gameManager->gameInfo(gameName))
               {
                 auto& prefs = PreferenceManager::instance();
@@ -489,8 +512,15 @@ void AppController::connectObservers()
                 auto* topWindow = m_mapWindowManager->topMapWindow();
                 auto& logger = topWindow ? topWindow->logger()
                                          : static_cast<Logger&>(FileLogger::instance());
-                autoDetectGameToolsAndEngines(
-                  *m_gameManager, *info, gamePath, prefs, logger);
+                if (detectTools)
+                {
+                  autoDetectGameToolsAndEngines(
+                    *m_gameManager, *info, gamePath, prefs, logger);
+                }
+                else
+                {
+                  autoDetectGameEngineProfiles(*m_gameManager, *info, gamePath, logger);
+                }
               }
             });
             break;

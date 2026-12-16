@@ -767,6 +767,11 @@ void MapViewBase::triggerAmbiguousAction(const QString& label)
 
 void MapViewBase::move(const vm::direction direction)
 {
+  if (m_toolBox.dragging())
+  {
+    return;
+  }
+
   if ((actionContext() & ActionContext::InsetTool) != 0)
   {
     if (!m_toolBox.insetTool().dragging())
@@ -881,22 +886,33 @@ void MapViewBase::duplicateAndMoveObjects(const vm::direction direction)
 
 void MapViewBase::rotate(const vm::rotation_axis axisSpec, const bool clockwise)
 {
+  if (m_toolBox.dragging())
+  {
+    return;
+  }
+
   const auto nudge = MapDocument::ScopedNudgeCommand{m_document};
 
   auto& map = m_document.map();
-  if (m_toolBox.rotateToolActive() && !m_toolBox.rotateTool().hasTransformTarget())
+  if (m_toolBox.rotateToolActive())
   {
-    return;
+    if (!m_toolBox.rotateTool().hasTransformTarget())
+    {
+      return;
+    }
+
+    const auto axis = rotationAxis(axisSpec, clockwise);
+    const auto angle = vm::abs(m_toolBox.rotateToolAngle());
+    const auto center = m_toolBox.rotateToolCenter();
+    m_toolBox.rotateTool().applyFixedRotation(center, axis, angle);
   }
   else if (const auto& bounds = map.selectionBounds())
   {
     const auto axis = rotationAxis(axisSpec, clockwise);
-    const auto angle = m_toolBox.rotateToolActive() ? vm::abs(m_toolBox.rotateToolAngle())
-                                                    : vm::Cd::half_pi();
+    const auto angle = vm::Cd::half_pi();
 
     const auto& grid = map.grid();
-    const auto center = m_toolBox.rotateToolActive() ? m_toolBox.rotateToolCenter()
-                                                     : grid.referencePoint(*bounds);
+    const auto center = grid.referencePoint(*bounds);
 
     const auto allowCompact =
       map.selection().allBrushes().size()

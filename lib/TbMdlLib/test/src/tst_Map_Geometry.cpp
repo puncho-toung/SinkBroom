@@ -26,6 +26,7 @@
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
+#include "mdl/BrushVertexIndex.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/EditorContext.h"
 #include "mdl/Entity.h"
@@ -53,19 +54,25 @@
 
 #include "kd/ranges/to.h"
 #include "kd/ranges/zip_view.h"
+#include "kd/result.h"
 
 #include "vm/approx.h"
 #include "vm/bbox.h"
 #include "vm/constants.h"
+#include "vm/mat_ext.h"
+#include "vm/polygon.h"
 #include "vm/scalar.h"
 #include "vm/segment.h"
+#include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cmath>
 #include <optional>
 #include <ranges>
+#include <vector>
 
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
@@ -3552,6 +3559,438 @@ TEST_CASE("Map_Geometry.patchOpsSubdivisionsNullGuardWrappedSeamAndSelectionHasA
     REQUIRE(pentagonCom.has_value());
     CHECK(*pentagonCom == vm::approx{vm::vec3d{30.0, 310.0 / 11.0, 10.0}});
   }
+}
+
+TEST_CASE("Map_Geometry.mergeVertices")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create({.worldBounds = vm::bbox3d{131072.0}});
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  SECTION("merges two corners of one edge to their midpoint")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto baseline = serializeSelectedNodes(map);
+
+    const auto result =
+      mergeVertices(map, {{0, 0, 64}, {64, 0, 64}}, vm::vec3d{32, 0, 64});
+    CHECK(result == TransformVerticesResult{true, true});
+    CHECK(brushNode->brush().hasVertex({32, 0, 64}));
+    CHECK_FALSE(brushNode->brush().hasVertex({0, 0, 64}));
+    CHECK_FALSE(brushNode->brush().hasVertex({64, 0, 64}));
+    CHECK(brushNode->brush().vertexCount() == 7u);
+    REQUIRE(map.undoCommandName() != nullptr);
+    CHECK(*map.undoCommandName() == "Merge Brush Vertices");
+
+    const auto merged = serializeSelectedNodes(map);
+
+    map.undoCommand();
+    CHECK(serializeSelectedNodes(map) == baseline);
+
+    map.redoCommand();
+    CHECK(serializeSelectedNodes(map) == merged);
+  }
+
+  SECTION("refuses merge that would collapse a tetrahedron")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createBrush(
+        std::vector<vm::vec3d>{{0, 0, 0}, {64, 0, 0}, {0, 64, 0}, {0, 0, 64}}, "m")
+      | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto baseline = serializeSelectedNodes(map);
+
+    const auto result = mergeVertices(map, {{0, 0, 0}, {64, 0, 0}}, vm::vec3d{32, 0, 0});
+    CHECK(result == TransformVerticesResult{false, false});
+    CHECK(serializeSelectedNodes(map) == baseline);
+
+    // Every vertex of the brush at once would leave a single point: refused, not built.
+    const auto allVertices =
+      std::vector<vm::vec3d>{{0, 0, 0}, {64, 0, 0}, {0, 64, 0}, {0, 0, 64}};
+    CHECK(
+      mergeVertices(map, allVertices, vm::vec3d{16, 16, 16})
+      == TransformVerticesResult{false, false});
+    CHECK(serializeSelectedNodes(map) == baseline);
+  }
+
+  SECTION("each merge is its own undo step")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    // the fixture switches collation off; the editor runs with it on
+    map.setIsCommandCollationEnabled(true);
+
+    REQUIRE(mergeVertices(map, {{0, 0, 64}, {64, 0, 64}}, vm::vec3d{32, 0, 64}).success);
+    const auto afterFirst = serializeSelectedNodes(map);
+    REQUIRE(
+      mergeVertices(map, {{0, 64, 64}, {64, 64, 64}}, vm::vec3d{32, 64, 64}).success);
+    CHECK(brushNode->brush().vertexCount() == 6u);
+    CHECK(map.isCommandCollationEnabled());
+
+    map.undoCommand();
+    CHECK(serializeSelectedNodes(map) == afterFirst);
+    CHECK(brushNode->brush().vertexCount() == 7u);
+
+    map.setIsCommandCollationEnabled(false);
+  }
+
+  SECTION("a vertex move immediately after a merge does not collate into the merge")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    map.setIsCommandCollationEnabled(true);
+
+    const auto baseline = serializeSelectedNodes(map);
+    REQUIRE(mergeVertices(map, {{0, 0, 64}, {64, 0, 64}}, vm::vec3d{32, 0, 64}).success);
+    const auto afterMerge = serializeSelectedNodes(map);
+
+    REQUIRE(
+      transformVertices(map, {{32, 0, 64}}, vm::translation_matrix(vm::vec3d{0, 0, 16}))
+        .success);
+    CHECK(brushNode->brush().hasVertex({32, 0, 80}));
+
+    map.undoCommand();
+    CHECK(serializeSelectedNodes(map) == afterMerge);
+    CHECK(brushNode->brush().hasVertex({32, 0, 64}));
+
+    map.undoCommand();
+    CHECK(serializeSelectedNodes(map) == baseline);
+
+    map.setIsCommandCollationEnabled(false);
+  }
+
+  SECTION("welds corners of two separated cubes")
+  {
+    auto* brushNode1 = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    auto* brushNode2 = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{96, 0, 0}, {160, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode1, brushNode2}}});
+    selectNodes(map, {brushNode1, brushNode2});
+
+    const auto baseline = serializeSelectedNodes(map);
+
+    const auto result =
+      mergeVertices(map, {{64, 0, 64}, {96, 0, 64}}, vm::vec3d{80, 0, 64});
+    CHECK(result == TransformVerticesResult{true, true});
+    CHECK(brushNode1->brush().hasVertex({80, 0, 64}));
+    CHECK(brushNode2->brush().hasVertex({80, 0, 64}));
+    CHECK(brushNode1->brush().vertexCount() == 8u);
+    CHECK(brushNode2->brush().vertexCount() == 8u);
+
+    map.undoCommand();
+    CHECK(serializeSelectedNodes(map) == baseline);
+  }
+
+  SECTION("merges shared top edge of two adjacent cubes")
+  {
+    auto* brushNode1 = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    auto* brushNode2 = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {128, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode1, brushNode2}}});
+    selectNodes(map, {brushNode1, brushNode2});
+
+    const auto result =
+      mergeVertices(map, {{64, 0, 64}, {64, 64, 64}}, vm::vec3d{64, 32, 64});
+    CHECK(result == TransformVerticesResult{true, true});
+    CHECK(brushNode1->brush().hasVertex({64, 32, 64}));
+    CHECK_FALSE(brushNode1->brush().hasVertex({64, 0, 64}));
+    CHECK_FALSE(brushNode1->brush().hasVertex({64, 64, 64}));
+    CHECK(brushNode2->brush().hasVertex({64, 32, 64}));
+    CHECK_FALSE(brushNode2->brush().hasVertex({64, 0, 64}));
+    CHECK_FALSE(brushNode2->brush().hasVertex({64, 64, 64}));
+  }
+
+  SECTION("returns false when given fewer than two positions")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto baseline = serializeSelectedNodes(map);
+
+    CHECK(
+      mergeVertices(map, {{0, 0, 64}}, vm::vec3d{0, 0, 64})
+      == TransformVerticesResult{false, false});
+    CHECK(
+      mergeVertices(map, {}, vm::vec3d{0, 0, 64})
+      == TransformVerticesResult{false, false});
+    CHECK(serializeSelectedNodes(map) == baseline);
+  }
+
+  SECTION("leaves unselected brushes untouched")
+  {
+    auto* selectedBrush = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    auto* unselectedBrush = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {128, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {selectedBrush, unselectedBrush}}});
+    selectNodes(map, {selectedBrush});
+
+    const auto result =
+      mergeVertices(map, {{0, 0, 64}, {64, 0, 64}}, vm::vec3d{32, 0, 64});
+    CHECK(result == TransformVerticesResult{true, true});
+    CHECK(selectedBrush->brush().vertexCount() == 7u);
+    CHECK(unselectedBrush->brush().vertexCount() == 8u);
+    CHECK(unselectedBrush->brush().hasVertex({64, 0, 64}));
+  }
+
+  SECTION("absorbs target when merging opposite corners of top face")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto result =
+      mergeVertices(map, {{0, 0, 64}, {64, 64, 64}}, vm::vec3d{32, 32, 64});
+    CHECK(result == TransformVerticesResult{true, false});
+    CHECK(brushNode->brush().vertexCount() == 6u);
+    CHECK_FALSE(brushNode->brush().hasVertex({0, 0, 64}));
+    CHECK_FALSE(brushNode->brush().hasVertex({64, 64, 64}));
+    CHECK_FALSE(brushNode->brush().hasVertex({32, 32, 64}));
+  }
+
+  SECTION("absorbs target when merging opposite corners of cube")
+  {
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto result =
+      mergeVertices(map, {{0, 0, 0}, {64, 64, 64}}, vm::vec3d{32, 32, 32});
+    CHECK(result == TransformVerticesResult{true, false});
+    CHECK(brushNode->brush().vertexCount() == 6u);
+    CHECK_FALSE(brushNode->brush().hasVertex({0, 0, 0}));
+    CHECK_FALSE(brushNode->brush().hasVertex({64, 64, 64}));
+  }
+
+  SECTION("a face that survives keeps its own material when a neighbour collapses")
+  {
+    // A wall triangle {u1, u2, m1} and a roof triangle {u2, m1, m2} share the edge
+    // u2-m1. Merging m1 and m2 collapses the roof into the edge u2-t; the wall survives
+    // as {u1, u2, t} and must keep the wall's material, not take the collapsed roof's.
+    const auto u1 = vm::vec3d{64, 0, 0};
+    const auto u2 = vm::vec3d{0, 64, 0};
+    const auto u3 = vm::vec3d{-64, -64, 0};
+    const auto m1 = vm::vec3d{64, 0, 8};
+    const auto m2 = vm::vec3d{-32, 0, 40};
+    const auto t = (m1 + m2) / 2.0;
+
+    const auto findFace = [](const Brush& brush, std::vector<vm::vec3d> positions) {
+      std::ranges::sort(positions);
+      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      {
+        auto facePositions = brush.face(i).vertexPositions();
+        std::ranges::sort(facePositions);
+        if (facePositions == positions)
+        {
+          return std::optional<size_t>{i};
+        }
+      }
+      return std::optional<size_t>{};
+    };
+
+    auto brush =
+      builder.createBrush(std::vector<vm::vec3d>{u1, u2, u3, m1, m2}, "other")
+      | kdl::value();
+    REQUIRE(brush.vertexCount() == 5u);
+    const auto wallIndex = findFace(brush, {u1, u2, m1});
+    const auto roofIndex = findFace(brush, {u2, m1, m2});
+    REQUIRE(wallIndex);
+    REQUIRE(roofIndex);
+    brush.face(*wallIndex).setMaterialName("wall");
+    brush.face(*roofIndex).setMaterialName("roof");
+
+    auto* brushNode = new BrushNode{std::move(brush)};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto uvLock = GENERATE(false, true);
+    CAPTURE(uvLock);
+    map.editorContext().setUvLock(uvLock);
+
+    REQUIRE(mergeVertices(map, {m1, m2}, t).success);
+    const auto survivor = findFace(brushNode->brush(), {u1, u2, t});
+    REQUIRE(survivor);
+    CHECK(brushNode->brush().face(*survivor).materialName() == "wall");
+    for (const auto& face : brushNode->brush().faces())
+    {
+      CHECK(face.materialName() != "roof");
+    }
+  }
+
+  SECTION(
+    "a 4-vertex collapsed face cannot outscore a 3-vertex survivor and UV lock produces no NaN")
+  {
+    // The 4-vertex roof quad {u2, m1, m2, m3} on y + 2z = 64 collapses to {u2, t} when
+    // m1, m2, m3 merge to t, while the 3-vertex wall {u1, u2, m1} on x + y = 64 survives
+    // as {u1, u2, t}. Scoring by distinct matched right vertices keeps "wall" on the
+    // survivor, and UV lock must not emit NaN attributes on any face.
+    const auto u1 = vm::vec3d{64, 0, 0};
+    const auto u2 = vm::vec3d{0, 64, 0};
+    const auto u3 = vm::vec3d{-64, -64, 0};
+    const auto m1 = vm::vec3d{48, 16, 24};
+    const auto m2 = vm::vec3d{0, 0, 32};
+    const auto m3 = vm::vec3d{-48, 16, 24};
+    const auto t = vm::vec3d{0, 0, 24};
+
+    const auto findFace = [](const Brush& brush, std::vector<vm::vec3d> positions) {
+      std::ranges::sort(positions);
+      for (size_t i = 0u; i < brush.faceCount(); ++i)
+      {
+        auto facePositions = brush.face(i).vertexPositions();
+        std::ranges::sort(facePositions);
+        if (facePositions == positions)
+        {
+          return std::optional<size_t>{i};
+        }
+      }
+      return std::optional<size_t>{};
+    };
+
+    auto brush =
+      builder.createBrush(std::vector<vm::vec3d>{u1, u2, u3, m1, m2, m3}, "other")
+      | kdl::value();
+    REQUIRE(brush.vertexCount() == 6u);
+    const auto wallIndex = findFace(brush, {u1, u2, m1});
+    const auto roofIndex = findFace(brush, {u2, m1, m2, m3});
+    REQUIRE(wallIndex);
+    REQUIRE(roofIndex);
+    brush.face(*wallIndex).setMaterialName("wall");
+    brush.face(*roofIndex).setMaterialName("roof");
+
+    auto* brushNode = new BrushNode{std::move(brush)};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+
+    const auto uvLock = GENERATE(false, true);
+    CAPTURE(uvLock);
+    map.editorContext().setUvLock(uvLock);
+
+    REQUIRE(mergeVertices(map, {m1, m2, m3}, t).success);
+    const auto survivor = findFace(brushNode->brush(), {u1, u2, t});
+    REQUIRE(survivor);
+    CHECK(brushNode->brush().face(*survivor).materialName() == "wall");
+    for (const auto& face : brushNode->brush().faces())
+    {
+      CHECK(face.materialName() != "roof");
+      CHECK_FALSE(std::isnan(face.uvAttributes().offset.x()));
+      CHECK_FALSE(std::isnan(face.uvAttributes().offset.y()));
+      CHECK_FALSE(std::isnan(face.uvAttributes().scale.x()));
+      CHECK_FALSE(std::isnan(face.uvAttributes().scale.y()));
+      CHECK_FALSE(std::isnan(face.uvAttributes().rotation));
+    }
+  }
+}
+
+TEST_CASE("Map_Geometry.transformEdgesAndFacesWithVertexIndex")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create();
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto nodes = std::vector<Node*>{};
+  nodes.reserve(260u);
+  auto* brush0 = static_cast<BrushNode*>(nullptr);
+  auto* brush1 = static_cast<BrushNode*>(nullptr);
+  auto* brush2 = static_cast<BrushNode*>(nullptr);
+  for (int i = 0; i < 260; ++i)
+  {
+    const auto x = static_cast<double>((i % 16) * 32);
+    const auto y = static_cast<double>((i / 16) * 32);
+    auto* brushNode = new BrushNode{
+      builder.createCuboid(vm::bbox3d{{x, y, 0}, {x + 16, y + 16, 16}}, "m")
+      | kdl::value()};
+    if (i == 0)
+    {
+      brush0 = brushNode;
+    }
+    else if (i == 1)
+    {
+      brush1 = brushNode;
+    }
+    else if (i == 2)
+    {
+      brush2 = brushNode;
+    }
+    nodes.push_back(brushNode);
+  }
+  addNodes(map, {{&parentForNodes(map), nodes}});
+  selectNodes(map, nodes);
+
+  REQUIRE(transformEdges(
+    map, {vm::segment3d{{0, 0, 16}, {16, 0, 16}}}, vm::translation_matrix(vm::vec3d{0, 0, 8})));
+  CHECK(map.brushVertexIndex().isBuilt());
+  CHECK(brush0->brush().hasVertex(vm::vec3d{0, 0, 24}));
+  CHECK(brush0->brush().hasVertex(vm::vec3d{16, 0, 24}));
+  CHECK(brush1->logicalBounds() == vm::bbox3d{{32, 0, 0}, {48, 16, 16}});
+
+  const auto topIdx = brush1->brush().findFace(vm::vec3d{0, 0, 1});
+  REQUIRE(topIdx);
+  const auto topPoly = brush1->brush().face(*topIdx).polygon();
+  REQUIRE(transformFaces(map, {topPoly}, vm::translation_matrix(vm::vec3d{0, 0, 8})));
+  CHECK(brush1->logicalBounds() == vm::bbox3d{{32, 0, 0}, {48, 16, 24}});
+  CHECK(brush2->logicalBounds() == vm::bbox3d{{64, 0, 0}, {80, 16, 16}});
+}
+
+TEST_CASE("Map_Geometry.repeatCommandsModeIsolation")
+{
+  auto fixture = MapFixture{};
+  auto& map = fixture.create();
+  const auto builder = BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushNode = new BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "m") | kdl::value()};
+  addNodes(map, {{&parentForNodes(map), {brushNode}}});
+  selectNodes(map, {brushNode});
+
+  // Object-mode translate must not repeat once a vertex handle is selected
+  REQUIRE(translateSelection(map, vm::vec3d{16, 0, 0}));
+  REQUIRE(brushNode->logicalBounds() == vm::bbox3d{{16, 0, 0}, {80, 64, 64}});
+
+  map.nodeHandles().addHandles<VertexHandle>(*brushNode);
+  map.nodeHandles().selectHandle<VertexHandle>(VertexHandle{vm::vec3d{80, 64, 64}});
+
+  map.repeatCommands();
+  CHECK(brushNode->logicalBounds() == vm::bbox3d{{16, 0, 0}, {80, 64, 64}});
+  CHECK(brushNode->brush().hasVertex(vm::vec3d{80, 64, 64}));
+
+  // Handle-mode translate repeats while a vertex handle is selected, and does not leak
+  // into object mode once handles are deselected
+  REQUIRE(translateSelection(map, vm::vec3d{0, 0, 16}));
+  CHECK(brushNode->brush().hasVertex(vm::vec3d{80, 64, 80}));
+
+  map.nodeHandles().clear<VertexHandle>();
+  map.nodeHandles().addHandles<VertexHandle>(*brushNode);
+  map.nodeHandles().selectHandle<VertexHandle>(VertexHandle{vm::vec3d{80, 64, 80}});
+
+  map.repeatCommands();
+  CHECK(brushNode->brush().hasVertex(vm::vec3d{80, 64, 96}));
+
+  // With the handles deselected a repeat is an object-mode repeat again: it replays the
+  // object-mode translate recorded before (16 along x), never the handle-mode move.
+  map.nodeHandles().deselectAllHandles<VertexHandle>();
+  const auto boundsAfterHandleRepeat = brushNode->logicalBounds();
+  map.repeatCommands();
+  CHECK(
+    brushNode->logicalBounds()
+    == boundsAfterHandleRepeat.translate(vm::vec3d{16, 0, 0}));
 }
 
 } // namespace tb::mdl

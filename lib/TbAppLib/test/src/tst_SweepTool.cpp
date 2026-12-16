@@ -27,6 +27,7 @@
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
 #include "mdl/CatchConfig.h"
+#include "mdl/CircleShape.h"
 #include "mdl/EdgeSweep.h"
 #include "mdl/Grid.h"
 #include "mdl/GroupNode.h"
@@ -56,12 +57,14 @@
 #include "vm/constants.h"
 #include "vm/ray.h"
 #include "vm/segment.h"
+#include "vm/util.h"
 #include "vm/vec.h"
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <vector>
 
@@ -659,6 +662,304 @@ TEST_CASE("SweepTool.FacePlaneAltLiftGrazingCacheAndNodeChanges")
     REQUIRE(mdl::removeVertices(map, "Remove Vertex", {vm::vec3d{0.0, 0.0, 64.0}}));
     CHECK_FALSE(tool.hasSelectedEdges());
   }
+}
+
+TEST_CASE("SweepTool.OctagonPlainWheelAndCubeAltWheel")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  SECTION("1 edge of an octagon cap: plain wheel rolls the Dome panel and does not change Steps")
+  {
+    auto* octagon = new mdl::BrushNode{
+      builder.createCylinder(
+        vm::bbox3d{{0, 0, 0}, {64, 64, 64}},
+        mdl::EdgeAlignedCircle{8u},
+        vm::axis::z,
+        "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {octagon}}});
+    mdl::selectNodes(map, {octagon});
+
+    SweepTool tool{document};
+    SweepToolController controller{tool};
+    REQUIRE(tool.activate());
+
+    const auto cam = make3DCamera();
+
+    // South top edge of the edge-aligned 8-sided cylinder sits on y = 0, z = 64
+    auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+    CHECK(tool.selectedEdgeCount() == 1u);
+
+    // Drag across the 8-edged top cap to its center -> single Dome panel
+    auto dragCenter = makeCamInput(cam, vm::vec3d{32, 32, 64});
+    dragCenter.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(dragCenter));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Dome);
+    CHECK(tool.previewBrushCount() == 1u);
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == 0);
+
+    // Plain wheel rolls back by 1 slice and leaves Steps unchanged
+    auto wheelDown = dragCenter;
+    wheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(wheelDown);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == -1);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(
+      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+
+    // Plain wheel up restores quarter turn without changing Steps
+    auto wheelUp = dragCenter;
+    wheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(wheelUp);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == 0);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+
+    tracker->cancel();
+  }
+
+  SECTION("1 edge of a cube face: Alt+wheel changes Bend angle, keeps Steps, and does not jump lift")
+  {
+    auto* cube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}});
+    mdl::selectNodes(map, {cube});
+
+    SweepTool tool{document};
+    SweepToolController controller{tool};
+    REQUIRE(tool.activate());
+
+    const auto frontCam = makeFrontAbove3DCamera();
+    auto press = makePickedInput(controller, frontCam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+
+    // Drag halfway across top face in FacePlane mode: across = 32 (60 deg), lift = 0
+    auto halfMove = makeCamInput(frontCam, vm::vec3d{32, 32, 64});
+    halfMove.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(halfMove));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->kind == mdl::EdgeSweepKind::Bend);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragAcross() == Catch::Approx(32.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+    const double baseAngle = std::acos(0.5);
+    const double stepAngle = vm::Cd::half_pi() / 4.0;
+    CHECK(tool.lastResult()->angle == Catch::Approx(baseAngle).margin(1e-6));
+
+    // Hold Alt without moving cursor: lift stays 0 (no jump)
+    auto altStill = halfMove;
+    altStill.setModifierKeys(ModifierKeys::Alt);
+    tracker->modifierKeyChange(altStill);
+    REQUIRE(tracker->update(altStill));
+    CHECK(tool.dragAcross() == Catch::Approx(32.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+
+    // Alt+wheel up 1 notch advances Bend angle by Quarter/4 and leaves Steps and lift unchanged
+    auto altWheelUp = altStill;
+    altWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(altWheelUp);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == 1);
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(baseAngle + stepAngle).margin(1e-6));
+    CHECK(tool.lastResult()->straight == Catch::Approx(0.0));
+
+    // A second Alt+wheel up notch (via scrollX as Qt maps Alt+wheel) clamps at Quarter
+    auto altWheelUpX = altStill;
+    altWheelUpX.scroll(ScrollSource::Mouse, 3.0f, 0.0f, 3.0f);
+    tracker->mouseScroll(altWheelUpX);
+    CHECK(tool.steps() == 4);
+    CHECK(tool.dragRollNotches() == 2);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+    CHECK(tool.lastResult()->straight == Catch::Approx(0.0));
+
+    // Releasing Alt without moving cursor keeps across, lift, and rolled angle
+    auto altRelease = halfMove;
+    altRelease.setModifierKeys(ModifierKeys::None);
+    tracker->modifierKeyChange(altRelease);
+    REQUIRE(tracker->update(altRelease));
+    CHECK(tool.dragAcross() == Catch::Approx(32.0));
+    CHECK(tool.dragLift() == Catch::Approx(0.0));
+    CHECK(tool.dragRollNotches() == 2);
+
+    // Plain wheel on the Bend still changes Steps
+    auto plainWheelUp = altRelease;
+    plainWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(plainWheelUp);
+    CHECK(tool.steps() == 5);
+
+    tracker->cancel();
+  }
+
+  SECTION("1 edge of a cube face: Alt+wheel steps cleanly down from clamp and keeps angle when Steps changes")
+  {
+    auto* cube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}});
+    mdl::selectNodes(map, {cube});
+
+    SweepTool tool{document};
+    SweepToolController controller{tool};
+    REQUIRE(tool.activate());
+
+    const auto frontCam = makeFrontAbove3DCamera();
+    auto press = makePickedInput(controller, frontCam, vm::vec3d{32, 0, 64});
+    auto tracker = controller.acceptMouseDrag(press);
+    REQUIRE(tracker != nullptr);
+
+    // Drag halfway across top face: across = 32 (60 deg), lift = 0, Steps = 4 (22.5 deg/step)
+    auto halfMove = makeCamInput(frontCam, vm::vec3d{32, 32, 64});
+    halfMove.mouseDown(MouseButtons::Left);
+    REQUIRE(tracker->update(halfMove));
+
+    auto altStill = halfMove;
+    altStill.setModifierKeys(ModifierKeys::Alt);
+    tracker->modifierKeyChange(altStill);
+    REQUIRE(tracker->update(altStill));
+
+    // Two Alt+wheel up clicks clamp Bend angle at 90 deg
+    auto altWheelUp = altStill;
+    altWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    tracker->mouseScroll(altWheelUp);
+    tracker->mouseScroll(altWheelUp);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
+
+    // One Alt+wheel down click from the 90 deg clamp steps back by one full slice (22.5 deg) to 67.5 deg
+    auto altWheelDown = altStill;
+    altWheelDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f, 3.0f);
+    tracker->mouseScroll(altWheelDown);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(
+      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+
+    // Releasing Alt and changing Steps from 4 to 8 keeps the rolled 67.5 deg angle
+    auto altRelease = halfMove;
+    altRelease.setModifierKeys(ModifierKeys::None);
+    tracker->modifierKeyChange(altRelease);
+    REQUIRE(tracker->update(altRelease));
+
+    auto plainWheelUp = altRelease;
+    plainWheelUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f, 3.0f);
+    for (int i = 0; i < 4; ++i)
+    {
+      tracker->mouseScroll(plainWheelUp);
+    }
+    CHECK(tool.steps() == 8);
+    REQUIRE(tool.lastResult().has_value());
+    CHECK(
+      tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi() * 0.75).margin(1e-6));
+
+    tracker->cancel();
+  }
+}
+
+TEST_CASE("SweepTool.SpatialPickEdgeLargeSelection")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  std::vector<mdl::Node*> brushNodes;
+  brushNodes.reserve(80u);
+  std::vector<mdl::Node*> selectedBrushes;
+  selectedBrushes.reserve(79u);
+  mdl::BrushNode* targetBrush = nullptr;
+  for (size_t row = 0u; row < 10u; ++row)
+  {
+    for (size_t col = 0u; col < 8u; ++col)
+    {
+      const double x = static_cast<double>(col) * 128.0;
+      const double y = static_cast<double>(row) * 128.0;
+      auto* b = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{x, y, 0.0}, {x + 64.0, y + 64.0, 64.0}}, "stone")
+        | kdl::value()};
+      brushNodes.push_back(b);
+      if (row != 0u || col != 0u)
+      {
+        selectedBrushes.push_back(b);
+      }
+      if (row == 4u && col == 3u)
+      {
+        targetBrush = b;
+      }
+    }
+  }
+  REQUIRE(targetBrush != nullptr);
+  REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), brushNodes}}).empty());
+  mdl::selectNodes(map, selectedBrushes);
+
+  SweepTool tool{document};
+  REQUIRE(tool.activate());
+
+  const vm::vec3d targetEdgeMid{3.0 * 128.0 + 32.0, 4.0 * 128.0, 64.0};
+  const gl::Camera::Viewport vp{0, 0, 800, 600};
+
+  // 3D perspective pick hits the target selected brush edge
+  {
+    const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 128.0f, -128.0f});
+    const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+    const vm::vec3f up = vm::cross(right, dir);
+    const gl::PerspectiveCamera cam3D{
+      90.0f, 1.0f, 8000.0f, vp, vm::vec3f{416.0f, 384.0f, 192.0f}, dir, up};
+    const auto winPt = cam3D.project(vm::vec3f{targetEdgeMid});
+    const vm::ray3d ray{
+      cam3D.pickRay(winPt.x(), static_cast<float>(vp.height) - winPt.y())};
+
+    const auto hit = tool.pickEdge(ray, cam3D, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(SweepTool::BrushEdgeHitType));
+    CHECK(hit->target<SweepBrushEdge>().brushNode == targetBrush);
+  }
+
+  // 2D orthographic pick hits target selected brush and ignores unselected brush 0
+  {
+    const gl::OrthographicCamera cam2D{
+      1.0f,
+      8000.0f,
+      vp,
+      vm::vec3f{416.0f, 512.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    const auto winPt = cam2D.project(vm::vec3f{targetEdgeMid});
+    const vm::ray3d ray{
+      cam2D.pickRay(winPt.x(), static_cast<float>(vp.height) - winPt.y())};
+
+    const auto hit = tool.pickEdge(ray, cam2D, 8.0);
+    REQUIRE(hit.has_value());
+    REQUIRE(hit->hasType(SweepTool::BrushEdgeHitType));
+    CHECK(hit->target<SweepBrushEdge>().brushNode == targetBrush);
+
+    const gl::OrthographicCamera cam2DUnselected{
+      1.0f,
+      8000.0f,
+      vp,
+      vm::vec3f{32.0f, 0.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+    const auto unselWin = cam2DUnselected.project(vm::vec3f{32.0f, 0.0f, 64.0f});
+    const vm::ray3d unselRay{
+      cam2DUnselected.pickRay(unselWin.x(), static_cast<float>(vp.height) - unselWin.y())};
+    CHECK_FALSE(tool.pickEdge(unselRay, cam2DUnselected, 8.0).has_value());
+  }
+
+  tool.deactivate();
 }
 
 } // namespace tb::ui

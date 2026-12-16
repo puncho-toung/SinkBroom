@@ -113,7 +113,18 @@ bool GroupNode::hasPendingChanges() const
 
 void GroupNode::setHasPendingChanges(const bool hasPendingChanges)
 {
-  m_hasPendingChanges = hasPendingChanges;
+  if (m_hasPendingChanges != hasPendingChanges)
+  {
+    m_hasPendingChanges = hasPendingChanges;
+    for (Node* p = parent(); p != nullptr; p = p->parent())
+    {
+      if (auto* worldNode = dynamic_cast<WorldNode*>(p))
+      {
+        worldNode->updateGroupPendingChanges(*this, hasPendingChanges);
+        break;
+      }
+    }
+  }
 }
 
 void GroupNode::setEditState(const EditState editState)

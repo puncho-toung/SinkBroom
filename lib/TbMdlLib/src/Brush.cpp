@@ -42,6 +42,7 @@
 #include "vm/plane.h"
 #include "vm/polygon.h"
 #include "vm/ray.h"
+#include "vm/scalar.h"
 #include "vm/segment.h"
 #include "vm/util.h"
 
@@ -930,10 +931,12 @@ Brush::CanTransformVerticesResult Brush::doCanTransformVertices(
     return CanTransformVerticesResult::reject();
   }
 
-  // Special case, takes care of the first column.
+  // Special case, takes care of the first column. A transform that cannot be inverted
+  // (the collapse of a vertex merge) can leave less than a solid even here.
   if (transformed.vertexCount() == vertexCount())
   {
-    return CanTransformVerticesResult::accept(std::move(result));
+    return result.polyhedron() ? CanTransformVerticesResult::accept(std::move(result))
+                               : CanTransformVerticesResult::reject();
   }
 
   // Will vertices be removed?
@@ -1275,7 +1278,25 @@ std::optional<vm::mat4x4d> Brush::findTransformForUvLock(
   // movedVerts.size() > 3) we should sort them somehow. This can be seen if you select
   // and move 3/5 verts of a pentagon; which of the 3 moving verts currently gets UV
   // lock is arbitrary.
-  kdl::vec_append(referenceVerts, movedVerts);
+  if (matcher.hasMergedVertices())
+  {
+    for (const auto& movedVert : movedVerts)
+    {
+      const bool duplicateRight = std::ranges::any_of(
+        referenceVerts, [&](const auto& existing) {
+          return vm::is_equal(
+            existing.second, movedVert.second, vm::constants<double>::almost_zero());
+        });
+      if (!duplicateRight)
+      {
+        referenceVerts.push_back(movedVert);
+      }
+    }
+  }
+  else
+  {
+    kdl::vec_append(referenceVerts, movedVerts);
+  }
 
   if (referenceVerts.size() < 3)
   {
@@ -1291,10 +1312,21 @@ std::optional<vm::mat4x4d> Brush::findTransformForUvLock(
     referenceVerts[1].second,
     referenceVerts[2].second);
 
-  if (!(M == M))
+  if (!M)
   {
-    // Transform contains nan
     return std::nullopt;
+  }
+
+  for (size_t c = 0u; c < 4u; ++c)
+  {
+    for (size_t r = 0u; r < 4u; ++r)
+    {
+      if (vm::is_nan((*M)[c][r]))
+      {
+        // Transform contains nan
+        return std::nullopt;
+      }
+    }
   }
 
   return M;

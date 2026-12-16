@@ -601,16 +601,26 @@ Result<EdgeSweepResult> buildBend(
   const double outerR = w + r;
 
   result.innerRadius = r;
-  if (across <= 1e-9)
+
+  const double thetaDrag =
+    across <= 1e-9
+      ? 0.0
+      : (across <= outerR ? std::acos(std::clamp(1.0 - across / outerR, 0.0, 1.0)) : Quarter);
+  const double theta = std::clamp(
+    thetaDrag + params.rollAngle
+      + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
+    0.0,
+    Quarter);
+
+  if (theta <= 1e-9)
   {
     result.angle = 0.0;
     result.straight = 0.0;
     return result;
   }
 
-  const double theta =
-    across <= outerR ? std::acos(std::clamp(1.0 - across / outerR, 0.0, 1.0)) : Quarter;
-  const double straightLen = std::max(0.0, across - outerR);
+  const double straightLen =
+    theta >= Quarter - 1e-6 ? std::max(0.0, across - outerR) : 0.0;
 
   result.angle = theta;
   result.straight = 0.0;
@@ -1089,7 +1099,7 @@ Result<EdgeSweepResult> buildFold(
   const double thetaDrag =
     reach > 1e-9 ? std::acos(std::clamp(1.0 - across / reach, 0.0, 1.0)) : 0.0;
   const double theta = std::clamp(
-    thetaDrag
+    thetaDrag + params.rollAngle
       + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
     0.0,
     Quarter);
@@ -1348,7 +1358,7 @@ Result<EdgeSweepResult> buildDome(
   const double thetaDrag =
     grabbedR > 1e-9 ? std::acos(std::clamp(1.0 - across / grabbedR, 0.0, 1.0)) : 0.0;
   const double theta = std::clamp(
-    thetaDrag
+    thetaDrag + params.rollAngle
       + static_cast<double>(params.rollNotches) * Quarter / static_cast<double>(steps),
     0.0,
     Quarter);
@@ -1417,7 +1427,7 @@ Result<EdgeSweepResult> buildDome(
       const double oneMinusCos = 1.0 - std::cos(phi);
       const double hRaw = peakH * std::sin(phi);
 
-      for (const size_t idx : input.edges)
+      for (size_t idx = 0u; idx < m; ++idx)
       {
         const vm::vec3d& q0 = input.face[idx];
         const vm::vec3d& q1 = input.face[(idx + 1u) % m];
@@ -1501,16 +1511,18 @@ Result<EdgeSweepResult> buildDome(
         pts.push_back(sp1);
       }
 
-      addCandidateBrush(pts, v.e, v.a, v.normal, result);
+      const vm::vec3d panelE = vm::normalize(q1 - q0);
+      const vm::vec3d panelA = vm::normalize(vm::cross(v.normal, panelE));
+      addCandidateBrush(pts, panelE, panelA, v.normal, result);
     }
   }
   else
   {
-    double minSelectedEdgeLen = std::numeric_limits<double>::max();
-    for (const size_t idx : input.edges)
+    double minFaceEdgeLen = std::numeric_limits<double>::max();
+    for (size_t idx = 0u; idx < m; ++idx)
     {
-      minSelectedEdgeLen =
-        std::min(minSelectedEdgeLen, vm::distance(input.face[idx], input.face[(idx + 1u) % m]));
+      minFaceEdgeLen =
+        std::min(minFaceEdgeLen, vm::distance(input.face[idx], input.face[(idx + 1u) % m]));
     }
     const bool closedDome = std::abs(theta - Quarter) <= 1e-6;
     const double peakSnappedH =
@@ -1542,7 +1554,7 @@ Result<EdgeSweepResult> buildDome(
             peakH > 1e-9 ? std::clamp(h / peakH, 0.0, 1.0) : 0.0;
           const double phiSnap = std::min(theta, std::asin(sinPhiSnap));
           oneMinusCos = 1.0 - std::cos(phiSnap);
-          if (closedDome && (1.0 - oneMinusCos) * minSelectedEdgeLen < MinFrameExtent)
+          if (closedDome && (1.0 - oneMinusCos) * minFaceEdgeLen < MinFrameExtent)
           {
             oneMinusCos = 1.0;
           }
@@ -1574,7 +1586,9 @@ Result<EdgeSweepResult> buildDome(
         pts.push_back(q1 + (baseCenter - q1) * oneMinusCos + v.normal * h);
       }
 
-      addCandidateBrush(pts, v.e, v.a, v.normal, result);
+      const vm::vec3d panelE = vm::normalize(q1 - q0);
+      const vm::vec3d panelA = vm::normalize(vm::cross(v.normal, panelE));
+      addCandidateBrush(pts, panelE, panelA, v.normal, result);
     }
   }
 
@@ -1596,6 +1610,19 @@ Result<EdgeSweepResult> buildDome(
 
 } // namespace
 
+EdgeSweepKind edgeSweepKind(const EdgeSweepInput& input)
+{
+  if (input.face.size() >= 5u || input.edges.size() >= 3u)
+  {
+    return EdgeSweepKind::Dome;
+  }
+  if (input.edges.size() == 2u)
+  {
+    return EdgeSweepKind::Fold;
+  }
+  return EdgeSweepKind::Bend;
+}
+
 double edgeSweepReach(const EdgeSweepInput& input)
 {
   const auto validated = validateInput(input);
@@ -1605,12 +1632,13 @@ double edgeSweepReach(const EdgeSweepInput& input)
   }
   const ValidatedInput& v = validated.value();
 
-  if (input.edges.size() == 1u)
+  const auto kind = edgeSweepKind(input);
+  if (kind == EdgeSweepKind::Bend)
   {
     return faceExtentAcross(input.face, v.s0, v.a);
   }
 
-  if (input.edges.size() == 2u)
+  if (kind == EdgeSweepKind::Fold)
   {
     const auto halfwayRes =
       computeHalfwayLine(input.face, v.normal, input.edges[0], input.edges[1]);
@@ -1636,12 +1664,13 @@ Result<EdgeSweepResult> sweepFaceEdges(
   const ValidatedInput& v = validated.value();
 
   const int steps = std::clamp(params.steps, 1, 16);
+  const auto kind = edgeSweepKind(input);
 
-  if (input.edges.size() == 1u)
+  if (kind == EdgeSweepKind::Bend)
   {
     return buildBend(input, v, params, steps);
   }
-  if (input.edges.size() == 2u)
+  if (kind == EdgeSweepKind::Fold)
   {
     return buildFold(input, v, params, steps);
   }

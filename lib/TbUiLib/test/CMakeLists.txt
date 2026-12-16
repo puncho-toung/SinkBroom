@@ -15,6 +15,8 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationRunner.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationTaskListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Console.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolStairsPage.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_DrawShapeToolExtensionPages.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ViewEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionFileChooser.cpp
@@ -36,6 +38,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MapWindowManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MaterialBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MaterialCollectionEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MtrFileEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchCollision.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PrefabPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QPathUtils.cpp

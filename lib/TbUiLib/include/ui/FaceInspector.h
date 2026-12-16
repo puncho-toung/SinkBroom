@@ -24,7 +24,10 @@
 #include "base/NotifierConnection.h"
 #include "ui/SidebarPanel.h"
 
+#include <cstddef>
 #include <filesystem>
+#include <optional>
+#include <string>
 
 class QSplitter;
 class QStackedWidget;
@@ -62,6 +65,13 @@ private:
   QStackedWidget* m_utilityStack = nullptr;
   MaterialBrowser* m_utilityMaterialBrowser = nullptr;
 
+  struct LastMaterialToggleOff
+  {
+    std::string materialName;
+    size_t modificationCount = 0u;
+  };
+  std::optional<LastMaterialToggleOff> m_lastMaterialToggleOff;
+
   NotifierConnection m_notifierConnection;
 
 public:
@@ -92,6 +102,7 @@ private:
   QWidget* createUtilityMaterialBrowser(AppController& appController);
 
   void materialSelected(const gl::Material* material);
+  void materialActivated(const gl::Material* material);
 
   void connectObservers();
   void documentWasLoaded();

@@ -17,6 +17,7 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "ui/AppController.h"
 #include "ui/PreferenceDialog.h"
 
 #include <QBoxLayout>
@@ -117,6 +118,7 @@ void PreferenceDialog::closeEvent(QCloseEvent* event)
         break;
       case QMessageBox::Discard:
         prefs.discardChanges();
+        m_appController.clearStagedAutoDetectedGamePaths();
         event->accept();
         break;
       default:
@@ -197,6 +199,7 @@ void PreferenceDialog::createGui()
       m_buttonBox->button(QDialogButtonBox::Cancel), &QPushButton::clicked, this, [&]() {
         auto& prefs = PreferenceManager::instance();
         prefs.discardChanges();
+        m_appController.clearStagedAutoDetectedGamePaths();
         this->close();
       });
   }

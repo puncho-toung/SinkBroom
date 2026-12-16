@@ -466,11 +466,13 @@ Shape                  Description
 -----                  -----------
 Cuboid                 Creates a cuboid shape
 Stairs                 Creates stairs
-Arch                   Creates a semicircular arch
+Arch                   Creates an arch: semicircular, or Arabic, Gothic or Oriental in style
 Cylinder               Creates a cylinder with a variable number of sides; potentially hollow
 Cone                   Creates a cone with a variable number of sides
 Spheroid (UV)          Creates a spheroid shape made up of triangles and quads with two poles
 Spheroid (Icosahedron) Creates a spheroid shape made up of triangles, based on an icosahedron
+
+The stairs have one step for every _Step Height_ of the drawn box. The _Style_ list offers five presets. _Horizontal Layers_ and _Vertical Columns_ build ordinary stairs rising in the chosen _Direction_. _Floating_ builds each step as a slab one tread deep and _Thickness_ tall with nothing under or behind it, for free-floating, modernist stairs. _Spiral_ fans the steps round the middle of the box: _Turn_ sets how far the whole flight turns (more than 360 degrees makes more than one turn), _Turning_ sets clockwise or counter-clockwise, the _Direction_ sets the side of the middle on which the lowest step starts, and _Inner radius_ leaves an open well in the middle. The _Step shape_ is either wedges out to the sides of the box, wedges that end on the circle inside the box, or rectangular blocks fanned like a hand of cards; the blocks overlap one another near the middle. Each spiral step reaches down to the floor of the box, or, when the flight turns more than once, to the step one turn below. _Alien_ works like the ordinary stairs, except that every step is a C-shaped band seen from above, made of _Curve pieces_ straight pieces and _Curve depth_ deep (a share of the length of the box). The tips of the C point the way you dragged the box from where you started, so the far end of the flight ends in two prongs and the start ends in one round nose; dragging the other way mirrors it.
 
 Note that the cylinder, cone, UV sphere and arch shapes all have similar options, namely the number of sides and a circle mode.
 By using the same values for these options across different shapes, TrenchBroom will create shapes that fit onto each other perfectly.
@@ -494,6 +496,8 @@ This hollow cylinder is scalable because its vertices are all aligned on the gri
 If you create an asymmetric scalable shape, it will not be scaled to fit the bounding box drawn with the mouse like the other shapes. Rather, only the middle portion of it will be elongated so that the vertices remain on the grid. This even applies to cones and UV spheres so that the different shapes still fit together.
 
 The arch is created as the top half of a hollow cylinder. The axis is the direction the arch runs through, like a tunnel. Sides, thickness and circle mode work just like the cylinder, so an arch and a cylinder built with the same values will line up. When using scalable circle mode, drawing the bounds taller than a semicircle will extend the sides straight down, acting as "supports" for the arch. Checking _Spandrel_ fills the gaps between the arch and its bounding box with extra brushes. 
+
+The _Style_ list in the arch options chooses the kind of arch. _Round_ is the arch described above. The other styles offer several shapes each in a second list, _Shape_: _Arabic_ has the horseshoe, the pointed horseshoe and the multifoil arch; _Gothic_ has the pointed, ogee, Tudor (four-centred) and trefoil arch; _Oriental_ has the onion arch, the cusped (scalloped) arch, the moon gate and the flared lintel. Only the settings that apply to the chosen shape are shown, and each one explains itself when you hover the mouse over it. Every shape fills the bounding box you draw: it rises from the bottom of the box, touches both sides at its widest and reaches the top. Thickness is the width of the band, and the number of sides sets how finely the curves are divided. The moon gate is a round ring whose opening is cut off flat at the bottom by the sill; with _Spandrel_ checked it becomes a wall with a round opening. The flared lintel is a beam across the top of the box whose ends sweep up into the top corners; it has no thickness or spandrel setting. All shapes are built from convex brushes; a piece that would be thinner than half a unit is left out.
 
 ### Creating Complex Shapes
 
@@ -799,32 +803,22 @@ In the 2D viewport, clip points are just snapped to the visible grid, so they ar
 
 ### Sweeping {#sweeping}
 
-The sweep tool fills the gap between the selected brush faces and a copy of those faces, called the destination cap, with a run of brushes. Depending on where you place the destination cap and which path you choose, this lofts the faces along a straight line, revolves them around an axis to build arches and pipes, or routes them through an S-curve, optionally twisting and tapering along the way. To use the sweep tool, select one or more brush faces and choose #menu(Menu/Edit/Tools/Sweep Tool).
+The sweep tool builds elbows, folds, and dome panels directly from edges of a selected brush. Select one or more brushes, activate Sweep from the Geometry Tools palette or #menu(Menu/Edit/Tools/Sweep Tool), click edges that share one face (hold #key(Ctrl) to add or toggle edges), and drag across the face with the left mouse button.
 
-![Rotating a face to form a bend with the Sweep Tool](images/SweepTool.gif) 
+What the drag builds follows the face and the selected edges:
 
-When the sweep tool is active, a ghost outline shows where the destination cap will end up, and a handle allows you to place it:
+- **Bend** (1 edge on a 3- or 4-edged face): revolves the face around its far side into an elbow. Lifting off the face adds an inner radius, and dragging past the far edge appends a straight run.
+- **Fold** (2 edges on a 3- or 4-edged face): raises two curved halves from the selected edges toward the halfway line between them. Lifting stretches the height.
+- **Dome** (3 or more edges, or any edges on a face with 5 or more edges): raises one curved panel for each selected edge toward a peak over the face's middle. Lifting raises the peak.
 
-- Dragging the center of the handle moves the destination cap.
-- Dragging one of the rings rotates it about the corresponding axis.
-- Dragging the green handle scales it uniformly, flaring or tapering the sweep.
-- Pressing #action(Controls/Map view/Move objects up; Move objects forward) and the other movement shortcuts moves the destination cap by one grid step.
-- Pressing #action(Controls/Map view/Roll objects clockwise) and the other rotation shortcuts rotates the destination cap by one angle snap step.
-- Pressing #action(Controls/Map view/Increase sweep scale) or #action(Controls/Map view/Decrease sweep scale) moves the scale handle out or in by one grid step, growing or shrinking the destination cap.
+While dragging, the cursor readout shows the current mode, angle, and size:
 
-The generated brushes are shown as a preview in the viewports while you place the destination cap. Shortcuts that act on the selection, including UV editing, are unavailable until the tool is deactivated. The controls above the editing views determine how the gap is filled:
+- When looking down on the face plane, hold #key(Alt) to drag the lift without moving the sweep across the face; releasing #key(Alt) returns to dragging across while keeping the lift.
+- Scrolling the mouse wheel changes **Steps** during a Bend and rolls the angle during a Fold or Dome (including one- or two-edge Dome panels on faces with 5 or more edges).
+- Holding #key(Alt) while scrolling adjusts the angle in every mode (adding or subtracting one step of a quarter turn per notch, clamped between 0° and 90°; in a Bend, the straight run still comes only from dragging past the far edge).
+- Releasing the left mouse button commits the preview brushes in a single undoable Sweep step and adds them to the selection so their edges can be swept next. Pressing #action(Controls/Map view/Cancel) cancels the drag.
 
-- **Segments** is the number of brushes created between the selected faces and the destination cap.
-- **Path** selects how the brushes are laid out: Arc revolves the faces around an axis derived from the rotation, Straight lofts them along a line, and S-bend routes them through an S-curve. The destination cap ends up in the same place in each mode.
-- **Iterations** repeats the sweep, continuing from the previous destination cap. For example, an arc that rises while turning becomes a spiral staircase when swept for multiple iterations.
-- **Snap to integer grid** rounds the vertices of the generated brushes to integer coordinates, except where they touch the selected faces. If the selected faces have non-integer vertices, performing the sweep logs a warning; use #menu(Menu/Edit/Snap Vertices to Integer) on the result if your engine needs integer vertices.
-- **Reset** moves the destination cap back onto the selected faces.
-
-Hit #action(Controls/Map view/Perform sweep) to fill the gap with brushes and select them. Hitting #action(Controls/Map view/Cancel) moves the destination cap back onto the selected faces, and hitting it again deactivates the tool.
-
-A run ends before every edge of its cap becomes shorter than one unit, or before the cap collapses to a point or a line, so tapering a sweep all the way down stops one or more segments short of the tip, and performing such a sweep logs a warning. Map compilers weld vertices on a fixed grid, and where many steep faces meet at one vertex, such as the tip of a tapered spike, the welded faces no longer close and leave cracks that you can see through. Move the destination cap or widen it to keep the full run.
-
-With **Snap to integer grid**, rounding the vertices of a station can make the side faces of a segment non-planar, for example when the destination cap is scaled or rotated, or when the selected faces have non-integer vertices. The brush is then built with a crease, two nearly coplanar faces, which id Tech 4's dmap cannot compile without cracks; in Doom 3 maps, the *Nearly coplanar faces* issue in the [issue browser](#issue_browser) reports such brushes. For Doom 3, a sweep is safe on a straight path that moves selected faces with integer vertices by whole units without scaling or rotating the destination cap, because every station then stays integral and every side planar. Rebuild tapered or rotated sweeps by hand, or split them into planar pieces. Turning **Snap to integer grid** off keeps the sides of a straight path without rotation planar, but usually puts their vertices off the grid, which the *Non-integer vertices* issue reports.
+The Geometry Tools palette provides **Steps** (slices per quarter turn, 1 to 16) and **Snap to grid** (snaps generated stations to the current grid size while keeping neighbouring pieces disjoint and side faces planar).
 
 ### Vertex Editing {#vertex_editing}
 
@@ -927,6 +921,8 @@ Convex merge takes a set of brushes as its input, computes the _convex hull_ of 
 ![CSG convex merge](images/CSGConvexMerge.gif)
 
 As you can see, the newly created brush covers some areas which were not covered by the original brushes. This follows the restriction that the resulting brush must be convex. Whether the resulting brush covers such previously void areas depends on how the input brushes are aligned with each other. To perform a convex merge, select the brushes to be merged and choose #menu(Menu/Edit/CSG/Convex Merge).
+
+In the [vertex tool](#vertex_tool), when exactly two vertex handles are selected, #menu(Menu/Edit/CSG/Convex Merge) merges them into one vertex halfway between them. Every selected brush with a vertex at either position takes part, and the merge is refused if any of them would no longer be a valid solid.
 
 #### CSG Subtraction
 
@@ -1046,6 +1042,8 @@ Left mouse drag            all faces dragged over (each subsequent face dragged 
 Left mouse double click    all faces of target brush
 
 To clarify, using the #key(Alt) modifier copies the source face's UV axes to the target face without altering it. Sometimes this is desirable, but it can lead to the target face having a stretched material if the face normals are very different. The #key(Alt)#key(Shift) combination avoids this by rotating the source face's UV axes onto the target face, but it's only available on Valve format maps.
+
+If no source face is selected, holding #key(Alt) and left clicking or dragging over brush faces or patches in the 3D view paints them with whichever was picked most recently: the current material picked in the material browser (preserving the target's alignment and other face attributes) or the active hotspot sheet picked in the hotspot browser (fitting the sheet as Apply Hotspot does). Double clicking with #key(Alt) paints all faces of the target brush. Selecting a single source face with #key(Shift) + left click supersedes this and restores face-to-face attribute transfer. To paint the entire current selection at once from the material browser without toggling the material off, double click the material in the browser.
 
 Finally, you can use copy and paste to copy the material and attributes of a selected face onto other faces:
 
