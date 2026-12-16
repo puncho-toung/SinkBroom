@@ -153,6 +153,40 @@ std::string formatMissingStepsWarning(
                + ".";
 }
 
+std::string formatDroppedArchPiecesWarning(
+  const vm::bbox3d& bounds,
+  const vm::axis::type axis,
+  const size_t builtCount,
+  const size_t droppedCount)
+{
+  if (builtCount > 0u && droppedCount == 0u)
+  {
+    return {};
+  }
+
+  const auto size = bounds.size();
+  const auto depth = size[axis];
+  const auto span = size[axis == vm::axis::x ? vm::axis::y : vm::axis::x];
+  const auto height = size[axis == vm::axis::z ? vm::axis::y : vm::axis::z];
+
+  if (builtCount == 0u)
+  {
+    if (depth < 0.5 || span < 1.0 || height < 1.0)
+    {
+      return "Arch: no brushes were built because the box is too small.";
+    }
+    return "Arch: no brushes were built because all pieces were thinner than 0.5 units "
+           "or could not be built cleanly.";
+  }
+
+  return droppedCount == 1u
+           ? "Arch: 1 piece was left out because it was thinner than 0.5 units or could "
+             "not be built cleanly."
+           : "Arch: " + std::to_string(droppedCount)
+               + " pieces were left out because they were thinner than 0.5 units or "
+                 "could not be built cleanly.";
+}
+
 /**
  * Builds the floating, spiral and alien stair styles. A piece that cannot become a
  * valid brush is left out instead of failing the whole shape.
@@ -579,6 +613,7 @@ const std::filesystem::path& DrawShapeToolArchExtension::iconPath() const
 Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
   const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const
 {
+  m_lastWarning.clear();
   auto& map = m_document.map();
 
   const auto builder = mdl::BrushBuilder{
@@ -596,7 +631,8 @@ Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
   if (const auto& profile = parameters.archProfile();
       profile.shape != mdl::ArchShape::Round)
   {
-    return mdl::createArchShapeBrushes(
+    auto dropped = size_t{0};
+    auto result = mdl::createArchShapeBrushes(
       builder,
       bounds,
       thickness,
@@ -604,7 +640,14 @@ Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
       axis,
       parameters.createSpandrel(),
       profile,
-      materialName);
+      materialName,
+      &dropped);
+    if (result.is_success())
+    {
+      m_lastWarning =
+        formatDroppedArchPiecesWarning(bounds, axis, result.value().size(), dropped);
+    }
+    return result;
   }
 
   return builder.createArch(bounds, thickness, circleShape, axis, materialName)
@@ -621,6 +664,11 @@ Result<std::vector<mdl::Brush>> DrawShapeToolArchExtension::createBrushes(
                                | kdl::ranges::to<std::vector>();
                       });
            });
+}
+
+std::string DrawShapeToolArchExtension::takeLastWarning() const
+{
+  return std::exchange(m_lastWarning, {});
 }
 
 std::vector<std::unique_ptr<DrawShapeToolExtension>> createDrawShapeToolExtensions(

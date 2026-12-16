@@ -644,6 +644,40 @@ TEST_CASE("StairShapes.alien")
     CHECK(res.brushes.size() == 2u);
     checkStairs(res, box, 16.0, false);
   }
+
+  SECTION("tall alien flights keep all curve pieces")
+  {
+    const auto builder = BrushBuilder{MapFormat::Standard, vm::bbox3d{131072.0}};
+
+    for (const auto& [height, depthPercent] :
+         std::array<std::pair<double, double>, 4>{
+           {{512.0, 25.0}, {16384.0, 25.0}, {16384.0, 35.0}, {65536.0, 25.0}}})
+    {
+      CAPTURE(height, depthPercent);
+      const auto stepHeight = height / 32.0;
+      const auto box = vm::bbox3d{{0, 0, 0}, {512, 256, height}};
+      const auto res = makeAlienStairs(
+        box, AlienStairParams{stepHeight, StairPlanDirection::PosX, depthPercent, 16, true});
+      CHECK(res.stepCount == 32u);
+      CHECK(res.dropped == 0u);
+      REQUIRE(res.brushes.size() == 512u);
+
+      for (const auto& pts : res.brushes)
+      {
+        auto brushRes = builder.createBrush(pts, "stone");
+        REQUIRE(brushRes.is_success());
+        const auto& brush = brushRes.value();
+        CHECK(brush.closed());
+        CHECK(brush.faceCount() == 6u);
+        CHECK(brush.vertexCount() == 8u);
+        CHECK(box.expand(1e-4).contains(brush.bounds()));
+        for (const auto* edge : brush.edges())
+        {
+          CHECK(vm::length(edge->vector()) >= StairMinFeature - 1e-4);
+        }
+      }
+    }
+  }
 }
 
 } // namespace tb::mdl

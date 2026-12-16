@@ -712,6 +712,115 @@ TEST_CASE("DrawShapeTool")
     tool.createBrushes(tool.groupNameForCreatedBrushes());
     CHECK(captureLogger.messages.empty());
   }
+
+  SECTION("Omitted arch pieces log one warning on creation and stay silent during previews")
+  {
+    class CaptureLogger : public Logger
+    {
+    public:
+      std::vector<std::pair<LogLevel, std::string>> messages;
+
+    private:
+      void doLog(const LogLevel level, const std::string_view message) override
+      {
+        messages.emplace_back(level, std::string{message});
+      }
+    };
+
+    struct ScopedTargetLogger
+    {
+      MapDocument& doc;
+
+      ScopedTargetLogger(MapDocument& d, Logger& targetLogger)
+        : doc{d}
+      {
+        doc.setTargetLogger(&targetLogger);
+      }
+
+      ~ScopedTargetLogger() { doc.setTargetLogger(nullptr); }
+    };
+
+    auto captureLogger = CaptureLogger{};
+    auto loggerGuard = ScopedTargetLogger{document, captureLogger};
+    captureLogger.messages.clear();
+
+    const auto archIndex = indexOfExtensionNamed(tool.extensionManager(), "Arch");
+    REQUIRE(tool.extensionManager().setCurrentExtensionIndex(archIndex));
+    tool.extensionManager().parameters().setAxis(vm::axis::y);
+    tool.extensionManager().parameters().setCircleShape(mdl::EdgeAlignedCircle{24});
+    tool.extensionManager().parameters().setThickness(1.0);
+    tool.extensionManager().parameters().setCreateSpandrel(false);
+    auto profile = tool.extensionManager().parameters().archProfile();
+    profile.shape = mdl::ArchShape::Pointed;
+    profile.sharpness = 1.0;
+    tool.extensionManager().parameters().setArchProfile(profile);
+
+    // Repeated preview updates on an arch that drops foot slivers must not log
+    const auto droppingArchBounds = vm::bbox3d{{0, 0, 0}, {64, 64, 2}};
+    tool.update(droppingArchBounds);
+    tool.update(droppingArchBounds);
+    tool.update(droppingArchBounds);
+    CHECK(captureLogger.messages.empty());
+
+    // Creating the brushes logs one warning naming the dropped pieces
+    tool.createBrushes(tool.groupNameForCreatedBrushes());
+    REQUIRE(captureLogger.messages.size() == 1u);
+    CHECK(captureLogger.messages.front().first == LogLevel::Warn);
+    CHECK(captureLogger.messages.front().second.starts_with("Arch:"));
+
+    // Applying a styled arch to a sub-unit span logs one warning and preserves selection
+    captureLogger.messages.clear();
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* narrowBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {0.5, 128, 128}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {narrowBrush}}});
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {narrowBrush});
+
+    tool.extensionManager().applyParametersNotifier();
+    REQUIRE(captureLogger.messages.size() == 1u);
+    CHECK(captureLogger.messages.front().first == LogLevel::Warn);
+    CHECK(captureLogger.messages.front().second.starts_with("Arch:"));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{narrowBrush});
+
+    // AssembleBrushTool Apply also logs one warning when no arch brushes are built
+    captureLogger.messages.clear();
+    auto assembleTool = AssembleBrushTool{document};
+    assembleTool.setShapeKind(DrawShapeToolExtensionKind::Arch);
+    assembleTool.extensionManager().parameters().setAxis(vm::axis::y);
+    assembleTool.extensionManager().parameters().setArchProfile(profile);
+    CHECK_FALSE(assembleTool.applyShapeToSelection());
+    REQUIRE(captureLogger.messages.size() == 1u);
+    CHECK(captureLogger.messages.front().first == LogLevel::Warn);
+    CHECK(captureLogger.messages.front().second.starts_with("Arch:"));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{narrowBrush});
+
+    // Cancelling a pending Stage-2 volume for a dropping arch does not log
+    captureLogger.messages.clear();
+    auto draft = makeShapeVolumeDraft(
+      vm::bbox3d{{0, 0, 0}, {64, 64, 0}},
+      vm::vec3d{64, 64, 0},
+      vm::axis::z,
+      0.0,
+      1.0,
+      500.0f,
+      500.0f,
+      map.grid(),
+      map.worldBounds());
+    draft.currentBounds = droppingArchBounds;
+    tool.beginShapeVolumeExtrusion(draft);
+    tool.cancelPendingShapeVolume();
+    CHECK(captureLogger.messages.empty());
+
+    // A clean styled arch with no dropped pieces logs nothing on creation
+    auto lintelProfile = mdl::ArchProfile{};
+    lintelProfile.shape = mdl::ArchShape::FlaredLintel;
+    tool.extensionManager().parameters().setArchProfile(lintelProfile);
+    tool.update(vm::bbox3d{{0, 0, 0}, {128, 64, 128}});
+    tool.createBrushes(tool.groupNameForCreatedBrushes());
+    CHECK(captureLogger.messages.empty());
+  }
 }
 
 } // namespace tb::ui

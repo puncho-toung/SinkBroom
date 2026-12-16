@@ -795,7 +795,8 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
                         const vm::axis::type axis,
                         const bool spandrel,
                         const ArchProfile& profile,
-                        const bool expectNonEmpty) {
+                        const bool expectNonEmpty,
+                        const bool checkAllVertices = false) {
     auto dropped = size_t{0};
     const auto points = makeArchShapeBrushPoints(
       bounds, thickness, circleShape, axis, spandrel, profile, &dropped);
@@ -811,6 +812,10 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
       REQUIRE(brush.is_success());
       CHECK(brush.value().closed());
       CHECK(brush.value().faceCount() >= 5u);
+      if (checkAllVertices)
+      {
+        CHECK(brush.value().vertexCount() == p.size());
+      }
       CHECK(bounds.expand(1e-4).contains(brush.value().bounds()));
       for (const auto* edge : brush.value().edges())
       {
@@ -941,6 +946,132 @@ TEST_CASE("ArchShapes.extremeProportionsBuildCleanBrushes")
       profile,
       false);
   }
+
+  SECTION("High-sided solid pointed wide shallow arch keeps all vertices")
+  {
+    auto profile = ArchProfile{};
+    profile.shape = ArchShape::Pointed;
+    profile.sharpness = 1.44;
+    verify(
+      vm::bbox3d{{0, 0, 0}, {24, 2048, 344}},
+      667.18,
+      EdgeAlignedCircle{95},
+      vm::axis::x,
+      true,
+      profile,
+      true,
+      true);
+  }
+
+  SECTION("High-sided solid pointed wide arch keeps all vertices")
+  {
+    auto profile = ArchProfile{};
+    profile.shape = ArchShape::Pointed;
+    profile.sharpness = 1.33;
+    verify(
+      vm::bbox3d{{0, -4096, 0}, {96, 4096, 1024}},
+      1024.0,
+      EdgeAlignedCircle{96},
+      vm::axis::x,
+      false,
+      profile,
+      true,
+      true);
+  }
+}
+
+TEST_CASE("ArchShapes.pointedSpandrelTrimsShortTopEdgeInsteadOfDroppingPiece")
+{
+  auto profile = ArchProfile{};
+  profile.shape = ArchShape::Pointed;
+  profile.sharpness = 0.55;
+
+  const auto box2d = vm::bbox2d{{0, 0}, {64, 128}};
+  const auto pieces = makeArchShapePieces(box2d, 8.0, 96, true, profile);
+  CHECK(pieces.dropped == 0u);
+  // 96 pieces in all, as before the overlap repair (measured: 52 arch, 44 spandrel)
+  CHECK(pieces.arch.size() + pieces.spandrel.size() == 96u);
+
+  const auto totalArea = checkPieces(pieces, box2d);
+  auto spandrelArea = 0.0;
+  for (const auto& polygon : pieces.spandrel)
+  {
+    spandrelArea += area(polygon);
+  }
+  CHECK(spandrelArea > 1890.0);
+  CHECK(totalArea > 3750.0);
+
+  const auto box3d = vm::bbox3d{{0, 0, 0}, {64, 64, 128}};
+  const auto brushes =
+    checkBrushes(box3d, 8.0, EdgeAlignedCircle{96}, vm::axis::y, true, profile, true);
+  CHECK(brushes.size() == 96u);
+}
+
+TEST_CASE("ArchShapes.longFlaredLintelKeepsAllBrushes")
+{
+  auto profile = ArchProfile{};
+  profile.shape = ArchShape::FlaredLintel;
+
+  const auto worldBounds = vm::bbox3d{131072.0};
+  const auto builder = BrushBuilder{MapFormat::Standard, worldBounds};
+
+  const auto buildAndCheck = [&](const vm::bbox3d& bounds) {
+    auto dropped = size_t{0};
+    const auto result = createArchShapeBrushes(
+      builder,
+      bounds,
+      16.0,
+      EdgeAlignedCircle{96},
+      vm::axis::y,
+      false,
+      profile,
+      "stone",
+      &dropped);
+    REQUIRE(result.is_success());
+    CHECK(dropped == 0u);
+    CHECK(result.value().size() == 48u);
+
+    auto polyhedra = std::vector<Polyhedron3>{};
+    for (const auto& brush : result.value())
+    {
+      CHECK(brush.closed());
+      CHECK(brush.faceCount() == 6u);
+      CHECK(brush.vertexCount() == 8u);
+      CHECK(bounds.expand(1e-4).contains(brush.bounds()));
+      for (const auto* edge : brush.edges())
+      {
+        CHECK(vm::length(edge->vector()) >= 0.5 - 1e-4);
+      }
+      for (const auto& face : brush.faces())
+      {
+        for (const auto& v : brush.vertexPositions())
+        {
+          CHECK(face.boundary().point_status(v, 1e-4) != vm::plane_status::above);
+        }
+      }
+      polyhedra.emplace_back(brush.vertexPositions());
+    }
+
+    for (size_t i = 0; i < polyhedra.size(); ++i)
+    {
+      for (size_t j = i + 1; j < polyhedra.size(); ++j)
+      {
+        if (!polyhedra[i].bounds().intersects(polyhedra[j].bounds()))
+        {
+          continue;
+        }
+        const auto intersection = polyhedra[i].intersect(polyhedra[j]);
+        const auto volume = polyhedronVolume(intersection);
+        CHECK((volume <= 0.05 || volume / polyhedronArea(intersection) <= 1e-3));
+      }
+    }
+
+    return result.value().size();
+  };
+
+  const auto shortCount = buildAndCheck(vm::bbox3d{{-64, 0, 0}, {64, 64, 192}});
+  const auto longCount = buildAndCheck(vm::bbox3d{{-64, -32768, 0}, {64, 32768, 192}});
+  CHECK(shortCount == longCount);
 }
 
 } // namespace tb::mdl

@@ -111,12 +111,13 @@ double minWidth(const Polygon& poly)
 
 /**
  * Turns a convex polygon into one that makes a clean brush: counter-clockwise, no
- * nearly collinear corners (within chordTol of their neighbours' chord), no edge
- * shorter than StairMinFeature and nowhere thinner than that. Corners are only ever
+ * shallow nearly-collinear corners (within chordTol of their neighbours' chord), no edge
+ * shorter than StairMinFeature and nowhere thinner than thinTol. Corners are only ever
  * removed, never moved, so the result lies inside the input. Returns an empty polygon
  * if nothing clean is left.
  */
-Polygon cleanPolygon(Polygon poly, const double chordTol)
+Polygon cleanPolygon(
+  Polygon poly, const double hullTol, const double chordTol, const double thinTol)
 {
   if (poly.size() < 3)
   {
@@ -131,34 +132,71 @@ Polygon cleanPolygon(Polygon poly, const double chordTol)
     poly.erase(poly.begin() + std::ptrdiff_t(i));
   };
 
+  // Cosine of 45 degrees: obtuse corners turning less than 45 degrees (interior angle
+  // above 135 degrees) count as shallow curve corners for the 4x chord tolerance.
+  constexpr double ShallowTurnCos = 0.7071067811865475;
+
   for (auto changed = true; changed && poly.size() >= 3;)
   {
     changed = false;
 
-    // remove nearly coincident and nearly collinear corners, flattest first
+    // remove nearly coincident, collinear, and shallow nearly-collinear corners
     while (poly.size() >= 3)
     {
       const auto n = poly.size();
       auto minDist = std::numeric_limits<double>::max();
       auto minIndex = size_t{0};
+      auto found = false;
       for (size_t i = 0; i < n; ++i)
       {
         const auto& prev = poly[(i + n - 1) % n];
         const auto& cur = poly[i];
         const auto& next = poly[(i + 1) % n];
+        const auto e1 = cur - prev;
+        const auto e2 = next - cur;
+        const auto l1 = vm::length(e1);
+        const auto l2 = vm::length(e2);
         const auto chord = next - prev;
         const auto base = vm::length(chord);
         const auto dist =
-          (vm::length(cur - prev) < 1e-6 || vm::length(next - cur) < 1e-6 || base < 1e-9)
-            ? 0.0
-            : std::abs(cross2(chord, cur - prev)) / base;
-        if (dist < minDist)
+          base > 1e-9 ? std::abs(cross2(chord, cur - prev)) / base : 0.0;
+
+        if (l1 < 1e-6 || l2 < 1e-6 || base < 1e-9 || dist < 1e-3)
+        {
+          minDist = 0.0;
+          minIndex = i;
+          found = true;
+          break;
+        }
+
+        const auto dot12 = vm::dot(e1, e2);
+        if (n <= 3 || dot12 <= 0.0)
+        {
+          continue;
+        }
+
+        const auto cornerTol = dot12 > ShallowTurnCos * l1 * l2 ? chordTol : hullTol;
+        if (dist >= cornerTol)
+        {
+          continue;
+        }
+
+        auto otherSide = 0.0;
+        for (size_t k = 0; k < n; ++k)
+        {
+          if (k != i)
+          {
+            otherSide = std::max(otherSide, cross2(chord, poly[k] - prev) / base);
+          }
+        }
+        if (dist < 0.5 * otherSide && dist < minDist)
         {
           minDist = dist;
           minIndex = i;
+          found = true;
         }
       }
-      if (minDist >= chordTol)
+      if (!found)
       {
         break;
       }
@@ -193,9 +231,7 @@ Polygon cleanPolygon(Polygon poly, const double chordTol)
     }
   }
 
-  if (
-    poly.size() < 3 || signedArea(poly) <= 0.0
-    || minWidth(poly) < StairMinFeature - 1e-9)
+  if (poly.size() < 3 || signedArea(poly) <= 0.0 || minWidth(poly) < thinTol - 1e-9)
   {
     return {};
   }
@@ -230,11 +266,18 @@ public:
     }
     const auto maxExtent =
       std::max({polyBounds.size().x(), polyBounds.size().y(), height});
-    const auto chordTol = std::max(
-      1e-3,
-      4.0 * std::max(vm::constants<double>::point_status_epsilon(), maxExtent / 100000.0));
+    const auto hullTol =
+      std::max(vm::constants<double>::point_status_epsilon(), maxExtent / 100000.0);
+    const auto chordTol = std::max(1e-3, 4.0 * hullTol);
+    const auto thinTol = std::max(StairMinFeature, 1.5 * hullTol);
 
-    const auto clean = cleanPolygon(poly, chordTol);
+    if (height < thinTol - 1e-9)
+    {
+      ++m_result.dropped;
+      return;
+    }
+
+    const auto clean = cleanPolygon(poly, hullTol, chordTol, thinTol);
     if (clean.empty())
     {
       ++m_result.dropped;

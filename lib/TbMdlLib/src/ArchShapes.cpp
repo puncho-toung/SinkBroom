@@ -496,6 +496,11 @@ double signedArea(const Polygon& polygon)
   return area / 2.0;
 }
 
+double triangleArea(const vm::vec2d& a, const vm::vec2d& b, const vm::vec2d& c)
+{
+  return std::abs(cross2(b - a, c - a)) / 2.0;
+}
+
 // Removes repeated points and points that lie on the line through their neighbours.
 Polygon cleanPolygon(Polygon polygon)
 {
@@ -611,18 +616,67 @@ std::optional<Polygon> mergeConvex(const Polygon& a, const Polygon& b)
   return std::nullopt;
 }
 
+// Removes edges shorter than MinEdge by dropping whichever endpoint loses less area.
+// Corners are only ever dropped, never moved, so the polygon stays convex and inside its
+// original boundary.
+Polygon removeShortEdges(Polygon polygon)
+{
+  polygon = cleanPolygon(std::move(polygon));
+  while (polygon.size() >= 3)
+  {
+    const auto n = polygon.size();
+    auto shortest = std::numeric_limits<double>::max();
+    auto shortestIndex = size_t{0};
+    for (size_t i = 0; i < n; ++i)
+    {
+      const auto length = distance2(polygon[i], polygon[(i + 1) % n]);
+      if (length < shortest)
+      {
+        shortest = length;
+        shortestIndex = i;
+      }
+    }
+    if (shortest >= MinEdge - 1e-9)
+    {
+      break;
+    }
+
+    const auto i = shortestIndex;
+    const auto j = (i + 1) % n;
+    const auto lossI = triangleArea(polygon[(i + n - 1) % n], polygon[i], polygon[j]);
+    const auto lossJ = triangleArea(polygon[i], polygon[j], polygon[(j + 1) % n]);
+    polygon.erase(polygon.begin() + std::ptrdiff_t(lossI <= lossJ ? i : j));
+    polygon = cleanPolygon(std::move(polygon));
+  }
+  return polygon;
+}
+
 // Merges neighbours where the result stays convex and leaves out slivers.
 std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
 {
+  // Avoid merging an entire high-sided solid arch into one huge polygon: on wide thin
+  // solid arches, Polyhedron3's cone faces across opposite feet fall within planeEpsilon
+  // of adjacent foot vertices and drop them. Still allow merging slivers under MinEdge.
+  constexpr size_t MaxMergedVertices = 16;
+
   auto merged = std::vector<Polygon>{};
-  for (auto& piece : pieces)
+  for (size_t i = 0; i < pieces.size(); ++i)
   {
+    auto& piece = pieces[i];
     if (!merged.empty())
     {
       if (auto m = mergeConvex(merged.back(), piece))
       {
-        merged.back() = std::move(*m);
-        continue;
+        const auto isolatedSliver =
+          thickness(piece) < MinEdge
+          && (i + 1 == pieces.size() || !mergeConvex(piece, pieces[i + 1]));
+        if (
+          m->size() <= MaxMergedVertices || thickness(merged.back()) < MinEdge
+          || isolatedSliver)
+        {
+          merged.back() = std::move(*m);
+          continue;
+        }
       }
     }
     merged.push_back(std::move(piece));
@@ -636,7 +690,8 @@ std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
     {
       continue;
     }
-    if (minEdgeLength(piece) < MinEdge - 1e-9 || thickness(piece) < MinEdge)
+    piece = removeShortEdges(std::move(piece));
+    if (piece.size() < 3 || signedArea(piece) <= 0.0 || thickness(piece) < MinEdge)
     {
       ++dropped;
       continue;
@@ -646,14 +701,20 @@ std::vector<Polygon> finishPieces(std::vector<Polygon> pieces, size_t& dropped)
   return result;
 }
 
-// Drops corners that lie nearer to their neighbours' chord than Polyhedron3's
-// convex-hull plane tolerance can separate cleanly. Corners are only ever dropped, never
-// moved, so a piece can only shrink and stays convex and inside its box.
+// Drops shallow corners that lie nearer to their neighbours' chord than Polyhedron3's
+// convex-hull plane tolerance can separate cleanly, while leaving real corners of thin
+// pieces intact unless the piece itself is thinner than the hull's tolerance. Corners are
+// only ever dropped, never moved, so a piece can only shrink and stays convex and inside
+// its box.
 Polygon simplifyForBrush(Polygon polygon, const double depth)
 {
   if (polygon.size() < 3)
   {
     return {};
+  }
+  if (signedArea(polygon) < 0.0)
+  {
+    std::reverse(polygon.begin(), polygon.end());
   }
 
   auto bounds = vm::bbox2d{polygon.front(), polygon.front()};
@@ -662,41 +723,104 @@ Polygon simplifyForBrush(Polygon polygon, const double depth)
     bounds = vm::merge(bounds, p);
   }
   const auto maxExtent = std::max({bounds.size().x(), bounds.size().y(), depth});
-  const auto chordTol =
-    4.0 * std::max(vm::constants<double>::point_status_epsilon(), maxExtent / 100000.0);
+  const auto hullTol =
+    std::max(vm::constants<double>::point_status_epsilon(), maxExtent / 100000.0);
+  const auto chordTol = 4.0 * hullTol;
+  const auto thinTol = std::max(MinEdge, 1.5 * hullTol);
 
-  while (polygon.size() >= 3)
+  if (depth < thinTol - 1e-9)
   {
-    const auto n = polygon.size();
-    auto minDist = std::numeric_limits<double>::max();
-    auto minIndex = size_t{0};
-    for (size_t i = 0; i < n; ++i)
+    return {};
+  }
+
+  // Cosine of 45 degrees: obtuse corners turning less than 45 degrees (interior angle
+  // above 135 degrees) count as shallow curve corners for the 4x chord tolerance.
+  constexpr double ShallowTurnCos = 0.7071067811865475;
+
+  for (auto changed = true; changed && polygon.size() >= 3;)
+  {
+    changed = false;
+
+    while (polygon.size() >= 3)
     {
-      const auto& prev = polygon[(i + n - 1) % n];
-      const auto& cur = polygon[i];
-      const auto& next = polygon[(i + 1) % n];
-      const auto chord = next - prev;
-      const auto base = vm::length(chord);
-      const auto dist =
-        (distance2(cur, prev) < 1e-9 || distance2(cur, next) < 1e-9 || base < 1e-9)
-          ? 0.0
-          : std::abs(cross2(chord, cur - prev)) / base;
-      if (dist < minDist)
+      const auto n = polygon.size();
+      auto minDist = std::numeric_limits<double>::max();
+      auto minIndex = size_t{0};
+      auto found = false;
+
+      for (size_t i = 0; i < n; ++i)
       {
-        minDist = dist;
-        minIndex = i;
+        const auto& prev = polygon[(i + n - 1) % n];
+        const auto& cur = polygon[i];
+        const auto& next = polygon[(i + 1) % n];
+        const auto e1 = cur - prev;
+        const auto e2 = next - cur;
+        const auto l1 = vm::length(e1);
+        const auto l2 = vm::length(e2);
+        const auto chord = next - prev;
+        const auto base = vm::length(chord);
+
+        if (
+          l1 < 1e-9 || l2 < 1e-9 || base < 1e-9
+          || std::abs(cross2(e1, e2)) <= 1e-9 * l1 * l2)
+        {
+          minDist = 0.0;
+          minIndex = i;
+          found = true;
+          break;
+        }
+
+        const auto dot12 = vm::dot(e1, e2);
+        if (n <= 3 || dot12 <= 0.0)
+        {
+          continue;
+        }
+
+        const auto dist = std::abs(cross2(chord, cur - prev)) / base;
+        const auto cornerTol = dot12 > ShallowTurnCos * l1 * l2 ? chordTol : hullTol;
+        if (dist >= cornerTol)
+        {
+          continue;
+        }
+
+        auto otherSide = 0.0;
+        for (size_t k = 0; k < n; ++k)
+        {
+          if (k != i)
+          {
+            otherSide = std::max(otherSide, cross2(chord, polygon[k] - prev) / base);
+          }
+        }
+        if (dist < 0.5 * otherSide && dist < minDist)
+        {
+          minDist = dist;
+          minIndex = i;
+          found = true;
+        }
+      }
+
+      if (!found)
+      {
+        break;
+      }
+      polygon.erase(polygon.begin() + std::ptrdiff_t(minIndex));
+      changed = true;
+    }
+
+    if (polygon.size() >= 3 && minEdgeLength(polygon) < MinEdge - 1e-9)
+    {
+      const auto before = polygon.size();
+      polygon = removeShortEdges(std::move(polygon));
+      if (polygon.size() < before)
+      {
+        changed = true;
       }
     }
-    if (minDist >= chordTol)
-    {
-      break;
-    }
-    polygon.erase(polygon.begin() + std::ptrdiff_t(minIndex));
   }
 
   if (
     polygon.size() < 3 || signedArea(polygon) <= 0.0
-    || minEdgeLength(polygon) < MinEdge - 1e-9 || thickness(polygon) < MinEdge)
+    || minEdgeLength(polygon) < MinEdge - 1e-9 || thickness(polygon) < thinTol)
   {
     return {};
   }

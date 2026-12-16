@@ -113,6 +113,9 @@ public:
 
 class DrawShapeToolArchExtension : public DrawShapeToolExtension
 {
+private:
+  mutable std::string m_lastWarning;
+
 public:
   explicit DrawShapeToolArchExtension(MapDocument& document);
 
@@ -120,6 +123,7 @@ public:
   const std::filesystem::path& iconPath() const override;
   Result<std::vector<mdl::Brush>> createBrushes(
     const vm::bbox3d& bounds, const DrawShapeToolParameters& parameters) const override;
+  std::string takeLastWarning() const override;
 };
 
 std::vector<std::unique_ptr<DrawShapeToolExtension>> createDrawShapeToolExtensions(
