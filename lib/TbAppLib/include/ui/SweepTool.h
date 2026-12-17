@@ -76,6 +76,16 @@ struct SweepSharedFace
   size_t faceIndex = 0u;
 };
 
+struct SweepBrushTarget
+{
+  mdl::BrushNode* brushNode = nullptr;
+  size_t faceIndex = 0u;
+  SweepBrushEdge grabbedEdge;
+  bool straightOnly = false;
+  double across = 0.0;
+  double lift = 0.0;
+};
+
 /**
  * Edge-driven Sweep tool for brushes.
  *
@@ -116,6 +126,7 @@ private:
   bool m_snapToGrid = true;
 
   bool m_dragging = false;
+  bool m_multiDrag = false;
   double m_dragAcross = 0.0;
   double m_dragLift = 0.0;
   int m_dragRollNotches = 0;
@@ -123,15 +134,30 @@ private:
   mdl::BrushNode* m_dragSourceBrush = nullptr;
   std::optional<size_t> m_dragFaceIndex;
   std::optional<SweepBrushEdge> m_dragGrabbedEdge;
+  std::vector<SweepBrushTarget> m_dragTargets;
+  std::optional<mdl::MultiSweepGroupMode> m_dragGroupMode;
 
   std::optional<mdl::EdgeSweepResult> m_lastResult;
+  std::vector<mdl::EdgeSweepResult> m_lastResults;
   std::optional<mdl::EdgeSweepKind> m_dragSweepKind;
+  std::vector<mdl::EdgeSweepKind> m_dragTargetKinds;
   size_t m_builderDroppedCount = 0u;
   std::string m_lastErrorMessage;
   bool m_restorePreviewAfterMaterialChange = false;
 
+  struct PreviewTargetKey
+  {
+    mdl::BrushNode* brushNode = nullptr;
+    size_t faceIndex = 0u;
+    vm::segment3d grabbedSegment;
+    bool straightOnly = false;
+    double across = 0.0;
+    double lift = 0.0;
+  };
+
   struct PreviewKey
   {
+    bool multiDrag = false;
     double across = 0.0;
     double lift = 0.0;
     int rollNotches = 0;
@@ -142,6 +168,7 @@ private:
     bool snapToGrid = true;
     double gridSize = 0.0;
     std::optional<size_t> faceIndex;
+    std::vector<PreviewTargetKey> targets;
   };
   std::optional<PreviewKey> m_builtPreviewKey;
   uint64_t m_previewBuildCount = 0u;
@@ -156,8 +183,14 @@ private:
   std::vector<std::optional<EdgeTrack>> m_selectedEdgeTracks;
   std::optional<SweepSharedFace> m_sharedFace;
 
+  struct PreviewBrushEntry
+  {
+    mdl::BrushNode* sourceBrush = nullptr;
+    std::unique_ptr<mdl::BrushNode> node;
+  };
+
   std::unique_ptr<render::BrushRenderer> m_brushRenderer;
-  std::vector<std::unique_ptr<mdl::BrushNode>> m_previewBrushes;
+  std::vector<PreviewBrushEntry> m_previewBrushes;
 
   NotifierConnection m_notifierConnection;
 
@@ -189,10 +222,14 @@ public:
   void setSnapToGrid(bool snapToGrid);
 
   bool dragging() const;
+  bool multiDragging() const;
   double dragAcross() const;
   double dragLift() const;
   int dragRollNotches() const;
+  const std::vector<SweepBrushTarget>& dragTargets() const;
+  const std::optional<mdl::MultiSweepGroupMode>& dragGroupMode() const;
   const std::optional<mdl::EdgeSweepResult>& lastResult() const;
+  const std::vector<mdl::EdgeSweepResult>& lastResults() const;
   size_t totalDroppedCount() const;
   std::string dragStatusText() const;
   std::string dragParamsText() const;
@@ -200,6 +237,10 @@ public:
   bool hasSelectedEdges() const;
   size_t selectedEdgeCount() const;
   const std::vector<SweepBrushEdge>& selectedEdges() const;
+  std::vector<mdl::BrushNode*> selectedEdgeBrushes() const;
+  size_t selectedBrushCount() const;
+  std::vector<SweepBrushEdge> selectedEdgesForBrush(const mdl::BrushNode* brushNode) const;
+  std::optional<size_t> sharedFaceForBrush(const mdl::BrushNode* brushNode) const;
   const std::optional<SweepSharedFace>& sharedFace() const;
 
   bool isEdgeSelected(mdl::BrushNode* brushNode, const vm::segment3d& segment) const;
@@ -218,6 +259,15 @@ public:
     const SweepBrushEdge& grabbedEdge, std::optional<size_t> resolvedFaceIndex);
   void setDragFaceIndex(size_t faceIndex);
   void updateDrag(double across, double lift, int rollNotches, double rollAngle = 0.0);
+  void beginMultiDrag(
+    const SweepBrushEdge& grabbedEdge,
+    std::vector<SweepBrushTarget> targets,
+    std::optional<mdl::MultiSweepGroupMode> mode = std::nullopt);
+  void setMultiDragTargets(
+    std::vector<SweepBrushTarget> targets,
+    std::optional<mdl::MultiSweepGroupMode> mode = std::nullopt);
+  void updateMultiDrag(
+    const std::vector<SweepBrushTarget>& targets, int rollNotches, double rollAngle = 0.0);
   bool endDrag();
   void cancelDrag();
   bool cancel();
@@ -234,7 +284,13 @@ public:
     const mdl::PickResult& pickResult) const;
 
 private:
+  void resetDragState();
   PreviewKey currentPreviewKey() const;
+  static bool previewKeysEqual(const PreviewKey& lhs, const PreviewKey& rhs);
+  void buildPreviewBrushesForTarget(
+    mdl::BrushNode* sourceBrushNode,
+    size_t faceIndex,
+    const mdl::EdgeSweepResult& sweepResult);
   void recomputeSharedFace();
   void rebuildEdgeTracks();
   void connectObservers();

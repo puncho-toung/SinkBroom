@@ -1877,6 +1877,109 @@ Result<EdgeSweepResult> buildDome(
   return result;
 }
 
+Result<EdgeSweepResult> buildStraightExtrusion(
+  const EdgeSweepInput& input, const ValidatedInput& v, const EdgeSweepParams& params)
+{
+  EdgeSweepResult result;
+  result.kind = EdgeSweepKind::Straight;
+
+  const double w = faceExtentAcross(input.face, v.s0, v.a);
+  if (w < EdgeLenEps)
+  {
+    return Error{"Face has zero extent across selected edge"};
+  }
+
+  double extLen = std::max(0.0, params.lift);
+  if (extLen < MinFrameExtent)
+  {
+    return result;
+  }
+
+  double R = w;
+  std::vector<vm::vec3d> stripFace;
+  if (input.edges.size() == 1u)
+  {
+    R = std::min(std::max(0.0, params.across), w);
+    if (R < MinFrameExtent)
+    {
+      return result;
+    }
+    if (params.gridSize > 0.0 && params.across < w - 1e-6)
+    {
+      const double snapped = snapCoord(R, params.gridSize);
+      R = std::min(std::max(snapped, std::min(params.gridSize, w)), w);
+    }
+    if (R < MinFrameExtent)
+    {
+      return result;
+    }
+    stripFace =
+      R < w - 1e-6 ? clipFacePolygonToStrip(input.face, v.s0, v.a, R) : input.face;
+  }
+  else
+  {
+    R = w;
+    stripFace = input.face;
+  }
+
+  if (stripFace.size() < 3u || polygonArea(stripFace, v.normal) < AreaEps)
+  {
+    return result;
+  }
+
+  const double alpha = vm::to_radians(std::clamp(params.pitchAngle, -75.0, 75.0));
+  const bool hasPitch = std::abs(alpha) > 1e-6;
+  const vm::vec3d nP =
+    hasPitch ? (v.normal * std::cos(alpha) + v.a * std::sin(alpha)) : v.normal;
+
+  if (params.gridSize > 0.0 && extLen > 0.0)
+  {
+    const bool axisAlignedNormal =
+      !hasPitch
+      && (std::abs(v.normal.x()) > 1.0 - 1e-6 || std::abs(v.normal.y()) > 1.0 - 1e-6
+          || std::abs(v.normal.z()) > 1.0 - 1e-6);
+    if (axisAlignedNormal)
+    {
+      const double faceN = vm::dot(v.s0, v.normal);
+      extLen = std::max(0.0, snapCoord(faceN + extLen, params.gridSize) - faceN);
+    }
+    else
+    {
+      extLen = std::max(0.0, snapCoord(extLen, params.gridSize));
+    }
+  }
+  if (extLen < MinFrameExtent)
+  {
+    return result;
+  }
+
+  std::vector<vm::vec3d> prismPts;
+  prismPts.reserve(stripFace.size() * 2u);
+  for (const auto& p : stripFace)
+  {
+    prismPts.push_back(p);
+  }
+  for (const auto& p : stripFace)
+  {
+    prismPts.push_back(p + nP * extLen);
+  }
+
+  const size_t beforePrism = result.brushes.size();
+  addCandidateBrush(prismPts, v.e, v.a, v.normal, result);
+  if (result.brushes.size() > beforePrism)
+  {
+    result.kind = EdgeSweepKind::Straight;
+    result.angle = 0.0;
+    result.radius = R;
+    result.riser = extLen;
+    result.innerRadius = extLen;
+    result.straight = extLen;
+    result.height = computeBuiltHeight(result.brushes, v.s0, v.normal);
+  }
+
+  return result;
+}
+
 } // namespace
 
 EdgeSweepKind edgeSweepKind(const EdgeSweepInput& input)
@@ -1922,6 +2025,17 @@ double edgeSweepReach(const EdgeSweepInput& input)
   return vm::length(vm::cross(v.centroid - v.s0, v.e));
 }
 
+double edgeSweepFaceExtent(const EdgeSweepInput& input)
+{
+  const auto validated = validateInput(input);
+  if (validated.is_error())
+  {
+    return 0.0;
+  }
+  const ValidatedInput& v = validated.value();
+  return faceExtentAcross(input.face, v.s0, v.a);
+}
+
 Result<EdgeSweepResult> sweepFaceEdges(
   const EdgeSweepInput& input, const EdgeSweepParams& params)
 {
@@ -1931,6 +2045,11 @@ Result<EdgeSweepResult> sweepFaceEdges(
     return std::get<Error>(validated.error());
   }
   const ValidatedInput& v = validated.value();
+
+  if (params.straightOnly)
+  {
+    return buildStraightExtrusion(input, v, params);
+  }
 
   const int steps = std::clamp(params.steps, 1, 16);
   const auto kind = edgeSweepKind(input);
@@ -1944,6 +2063,620 @@ Result<EdgeSweepResult> sweepFaceEdges(
     return buildFold(input, v, params, steps);
   }
   return buildDome(input, v, params, steps);
+}
+
+std::optional<MultiSweepPlan> resolveMultiBrushSweep(
+  const std::vector<MultiSweepBrushCandidate>& brushes, const vm::vec3d& dragDir)
+{
+  if (brushes.size() < 2u || !isFiniteVec(dragDir) || vm::is_zero(dragDir, 1e-9))
+  {
+    return std::nullopt;
+  }
+  for (const auto& brush : brushes)
+  {
+    if (brush.candidates.empty())
+    {
+      return std::nullopt;
+    }
+  }
+
+  constexpr double ParallelCos = 0.70710678118654752440; // cos(45 deg)
+  constexpr double BendMinDot = 0.25;
+  constexpr double StraightMaxBendDot = 0.38268343236508977173; // sin(22.5 deg)
+  constexpr double StraightMinNormalDot = 0.92387953251128675613; // cos(22.5 deg)
+
+  const vm::vec3d dHat = vm::normalize(dragDir);
+  const size_t brushCount = brushes.size();
+
+  vm::vec3d centroid{0.0, 0.0, 0.0};
+  for (const auto& brush : brushes)
+  {
+    centroid = centroid + brush.anchorPoint;
+  }
+  centroid = centroid / static_cast<double>(brushCount);
+
+  std::vector<vm::vec3d> rVec(brushCount);
+  std::vector<vm::vec3d> rHat(brushCount);
+  std::vector<bool> hasRadial(brushCount, false);
+  for (size_t i = 0u; i < brushCount; ++i)
+  {
+    rVec[i] = brushes[i].anchorPoint - centroid;
+    if (!vm::is_zero(rVec[i], 1e-4))
+    {
+      rHat[i] = vm::normalize(rVec[i]);
+      hasRadial[i] = true;
+    }
+    else
+    {
+      rHat[i] = vm::vec3d{0.0, 0.0, 0.0};
+    }
+  }
+
+  // Step 1: Primary brush B_0 feasibility & initial tentative face
+  const auto& b0 = brushes.front();
+  size_t candIdx0 = 0u;
+  bool straight0 = false;
+  if (b0.fixedFace)
+  {
+    const auto& c0 = b0.candidates.front();
+    const bool domeInPlane =
+      c0.kind == EdgeSweepKind::Dome
+      && vm::length(dHat - c0.normal * vm::dot(dHat, c0.normal)) > BendMinDot;
+    if (
+      !domeInPlane && std::abs(vm::dot(dHat, c0.inward)) <= BendMinDot
+      && vm::dot(dHat, c0.normal) <= 0.5)
+    {
+      return std::nullopt;
+    }
+    candIdx0 = 0u;
+    straight0 = false;
+  }
+  else
+  {
+    double bestBend = -std::numeric_limits<double>::infinity();
+    double bestExtrude = -std::numeric_limits<double>::infinity();
+    size_t bestExtrudeIdx = 0u;
+    for (size_t ci = 0u; ci < b0.candidates.size(); ++ci)
+    {
+      const auto& c = b0.candidates[ci];
+      const double bendAlign = vm::dot(dHat, c.inward);
+      const double extrudeAlign = vm::dot(dHat, c.normal);
+      bestBend = std::max(bestBend, bendAlign);
+      if (extrudeAlign > bestExtrude)
+      {
+        bestExtrude = extrudeAlign;
+        bestExtrudeIdx = ci;
+      }
+    }
+
+    const bool canBend = bestBend > BendMinDot;
+    const bool inStraightCone =
+      bestBend < StraightMaxBendDot && bestExtrude >= StraightMinNormalDot;
+
+    if (canBend && !inStraightCone)
+    {
+      double bestScore = -std::numeric_limits<double>::infinity();
+      for (size_t ci = 0u; ci < b0.candidates.size(); ++ci)
+      {
+        const auto& c = b0.candidates[ci];
+        const double bendAlign = vm::dot(dHat, c.inward);
+        if (bendAlign <= BendMinDot)
+        {
+          continue;
+        }
+        const double extrudeAlign = vm::dot(dHat, c.normal);
+        const double score =
+          bendAlign + 0.10 * std::max(0.0, extrudeAlign) + (c.frontFacing ? 0.02 : 0.0);
+        if (score > bestScore)
+        {
+          bestScore = score;
+          candIdx0 = ci;
+        }
+      }
+      straight0 = false;
+    }
+    else if (bestExtrude > 0.5)
+    {
+      candIdx0 = bestExtrudeIdx;
+      straight0 = true;
+    }
+    else
+    {
+      return std::nullopt;
+    }
+  }
+
+  const auto makeResolved = [&](
+                              const size_t brushIndex,
+                              const size_t candidateIndex,
+                              const bool straightOnly) {
+    const auto& c = brushes[brushIndex].candidates[candidateIndex];
+    return MultiSweepResolvedBrush{
+      brushIndex,
+      candidateIndex,
+      c.faceIndex,
+      c.normal,
+      c.inward,
+      c.edgeDir,
+      c.reach,
+      brushes[brushIndex].fixedFace,
+      straightOnly,
+      false,
+      c.faceExtent > 0.0 ? c.faceExtent : c.reach,
+      c.kind,
+    };
+  };
+
+  // Step 2: Group symmetries around C (only when !straight0 && hasRadial[0] and not every
+  // brush already has a direct world-vector bend match, e.g., Case #4 diagonal radial drags)
+  const auto hasDirectBend = [&](const MultiSweepBrushCandidate& brush) {
+    if (brush.fixedFace)
+    {
+      return vm::dot(dHat, brush.candidates.front().inward) > BendMinDot;
+    }
+    double bestBend = -std::numeric_limits<double>::infinity();
+    double bestExtrude = -std::numeric_limits<double>::infinity();
+    for (const auto& c : brush.candidates)
+    {
+      bestBend = std::max(bestBend, vm::dot(dHat, c.inward));
+      bestExtrude = std::max(bestExtrude, vm::dot(dHat, c.normal));
+    }
+    const bool inStraightCone =
+      bestBend < StraightMaxBendDot && bestExtrude >= StraightMinNormalDot;
+    return bestBend > BendMinDot && !inStraightCone;
+  };
+  const bool allHaveDirectBend = std::ranges::all_of(brushes, hasDirectBend);
+
+  if (!straight0 && hasRadial[0] && !allHaveDirectBend)
+  {
+    const auto& c0 = b0.candidates[candIdx0];
+    const vm::vec3d n0 = c0.normal;
+    const vm::vec3d a0 = c0.inward;
+
+    // Symmetry A: Convergent / Mirrored toward C
+    if (vm::dot(a0, -rHat[0]) > 0.5)
+    {
+      const double n0Radial = vm::dot(n0, -rHat[0]);
+      std::vector<size_t> matchedIndices(brushCount, 0u);
+      matchedIndices[0] = candIdx0;
+      bool allMatched = true;
+      bool anyNonParallelInward = false;
+
+      for (size_t i = 1u; i < brushCount; ++i)
+      {
+        if (!hasRadial[i])
+        {
+          allMatched = false;
+          break;
+        }
+        bool found = false;
+        size_t bestCi = 0u;
+        double bestScore = -std::numeric_limits<double>::infinity();
+        for (size_t ci = 0u; ci < brushes[i].candidates.size(); ++ci)
+        {
+          const auto& c = brushes[i].candidates[ci];
+          const double inwardTowardC = vm::dot(c.inward, -rHat[i]);
+          if (inwardTowardC <= 0.5)
+          {
+            continue;
+          }
+          const double nRadial = vm::dot(c.normal, -rHat[i]);
+          const bool parallelNormal =
+            vm::dot(c.normal, n0) >= ParallelCos
+            && !(n0Radial < -0.35 && nRadial > 0.35)
+            && !(n0Radial > 0.35 && nRadial < -0.35);
+          const bool convergentNormal = n0Radial > 0.5 && nRadial > 0.5;
+          if (!parallelNormal && !convergentNormal)
+          {
+            continue;
+          }
+          const double score = inwardTowardC + 0.5 * vm::dot(c.normal, n0);
+          if (score > bestScore)
+          {
+            bestScore = score;
+            bestCi = ci;
+            found = true;
+          }
+        }
+        if (!found)
+        {
+          allMatched = false;
+          break;
+        }
+        matchedIndices[i] = bestCi;
+        if (vm::dot(brushes[i].candidates[bestCi].inward, a0) < ParallelCos)
+        {
+          anyNonParallelInward = true;
+        }
+      }
+
+      if (allMatched && anyNonParallelInward)
+      {
+        std::vector<MultiSweepResolvedBrush> resolved;
+        resolved.reserve(brushCount);
+        for (size_t i = 0u; i < brushCount; ++i)
+        {
+          resolved.push_back(makeResolved(i, matchedIndices[i], false));
+        }
+        return MultiSweepPlan{
+          MultiSweepGroupMode::Mirrored, true, centroid, std::move(resolved)};
+      }
+    }
+
+    // Symmetry B: Cyclic Tangential Radial Swirl around n0 & C
+    std::vector<vm::vec3d> tVec(brushCount);
+    bool allHavePerp = true;
+    for (size_t i = 0u; i < brushCount; ++i)
+    {
+      const vm::vec3d rPerp = rVec[i] - n0 * vm::dot(rVec[i], n0);
+      if (vm::is_zero(rPerp, 1e-4))
+      {
+        allHavePerp = false;
+        break;
+      }
+      const vm::vec3d tRaw = vm::cross(n0, rPerp);
+      if (vm::is_zero(tRaw, 1e-4))
+      {
+        allHavePerp = false;
+        break;
+      }
+      tVec[i] = vm::normalize(tRaw);
+    }
+
+    if (allHavePerp && std::abs(vm::dot(a0, tVec[0])) > 0.5)
+    {
+      const double swirlSign = vm::dot(a0, tVec[0]) >= 0.0 ? 1.0 : -1.0;
+      std::vector<size_t> matchedIndices(brushCount, 0u);
+      matchedIndices[0] = candIdx0;
+      bool allMatched = true;
+      bool anyNonParallelInward = false;
+
+      for (size_t i = 1u; i < brushCount; ++i)
+      {
+        bool found = false;
+        size_t bestCi = 0u;
+        double bestScore = -std::numeric_limits<double>::infinity();
+        for (size_t ci = 0u; ci < brushes[i].candidates.size(); ++ci)
+        {
+          const auto& c = brushes[i].candidates[ci];
+          const double normalDot = vm::dot(c.normal, n0);
+          const double tangDot = swirlSign * vm::dot(c.inward, tVec[i]);
+          if (normalDot < ParallelCos || tangDot <= 0.5)
+          {
+            continue;
+          }
+          const double score = tangDot + 0.5 * normalDot;
+          if (score > bestScore)
+          {
+            bestScore = score;
+            bestCi = ci;
+            found = true;
+          }
+        }
+        if (!found)
+        {
+          allMatched = false;
+          break;
+        }
+        matchedIndices[i] = bestCi;
+        if (vm::dot(brushes[i].candidates[bestCi].inward, a0) < ParallelCos)
+        {
+          anyNonParallelInward = true;
+        }
+      }
+
+      if (allMatched && anyNonParallelInward)
+      {
+        std::vector<MultiSweepResolvedBrush> resolved;
+        resolved.reserve(brushCount);
+        for (size_t i = 0u; i < brushCount; ++i)
+        {
+          resolved.push_back(makeResolved(i, matchedIndices[i], false));
+        }
+        return MultiSweepPlan{
+          MultiSweepGroupMode::Radial, true, centroid, std::move(resolved)};
+      }
+    }
+  }
+
+  // Step 3: General World-Vector Resolution with Bend-Axis omega = n x a Coherence
+  // Pass 3a: Compute omegaRef from unambiguous bending brushes
+  vm::vec3d omegaSum{0.0, 0.0, 0.0};
+  for (const auto& brush : brushes)
+  {
+    if (brush.fixedFace)
+    {
+      continue;
+    }
+
+    double bestBend = -std::numeric_limits<double>::infinity();
+    double secondBend = -std::numeric_limits<double>::infinity();
+    double bestExtrude = -std::numeric_limits<double>::infinity();
+    size_t bestBendIdx = 0u;
+    for (size_t ci = 0u; ci < brush.candidates.size(); ++ci)
+    {
+      const auto& c = brush.candidates[ci];
+      const double bendAlign = vm::dot(dHat, c.inward);
+      const double extrudeAlign = vm::dot(dHat, c.normal);
+      bestExtrude = std::max(bestExtrude, extrudeAlign);
+      if (bendAlign > bestBend)
+      {
+        secondBend = bestBend;
+        bestBend = bendAlign;
+        bestBendIdx = ci;
+      }
+      else if (bendAlign > secondBend)
+      {
+        secondBend = bendAlign;
+      }
+    }
+
+    const bool inStraightCone =
+      bestBend < StraightMaxBendDot && bestExtrude >= StraightMinNormalDot;
+    const bool uniqueBest =
+      brush.candidates.size() == 1u || (bestBend - secondBend) > 0.15;
+    if (bestBend > BendMinDot && !inStraightCone && uniqueBest)
+    {
+      const auto& c = brush.candidates[bestBendIdx];
+      omegaSum = omegaSum + vm::cross(c.normal, c.inward);
+    }
+  }
+  const bool hasOmegaRef = !vm::is_zero(omegaSum, 1e-4);
+  const vm::vec3d omegaRef =
+    hasOmegaRef ? vm::normalize(omegaSum) : vm::vec3d{0.0, 0.0, 0.0};
+
+  // Pass 3b: Resolve every brush i = 0..K-1
+  std::vector<MultiSweepResolvedBrush> resolved;
+  resolved.reserve(brushCount);
+  for (size_t i = 0u; i < brushCount; ++i)
+  {
+    const auto& brush = brushes[i];
+    size_t chosenIdx = 0u;
+    bool straightOnly = false;
+    if (brush.fixedFace)
+    {
+      chosenIdx = 0u;
+      straightOnly = false;
+    }
+    else
+    {
+      double bestBend = -std::numeric_limits<double>::infinity();
+      double bestExtrude = -std::numeric_limits<double>::infinity();
+      size_t bestExtrudeIdx = 0u;
+      for (size_t ci = 0u; ci < brush.candidates.size(); ++ci)
+      {
+        const auto& c = brush.candidates[ci];
+        const double bendAlign = vm::dot(dHat, c.inward);
+        const double extrudeAlign = vm::dot(dHat, c.normal);
+        bestBend = std::max(bestBend, bendAlign);
+        if (extrudeAlign > bestExtrude)
+        {
+          bestExtrude = extrudeAlign;
+          bestExtrudeIdx = ci;
+        }
+      }
+
+      if (bestBend < StraightMaxBendDot && bestExtrude >= StraightMinNormalDot)
+      {
+        chosenIdx = bestExtrudeIdx;
+        straightOnly = true;
+      }
+      else if (bestBend > BendMinDot)
+      {
+        double bestScore = -std::numeric_limits<double>::infinity();
+        for (size_t ci = 0u; ci < brush.candidates.size(); ++ci)
+        {
+          const auto& c = brush.candidates[ci];
+          const double bendAlign = vm::dot(dHat, c.inward);
+          if (bendAlign <= BendMinDot)
+          {
+            continue;
+          }
+          const double extrudeAlign = vm::dot(dHat, c.normal);
+          const double omegaAlign =
+            hasOmegaRef ? vm::dot(vm::cross(c.normal, c.inward), omegaRef) : 0.0;
+          const double score =
+            bendAlign + 0.15 * std::max(0.0, extrudeAlign) + 0.20 * omegaAlign
+            + (c.frontFacing ? 0.01 : 0.0);
+          if (score > bestScore)
+          {
+            bestScore = score;
+            chosenIdx = ci;
+          }
+        }
+        straightOnly = false;
+      }
+      else if (bestExtrude > 0.5)
+      {
+        chosenIdx = bestExtrudeIdx;
+        straightOnly = true;
+      }
+      else
+      {
+        double bestFallbackBend = -std::numeric_limits<double>::infinity();
+        double bestFallbackExt = -std::numeric_limits<double>::infinity();
+        for (size_t ci = 0u; ci < brush.candidates.size(); ++ci)
+        {
+          const auto& c = brush.candidates[ci];
+          const double bendAlign = vm::dot(dHat, c.inward);
+          const double extrudeAlign = vm::dot(dHat, c.normal);
+          if (
+            bendAlign > bestFallbackBend + 1e-6
+            || (std::abs(bendAlign - bestFallbackBend) <= 1e-6
+                && extrudeAlign > bestFallbackExt))
+          {
+            bestFallbackBend = bendAlign;
+            bestFallbackExt = extrudeAlign;
+            chosenIdx = ci;
+          }
+        }
+        straightOnly = false;
+      }
+    }
+
+    resolved.push_back(makeResolved(i, chosenIdx, straightOnly));
+  }
+
+  // Pass 3c: Detect facing mirrored lift around centroid
+  for (size_t i = 1u; i < brushCount; ++i)
+  {
+    if (!resolved[0].straightOnly && !resolved[i].straightOnly)
+    {
+      if (
+        vm::dot(resolved[i].inward, resolved[0].inward) >= ParallelCos && hasRadial[0]
+        && hasRadial[i] && vm::dot(resolved[0].normal, -rHat[0]) > 0.5
+        && vm::dot(resolved[i].normal, -rHat[i]) > 0.5
+        && vm::dot(resolved[i].normal, resolved[0].normal) < ParallelCos)
+      {
+        resolved[i].mirrorLiftFromPrimary = true;
+      }
+    }
+  }
+
+  // Pass 3d: Classify group mode
+  const bool anyStraight =
+    std::ranges::any_of(resolved, [](const auto& b) { return b.straightOnly; });
+  const bool anyMirrorLift =
+    std::ranges::any_of(resolved, [](const auto& b) { return b.mirrorLiftFromPrimary; });
+  const bool allParallelInward = std::ranges::all_of(resolved, [&](const auto& b) {
+    if (b.fixedFace || resolved[0].fixedFace)
+    {
+      if (
+        (b.kind == EdgeSweepKind::Dome || resolved[0].kind == EdgeSweepKind::Dome)
+        && vm::dot(b.normal, resolved[0].normal) >= ParallelCos)
+      {
+        return true;
+      }
+      return std::abs(vm::dot(b.inward, resolved[0].inward)) >= ParallelCos;
+    }
+    return vm::dot(b.inward, resolved[0].inward) >= ParallelCos;
+  });
+  const bool allParallelNormal = std::ranges::all_of(resolved, [&](const auto& b) {
+    return vm::dot(b.normal, resolved[0].normal) >= ParallelCos;
+  });
+
+  MultiSweepGroupMode mode = MultiSweepGroupMode::Radial;
+  if (anyStraight)
+  {
+    mode = MultiSweepGroupMode::Heterogenous;
+  }
+  else if (allParallelNormal && allParallelInward)
+  {
+    mode = MultiSweepGroupMode::Identical;
+  }
+  else if (anyMirrorLift || (allParallelInward && !allParallelNormal))
+  {
+    mode = MultiSweepGroupMode::Mirrored;
+  }
+  else
+  {
+    mode = MultiSweepGroupMode::Radial;
+  }
+
+  return MultiSweepPlan{mode, false, centroid, std::move(resolved)};
+}
+
+std::vector<MultiSweepBrushDrive> evaluateMultiBrushSweep(
+  const MultiSweepPlan& plan,
+  const vm::vec3d& worldDelta,
+  const double maxDist,
+  const double gridStep)
+{
+  if (plan.brushes.empty())
+  {
+    return {};
+  }
+
+  const auto clampAndSnap = [&](double v) {
+    if (!std::isfinite(v))
+    {
+      return 0.0;
+    }
+    v = std::clamp(v, 0.0, maxDist);
+    if (gridStep > 0.0)
+    {
+      v = std::round(v / gridStep) * gridStep;
+    }
+    return std::clamp(v, 0.0, maxDist);
+  };
+
+  const auto& b0 = plan.brushes.front();
+  std::vector<MultiSweepBrushDrive> drives(plan.brushes.size());
+
+  if (plan.symmetricLockstep)
+  {
+    const double a0 = clampAndSnap(vm::dot(worldDelta, b0.inward));
+    const double l0 = clampAndSnap(vm::dot(worldDelta, b0.normal));
+    for (auto& drive : drives)
+    {
+      drive = MultiSweepBrushDrive{a0, l0, false};
+    }
+    return drives;
+  }
+
+  // Pass 1: non-straight brushes
+  double maxBendR = 0.0;
+  for (size_t i = 0u; i < plan.brushes.size(); ++i)
+  {
+    const auto& b = plan.brushes[i];
+    if (b.straightOnly)
+    {
+      continue;
+    }
+
+    double rawAcross = vm::dot(worldDelta, b.inward);
+    if (b.fixedFace)
+    {
+      if (b.kind == EdgeSweepKind::Dome)
+      {
+        const vm::vec3d inPlane = worldDelta - b.normal * vm::dot(worldDelta, b.normal);
+        rawAcross = std::max(std::abs(rawAcross), vm::length(inPlane));
+      }
+      else if (i > 0u)
+      {
+        rawAcross = std::abs(rawAcross);
+        if (rawAcross <= 1e-6 && !b0.straightOnly && drives[0].across > 0.0)
+        {
+          const double scale = b0.reach > 1e-6 ? (b.reach / b0.reach) : 1.0;
+          rawAcross = drives[0].across * scale;
+        }
+      }
+    }
+    const double across = clampAndSnap(rawAcross);
+    const double lift = b.mirrorLiftFromPrimary
+                          ? clampAndSnap(vm::dot(worldDelta, b0.normal))
+                          : clampAndSnap(vm::dot(worldDelta, b.normal));
+    drives[i] = MultiSweepBrushDrive{across, lift, false};
+    maxBendR = std::max(maxBendR, std::min(across, b.reach));
+  }
+
+  const double primaryBendR =
+    !b0.straightOnly ? std::min(drives[0].across, b0.reach) : 0.0;
+  const double refR = (primaryBendR >= 0.5) ? primaryBendR : maxBendR;
+
+  // Pass 2: straightOnly brushes
+  for (size_t i = 0u; i < plan.brushes.size(); ++i)
+  {
+    const auto& b = plan.brushes[i];
+    if (!b.straightOnly)
+    {
+      continue;
+    }
+
+    const double maxStrip = b.faceExtent > 0.0 ? b.faceExtent : b.reach;
+    const double extLen = clampAndSnap(vm::dot(worldDelta, b.normal));
+    const double parallelExpand = clampAndSnap(vm::dot(worldDelta, b.inward));
+    const double baseStrip = (refR >= 0.5) ? refR : std::min(extLen, maxStrip);
+    double stripW = std::min(baseStrip + parallelExpand, maxStrip);
+    if (stripW >= MinFrameExtent && gridStep > 0.0 && stripW < maxStrip - 1e-6)
+    {
+      const double snapped = std::round(stripW / gridStep) * gridStep;
+      stripW = std::min(std::max(snapped, std::min(gridStep, maxStrip)), maxStrip);
+    }
+    drives[i] = MultiSweepBrushDrive{stripW, extLen, true};
+  }
+
+  return drives;
 }
 
 } // namespace tb::mdl

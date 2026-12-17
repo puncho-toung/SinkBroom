@@ -249,6 +249,54 @@ std::string formatMetric(const double v)
   return fmt::format("{:.1f}", v);
 }
 
+std::string formatSingleResultStatus(const mdl::EdgeSweepResult& res)
+{
+  const int deg = static_cast<int>(std::lround(vm::to_degrees(res.angle)));
+  std::string text;
+
+  switch (res.kind)
+  {
+  case mdl::EdgeSweepKind::Bend:
+    text = fmt::format("Bend {} deg", deg);
+    if (res.radius > 1e-6)
+    {
+      text += fmt::format(" r {}", formatMetric(res.radius));
+    }
+    if (res.height > 1e-6)
+    {
+      text += fmt::format(" h {}", formatMetric(res.height));
+    }
+    if (res.straight > 1e-6)
+    {
+      text += fmt::format(" +{}", formatMetric(res.straight));
+    }
+    break;
+  case mdl::EdgeSweepKind::Fold:
+    text = fmt::format("Fold {} deg", deg);
+    if (res.height > 1e-6)
+    {
+      text += fmt::format(" h {}", formatMetric(res.height));
+    }
+    break;
+  case mdl::EdgeSweepKind::Dome:
+    text = fmt::format("Dome {} deg", deg);
+    if (res.height > 1e-6)
+    {
+      text += fmt::format(" h {}", formatMetric(res.height));
+    }
+    break;
+  case mdl::EdgeSweepKind::Straight:
+    text = fmt::format("Extrude {}", formatMetric(res.straight));
+    if (res.radius > 1e-6)
+    {
+      text += fmt::format(" w {}", formatMetric(res.radius));
+    }
+    break;
+  }
+
+  return text;
+}
+
 } // namespace
 
 const mdl::HitType::Type SweepTool::BrushEdgeHitType = mdl::HitType::freeType();
@@ -265,10 +313,10 @@ SweepTool::~SweepTool()
   clearPreview();
 }
 
-bool SweepTool::doActivate()
+void SweepTool::resetDragState()
 {
-  connectObservers();
   m_dragging = false;
+  m_multiDrag = false;
   m_dragAcross = 0.0;
   m_dragLift = 0.0;
   m_dragRollNotches = 0;
@@ -276,11 +324,21 @@ bool SweepTool::doActivate()
   m_dragSourceBrush = nullptr;
   m_dragFaceIndex.reset();
   m_dragGrabbedEdge.reset();
+  m_dragTargets.clear();
+  m_dragGroupMode.reset();
   m_lastResult.reset();
+  m_lastResults.clear();
   m_dragSweepKind.reset();
+  m_dragTargetKinds.clear();
   m_builderDroppedCount = 0u;
   m_lastErrorMessage.clear();
   m_restorePreviewAfterMaterialChange = false;
+}
+
+bool SweepTool::doActivate()
+{
+  connectObservers();
+  resetDragState();
   clearPreview();
   pruneInvalidSelections();
   refreshViews();
@@ -290,19 +348,7 @@ bool SweepTool::doActivate()
 bool SweepTool::doDeactivate()
 {
   m_notifierConnection.disconnect();
-  m_dragging = false;
-  m_dragAcross = 0.0;
-  m_dragLift = 0.0;
-  m_dragRollNotches = 0;
-  m_dragRollAngle = 0.0;
-  m_dragSourceBrush = nullptr;
-  m_dragFaceIndex.reset();
-  m_dragGrabbedEdge.reset();
-  m_lastResult.reset();
-  m_dragSweepKind.reset();
-  m_builderDroppedCount = 0u;
-  m_lastErrorMessage.clear();
-  m_restorePreviewAfterMaterialChange = false;
+  resetDragState();
   clearPreview();
   m_selectedEdges.clear();
   m_selectedEdgeTracks.clear();
@@ -361,16 +407,7 @@ void SweepTool::setArcTurnAngle(const double degrees)
     {
       const auto nextKey = currentPreviewKey();
       const bool unchanged =
-        m_builtPreviewKey && std::abs(m_builtPreviewKey->across - nextKey.across) <= 1e-9
-        && std::abs(m_builtPreviewKey->lift - nextKey.lift) <= 1e-9
-        && m_builtPreviewKey->rollNotches == nextKey.rollNotches
-        && std::abs(m_builtPreviewKey->rollAngle - nextKey.rollAngle) <= 1e-9
-        && m_builtPreviewKey->steps == nextKey.steps
-        && std::abs(m_builtPreviewKey->arcTurnAngle - nextKey.arcTurnAngle) <= 1e-9
-        && std::abs(m_builtPreviewKey->pitchAngle - nextKey.pitchAngle) <= 1e-9
-        && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
-        && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
-        && m_builtPreviewKey->faceIndex == nextKey.faceIndex;
+        m_builtPreviewKey && previewKeysEqual(*m_builtPreviewKey, nextKey);
       if (!unchanged)
       {
         updatePreview();
@@ -425,6 +462,11 @@ bool SweepTool::dragging() const
   return m_dragging;
 }
 
+bool SweepTool::multiDragging() const
+{
+  return m_dragging && m_multiDrag;
+}
+
 double SweepTool::dragAcross() const
 {
   return m_dragAcross;
@@ -440,61 +482,149 @@ int SweepTool::dragRollNotches() const
   return m_dragRollNotches;
 }
 
+const std::vector<SweepBrushTarget>& SweepTool::dragTargets() const
+{
+  return m_dragTargets;
+}
+
+const std::optional<mdl::MultiSweepGroupMode>& SweepTool::dragGroupMode() const
+{
+  return m_dragGroupMode;
+}
+
 const std::optional<mdl::EdgeSweepResult>& SweepTool::lastResult() const
 {
   return m_lastResult;
 }
 
+const std::vector<mdl::EdgeSweepResult>& SweepTool::lastResults() const
+{
+  return m_lastResults;
+}
+
 size_t SweepTool::totalDroppedCount() const
 {
-  const size_t geomDropped = m_lastResult ? m_lastResult->dropped : 0u;
+  size_t geomDropped = 0u;
+  if (m_multiDrag)
+  {
+    for (const auto& res : m_lastResults)
+    {
+      geomDropped += res.dropped;
+    }
+  }
+  else if (m_lastResult)
+  {
+    geomDropped = m_lastResult->dropped;
+  }
   return geomDropped + m_builderDroppedCount;
 }
 
 std::string SweepTool::dragStatusText() const
 {
+  if (m_multiDrag)
+  {
+    if (m_lastResults.empty())
+    {
+      return {};
+    }
+
+    std::string text = fmt::format("{} brushes", m_dragTargets.size());
+    if (m_dragGroupMode)
+    {
+      switch (*m_dragGroupMode)
+      {
+      case mdl::MultiSweepGroupMode::Identical:
+        break;
+      case mdl::MultiSweepGroupMode::Mirrored:
+        text += " Mirrored";
+        break;
+      case mdl::MultiSweepGroupMode::Radial:
+        text += " Radial";
+        break;
+      case mdl::MultiSweepGroupMode::Heterogenous:
+        text += " Heterogenous";
+        break;
+      }
+    }
+
+    size_t bendCount = 0u;
+    size_t foldCount = 0u;
+    size_t domeCount = 0u;
+    size_t straightCount = 0u;
+    for (const auto& res : m_lastResults)
+    {
+      switch (res.kind)
+      {
+      case mdl::EdgeSweepKind::Bend:
+        ++bendCount;
+        break;
+      case mdl::EdgeSweepKind::Fold:
+        ++foldCount;
+        break;
+      case mdl::EdgeSweepKind::Dome:
+        ++domeCount;
+        break;
+      case mdl::EdgeSweepKind::Straight:
+        ++straightCount;
+        break;
+      }
+    }
+
+    const size_t distinctKinds =
+      (bendCount > 0u ? 1u : 0u) + (foldCount > 0u ? 1u : 0u) + (domeCount > 0u ? 1u : 0u)
+      + (straightCount > 0u ? 1u : 0u);
+
+    if (distinctKinds == 1u)
+    {
+      const mdl::EdgeSweepResult* displayResult = &m_lastResults.front();
+      for (const auto& res : m_lastResults)
+      {
+        if (!res.brushes.empty())
+        {
+          displayResult = &res;
+          break;
+        }
+      }
+      text += ": " + formatSingleResultStatus(*displayResult);
+    }
+    else
+    {
+      std::string parts;
+      const auto appendPart = [&](const size_t count, const char* label) {
+        if (count == 0u)
+        {
+          return;
+        }
+        if (!parts.empty())
+        {
+          parts += ", ";
+        }
+        parts += fmt::format("{} {}", count, label);
+      };
+      appendPart(bendCount, "Bend");
+      appendPart(foldCount, "Fold");
+      appendPart(domeCount, "Dome");
+      appendPart(straightCount, "Extrude");
+      if (!parts.empty())
+      {
+        text += ": " + parts;
+      }
+    }
+
+    const size_t dropped = totalDroppedCount();
+    if (dropped > 0u)
+    {
+      text += fmt::format(" ({} dropped)", dropped);
+    }
+    return text;
+  }
+
   if (!m_lastResult)
   {
     return {};
   }
 
-  const auto& res = *m_lastResult;
-  const int deg = static_cast<int>(std::lround(vm::to_degrees(res.angle)));
-  std::string text;
-
-  switch (res.kind)
-  {
-  case mdl::EdgeSweepKind::Bend:
-    text = fmt::format("Bend {} deg", deg);
-    if (res.radius > 1e-6)
-    {
-      text += fmt::format(" r {}", formatMetric(res.radius));
-    }
-    if (res.height > 1e-6)
-    {
-      text += fmt::format(" h {}", formatMetric(res.height));
-    }
-    if (res.straight > 1e-6)
-    {
-      text += fmt::format(" +{}", formatMetric(res.straight));
-    }
-    break;
-  case mdl::EdgeSweepKind::Fold:
-    text = fmt::format("Fold {} deg", deg);
-    if (res.height > 1e-6)
-    {
-      text += fmt::format(" h {}", formatMetric(res.height));
-    }
-    break;
-  case mdl::EdgeSweepKind::Dome:
-    text = fmt::format("Dome {} deg", deg);
-    if (res.height > 1e-6)
-    {
-      text += fmt::format(" h {}", formatMetric(res.height));
-    }
-    break;
-  }
-
+  std::string text = formatSingleResultStatus(*m_lastResult);
   const size_t dropped = totalDroppedCount();
   if (dropped > 0u)
   {
@@ -526,6 +656,71 @@ size_t SweepTool::selectedEdgeCount() const
 const std::vector<SweepBrushEdge>& SweepTool::selectedEdges() const
 {
   return m_selectedEdges;
+}
+
+std::vector<mdl::BrushNode*> SweepTool::selectedEdgeBrushes() const
+{
+  std::vector<mdl::BrushNode*> brushes;
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (
+      entry.brushNode
+      && std::ranges::find(brushes, entry.brushNode) == brushes.end())
+    {
+      brushes.push_back(entry.brushNode);
+    }
+  }
+  return brushes;
+}
+
+size_t SweepTool::selectedBrushCount() const
+{
+  return selectedEdgeBrushes().size();
+}
+
+std::vector<SweepBrushEdge> SweepTool::selectedEdgesForBrush(
+  const mdl::BrushNode* brushNode) const
+{
+  std::vector<SweepBrushEdge> result;
+  if (!brushNode)
+  {
+    return result;
+  }
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (entry.brushNode == brushNode)
+    {
+      result.push_back(entry);
+    }
+  }
+  return result;
+}
+
+std::optional<size_t> SweepTool::sharedFaceForBrush(
+  const mdl::BrushNode* brushNode) const
+{
+  if (!brushNode)
+  {
+    return std::nullopt;
+  }
+  std::vector<vm::segment3d> segments;
+  for (const auto& entry : m_selectedEdges)
+  {
+    if (entry.brushNode == brushNode)
+    {
+      segments.push_back(entry.segment);
+    }
+  }
+  if (segments.empty())
+  {
+    return std::nullopt;
+  }
+  const auto commonFaces = findCommonFaceIndices(brushNode->brush(), segments);
+  if (commonFaces.size() == 1u)
+  {
+    return commonFaces.front();
+  }
+  return std::nullopt;
 }
 
 const std::optional<SweepSharedFace>& SweepTool::sharedFace() const
@@ -564,36 +759,38 @@ void SweepTool::selectEdge(
     {
       m_selectedEdges.erase(it);
     }
-    else if (m_selectedEdges.empty())
-    {
-      m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
-    }
-    else if (m_selectedEdges.front().brushNode != brushNode)
-    {
-      m_selectedEdges.clear();
-      m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
-    }
     else
     {
-      std::vector<vm::segment3d> candidateSegments;
-      candidateSegments.reserve(m_selectedEdges.size() + 1u);
+      std::vector<vm::segment3d> candidateSegmentsForBrush;
       for (const auto& entry : m_selectedEdges)
       {
-        candidateSegments.push_back(entry.segment);
+        if (entry.brushNode == brushNode)
+        {
+          candidateSegmentsForBrush.push_back(entry.segment);
+        }
       }
-      candidateSegments.push_back(canon);
 
-      const auto commonFaces =
-        findCommonFaceIndices(brushNode->brush(), candidateSegments);
-      if (!commonFaces.empty())
+      if (candidateSegmentsForBrush.empty())
       {
         m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
       }
       else
       {
-        // Ctrl+click on an edge sharing no face with the current selection replaces it.
-        m_selectedEdges.clear();
-        m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+        candidateSegmentsForBrush.push_back(canon);
+        const auto commonFaces =
+          findCommonFaceIndices(brushNode->brush(), candidateSegmentsForBrush);
+        if (!commonFaces.empty())
+        {
+          m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+        }
+        else
+        {
+          // Ctrl+click on an incompatible edge replaces only this brush's selected edges.
+          std::erase_if(
+            m_selectedEdges,
+            [&](const auto& entry) { return entry.brushNode == brushNode; });
+          m_selectedEdges.push_back(SweepBrushEdge{brushNode, canon});
+        }
       }
     }
   }
@@ -714,7 +911,7 @@ std::optional<mdl::EdgeSweepInput> SweepTool::buildSweepInput(
   {
     if (entry.brushNode != brushNode)
     {
-      return std::nullopt;
+      continue;
     }
     const auto idx = findEdgeIndexInPolygon(poly, entry.segment);
     if (!idx)
@@ -749,19 +946,12 @@ std::optional<mdl::EdgeSweepInput> SweepTool::buildSweepInput(
 void SweepTool::beginDrag(
   const SweepBrushEdge& grabbedEdge, const std::optional<size_t> resolvedFaceIndex)
 {
+  resetDragState();
   m_dragging = true;
-  m_dragAcross = 0.0;
-  m_dragLift = 0.0;
-  m_dragRollNotches = 0;
-  m_dragRollAngle = 0.0;
+  m_multiDrag = false;
   m_dragSourceBrush = grabbedEdge.brushNode;
   m_dragFaceIndex = resolvedFaceIndex;
   m_dragGrabbedEdge = grabbedEdge;
-  m_lastResult.reset();
-  m_dragSweepKind.reset();
-  m_builderDroppedCount = 0u;
-  m_lastErrorMessage.clear();
-  m_restorePreviewAfterMaterialChange = false;
   clearPreview();
 }
 
@@ -778,7 +968,7 @@ void SweepTool::updateDrag(
   const int rollNotches,
   const double rollAngle)
 {
-  if (!m_dragging)
+  if (!m_dragging || m_multiDrag)
   {
     return;
   }
@@ -789,16 +979,72 @@ void SweepTool::updateDrag(
 
   const auto nextKey = currentPreviewKey();
   const bool unchanged =
-    m_builtPreviewKey && std::abs(m_builtPreviewKey->across - nextKey.across) <= 1e-9
-    && std::abs(m_builtPreviewKey->lift - nextKey.lift) <= 1e-9
-    && m_builtPreviewKey->rollNotches == nextKey.rollNotches
-    && std::abs(m_builtPreviewKey->rollAngle - nextKey.rollAngle) <= 1e-9
-    && m_builtPreviewKey->steps == nextKey.steps
-    && std::abs(m_builtPreviewKey->arcTurnAngle - nextKey.arcTurnAngle) <= 1e-9
-    && std::abs(m_builtPreviewKey->pitchAngle - nextKey.pitchAngle) <= 1e-9
-    && m_builtPreviewKey->snapToGrid == nextKey.snapToGrid
-    && std::abs(m_builtPreviewKey->gridSize - nextKey.gridSize) <= 1e-9
-    && m_builtPreviewKey->faceIndex == nextKey.faceIndex;
+    m_builtPreviewKey && previewKeysEqual(*m_builtPreviewKey, nextKey);
+
+  if (!unchanged)
+  {
+    updatePreview();
+  }
+  refreshViews();
+}
+
+void SweepTool::beginMultiDrag(
+  const SweepBrushEdge& grabbedEdge,
+  std::vector<SweepBrushTarget> targets,
+  const std::optional<mdl::MultiSweepGroupMode> mode)
+{
+  resetDragState();
+  m_dragging = true;
+  m_multiDrag = true;
+  m_dragSourceBrush = grabbedEdge.brushNode;
+  m_dragGrabbedEdge = grabbedEdge;
+  m_dragTargets = std::move(targets);
+  m_dragGroupMode = mode;
+  clearPreview();
+}
+
+void SweepTool::setMultiDragTargets(
+  std::vector<SweepBrushTarget> targets,
+  const std::optional<mdl::MultiSweepGroupMode> mode)
+{
+  m_dragTargets = std::move(targets);
+  m_dragGroupMode = mode;
+  m_dragTargetKinds.clear();
+  m_builtPreviewKey.reset();
+}
+
+void SweepTool::updateMultiDrag(
+  const std::vector<SweepBrushTarget>& targets,
+  const int rollNotches,
+  const double rollAngle)
+{
+  if (!m_dragging || !m_multiDrag)
+  {
+    return;
+  }
+
+  m_dragTargets = targets;
+  for (auto& target : m_dragTargets)
+  {
+    target.across = std::max(0.0, target.across);
+    target.lift = std::max(0.0, target.lift);
+  }
+  if (!m_dragTargets.empty())
+  {
+    m_dragAcross = m_dragTargets.front().across;
+    m_dragLift = m_dragTargets.front().lift;
+  }
+  else
+  {
+    m_dragAcross = 0.0;
+    m_dragLift = 0.0;
+  }
+  m_dragRollNotches = rollNotches;
+  m_dragRollAngle = rollAngle;
+
+  const auto nextKey = currentPreviewKey();
+  const bool unchanged =
+    m_builtPreviewKey && previewKeysEqual(*m_builtPreviewKey, nextKey);
 
   if (!unchanged)
   {
@@ -809,93 +1055,73 @@ void SweepTool::updateDrag(
 
 bool SweepTool::endDrag()
 {
-  auto* sourceBrush = m_dragSourceBrush;
-  m_dragging = false;
-  m_dragAcross = 0.0;
-  m_dragLift = 0.0;
-  m_dragRollNotches = 0;
-  m_dragRollAngle = 0.0;
-  m_dragSourceBrush = nullptr;
-  m_dragFaceIndex.reset();
-  m_dragGrabbedEdge.reset();
-  m_lastResult.reset();
-  m_dragSweepKind.reset();
-  m_builderDroppedCount = 0u;
-  m_lastErrorMessage.clear();
-  m_restorePreviewAfterMaterialChange = false;
+  auto* fallbackSourceBrush = m_dragSourceBrush;
+  resetDragState();
 
   if (m_previewBrushes.empty())
   {
     clearPreview();
+    pruneInvalidSelections();
     refreshViews();
     return false;
   }
 
   // Clear renderer before releasing preview nodes to avoid dangling brush pointers.
   m_brushRenderer->clear();
-  auto committedNodes = std::move(m_previewBrushes);
+  auto committedEntries = std::move(m_previewBrushes);
   m_previewBrushes.clear();
   m_builtPreviewKey.reset();
 
   auto& map = m_document.map();
-  mdl::Node* parent = nullptr;
-  if (
-    sourceBrush && sourceBrush->parent()
-    && (sourceBrush->parent() == &map.worldNode()
-        || sourceBrush->parent()->isDescendantOf(map.worldNode())))
-  {
-    parent = sourceBrush->parent();
-  }
-  else
-  {
-    parent = &mdl::parentForNodes(map);
-  }
-
-  std::vector<mdl::Node*> rawNodes;
-  rawNodes.reserve(committedNodes.size());
-  for (auto& nodePtr : committedNodes)
-  {
-    rawNodes.push_back(static_cast<mdl::Node*>(nodePtr.release()));
-  }
-
   auto nodesToAdd = kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>>{};
-  nodesToAdd.insert({parent, std::move(rawNodes)});
+  for (auto& entry : committedEntries)
+  {
+    auto* sourceBrush = entry.sourceBrush ? entry.sourceBrush : fallbackSourceBrush;
+    mdl::Node* parent = nullptr;
+    if (
+      sourceBrush && sourceBrush->parent()
+      && (sourceBrush->parent() == &map.worldNode()
+          || sourceBrush->parent()->isDescendantOf(map.worldNode())))
+    {
+      parent = sourceBrush->parent();
+    }
+    else
+    {
+      parent = &mdl::parentForNodes(map);
+    }
+    nodesToAdd[parent].push_back(static_cast<mdl::Node*>(entry.node.release()));
+  }
 
   auto transaction = mdl::Transaction{map, "Sweep"};
   const auto addedNodes = mdl::addNodes(map, nodesToAdd);
   if (!addedNodes.empty())
   {
+    mdl::selectNodes(map, addedNodes);
+    if (!transaction.commit())
+    {
+      pruneInvalidSelections();
+      refreshViews();
+      return false;
+    }
     m_selectedEdges.clear();
     m_selectedEdgeTracks.clear();
     m_sharedFace.reset();
-    mdl::selectNodes(map, addedNodes);
-    transaction.commit();
     selectionDidChangeNotifier();
     refreshViews();
     return true;
   }
 
   transaction.cancel();
+  pruneInvalidSelections();
   refreshViews();
   return false;
 }
 
 void SweepTool::cancelDrag()
 {
-  m_dragging = false;
-  m_dragAcross = 0.0;
-  m_dragLift = 0.0;
-  m_dragRollNotches = 0;
-  m_dragRollAngle = 0.0;
-  m_dragSourceBrush = nullptr;
-  m_dragFaceIndex.reset();
-  m_dragGrabbedEdge.reset();
-  m_lastResult.reset();
-  m_dragSweepKind.reset();
-  m_builderDroppedCount = 0u;
-  m_lastErrorMessage.clear();
-  m_restorePreviewAfterMaterialChange = false;
+  resetDragState();
   clearPreview();
+  pruneInvalidSelections();
   refreshViews();
 }
 
@@ -935,11 +1161,46 @@ uint64_t SweepTool::previewBuildCount() const
 
 SweepTool::PreviewKey SweepTool::currentPreviewKey() const
 {
-  const double effectiveArcTurnAngle =
-    (m_dragSweepKind && *m_dragSweepKind != mdl::EdgeSweepKind::Bend)
-      ? std::min(m_arcTurnAngle, 90.0)
-      : m_arcTurnAngle;
+  double effectiveArcTurnAngle = m_arcTurnAngle;
+  if (m_multiDrag)
+  {
+    if (!m_dragTargetKinds.empty())
+    {
+      const bool anyBend = std::ranges::any_of(
+        m_dragTargetKinds, [](const auto k) { return k == mdl::EdgeSweepKind::Bend; });
+      const bool anyFoldOrDome = std::ranges::any_of(m_dragTargetKinds, [](const auto k) {
+        return k == mdl::EdgeSweepKind::Fold || k == mdl::EdgeSweepKind::Dome;
+      });
+      if (!anyBend)
+      {
+        effectiveArcTurnAngle = anyFoldOrDome ? std::min(m_arcTurnAngle, 90.0) : 90.0;
+      }
+    }
+  }
+  else if (m_dragSweepKind && *m_dragSweepKind != mdl::EdgeSweepKind::Bend)
+  {
+    effectiveArcTurnAngle = std::min(m_arcTurnAngle, 90.0);
+  }
+
+  std::vector<PreviewTargetKey> targetKeys;
+  if (m_multiDrag)
+  {
+    targetKeys.reserve(m_dragTargets.size());
+    for (const auto& target : m_dragTargets)
+    {
+      targetKeys.push_back(PreviewTargetKey{
+        target.brushNode,
+        target.faceIndex,
+        target.grabbedEdge.segment,
+        target.straightOnly,
+        target.across,
+        target.lift,
+      });
+    }
+  }
+
   return PreviewKey{
+    m_multiDrag,
     m_dragAcross,
     m_dragLift,
     m_dragRollNotches,
@@ -950,62 +1211,53 @@ SweepTool::PreviewKey SweepTool::currentPreviewKey() const
     m_snapToGrid,
     m_snapToGrid ? gridStep() : 0.0,
     m_dragFaceIndex,
+    std::move(targetKeys),
   };
 }
 
-void SweepTool::updatePreview()
+bool SweepTool::previewKeysEqual(const PreviewKey& lhs, const PreviewKey& rhs)
 {
-  clearPreview();
-  m_lastResult.reset();
-  m_builderDroppedCount = 0u;
-
-  if (!m_dragging || !m_dragSourceBrush || !m_dragFaceIndex || !m_dragGrabbedEdge)
+  if (
+    lhs.multiDrag != rhs.multiDrag || std::abs(lhs.across - rhs.across) > 1e-9
+    || std::abs(lhs.lift - rhs.lift) > 1e-9 || lhs.rollNotches != rhs.rollNotches
+    || std::abs(lhs.rollAngle - rhs.rollAngle) > 1e-9 || lhs.steps != rhs.steps
+    || std::abs(lhs.arcTurnAngle - rhs.arcTurnAngle) > 1e-9
+    || std::abs(lhs.pitchAngle - rhs.pitchAngle) > 1e-9
+    || lhs.snapToGrid != rhs.snapToGrid || std::abs(lhs.gridSize - rhs.gridSize) > 1e-9
+    || lhs.faceIndex != rhs.faceIndex || lhs.targets.size() != rhs.targets.size())
   {
-    m_dragSweepKind.reset();
-    return;
+    return false;
   }
 
-  const auto input =
-    buildSweepInput(m_dragSourceBrush, *m_dragFaceIndex, *m_dragGrabbedEdge);
-  if (!input)
+  for (size_t i = 0u; i < lhs.targets.size(); ++i)
   {
-    m_dragSweepKind.reset();
-    return;
-  }
-
-  m_dragSweepKind = mdl::edgeSweepKind(*input);
-  m_builtPreviewKey = currentPreviewKey();
-  ++m_previewBuildCount;
-
-  const auto params = mdl::EdgeSweepParams{
-    m_dragAcross,
-    m_dragLift,
-    m_steps,
-    m_dragRollNotches,
-    m_snapToGrid ? gridStep() : 0.0,
-    m_dragRollAngle,
-    m_arcTurnAngle,
-    m_pitchAngle,
-  };
-
-  auto sweepRes = mdl::sweepFaceEdges(*input, params);
-  if (sweepRes.is_error())
-  {
-    const auto& msg = std::get<Error>(sweepRes.error()).msg;
-    if (msg != m_lastErrorMessage)
+    const auto& a = lhs.targets[i];
+    const auto& b = rhs.targets[i];
+    if (
+      a.brushNode != b.brushNode || a.faceIndex != b.faceIndex
+      || !segmentsMatch(a.grabbedSegment, b.grabbedSegment)
+      || a.straightOnly != b.straightOnly || std::abs(a.across - b.across) > 1e-9
+      || std::abs(a.lift - b.lift) > 1e-9)
     {
-      m_lastErrorMessage = msg;
-      m_document.logger().warn() << "Sweep failed: " << msg;
+      return false;
     }
+  }
+  return true;
+}
+
+void SweepTool::buildPreviewBrushesForTarget(
+  mdl::BrushNode* sourceBrushNode,
+  const size_t faceIndex,
+  const mdl::EdgeSweepResult& sweepResult)
+{
+  if (!sourceBrushNode || faceIndex >= sourceBrushNode->brush().faceCount())
+  {
     return;
   }
-
-  m_lastErrorMessage.clear();
-  m_lastResult = std::move(sweepRes.value());
 
   auto& map = m_document.map();
-  const auto& sourceBrush = m_dragSourceBrush->brush();
-  const auto& sourceFace = sourceBrush.face(*m_dragFaceIndex);
+  const auto& sourceBrush = sourceBrushNode->brush();
+  const auto& sourceFace = sourceBrush.face(faceIndex);
   const auto& sourceMaterialName = sourceFace.materialName();
   auto* sourceMaterial = map.materialManager().material(sourceMaterialName);
 
@@ -1013,7 +1265,7 @@ void SweepTool::updatePreview()
   adjacentSideFaces.reserve(sourceBrush.faceCount());
   for (size_t fi = 0u; fi < sourceBrush.faceCount(); ++fi)
   {
-    if (fi == *m_dragFaceIndex)
+    if (fi == faceIndex)
     {
       continue;
     }
@@ -1027,8 +1279,8 @@ void SweepTool::updatePreview()
   const auto builder =
     mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
-  m_previewBrushes.reserve(m_lastResult->brushes.size());
-  for (const auto& pts : m_lastResult->brushes)
+  m_previewBrushes.reserve(m_previewBrushes.size() + sweepResult.brushes.size());
+  for (const auto& pts : sweepResult.brushes)
   {
     auto brushRes = builder.createBrush(pts, sourceMaterialName);
     if (brushRes.is_success())
@@ -1110,13 +1362,156 @@ void SweepTool::updatePreview()
       }
       auto node = std::make_unique<mdl::BrushNode>(std::move(brush));
       m_brushRenderer->addBrush(*node);
-      m_previewBrushes.push_back(std::move(node));
+      m_previewBrushes.push_back(PreviewBrushEntry{sourceBrushNode, std::move(node)});
     }
     else
     {
       ++m_builderDroppedCount;
     }
   }
+}
+
+void SweepTool::updatePreview()
+{
+  clearPreview();
+  m_lastResult.reset();
+  m_lastResults.clear();
+  m_builderDroppedCount = 0u;
+
+  if (!m_dragging)
+  {
+    m_dragSweepKind.reset();
+    m_dragTargetKinds.clear();
+    return;
+  }
+
+  if (m_multiDrag)
+  {
+    m_dragSweepKind.reset();
+    m_dragTargetKinds.clear();
+    if (m_dragTargets.empty())
+    {
+      return;
+    }
+
+    std::vector<std::optional<mdl::EdgeSweepInput>> inputs;
+    inputs.reserve(m_dragTargets.size());
+    m_dragTargetKinds.reserve(m_dragTargets.size());
+    bool anyValidInput = false;
+    for (const auto& target : m_dragTargets)
+    {
+      auto input = buildSweepInput(target.brushNode, target.faceIndex, target.grabbedEdge);
+      if (input)
+      {
+        anyValidInput = true;
+        m_dragTargetKinds.push_back(
+          target.straightOnly ? mdl::EdgeSweepKind::Straight : mdl::edgeSweepKind(*input));
+      }
+      inputs.push_back(std::move(input));
+    }
+
+    if (!anyValidInput)
+    {
+      m_dragTargetKinds.clear();
+      return;
+    }
+
+    m_builtPreviewKey = currentPreviewKey();
+    ++m_previewBuildCount;
+
+    bool anySuccess = false;
+    for (size_t i = 0u; i < m_dragTargets.size(); ++i)
+    {
+      if (!inputs[i])
+      {
+        continue;
+      }
+      const auto& target = m_dragTargets[i];
+      const auto params = mdl::EdgeSweepParams{
+        target.across,
+        target.lift,
+        m_steps,
+        m_dragRollNotches,
+        m_snapToGrid ? gridStep() : 0.0,
+        m_dragRollAngle,
+        m_arcTurnAngle,
+        m_pitchAngle,
+        target.straightOnly,
+      };
+
+      auto sweepRes = mdl::sweepFaceEdges(*inputs[i], params);
+      if (sweepRes.is_error())
+      {
+        const auto& msg = std::get<Error>(sweepRes.error()).msg;
+        if (msg != m_lastErrorMessage)
+        {
+          m_lastErrorMessage = msg;
+          m_document.logger().warn() << "Sweep failed: " << msg;
+        }
+        continue;
+      }
+
+      anySuccess = true;
+      auto resVal = std::move(sweepRes.value());
+      buildPreviewBrushesForTarget(target.brushNode, target.faceIndex, resVal);
+      if (!m_lastResult)
+      {
+        m_lastResult = resVal;
+      }
+      m_lastResults.push_back(std::move(resVal));
+    }
+
+    if (anySuccess)
+    {
+      m_lastErrorMessage.clear();
+    }
+    return;
+  }
+
+  if (!m_dragSourceBrush || !m_dragFaceIndex || !m_dragGrabbedEdge)
+  {
+    m_dragSweepKind.reset();
+    return;
+  }
+
+  const auto input =
+    buildSweepInput(m_dragSourceBrush, *m_dragFaceIndex, *m_dragGrabbedEdge);
+  if (!input)
+  {
+    m_dragSweepKind.reset();
+    return;
+  }
+
+  m_dragSweepKind = mdl::edgeSweepKind(*input);
+  m_builtPreviewKey = currentPreviewKey();
+  ++m_previewBuildCount;
+
+  const auto params = mdl::EdgeSweepParams{
+    m_dragAcross,
+    m_dragLift,
+    m_steps,
+    m_dragRollNotches,
+    m_snapToGrid ? gridStep() : 0.0,
+    m_dragRollAngle,
+    m_arcTurnAngle,
+    m_pitchAngle,
+  };
+
+  auto sweepRes = mdl::sweepFaceEdges(*input, params);
+  if (sweepRes.is_error())
+  {
+    const auto& msg = std::get<Error>(sweepRes.error()).msg;
+    if (msg != m_lastErrorMessage)
+    {
+      m_lastErrorMessage = msg;
+      m_document.logger().warn() << "Sweep failed: " << msg;
+    }
+    return;
+  }
+
+  m_lastErrorMessage.clear();
+  m_lastResult = std::move(sweepRes.value());
+  buildPreviewBrushesForTarget(m_dragSourceBrush, *m_dragFaceIndex, *m_lastResult);
 }
 
 void SweepTool::clearPreview()
@@ -1185,32 +1580,16 @@ void SweepTool::render(
 void SweepTool::recomputeSharedFace()
 {
   m_sharedFace.reset();
-  if (m_selectedEdges.empty())
+  const auto brushes = selectedEdgeBrushes();
+  if (brushes.size() != 1u)
   {
     return;
   }
 
-  auto* brushNode = m_selectedEdges.front().brushNode;
-  if (!brushNode)
+  auto* brushNode = brushes.front();
+  if (const auto faceIndex = sharedFaceForBrush(brushNode))
   {
-    return;
-  }
-
-  std::vector<vm::segment3d> segments;
-  segments.reserve(m_selectedEdges.size());
-  for (const auto& entry : m_selectedEdges)
-  {
-    if (entry.brushNode != brushNode)
-    {
-      return;
-    }
-    segments.push_back(entry.segment);
-  }
-
-  const auto commonFaces = findCommonFaceIndices(brushNode->brush(), segments);
-  if (commonFaces.size() == 1u)
-  {
-    m_sharedFace = SweepSharedFace{brushNode, commonFaces.front()};
+    m_sharedFace = SweepSharedFace{brushNode, *faceIndex};
   }
 }
 
@@ -1309,7 +1688,10 @@ void SweepTool::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 {
   if (m_dragging)
   {
-    cancelDrag();
+    // Cancel active drag without pruning yet so edge tracking below follows transforms.
+    resetDragState();
+    clearPreview();
+    refreshViews();
   }
   else
   {
@@ -1376,22 +1758,39 @@ void SweepTool::nodesDidChange(const std::vector<mdl::Node*>& nodes)
 
   if (updated.size() >= 2u)
   {
-    auto* brushNode = updated.front().brushNode;
-    std::vector<vm::segment3d> segs;
-    segs.reserve(updated.size());
-    bool sameBrush = true;
+    std::vector<mdl::BrushNode*> distinctBrushes;
     for (const auto& entry : updated)
     {
-      if (entry.brushNode != brushNode)
+      if (
+        entry.brushNode
+        && std::ranges::find(distinctBrushes, entry.brushNode) == distinctBrushes.end())
       {
-        sameBrush = false;
-        break;
+        distinctBrushes.push_back(entry.brushNode);
       }
-      segs.push_back(entry.segment);
     }
-    if (!sameBrush || findCommonFaceIndices(brushNode->brush(), segs).empty())
+
+    std::unordered_set<const mdl::BrushNode*> invalidatedBrushes;
+    for (auto* brushNode : distinctBrushes)
     {
-      updated.clear();
+      std::vector<vm::segment3d> segs;
+      for (const auto& entry : updated)
+      {
+        if (entry.brushNode == brushNode)
+        {
+          segs.push_back(entry.segment);
+        }
+      }
+      if (segs.size() >= 2u && findCommonFaceIndices(brushNode->brush(), segs).empty())
+      {
+        invalidatedBrushes.insert(brushNode);
+      }
+    }
+
+    if (!invalidatedBrushes.empty())
+    {
+      std::erase_if(updated, [&](const auto& entry) {
+        return invalidatedBrushes.contains(entry.brushNode);
+      });
       anyChanged = true;
     }
   }
@@ -1423,11 +1822,28 @@ void SweepTool::nodeVisibilityDidChange(const std::vector<mdl::Node*>&)
 void SweepTool::handleNodeStateChange()
 {
   const auto& editorContext = m_document.map().editorContext();
-  if (
-    m_dragging && m_dragSourceBrush
-    && (m_dragSourceBrush->locked() || !editorContext.visible(*m_dragSourceBrush)))
+  const auto isInvalidDragBrush = [&](const mdl::BrushNode* brush) {
+    return brush && (brush->locked() || !editorContext.visible(*brush));
+  };
+
+  if (m_dragging)
   {
-    cancelDrag();
+    bool invalid = isInvalidDragBrush(m_dragSourceBrush);
+    for (const auto& target : m_dragTargets)
+    {
+      invalid = invalid || isInvalidDragBrush(target.brushNode);
+    }
+    if (m_multiDrag && m_dragTargets.empty())
+    {
+      for (const auto& entry : m_selectedEdges)
+      {
+        invalid = invalid || isInvalidDragBrush(entry.brushNode);
+      }
+    }
+    if (invalid)
+    {
+      cancelDrag();
+    }
   }
   pruneInvalidSelections();
   refreshViews();

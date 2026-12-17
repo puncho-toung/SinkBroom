@@ -24,6 +24,7 @@
 #include "vm/vec.h"
 
 #include <cstddef>
+#include <optional>
 #include <vector>
 
 namespace tb::mdl
@@ -47,6 +48,7 @@ struct EdgeSweepParams
   double rollAngle = 0.0;    // explicit angle offset in radians added to the drag angle
   double arcTurnAngle = 90.0; // degrees, 1..180: total sweep arc turn angle
   double pitchAngle = 0.0;    // degrees, -75..+75: launch/pitch tilt relative to face normal
+  bool straightOnly = false;  // true: build a straight strip prism extrusion (no bend)
 };
 
 enum class EdgeSweepKind
@@ -54,6 +56,7 @@ enum class EdgeSweepKind
   Bend,
   Fold,
   Dome,
+  Straight,
 };
 
 struct EdgeSweepResult
@@ -81,7 +84,79 @@ EdgeSweepKind edgeSweepKind(const EdgeSweepInput& input);
  */
 double edgeSweepReach(const EdgeSweepInput& input);
 
+/**
+ * Full extent of the face across the grabbed edge along its inward direction.
+ */
+double edgeSweepFaceExtent(const EdgeSweepInput& input);
+
 Result<EdgeSweepResult> sweepFaceEdges(
   const EdgeSweepInput& input, const EdgeSweepParams& params);
+
+struct MultiSweepFaceCandidate
+{
+  size_t faceIndex = 0u;
+  vm::vec3d normal;
+  vm::vec3d inward;
+  vm::vec3d edgeDir;
+  double reach = 0.0;
+  bool frontFacing = true;
+  double faceExtent = 0.0;
+  EdgeSweepKind kind = EdgeSweepKind::Bend;
+};
+
+struct MultiSweepBrushCandidate
+{
+  vm::vec3d anchorPoint;
+  bool fixedFace = false;
+  std::vector<MultiSweepFaceCandidate> candidates;
+};
+
+enum class MultiSweepGroupMode
+{
+  Identical,
+  Mirrored,
+  Radial,
+  Heterogenous,
+};
+
+struct MultiSweepResolvedBrush
+{
+  size_t brushIndex = 0u;
+  size_t candidateIndex = 0u;
+  size_t faceIndex = 0u;
+  vm::vec3d normal;
+  vm::vec3d inward;
+  vm::vec3d edgeDir;
+  double reach = 0.0;
+  bool fixedFace = false;
+  bool straightOnly = false;
+  bool mirrorLiftFromPrimary = false;
+  double faceExtent = 0.0;
+  EdgeSweepKind kind = EdgeSweepKind::Bend;
+};
+
+struct MultiSweepPlan
+{
+  MultiSweepGroupMode mode = MultiSweepGroupMode::Identical;
+  bool symmetricLockstep = false;
+  vm::vec3d centroid;
+  std::vector<MultiSweepResolvedBrush> brushes;
+};
+
+struct MultiSweepBrushDrive
+{
+  double across = 0.0;
+  double lift = 0.0;
+  bool straightOnly = false;
+};
+
+std::optional<MultiSweepPlan> resolveMultiBrushSweep(
+  const std::vector<MultiSweepBrushCandidate>& brushes, const vm::vec3d& dragDir);
+
+std::vector<MultiSweepBrushDrive> evaluateMultiBrushSweep(
+  const MultiSweepPlan& plan,
+  const vm::vec3d& worldDelta,
+  double maxDist,
+  double gridStep);
 
 } // namespace tb::mdl

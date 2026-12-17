@@ -1558,6 +1558,914 @@ TEST_CASE("EdgeSweep")
       CHECK(maxY > 64.5);
     }
   }
+
+  SECTION("19. EdgeSweepKind::Straight strip extrusion")
+  {
+    const auto sq = makeSquareFace(64.0);
+    const auto oneEdge = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+    // Partial strip: across = 32, lift = 48 -> 64x32x48 prism
+    {
+      EdgeSweepParams params{32.0, 48.0, 4, 0, 0.0};
+      params.straightOnly = true;
+      const auto res = sweepFaceEdges(oneEdge, params);
+      REQUIRE(res.is_success());
+      const auto& val = res.value();
+      CHECK(val.kind == EdgeSweepKind::Straight);
+      CHECK_THAT(val.angle, Catch::Matchers::WithinAbs(0.0, 1e-9));
+      CHECK_THAT(val.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(val.riser, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(val.innerRadius, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(val.straight, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(val.height, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      REQUIRE(val.brushes.size() == 1u);
+      const auto built = checkBrushesCleanAndDisjoint(val);
+      CHECK(built.front().bounds() == vm::bbox3d{{0.0, 0.0, 64.0}, {64.0, 32.0, 112.0}});
+    }
+
+    // Full face: across = 96 (>= 64), lift = 48 -> full 64x64x48 prism
+    {
+      EdgeSweepParams params{96.0, 48.0, 4, 0, 0.0};
+      params.straightOnly = true;
+      const auto res = sweepFaceEdges(oneEdge, params);
+      REQUIRE(res.is_success());
+      const auto& val = res.value();
+      CHECK(val.kind == EdgeSweepKind::Straight);
+      CHECK_THAT(val.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
+      CHECK_THAT(val.straight, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      const auto built = checkBrushesCleanAndDisjoint(val);
+      CHECK(built.front().bounds() == vm::bbox3d{{0.0, 0.0, 64.0}, {64.0, 64.0, 112.0}});
+    }
+
+    // Grid snap: off-grid face z = 65 with gridSize = 8 snaps top plane and strip width
+    {
+      const auto offSq = makeSquareFace(65.0);
+      const auto offInput = EdgeSweepInput{offSq, vm::vec3d{0, 0, 1}, {0u}, 0u};
+      EdgeSweepParams params{29.0, 26.0, 4, 0, 8.0};
+      params.straightOnly = true;
+      const auto res = sweepFaceEdges(offInput, params);
+      REQUIRE(res.is_success());
+      const auto& val = res.value();
+      CHECK(val.kind == EdgeSweepKind::Straight);
+      CHECK_THAT(val.radius, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      // faceN = 65, 65 + 26 = 91 -> snapped to 88 -> extLen = 23
+      CHECK_THAT(val.straight, Catch::Matchers::WithinAbs(23.0, 1e-9));
+      const auto built = checkBrushesCleanAndDisjoint(val);
+      CHECK_THAT(built.front().bounds().max.z(), Catch::Matchers::WithinAbs(88.0, 1e-9));
+      CHECK_THAT(built.front().bounds().max.y(), Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+
+    // Pitch angle tilts the extrusion along n*cos(a) + a*sin(a)
+    {
+      EdgeSweepParams params{32.0, 64.0, 4, 0, 0.0};
+      params.pitchAngle = 30.0;
+      params.straightOnly = true;
+      const auto res = sweepFaceEdges(oneEdge, params);
+      REQUIRE(res.is_success());
+      const auto& val = res.value();
+      CHECK(val.kind == EdgeSweepKind::Straight);
+      CHECK_THAT(val.straight, Catch::Matchers::WithinAbs(64.0, 1e-9));
+      CHECK_THAT(
+        val.height, Catch::Matchers::WithinAbs(64.0 * std::cos(vm::to_radians(30.0)), 1e-6));
+      const auto built = checkBrushesCleanAndDisjoint(val);
+      CHECK_THAT(
+        built.front().bounds().max.y(),
+        Catch::Matchers::WithinAbs(32.0 + 64.0 * std::sin(vm::to_radians(30.0)), 1e-6));
+    }
+
+    // 2-edge straight extrusion uses full face extent regardless of across
+    {
+      const auto twoEdges = EdgeSweepInput{sq, vm::vec3d{0, 0, 1}, {0u, 2u}, 0u};
+      EdgeSweepParams params{8.0, 32.0, 4, 0, 0.0};
+      params.straightOnly = true;
+      const auto res = sweepFaceEdges(twoEdges, params);
+      REQUIRE(res.is_success());
+      const auto& val = res.value();
+      CHECK(val.kind == EdgeSweepKind::Straight);
+      CHECK_THAT(val.radius, Catch::Matchers::WithinAbs(64.0, 1e-9));
+      const auto built = checkBrushesCleanAndDisjoint(val);
+      CHECK(built.front().bounds() == vm::bbox3d{{0.0, 0.0, 64.0}, {64.0, 64.0, 96.0}});
+    }
+
+    // Zero length or zero strip width returns empty Straight result
+    {
+      EdgeSweepParams zeroLen{32.0, 0.0, 4, 0, 0.0};
+      zeroLen.straightOnly = true;
+      const auto resLen = sweepFaceEdges(oneEdge, zeroLen);
+      REQUIRE(resLen.is_success());
+      CHECK(resLen.value().kind == EdgeSweepKind::Straight);
+      CHECK(resLen.value().brushes.empty());
+
+      EdgeSweepParams zeroWidth{0.0, 32.0, 4, 0, 0.0};
+      zeroWidth.straightOnly = true;
+      const auto resWidth = sweepFaceEdges(oneEdge, zeroWidth);
+      REQUIRE(resWidth.is_success());
+      CHECK(resWidth.value().kind == EdgeSweepKind::Straight);
+      CHECK(resWidth.value().brushes.empty());
+    }
+  }
+
+  SECTION("20. Multi-brush solver: Cases #1-#4, convergent pillars, cyclic swirl, mixed Fold+Bend")
+  {
+    const auto makeCand = [](
+                            const size_t fi,
+                            const vm::vec3d& n,
+                            const vm::vec3d& a,
+                            const vm::vec3d& e,
+                            const double reach = 64.0,
+                            const bool front = true) {
+      return MultiSweepFaceCandidate{
+        fi, vm::normalize(n), vm::normalize(a), vm::normalize(e), reach, front};
+    };
+
+    // Guards: < 2 brushes, zero dragDir, empty candidates
+    {
+      const MultiSweepBrushCandidate single{
+        {0, 0, 64}, false, {makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0})}};
+      CHECK_FALSE(resolveMultiBrushSweep({single}, {1, 0, 0}).has_value());
+      CHECK_FALSE(resolveMultiBrushSweep({single, single}, {0, 0, 0}).has_value());
+      const MultiSweepBrushCandidate empty{{64, 0, 64}, false, {}};
+      CHECK_FALSE(resolveMultiBrushSweep({single, empty}, {1, 0, 0}).has_value());
+      // Drag opposite both faces on B_0 -> nullopt
+      CHECK_FALSE(resolveMultiBrushSweep({single, single}, {-1, 0, 0}).has_value());
+    }
+
+    // Case #1: Facing inner walls dragged DOWN -> Mirrored + mirrorLiftFromPrimary
+    {
+      const MultiSweepBrushCandidate leftInner{
+        {-32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate rightInner{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      const auto plan = resolveMultiBrushSweep({leftInner, rightInner}, {0, 0, -1});
+      REQUIRE(plan.has_value());
+      CHECK(plan->mode == MultiSweepGroupMode::Mirrored);
+      CHECK_FALSE(plan->symmetricLockstep);
+      REQUIRE(plan->brushes.size() == 2u);
+      CHECK(plan->brushes[0].faceIndex == 1u);
+      CHECK(plan->brushes[1].faceIndex == 1u);
+      CHECK_FALSE(plan->brushes[0].straightOnly);
+      CHECK_FALSE(plan->brushes[1].straightOnly);
+      CHECK(plan->brushes[1].mirrorLiftFromPrimary);
+
+      // Drag down 48 and toward center (+16 along +x): both walls get across=48, lift=16
+      const auto drives = evaluateMultiBrushSweep(*plan, {16, 0, -48}, 1024.0, 8.0);
+      REQUIRE(drives.size() == 2u);
+      CHECK_THAT(drives[0].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(drives[0].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      CHECK_THAT(drives[1].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(drives[1].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+    }
+
+    // Case #1B: 2 and 4 outer-edge pillars dragged inward toward centroid -> Mirrored lockstep
+    {
+      const MultiSweepBrushCandidate westPillar{
+        {-128, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate eastPillar{
+        {128, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate southPillar{
+        {0, -128, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, -1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+      const MultiSweepBrushCandidate northPillar{
+        {0, 128, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, -1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, 1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+
+      const auto plan2 = resolveMultiBrushSweep({westPillar, eastPillar}, {1, 0, 0});
+      REQUIRE(plan2.has_value());
+      CHECK(plan2->mode == MultiSweepGroupMode::Mirrored);
+      CHECK(plan2->symmetricLockstep);
+      const auto drives2 = evaluateMultiBrushSweep(*plan2, {40, 0, 16}, 1024.0, 8.0);
+      REQUIRE(drives2.size() == 2u);
+      CHECK_THAT(drives2[0].across, Catch::Matchers::WithinAbs(40.0, 1e-9));
+      CHECK_THAT(drives2[1].across, Catch::Matchers::WithinAbs(40.0, 1e-9));
+      CHECK_THAT(drives2[0].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      CHECK_THAT(drives2[1].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+
+      const auto plan4 = resolveMultiBrushSweep(
+        {westPillar, eastPillar, southPillar, northPillar}, {1, 0, 0});
+      REQUIRE(plan4.has_value());
+      CHECK(plan4->mode == MultiSweepGroupMode::Mirrored);
+      CHECK(plan4->symmetricLockstep);
+      REQUIRE(plan4->brushes.size() == 4u);
+      const auto drives4 = evaluateMultiBrushSweep(*plan4, {48, 0, 8}, 1024.0, 8.0);
+      REQUIRE(drives4.size() == 4u);
+      for (const auto& d : drives4)
+      {
+        CHECK_THAT(d.across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+        CHECK_THAT(d.lift, Catch::Matchers::WithinAbs(8.0, 1e-9));
+        CHECK_FALSE(d.straightOnly);
+      }
+    }
+
+    // Case #2: Heterogenous straight strip + bend, parallel expansion, AND reverse grab
+    {
+      const MultiSweepBrushCandidate leftBrush{
+        {-32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate rightBrush{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      // Grab bending brush (rightBrush first) and drag RIGHT (+x)
+      const auto planFromBend = resolveMultiBrushSweep({rightBrush, leftBrush}, {1, 0, 0});
+      REQUIRE(planFromBend.has_value());
+      CHECK(planFromBend->mode == MultiSweepGroupMode::Heterogenous);
+      CHECK_FALSE(planFromBend->symmetricLockstep);
+      CHECK(planFromBend->brushes[0].faceIndex == 0u);
+      CHECK_FALSE(planFromBend->brushes[0].straightOnly);
+      CHECK(planFromBend->brushes[1].faceIndex == 1u);
+      CHECK(planFromBend->brushes[1].straightOnly);
+
+      // Straight strip matches bend R = 32 when moving purely +x
+      const auto drivesPure = evaluateMultiBrushSweep(*planFromBend, {32, 0, 0}, 1024.0, 8.0);
+      REQUIRE(drivesPure.size() == 2u);
+      CHECK_THAT(drivesPure[0].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_FALSE(drivesPure[0].straightOnly);
+      CHECK(drivesPure[1].straightOnly);
+      CHECK_THAT(drivesPure[1].lift, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesPure[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+
+      // Moving along straight face's inward (-z) expands strip width up to reach (64)
+      const auto drivesExpanded =
+        evaluateMultiBrushSweep(*planFromBend, {32, 0, -16}, 1024.0, 8.0);
+      CHECK_THAT(drivesExpanded[1].lift, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesExpanded[1].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+
+      // Reverse grab: grabbing straight-extruding brush (leftBrush first) dragging RIGHT (or slightly down)
+      const auto planFromStraight =
+        resolveMultiBrushSweep({leftBrush, rightBrush}, {1, 0, -0.25});
+      REQUIRE(planFromStraight.has_value());
+      CHECK(planFromStraight->mode == MultiSweepGroupMode::Heterogenous);
+      CHECK(planFromStraight->brushes[0].faceIndex == 1u);
+      CHECK(planFromStraight->brushes[0].straightOnly);
+      CHECK(planFromStraight->brushes[1].faceIndex == 0u);
+      CHECK_FALSE(planFromStraight->brushes[1].straightOnly);
+
+      const auto drivesRev =
+        evaluateMultiBrushSweep(*planFromStraight, {32, 0, -16}, 1024.0, 8.0);
+      CHECK(drivesRev[0].straightOnly);
+      CHECK_THAT(drivesRev[0].lift, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesRev[0].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_FALSE(drivesRev[1].straightOnly);
+      CHECK_THAT(drivesRev[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+
+    // Case #3: Identical parallel & 30-degree angled faces
+    {
+      const MultiSweepBrushCandidate b0{
+        {-64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate b1Parallel{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const auto planPar = resolveMultiBrushSweep({b0, b1Parallel}, {1, 0, 0});
+      REQUIRE(planPar.has_value());
+      CHECK(planPar->mode == MultiSweepGroupMode::Identical);
+      const auto dPar = evaluateMultiBrushSweep(*planPar, {48, 0, 16}, 1024.0, 8.0);
+      CHECK_THAT(dPar[0].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(dPar[1].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+      CHECK_THAT(dPar[0].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      CHECK_THAT(dPar[1].lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+
+      // 30-degree tilted brush (within 45 deg): still Identical
+      const double rad30 = vm::to_radians(30.0);
+      const MultiSweepBrushCandidate b1Tilted{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(
+            0u,
+            {-std::sin(rad30), 0, std::cos(rad30)},
+            {std::cos(rad30), 0, std::sin(rad30)},
+            {0, 1, 0}),
+          makeCand(
+            1u,
+            {-std::cos(rad30), 0, -std::sin(rad30)},
+            {std::sin(rad30), 0, -std::cos(rad30)},
+            {0, 1, 0}),
+        }};
+      const auto planTilt = resolveMultiBrushSweep({b0, b1Tilted}, {1, 0, 0});
+      REQUIRE(planTilt.has_value());
+      CHECK(planTilt->mode == MultiSweepGroupMode::Identical);
+      CHECK(planTilt->brushes[0].faceIndex == 0u);
+      CHECK(planTilt->brushes[1].faceIndex == 0u);
+    }
+
+    // Case #4 Top & Bottom: Radial with coherent bend-axis handedness from EITHER brush
+    {
+      // Top diagram: Left bends right over top (n=+z, a=+x, w=+y); Right bends down over right face (n=+x, a=-z, w=+y)
+      const MultiSweepBrushCandidate topLeft{
+        {-64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate topRight{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      const auto planTopL = resolveMultiBrushSweep({topLeft, topRight}, {1, 0, -1});
+      REQUIRE(planTopL.has_value());
+      CHECK(planTopL->mode == MultiSweepGroupMode::Radial);
+      CHECK(planTopL->brushes[0].faceIndex == 0u);
+      CHECK(planTopL->brushes[1].faceIndex == 1u);
+      CHECK(
+        vm::dot(
+          vm::cross(planTopL->brushes[0].normal, planTopL->brushes[0].inward),
+          vm::cross(planTopL->brushes[1].normal, planTopL->brushes[1].inward))
+        > 0.99);
+
+      const auto planTopR = resolveMultiBrushSweep({topRight, topLeft}, {1, 0, -1});
+      REQUIRE(planTopR.has_value());
+      CHECK(planTopR->mode == MultiSweepGroupMode::Radial);
+      CHECK(planTopR->brushes[0].faceIndex == 1u);
+      CHECK(planTopR->brushes[1].faceIndex == 0u);
+
+      // Bottom diagram: Left bottom-left edge (n=-x, a=+z, w=+y); Right top-left edge (n=+z, a=+x, w=+y)
+      const MultiSweepBrushCandidate botLeft{
+        {-64, 32, 0},
+        false,
+        {
+          makeCand(0u, {-1, 0, 0}, {0, 0, 1}, {0, 1, 0}),
+          makeCand(1u, {0, 0, -1}, {1, 0, 0}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate botRight{
+        {0, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      const auto planBotL = resolveMultiBrushSweep({botLeft, botRight}, {1, 0, 1});
+      REQUIRE(planBotL.has_value());
+      CHECK(planBotL->mode == MultiSweepGroupMode::Radial);
+      CHECK(planBotL->brushes[0].faceIndex == 0u);
+      CHECK(planBotL->brushes[1].faceIndex == 0u);
+
+      const auto planBotR = resolveMultiBrushSweep({botRight, botLeft}, {1, 0, 1});
+      REQUIRE(planBotR.has_value());
+      CHECK(planBotR->mode == MultiSweepGroupMode::Radial);
+      CHECK(planBotR->brushes[0].faceIndex == 0u);
+      CHECK(planBotR->brushes[1].faceIndex == 0u);
+    }
+
+    // 4-pillar Cyclic Tangential Radial Swirl (CCW around origin)
+    {
+      const MultiSweepBrushCandidate eastSwirl{
+        {96, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, -1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+      const MultiSweepBrushCandidate northSwirl{
+        {0, 96, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate westSwirl{
+        {-96, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, -1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, 1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+      const MultiSweepBrushCandidate southSwirl{
+        {0, -96, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      const auto planSwirl = resolveMultiBrushSweep(
+        {eastSwirl, northSwirl, westSwirl, southSwirl}, {0, 1, 0});
+      REQUIRE(planSwirl.has_value());
+      CHECK(planSwirl->mode == MultiSweepGroupMode::Radial);
+      CHECK(planSwirl->symmetricLockstep);
+      REQUIRE(planSwirl->brushes.size() == 4u);
+      const auto drivesSwirl = evaluateMultiBrushSweep(*planSwirl, {0, 32, 8}, 1024.0, 8.0);
+      REQUIRE(drivesSwirl.size() == 4u);
+      for (const auto& d : drivesSwirl)
+      {
+        CHECK_THAT(d.across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+        CHECK_THAT(d.lift, Catch::Matchers::WithinAbs(8.0, 1e-9));
+      }
+    }
+
+    // Mixed Fold (fixedFace, opposite first edge) + Bend
+    {
+      const MultiSweepBrushCandidate bendBrush{
+        {-64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+      const MultiSweepBrushCandidate foldBrush{
+        {64, 32, 64},
+        true,
+        {
+          // First edge happens to have inward (-1, 0, 0) opposite to drag (+1, 0, 0)
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 32.0),
+        }};
+      const auto planMixed = resolveMultiBrushSweep({bendBrush, foldBrush}, {1, 0, 0});
+      REQUIRE(planMixed.has_value());
+      const auto drivesMixed = evaluateMultiBrushSweep(*planMixed, {32, 0, 0}, 1024.0, 8.0);
+      REQUIRE(drivesMixed.size() == 2u);
+      CHECK_THAT(drivesMixed[0].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesMixed[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+  }
+
+  SECTION(
+    "21. Multi-brush solver edge cases: drifted convergent, 4-wall courtyard, angled Case #4, "
+    "height inequalities, 3-brush heterogenous")
+  {
+    const auto makeCand = [](
+                            const size_t fi,
+                            const vm::vec3d& n,
+                            const vm::vec3d& a,
+                            const vm::vec3d& e,
+                            const double reach = 64.0,
+                            const bool front = true) {
+      return MultiSweepFaceCandidate{
+        fi, vm::normalize(n), vm::normalize(a), vm::normalize(e), reach, front};
+    };
+
+    // Case #1B with 15-20 deg hand drift (upward, downward, and lateral) still triggers Convergent Mirrored lockstep
+    {
+      const MultiSweepBrushCandidate westPillar{
+        {-128, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate eastPillar{
+        {128, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate southPillar{
+        {0, -128, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, -1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+      const MultiSweepBrushCandidate northPillar{
+        {0, 128, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, -1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, 1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+
+      const double rad20 = vm::to_radians(20.0);
+      const std::vector<vm::vec3d> driftedInwardDirs = {
+        {std::cos(rad20), 0.0, -std::sin(rad20)}, // 20 deg downward drift
+        {std::cos(rad20), 0.0, std::sin(rad20)},  // 20 deg upward drift
+        {std::cos(rad20), std::sin(rad20), 0.0},  // 20 deg lateral drift
+      };
+      for (const auto& dir : driftedInwardDirs)
+      {
+        const auto plan2 = resolveMultiBrushSweep({westPillar, eastPillar}, dir);
+        REQUIRE(plan2.has_value());
+        CHECK(plan2->mode == MultiSweepGroupMode::Mirrored);
+        CHECK(plan2->symmetricLockstep);
+        CHECK(plan2->brushes[0].faceIndex == 0u);
+        CHECK(plan2->brushes[1].faceIndex == 0u);
+
+        const auto plan4 = resolveMultiBrushSweep(
+          {westPillar, eastPillar, southPillar, northPillar}, dir);
+        REQUIRE(plan4.has_value());
+        CHECK(plan4->mode == MultiSweepGroupMode::Mirrored);
+        CHECK(plan4->symmetricLockstep);
+        for (const auto& rb : plan4->brushes)
+        {
+          CHECK(rb.faceIndex == 0u);
+        }
+      }
+
+      // Grabbing eastPillar with 20 deg downward drift toward center (-x) also triggers Mirrored lockstep
+      const auto planEast = resolveMultiBrushSweep(
+        {eastPillar, westPillar}, {-std::cos(rad20), 0.0, -std::sin(rad20)});
+      REQUIRE(planEast.has_value());
+      CHECK(planEast->mode == MultiSweepGroupMode::Mirrored);
+      CHECK(planEast->symmetricLockstep);
+    }
+
+    // 4-wall courtyard facing inner walls dragged DOWN + INWARD -> ALL 4 walls mirror lift symmetrically
+    {
+      const MultiSweepBrushCandidate westWall{
+        {-64, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate eastWall{
+        {64, 0, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+      const MultiSweepBrushCandidate southWall{
+        {0, -64, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, -1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, 1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+      const MultiSweepBrushCandidate northWall{
+        {0, 64, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}),
+          makeCand(1u, {0, -1, 0}, {0, 0, -1}, {1, 0, 0}),
+        }};
+
+      const auto planCourt = resolveMultiBrushSweep(
+        {westWall, eastWall, southWall, northWall}, {0, 0, -1});
+      REQUIRE(planCourt.has_value());
+      CHECK(planCourt->mode == MultiSweepGroupMode::Mirrored);
+      REQUIRE(planCourt->brushes.size() == 4u);
+      for (size_t i = 1u; i < 4u; ++i)
+      {
+        CHECK(planCourt->brushes[i].mirrorLiftFromPrimary);
+      }
+
+      const auto drivesCourt =
+        evaluateMultiBrushSweep(*planCourt, {16, 0, -48}, 1024.0, 8.0);
+      REQUIRE(drivesCourt.size() == 4u);
+      for (const auto& d : drivesCourt)
+      {
+        CHECK_THAT(d.across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+        CHECK_THAT(d.lift, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      }
+    }
+
+    // Angled Case #4 Top: right brush tilted 30 deg CCW pitch AND 30/50 deg yaw, from EITHER grabbed brush
+    {
+      const MultiSweepBrushCandidate topLeft{
+        {-64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}),
+        }};
+
+      // 30 deg CCW pitch around +Y
+      const double rad30 = vm::to_radians(30.0);
+      const MultiSweepBrushCandidate topRightPitch30{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(
+            0u,
+            {-std::sin(rad30), 0, std::cos(rad30)},
+            {-std::cos(rad30), 0, -std::sin(rad30)},
+            {0, 1, 0}),
+          makeCand(
+            1u,
+            {std::cos(rad30), 0, std::sin(rad30)},
+            {std::sin(rad30), 0, -std::cos(rad30)},
+            {0, 1, 0}),
+        }};
+
+      const auto planPitchL =
+        resolveMultiBrushSweep({topLeft, topRightPitch30}, {1, 0, -1});
+      REQUIRE(planPitchL.has_value());
+      CHECK(planPitchL->mode == MultiSweepGroupMode::Radial);
+      CHECK(planPitchL->brushes[0].faceIndex == 0u);
+      CHECK(planPitchL->brushes[1].faceIndex == 1u);
+      CHECK(
+        vm::dot(
+          vm::cross(planPitchL->brushes[0].normal, planPitchL->brushes[0].inward),
+          vm::cross(planPitchL->brushes[1].normal, planPitchL->brushes[1].inward))
+        > 0.99);
+
+      const auto planPitchR =
+        resolveMultiBrushSweep({topRightPitch30, topLeft}, {1, 0, -1});
+      REQUIRE(planPitchR.has_value());
+      CHECK(planPitchR->mode == MultiSweepGroupMode::Radial);
+      CHECK(planPitchR->brushes[0].faceIndex == 1u);
+      CHECK(planPitchR->brushes[1].faceIndex == 0u);
+
+      // 50 deg yaw around +Z
+      const double rad50 = vm::to_radians(50.0);
+      const MultiSweepBrushCandidate topRightYaw50{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(
+            0u,
+            {0, 0, 1},
+            {-std::cos(rad50), -std::sin(rad50), 0},
+            {-std::sin(rad50), std::cos(rad50), 0}),
+          makeCand(
+            1u,
+            {std::cos(rad50), std::sin(rad50), 0},
+            {0, 0, -1},
+            {-std::sin(rad50), std::cos(rad50), 0}),
+        }};
+
+      const auto planYawL = resolveMultiBrushSweep({topLeft, topRightYaw50}, {1, 0, -1});
+      REQUIRE(planYawL.has_value());
+      CHECK(planYawL->mode == MultiSweepGroupMode::Radial);
+      CHECK(planYawL->brushes[0].faceIndex == 0u);
+      CHECK(planYawL->brushes[1].faceIndex == 1u);
+
+      const auto planYawR = resolveMultiBrushSweep({topRightYaw50, topLeft}, {1, 0, -1});
+      REQUIRE(planYawR.has_value());
+      CHECK(planYawR->mode == MultiSweepGroupMode::Radial);
+      CHECK(planYawR->brushes[0].faceIndex == 1u);
+      CHECK(planYawR->brushes[1].faceIndex == 0u);
+    }
+
+    // Case #2 Heterogenous height inequalities (w_L > w_R and w_L < w_R) & smooth parallel expansion
+    {
+      // Taller straight brush (w_L = 128) paired with shorter bend brush (w_R = 48)
+      const MultiSweepBrushCandidate tallLeft{
+        {-32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 128.0),
+        }};
+      const MultiSweepBrushCandidate shortRight{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 48.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+
+      const auto planTall = resolveMultiBrushSweep({shortRight, tallLeft}, {1, 0, 0});
+      REQUIRE(planTall.has_value());
+      CHECK(planTall->mode == MultiSweepGroupMode::Heterogenous);
+
+      // Drag right +80 (beyond w_R = 48): straight strip width matches R's clamped curve width 48
+      const auto dClamped = evaluateMultiBrushSweep(*planTall, {80, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(dClamped[0].across, Catch::Matchers::WithinAbs(80.0, 1e-9));
+      CHECK(dClamped[1].straightOnly);
+      CHECK_THAT(dClamped[1].lift, Catch::Matchers::WithinAbs(80.0, 1e-9));
+      CHECK_THAT(dClamped[1].across, Catch::Matchers::WithinAbs(48.0, 1e-9));
+
+      // Drag right +80 and down -32: strip expands smoothly from 48 to 80 (still <= w_L = 128)
+      const auto dExpanded = evaluateMultiBrushSweep(*planTall, {80, 0, -32}, 1024.0, 8.0);
+      CHECK_THAT(dExpanded[1].across, Catch::Matchers::WithinAbs(80.0, 1e-9));
+      CHECK_THAT(dExpanded[1].lift, Catch::Matchers::WithinAbs(80.0, 1e-9));
+
+      // Drag right +80 and down -96: strip clamps cleanly to w_L = 128
+      const auto dMax = evaluateMultiBrushSweep(*planTall, {80, 0, -96}, 1024.0, 8.0);
+      CHECK_THAT(dMax[1].across, Catch::Matchers::WithinAbs(128.0, 1e-9));
+
+      // Shorter straight brush (off-grid w_L = 30) paired with taller bend brush (w_R = 64)
+      const MultiSweepBrushCandidate shortLeft{
+        {-32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 30.0),
+        }};
+      const MultiSweepBrushCandidate tallRight{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+
+      const auto planShort = resolveMultiBrushSweep({shortLeft, tallRight}, {1, 0, 0});
+      REQUIRE(planShort.has_value());
+      CHECK(planShort->mode == MultiSweepGroupMode::Heterogenous);
+      // Drag right +16 (< w_L): strip matches 16
+      const auto dSmall = evaluateMultiBrushSweep(*planShort, {16, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(dSmall[0].across, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      // Drag right +48 (> w_L = 30): strip clamps cleanly to full face 30 (does not snap down to 24)
+      const auto dFull = evaluateMultiBrushSweep(*planShort, {48, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(dFull[0].across, Catch::Matchers::WithinAbs(30.0, 1e-9));
+      CHECK_THAT(dFull[0].lift, Catch::Matchers::WithinAbs(48.0, 1e-9));
+    }
+
+    // 3-brush Heterogenous: 2 Bend + 1 Straight, AND 1 Fold + 1 Bend + 1 Straight (multiple grab orders)
+    {
+      const MultiSweepBrushCandidate straightB{
+        {-64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+      const MultiSweepBrushCandidate bendB1{
+        {0, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 48.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+      const MultiSweepBrushCandidate bendB2{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+      const MultiSweepBrushCandidate foldB{
+        {128, 32, 64},
+        true,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 32.0),
+        }};
+
+      // 2 Bend + 1 Straight (grabbing straight brush)
+      const auto plan2B1S =
+        resolveMultiBrushSweep({straightB, bendB1, bendB2}, {1, 0, 0});
+      REQUIRE(plan2B1S.has_value());
+      CHECK(plan2B1S->mode == MultiSweepGroupMode::Heterogenous);
+      CHECK(plan2B1S->brushes[0].straightOnly);
+      CHECK_FALSE(plan2B1S->brushes[1].straightOnly);
+      CHECK_FALSE(plan2B1S->brushes[2].straightOnly);
+      const auto d2B1S = evaluateMultiBrushSweep(*plan2B1S, {56, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(d2B1S[0].across, Catch::Matchers::WithinAbs(56.0, 1e-9));
+      CHECK_THAT(d2B1S[0].lift, Catch::Matchers::WithinAbs(56.0, 1e-9));
+      CHECK_THAT(d2B1S[1].across, Catch::Matchers::WithinAbs(56.0, 1e-9));
+      CHECK_THAT(d2B1S[2].across, Catch::Matchers::WithinAbs(56.0, 1e-9));
+
+      // 1 Fold + 1 Bend + 1 Straight (grabbing Bend brush)
+      const auto planFbs = resolveMultiBrushSweep({bendB2, foldB, straightB}, {1, 0, 0});
+      REQUIRE(planFbs.has_value());
+      CHECK(planFbs->mode == MultiSweepGroupMode::Heterogenous);
+      CHECK_FALSE(planFbs->brushes[0].straightOnly);
+      CHECK_FALSE(planFbs->brushes[1].straightOnly);
+      CHECK(planFbs->brushes[2].straightOnly);
+      const auto dFbs = evaluateMultiBrushSweep(*planFbs, {32, 0, -8}, 1024.0, 8.0);
+      CHECK_THAT(dFbs[0].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(dFbs[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(dFbs[2].across, Catch::Matchers::WithinAbs(40.0, 1e-9));
+      CHECK_THAT(dFbs[2].lift, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+
+    // Carbon M1: 5+-vertex (8-sided octagon) 1-edge Straight uses full faceExtent (64), not centroid reach (32)
+    {
+      const double octFaceExtent = 64.0;
+      const double octCentroidReach = 32.0;
+      MultiSweepFaceCandidate octTop =
+        makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, octCentroidReach);
+      octTop.faceExtent = octFaceExtent;
+      octTop.kind = EdgeSweepKind::Dome;
+      MultiSweepFaceCandidate octCap =
+        makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, octCentroidReach);
+      octCap.faceExtent = octFaceExtent;
+      octCap.kind = EdgeSweepKind::Dome;
+
+      const MultiSweepBrushCandidate octBrush{{-32, 32, 64}, false, {octTop, octCap}};
+      const MultiSweepBrushCandidate boxBrush{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+
+      const auto planOct = resolveMultiBrushSweep({boxBrush, octBrush}, {1, 0, 0});
+      REQUIRE(planOct.has_value());
+      CHECK(planOct->mode == MultiSweepGroupMode::Heterogenous);
+      CHECK(planOct->brushes[1].straightOnly);
+      CHECK_THAT(planOct->brushes[1].faceExtent, Catch::Matchers::WithinAbs(64.0, 1e-9));
+
+      const auto drivesOct = evaluateMultiBrushSweep(*planOct, {64, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(drivesOct[1].across, Catch::Matchers::WithinAbs(64.0, 1e-9));
+      CHECK_THAT(drivesOct[1].lift, Catch::Matchers::WithinAbs(64.0, 1e-9));
+    }
+
+    // Carbon M2 & L3: b0.fixedFace rejects edge-parallel jitter & NaN; secondary 4-edge Dome & perpendicular Fold stay active
+    {
+      MultiSweepFaceCandidate foldC0 = makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 32.0);
+      foldC0.kind = EdgeSweepKind::Fold;
+      const MultiSweepBrushCandidate foldPrimary{{-64, 32, 64}, true, {foldC0}};
+      const MultiSweepBrushCandidate bendPeer{
+        {64, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+
+      // Edge-parallel jitter and NaN return nullopt instead of locking peer to fallback
+      CHECK_FALSE(resolveMultiBrushSweep({foldPrimary, bendPeer}, {0, 1, 0}).has_value());
+      const double qnan = std::numeric_limits<double>::quiet_NaN();
+      CHECK_FALSE(
+        resolveMultiBrushSweep({foldPrimary, bendPeer}, {qnan, 0.0, 0.0}).has_value());
+
+      // Secondary 4-edge Dome whose first-clicked edge is perpendicular to drag stays active
+      MultiSweepFaceCandidate domeA = makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 32.0);
+      domeA.kind = EdgeSweepKind::Dome;
+      MultiSweepFaceCandidate domeB = makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}, 32.0);
+      domeB.kind = EdgeSweepKind::Dome;
+      const MultiSweepBrushCandidate domeBrushA{{-64, 32, 64}, true, {domeA}};
+      const MultiSweepBrushCandidate domeBrushB{{64, 32, 64}, true, {domeB}};
+
+      const auto planDomes = resolveMultiBrushSweep({domeBrushA, domeBrushB}, {1, 0, 0});
+      REQUIRE(planDomes.has_value());
+      CHECK(planDomes->mode == MultiSweepGroupMode::Identical);
+      const auto drivesDomes = evaluateMultiBrushSweep(*planDomes, {32, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(drivesDomes[0].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesDomes[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+
+      // Perpendicular secondary 2-edge Fold also stays active via primary drive fallback
+      MultiSweepFaceCandidate foldPerp = makeCand(0u, {0, 0, 1}, {0, 1, 0}, {1, 0, 0}, 32.0);
+      foldPerp.kind = EdgeSweepKind::Fold;
+      const MultiSweepBrushCandidate foldBrushB{{64, 32, 64}, true, {foldPerp}};
+      const auto planFolds = resolveMultiBrushSweep({foldPrimary, foldBrushB}, {1, 0, 0});
+      REQUIRE(planFolds.has_value());
+      const auto drivesFolds = evaluateMultiBrushSweep(*planFolds, {32, 0, 0}, 1024.0, 8.0);
+      CHECK_THAT(drivesFolds[0].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+      CHECK_THAT(drivesFolds[1].across, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+
+    // Carbon L1: Sub-half-grid bending trim (4u on 16u grid) floors straight strip to 1 grid unit instead of 0
+    {
+      const MultiSweepBrushCandidate thinTrim{
+        {32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {1, 0, 0}, {0, 1, 0}, 4.0),
+          makeCand(1u, {-1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+      const MultiSweepBrushCandidate wideWall{
+        {-32, 32, 64},
+        false,
+        {
+          makeCand(0u, {0, 0, 1}, {-1, 0, 0}, {0, 1, 0}, 64.0),
+          makeCand(1u, {1, 0, 0}, {0, 0, -1}, {0, 1, 0}, 64.0),
+        }};
+
+      const auto planThin = resolveMultiBrushSweep({thinTrim, wideWall}, {1, 0, 0});
+      REQUIRE(planThin.has_value());
+      CHECK(planThin->mode == MultiSweepGroupMode::Heterogenous);
+      const auto drivesThin = evaluateMultiBrushSweep(*planThin, {32, 0, 0}, 1024.0, 16.0);
+      CHECK_THAT(drivesThin[1].across, Catch::Matchers::WithinAbs(16.0, 1e-9));
+      CHECK_THAT(drivesThin[1].lift, Catch::Matchers::WithinAbs(32.0, 1e-9));
+    }
+  }
 }
 
 } // namespace tb::mdl
