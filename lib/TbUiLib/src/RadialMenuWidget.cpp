@@ -45,10 +45,13 @@ namespace
 
 constexpr double Pi = 3.14159265358979323846;
 constexpr double TwoPi = 2.0 * Pi;
-// 60° South gap centered at 6 o'clock (+pi/2) spans [pi/3, 2*pi/3];
-// upper/side arc spans 300° (5*pi/3) clockwise from +120° (2*pi/3) to +60° (pi/3).
-constexpr double UpperArcStartRad = 2.0 * Pi / 3.0;
-constexpr double UpperArcSpanRad = 5.0 * Pi / 3.0;
+// 120° South gap centered at 6 o'clock (+pi/2) spans [pi/6, 5*pi/6];
+// upper/side arc spans 240° (4*pi/3) clockwise from +150° (5*pi/6) to +30° (pi/6).
+// Lowest wedge vertices sit at cy + OuterRadius * sin(30°) = cy + 73px, keeping the
+// 6 o'clock Quick Access box completely clear of every wedge across N = 2..8.
+constexpr double UpperArcStartRad = 5.0 * Pi / 6.0;
+constexpr double UpperArcSpanRad = 4.0 * Pi / 3.0;
+constexpr double QuickAccessTopOffset = RadialMenuWidget::OuterRadius * 0.5;
 constexpr int HoverSubmenuDelayMs = 90;
 constexpr double QuickAccessMinWidth = 220.0;
 constexpr double QuickAccessMaxWidth = 248.0;
@@ -126,7 +129,8 @@ RadialMenuWidget::RadialMenuWidget(
       std::clamp(maxTextWidth + 62.0, QuickAccessMinWidth, QuickAccessMaxWidth);
 
     const double qaBottom =
-      Padding + OuterRadius + InnerRadius + QuickAccessPanelGap + quickAccessContentHeight();
+      Padding + OuterRadius + QuickAccessTopOffset + QuickAccessPanelGap
+      + quickAccessContentHeight();
     totalWidth =
       std::max(wheelDiameter, static_cast<int>(std::ceil(m_quickAccessWidth)) + Padding * 2);
     totalHeight = std::max(wheelDiameter, static_cast<int>(std::ceil(qaBottom)) + Padding);
@@ -207,7 +211,7 @@ QRectF RadialMenuWidget::quickAccessRect() const
   }
   const auto center = wheelCenter();
   const double panelHeight = quickAccessContentHeight();
-  const double top = center.y() + InnerRadius + QuickAccessPanelGap;
+  const double top = center.y() + QuickAccessTopOffset + QuickAccessPanelGap;
   const double left = center.x() - m_quickAccessWidth * 0.5;
   return QRectF{left, top, m_quickAccessWidth, panelHeight};
 }
@@ -283,7 +287,7 @@ int RadialMenuWidget::sectorAt(const QPointF& pos) const
     return static_cast<int>(std::floor(angle / step)) % static_cast<int>(n);
   }
 
-  // Reserve 60° South gap [pi/3, 2*pi/3]; distribute N wedges clockwise over [2*pi/3, 2*pi/3 + 5*pi/3].
+  // Reserve 120° South gap [pi/6, 5*pi/6]; distribute N wedges clockwise over [5*pi/6, 5*pi/6 + 4*pi/3].
   double angle = std::atan2(delta.y(), delta.x()) - UpperArcStartRad;
   angle = std::fmod(angle, TwoPi);
   if (angle < 0.0)
@@ -520,7 +524,9 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
       const int qaIdx = quickAccessRowAt(localPos);
       if (qaIdx >= 0 || quickAccessRect().contains(localPos))
       {
-        if (m_hoveredQuickAccess != qaIdx || m_hoveredSector != -1)
+        if (
+          m_hoveredQuickAccess != qaIdx || m_hoveredSector != -1
+          || m_activeSubmenu != nullptr)
         {
           m_hoveredQuickAccess = qaIdx;
           m_hoveredSector = -1;
@@ -777,30 +783,10 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
 
       // Label + icon positioned along the sector's midpoint radius
       const double midRadius = (InnerRadius + OuterRadius) * 0.52;
-      double labelAngle = angles.midScreenRad;
-      auto labelCenter = QPointF{
+      const double labelAngle = angles.midScreenRad;
+      const auto labelCenter = QPointF{
         center.x() + std::cos(labelAngle) * midRadius,
         center.y() + std::sin(labelAngle) * midRadius};
-
-      // When the 6 o'clock Quick Access box sits near the lowest side wedges, nudge the
-      // label slightly upward within its own wedge so it stays legible beside the box.
-      if (
-        !qaPanelRect.isNull() && labelCenter.y() > qaPanelRect.top() - 16.0
-        && std::abs(labelCenter.x() - center.x()) < qaPanelRect.width() * 0.5 + 24.0)
-      {
-        const double nudge = angles.stepRad * 0.22;
-        if (i == 0u)
-        {
-          labelAngle += nudge;
-        }
-        else if (i + 1u == n)
-        {
-          labelAngle -= nudge;
-        }
-        labelCenter = QPointF{
-          center.x() + std::cos(labelAngle) * (midRadius + 8.0),
-          center.y() + std::sin(labelAngle) * (midRadius + 8.0)};
-      }
 
       const bool hasIcon = !sector.icon.isNull();
       const bool hasSubmenu = !sector.items.empty();
@@ -924,7 +910,9 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         !item.enabled
           ? QColor{150, 158, 170, 118}
           : (isHovered ? QColor{255, 255, 255} : QColor{234, 239, 246}));
-      painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, item.label);
+      const QString elidedLabel =
+        QFontMetricsF{qaFont}.elidedText(item.label, Qt::ElideRight, textRect.width());
+      painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elidedLabel);
 
       if (item.checked)
       {
@@ -953,7 +941,9 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
   const int newQaHover = quickAccessRowAt(pos);
   if (newQaHover >= 0 || quickAccessRect().contains(pos))
   {
-    if (newQaHover != m_hoveredQuickAccess || m_hoveredSector != -1)
+    if (
+      newQaHover != m_hoveredQuickAccess || m_hoveredSector != -1
+      || m_activeSubmenu != nullptr)
     {
       m_hoveredQuickAccess = newQaHover;
       m_hoveredSector = -1;
@@ -1249,7 +1239,16 @@ void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
   }
   anchor.setY(anchor.y() - menuHint.height() / 4);
 
-  if (const auto* screen = QGuiApplication::screenAt(anchor))
+  const auto* screen = QGuiApplication::screenAt(wheelCenterGlobal);
+  if (!screen)
+  {
+    screen = this->screen();
+  }
+  if (!screen)
+  {
+    screen = QGuiApplication::primaryScreen();
+  }
+  if (screen)
   {
     const auto avail = screen->availableGeometry();
     const int maxX = std::max(avail.left(), avail.right() - menuHint.width() + 1);

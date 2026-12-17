@@ -770,7 +770,31 @@ TEST_CASE("MapWindow")
       const int heightWithLeftDock = window.height();
       CHECK(spacerWidget->width() > 0);
 
-      // Closing the left dock collapses the spacer cleanly without widening MapWindow
+      // The Console/Issues strip stays visible (not cut off into >>) and divider aligns near viewport left
+      if (auto* consoleWidget = toolBar->widgetForAction(docks.console->toggleViewAction()))
+      {
+        CHECK(consoleWidget->isVisible());
+      }
+      if (auto* mapViewContainer = window.findChild<SwitchableMapViewContainer*>())
+      {
+        const int viewportLeftX = mapViewContainer->mapTo(&window, QPoint{0, 0}).x();
+        const int toolbarLeftX = toolBar->mapTo(&window, QPoint{0, 0}).x();
+        if (auto* sepWidget = toolBar->widgetForAction(tbActions[separatorIdx]);
+            sepWidget && sepWidget->isVisible())
+        {
+          CHECK(sepWidget->geometry().left() + toolbarLeftX <= viewportLeftX + 16);
+        }
+      }
+
+      // Resizing narrow so left toolbar overflows must collapse spacer back to 0
+      window.resize(std::min(500, avail.width()), targetHeight);
+      QApplication::processEvents();
+      QApplication::processEvents();
+      CHECK(spacerWidget->width() == 0);
+
+      // Restore width, then close left dock and verify spacer stays 0 without widening
+      window.resize(targetWidth, targetHeight);
+      QApplication::processEvents();
       docks.map->close();
       QApplication::processEvents();
       QApplication::processEvents();
@@ -2056,7 +2080,33 @@ TEST_CASE("MapWindow")
       QApplication::processEvents();
 
       const auto sectors = view->buildRadialMenuSectorsForTesting();
-      REQUIRE(sectors.size() == 7u);
+      REQUIRE(sectors.size() == 6u);
+      CHECK(findSector(sectors, QStringLiteral("Properties")) == nullptr);
+
+      const auto quickAccess = view->buildRadialMenuQuickAccessForTesting();
+      REQUIRE(quickAccess.size() == 6u);
+      CHECK(quickAccess[0].label == QStringLiteral("Properties"));
+      CHECK(quickAccess[1].label == QStringLiteral("Create Light"));
+      CHECK(quickAccess[2].label == QStringLiteral("Create Sound"));
+      CHECK(quickAccess[3].label == QStringLiteral("Group Objects"));
+      CHECK(quickAccess[4].label == QStringLiteral("Ungroup Objects"));
+      CHECK(quickAccess[5].label == QStringLiteral("Save Selection as Prefab..."));
+
+      // Moved items must not be duplicated in Create or Groups sectors by default
+      if (const auto* createSectorCheck = findSector(sectors, QStringLiteral("Create")))
+      {
+        CHECK(findAction(createSectorCheck->items, QStringLiteral("Create Light")) == nullptr);
+        CHECK(findAction(createSectorCheck->items, QStringLiteral("Create Sound")) == nullptr);
+      }
+      if (const auto* groupsSectorCheck = findSector(sectors, QStringLiteral("Groups")))
+      {
+        CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Group")) == nullptr);
+        CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Ungroup")) == nullptr);
+        CHECK(
+          findAction(
+            groupsSectorCheck->items, QStringLiteral("Save Selection as Prefab..."))
+          == nullptr);
+      }
 
       // Sector 2: Brush / Shape callbacks (Freeform, Cuboid, Stairs, Arch)
       const auto* brushSector = findSector(sectors, QStringLiteral("Brush / Shape"));
@@ -2482,6 +2532,27 @@ TEST_CASE("MapWindow")
         }
       }
       CHECK(map.selection().nodes.empty());
+      // blockSelection must also disable Create Point Entity / Create Light / Create Sound
+      if (const auto* createSector = findSector(QStringLiteral("Create")))
+      {
+        for (const auto& item : createSector->items)
+        {
+          if (item.label == QStringLiteral("Create Point Entity"))
+          {
+            CHECK_FALSE(item.enabled);
+          }
+        }
+      }
+      const auto blockedQa = view->buildRadialMenuQuickAccessForTesting(&pickResult);
+      for (const auto& item : blockedQa)
+      {
+        if (
+          item.label == QStringLiteral("Create Light")
+          || item.label == QStringLiteral("Create Sound"))
+        {
+          CHECK_FALSE(item.enabled);
+        }
+      }
       window.toolBox().deactivateAllTools();
     }
     map.editorContext().setBlockSelection(false);

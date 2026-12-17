@@ -1,0 +1,176 @@
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "ui/CatchConfig.h"
+#include "ui/ToolSidebarConfig.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+namespace tb::ui
+{
+
+TEST_CASE("ToolSidebarConfig")
+{
+  SECTION("defaultToolSidebarLayout has 3 islands and topToolbarPanelIds matches moved panels")
+  {
+    const auto def = defaultToolSidebarLayout();
+    REQUIRE(def.islands.size() == 3u);
+    CHECK(
+      def.islands[0]
+      == std::vector<QString>{
+        QStringLiteral("Terrain"),
+        QStringLiteral("Prefabs"),
+        QStringLiteral("EntityInspector"),
+      });
+    CHECK(
+      def.islands[1]
+      == std::vector<QString>{
+        QStringLiteral("FaceInspector"),
+        QStringLiteral("HotspotInspector"),
+        QString::fromLatin1(TextureDocSidebarEntryId),
+      });
+    CHECK(
+      def.islands[2]
+      == std::vector<QString>{
+        QStringLiteral("LightEditor"),
+        QStringLiteral("AAS"),
+      });
+
+    CHECK(isTopToolbarPanelId(QStringLiteral("MapInspector")));
+    CHECK(isTopToolbarPanelId(QStringLiteral("LitPreview")));
+    CHECK(isTopToolbarPanelId(QStringLiteral("Issues")));
+    CHECK(isTopToolbarPanelId(QStringLiteral("Console")));
+    CHECK_FALSE(isTopToolbarPanelId(QStringLiteral("Terrain")));
+    CHECK_FALSE(isTopToolbarPanelId(QStringLiteral("EntityInspector")));
+  }
+
+  SECTION("parseToolSidebarLayout and serializeToolSidebarLayout handle valid and corrupt inputs")
+  {
+    const auto custom = ToolSidebarLayoutConfig{{
+      {QStringLiteral("AAS"), QStringLiteral("Terrain")},
+      {QStringLiteral("Prefabs")},
+    }};
+    const auto json = serializeToolSidebarLayout(custom);
+    CHECK(parseToolSidebarLayout(json) == custom);
+
+    // Empty, malformed, non-object, empty islands -> fallback to default
+    CHECK(parseToolSidebarLayout("") == defaultToolSidebarLayout());
+    CHECK(parseToolSidebarLayout("{not json") == defaultToolSidebarLayout());
+    CHECK(parseToolSidebarLayout("[]") == defaultToolSidebarLayout());
+    CHECK(parseToolSidebarLayout(R"({"version":1,"islands":[]})") == defaultToolSidebarLayout());
+    CHECK(
+      parseToolSidebarLayout(R"({"version":1,"islands":[[], [""], ["  "]]})")
+      == defaultToolSidebarLayout());
+
+    // Duplicate IDs and whitespace trimmed
+    const auto deduped = parseToolSidebarLayout(
+      R"({"version":1,"islands":[[" Terrain ","Terrain","Prefabs"],[],["Prefabs","AAS"]]})");
+    CHECK(
+      deduped
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("Terrain"), QStringLiteral("Prefabs")},
+        {QStringLiteral("AAS")},
+      }});
+  }
+
+  SECTION("reconcileToolSidebarLayout drops stale IDs, prunes empties, and appends new IDs")
+  {
+    const auto saved = ToolSidebarLayoutConfig{{
+      {QStringLiteral("Stale1")},
+      {QStringLiteral("Prefabs"), QStringLiteral("Stale2"), QStringLiteral("Terrain")},
+    }};
+    const auto registered = std::vector<QString>{
+      QStringLiteral("Terrain"),
+      QStringLiteral("Prefabs"),
+      QStringLiteral("NewPanel"),
+    };
+    const auto reconciled = reconcileToolSidebarLayout(saved, registered);
+    CHECK(
+      reconciled
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("Prefabs"), QStringLiteral("Terrain"), QStringLiteral("NewPanel")},
+      }});
+  }
+
+  SECTION("moveToolSidebarEntry handles backward, forward, self, cross-island, and pruning")
+  {
+    const auto base = ToolSidebarLayoutConfig{{
+      {QStringLiteral("A"), QStringLiteral("B"), QStringLiteral("C")},
+      {QStringLiteral("D")},
+    }};
+
+    // Backward within same island (C -> slot 0)
+    CHECK(
+      moveToolSidebarEntry(base, QStringLiteral("C"), 0u, 0u)
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("C"), QStringLiteral("A"), QStringLiteral("B")},
+        {QStringLiteral("D")},
+      }});
+
+    // Forward within same island using pre-removal gap slot (A -> slot 2 puts A after B)
+    CHECK(
+      moveToolSidebarEntry(base, QStringLiteral("A"), 0u, 2u)
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("B"), QStringLiteral("A"), QStringLiteral("C")},
+        {QStringLiteral("D")},
+      }});
+
+    // Self-drop (A -> slot 0 or slot 1) is a no-op
+    CHECK(moveToolSidebarEntry(base, QStringLiteral("A"), 0u, 0u) == base);
+    CHECK(moveToolSidebarEntry(base, QStringLiteral("A"), 0u, 1u) == base);
+
+    // Cross-island move pruning empty source island
+    CHECK(
+      moveToolSidebarEntry(base, QStringLiteral("D"), 0u, 1u)
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("A"), QStringLiteral("D"), QStringLiteral("B"), QStringLiteral("C")},
+      }});
+  }
+
+  SECTION("moveToolSidebarEntryToNewIsland handles 1-item islands and boundary indices")
+  {
+    const auto base = ToolSidebarLayoutConfig{{
+      {QStringLiteral("A")},
+      {QStringLiteral("B"), QStringLiteral("C")},
+    }};
+
+    // Moving sole item A to index 0 or 1 stays at index 0
+    CHECK(moveToolSidebarEntryToNewIsland(base, QStringLiteral("A"), 0u) == base);
+    CHECK(moveToolSidebarEntryToNewIsland(base, QStringLiteral("A"), 1u) == base);
+
+    // Moving sole item A to end (index 2) moves its island after {B, C}
+    CHECK(
+      moveToolSidebarEntryToNewIsland(base, QStringLiteral("A"), 2u)
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("B"), QStringLiteral("C")},
+        {QStringLiteral("A")},
+      }});
+
+    // Splitting B out of {B, C} to index 0
+    CHECK(
+      moveToolSidebarEntryToNewIsland(base, QStringLiteral("B"), 0u)
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("B")},
+        {QStringLiteral("A")},
+        {QStringLiteral("C")},
+      }});
+  }
+}
+
+} // namespace tb::ui

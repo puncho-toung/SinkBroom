@@ -227,7 +227,7 @@ public:
     : QWidget{parent}
   {
     setObjectName("MapWindow_TopToolbarViewportSpacer");
-    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred);
     setFocusPolicy(Qt::NoFocus);
     setAttribute(Qt::WA_TransparentForMouseEvents);
   }
@@ -511,10 +511,16 @@ MapWindow::MapWindow(
 MapWindow::~MapWindow()
 {
   m_clampingGeometry = true;
+  m_updatingTopToolbarAlignment = true;
+  m_topToolbarPanelActions.clear();
   m_pendingDockCloseClamp = false;
   if (m_dockCloseClampTimer)
   {
     m_dockCloseClampTimer->stop();
+  }
+  if (m_toolSidebar)
+  {
+    m_toolSidebar->clearEntries();
   }
 
   disconnect(qApp, &QApplication::focusChanged, this, &MapWindow::focusChange);
@@ -1663,6 +1669,7 @@ void MapWindow::updateTopToolbarViewportAlignment()
   const int spacing = tbLayout ? std::max(0, tbLayout->spacing()) : 0;
 
   int leftContentRight = 0;
+  bool anyLeftOverflowed = false;
   for (auto* action : m_toolBar->actions())
   {
     if (action == m_topToolbarViewportSpacerAction)
@@ -1673,17 +1680,14 @@ void MapWindow::updateTopToolbarViewportAlignment()
     {
       continue;
     }
-    if (auto* widget = m_toolBar->widgetForAction(action);
-        widget && widget->isVisible() && !widget->geometry().isEmpty())
+    auto* widget = m_toolBar->widgetForAction(action);
+    if (!widget || !widget->isVisible() || widget->geometry().isEmpty())
     {
-      leftContentRight =
-        std::max(leftContentRight, widget->geometry().right() + 1 + spacing);
+      anyLeftOverflowed = true;
+      continue;
     }
-  }
-
-  if (leftContentRight <= 0)
-  {
-    return;
+    leftContentRight =
+      std::max(leftContentRight, widget->geometry().right() + 1 + spacing);
   }
 
   int rightGroupWidth = 0;
@@ -1705,20 +1709,26 @@ void MapWindow::updateTopToolbarViewportAlignment()
     }
   };
 
-  addRightActionWidth(m_topToolbarViewportSeparator);
-  for (auto* action : m_topToolbarPanelActions)
+  addRightActionWidth(m_topToolbarViewportSeparator.data());
+  for (const auto& action : m_topToolbarPanelActions)
   {
-    addRightActionWidth(action);
+    addRightActionWidth(action.data());
   }
   if (visibleRightItems > 1)
   {
     rightGroupWidth += (visibleRightItems - 1) * spacing;
   }
 
-  const int maxSpacer =
-    std::max(0, m_toolBar->width() - leftContentRight - rightGroupWidth - 4);
+  const int rightMargin = tbLayout ? std::max(0, tbLayout->contentsMargins().right()) : 4;
+  const int postSpacerSpacing = visibleRightItems > 0 ? spacing : 0;
+  const int maxSpacer = std::max(
+    0,
+    m_toolBar->width() - leftContentRight - postSpacerSpacing - rightGroupWidth
+      - rightMargin - 2);
   const int desiredSpacer =
-    std::clamp(viewportLeftInToolbar - leftContentRight, 0, maxSpacer);
+    (anyLeftOverflowed || leftContentRight <= 0)
+      ? 0
+      : std::clamp(viewportLeftInToolbar - leftContentRight, 0, maxSpacer);
 
   if (desiredSpacer != m_topToolbarViewportSpacer->spacerWidth())
   {
@@ -2987,12 +2997,18 @@ void MapWindow::bindEvents()
     this->updateActionState();
   });
   connect(
-    m_toolBar, &QToolBar::visibilityChanged, this, [this](const bool /* visible */) {
+    m_toolBar.data(),
+    &QToolBar::visibilityChanged,
+    this,
+    [this](const bool /* visible */) {
       // update the "Toggle Toolbar" menu item
       this->updateActionState();
     });
   connect(
-    m_toolSidebar, &QToolBar::visibilityChanged, this, [this](const bool /* visible */) {
+    m_toolSidebar.data(),
+    &QToolBar::visibilityChanged,
+    this,
+    [this](const bool /* visible */) {
       // update the "Toggle Tool Sidebar" menu item
       this->updateActionState();
     });
@@ -6090,7 +6106,7 @@ bool MapWindow::eventFilter(QObject* target, QEvent* event)
     m_lastInputTime = std::chrono::system_clock::now();
   }
   else if (
-    (target == m_mapView || target == m_toolBar)
+    (target == m_mapView || target == m_toolBar.data())
     && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
   {
     updateTopToolbarViewportAlignment();

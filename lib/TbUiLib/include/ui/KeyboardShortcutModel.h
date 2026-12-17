@@ -49,6 +49,7 @@ private:
 public:
   static constexpr int ConflictRole = Qt::UserRole + 1;
   static constexpr int CategoryRole = Qt::UserRole + 2;
+  static constexpr int MaxKeySequenceCountRole = Qt::UserRole + 3;
 
   explicit KeyboardShortcutModel(
     ActionManager& actionManager, MapDocument* document, QObject* parent = nullptr);

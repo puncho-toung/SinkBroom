@@ -137,14 +137,14 @@ private:
   std::chrono::time_point<std::chrono::system_clock> m_lastInputTime;
   QTimer* m_autosaveTimer = nullptr;
 
-  QToolBar* m_toolBar = nullptr;
-  ViewportAlignSpacer* m_topToolbarViewportSpacer = nullptr;
-  QAction* m_topToolbarViewportSpacerAction = nullptr;
-  QAction* m_topToolbarViewportSeparator = nullptr;
-  std::vector<QAction*> m_topToolbarPanelActions;
+  QPointer<QToolBar> m_toolBar;
+  QPointer<ViewportAlignSpacer> m_topToolbarViewportSpacer;
+  QPointer<QAction> m_topToolbarViewportSpacerAction;
+  QPointer<QAction> m_topToolbarViewportSeparator;
+  std::vector<QPointer<QAction>> m_topToolbarPanelActions;
   bool m_updatingTopToolbarAlignment = false;
   bool m_topToolbarAlignmentScheduled = false;
-  ToolSidebar* m_toolSidebar = nullptr;
+  QPointer<ToolSidebar> m_toolSidebar;
 
   SwitchableMapViewContainer* m_mapView = nullptr;
   /**

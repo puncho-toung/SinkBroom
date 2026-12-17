@@ -550,17 +550,46 @@ TEST_CASE("ToolSidebar")
 
     QApplication::processEvents();
 
-    // 5. Locked state blocks all drops
+    // 5. Forward drop within same island, drop above Island 0, self-drop no-op, and bottom control reject
+    {
+      // Move Terrain above Island 0 (top edge -> new island 0)
+      const auto firstRect = buttonRect(&prefabs);
+      REQUIRE(sidebar.performDropForTesting(
+        QStringLiteral("Terrain"), QPoint{firstRect.center().x(), 0}));
+      CHECK(
+        sidebar.layoutConfig().islands.front()
+        == std::vector<QString>{QStringLiteral("Terrain")});
+      QApplication::processEvents();
+
+      // Self-drop onto own center does not emit layoutChanged
+      int selfChanges = 0;
+      const auto conn = QObject::connect(
+        &sidebar, &ToolSidebar::layoutChanged, [&]() { ++selfChanges; });
+      const auto terrainRect = buttonRect(&terrain);
+      REQUIRE(sidebar.performDropForTesting(
+        QStringLiteral("Terrain"), terrainRect.center()));
+      CHECK(selfChanges == 0);
+      QObject::disconnect(conn);
+
+      // Dropping onto bottom lock / expand button area returns false
+      auto* expandWidget = sidebar.widgetForAction(sidebar.expandAction());
+      REQUIRE(expandWidget != nullptr);
+      CHECK_FALSE(sidebar.performDropForTesting(
+        QStringLiteral("Terrain"), expandWidget->geometry().center()));
+    }
+
+    // 6. Locked state (including programmatic lockAction()->setChecked) blocks all drops
     {
       const auto layoutBeforeLock = sidebar.layoutConfig();
-      sidebar.setLocked(true);
+      sidebar.lockAction()->setChecked(true);
+      CHECK(sidebar.locked());
       const auto entityRect = buttonRect(&entity);
       CHECK_FALSE(sidebar.performDropForTesting(
         QStringLiteral("AAS"), QPoint{entityRect.center().x(), entityRect.top() + 2}));
       CHECK(sidebar.layoutConfig() == layoutBeforeLock);
     }
 
-    // 6. Collapsed state blocks drops
+    // 7. Collapsed state blocks drops
     {
       sidebar.setLocked(false);
       sidebar.setExpanded(false);
@@ -621,7 +650,7 @@ TEST_CASE("ToolSidebar")
     CHECK(!sidebar->isHidden());
   }
 
-  SECTION("the icons are greyscale 24x24 images")
+  SECTION("the icons are greyscale images")
   {
     for (const auto* name :
          {"ToolSidebarExpand.svg", "ToolSidebarCollapse.svg", "LightEditor.svg"})
@@ -634,6 +663,20 @@ TEST_CASE("ToolSidebar")
       CHECK(renderer.defaultSize() == QSize{24, 24});
 
       // the dark theme inverts an icon only if it is greyscale
+      auto image = QImage{renderer.defaultSize(), QImage::Format_ARGB32_Premultiplied};
+      image.fill(Qt::transparent);
+      auto painter = QPainter{&image};
+      renderer.render(&painter);
+      painter.end();
+      CHECK(image.isGrayscale());
+    }
+
+    for (const auto* lockName : {"Lock_on.svg", "Lock_off.svg"})
+    {
+      CAPTURE(lockName);
+      auto renderer = QSvgRenderer{pathAsQPath(
+        SystemPaths::findResourceFile(std::filesystem::path{"images"} / lockName))};
+      REQUIRE(renderer.isValid());
       auto image = QImage{renderer.defaultSize(), QImage::Format_ARGB32_Premultiplied};
       image.fill(Qt::transparent);
       auto painter = QPainter{&image};

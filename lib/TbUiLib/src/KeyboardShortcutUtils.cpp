@@ -154,6 +154,22 @@ ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo)
   const std::string c0 = !displayParts.empty() ? displayParts[0] : std::string{};
   const std::string c1 = displayParts.size() > 1u ? displayParts[1] : std::string{};
   const std::string leaf = !displayParts.empty() ? displayParts.back() : std::string{};
+  // For ActionInfoType::View ("Map View » <label>"), labels containing '/' (such as
+  // "Perform Inset/Subtract") are split into multiple path parts; join everything after
+  // "map view" so prefix matching sees the full action label.
+  std::string viewLabel = leaf;
+  if (c0 == "map view" && displayParts.size() > 1u)
+  {
+    viewLabel.clear();
+    for (size_t i = 1u; i < displayParts.size(); ++i)
+    {
+      if (i > 1u)
+      {
+        viewLabel += '/';
+      }
+      viewLabel += displayParts[i];
+    }
+  }
 
   if (actionInfo.type() == ActionInfoType::Menu)
   {
@@ -202,7 +218,7 @@ ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo)
   if (
     containsAny(prefStr, {"view filter"})
     || startsWithAny(
-      leaf,
+      viewLabel,
       {"center camera",
        "focus camera",
        "cycle map view",
@@ -218,13 +234,14 @@ ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo)
     return ShortcutCategory::CameraAndView;
   }
 
-  if (containsAny(leaf, {"texture", "uv"}) || containsAny(prefStr, {"texture", "uv"}))
+  if (
+    containsAny(viewLabel, {"texture", "uv"}) || containsAny(prefStr, {"texture", "uv"}))
   {
     return ShortcutCategory::MaterialsAndUv;
   }
 
   if (startsWithAny(
-        leaf,
+        viewLabel,
         {"create brush",
          "create patch",
          "create curve",
@@ -244,7 +261,7 @@ ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo)
   }
 
   if (startsWithAny(
-        leaf,
+        viewLabel,
         {"move ",
          "duplicate and move",
          "roll ",

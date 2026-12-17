@@ -65,7 +65,7 @@ public:
     {
       return;
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_category = category;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
@@ -81,7 +81,7 @@ public:
     {
       return;
     }
-#if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
+#if QT_VERSION >= QT_VERSION_CHECK(6, 10, 0)
     beginFilterChange();
     m_searchText = text;
     endFilterChange(QSortFilterProxyModel::Direction::Rows);
@@ -157,7 +157,9 @@ KeyboardPreferencePane::KeyboardPreferencePane(
   m_categoryTabs->setUsesScrollButtons(true);
   for (const auto category : allShortcutCategories())
   {
-    const int tabIndex = m_categoryTabs->addTab(shortcutCategoryLabel(category));
+    auto escapedLabel = shortcutCategoryLabel(category);
+    escapedLabel.replace(QLatin1Char('&'), QStringLiteral("&&"));
+    const int tabIndex = m_categoryTabs->addTab(escapedLabel);
     m_categoryTabs->setTabData(tabIndex, static_cast<int>(category));
   }
 
@@ -197,7 +199,7 @@ KeyboardPreferencePane::KeyboardPreferencePane(
     QAbstractItemView::EditTrigger::SelectedClicked
     | QAbstractItemView::EditTrigger::DoubleClicked
     | QAbstractItemView::EditTrigger::EditKeyPressed);
-  m_table->setItemDelegate(new KeyboardShortcutItemDelegate{*m_model});
+  m_table->setItemDelegate(new KeyboardShortcutItemDelegate{*m_model, m_table});
 
   auto* searchBox = createSearchBox();
   searchBox->setObjectName(QStringLiteral("KeyboardPreferencePane_searchBox"));
@@ -256,7 +258,8 @@ void KeyboardPreferencePane::updateCategoryTabTitles()
   {
     const auto category =
       static_cast<ShortcutCategory>(m_categoryTabs->tabData(i).toInt());
-    const auto baseLabel = shortcutCategoryLabel(category);
+    auto baseLabel = shortcutCategoryLabel(category);
+    baseLabel.replace(QLatin1Char('&'), QStringLiteral("&&"));
     const auto conflicts = m_model->conflictCountForCategory(category);
     m_categoryTabs->setTabText(
       i,

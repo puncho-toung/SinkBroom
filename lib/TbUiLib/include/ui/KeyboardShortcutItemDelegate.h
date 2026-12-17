@@ -32,7 +32,8 @@ private:
   const KeyboardShortcutModel& m_model;
 
 public:
-  explicit KeyboardShortcutItemDelegate(const KeyboardShortcutModel& model);
+  explicit KeyboardShortcutItemDelegate(
+    const KeyboardShortcutModel& model, QObject* parent = nullptr);
 
   QWidget* createEditor(
     QWidget* parent,

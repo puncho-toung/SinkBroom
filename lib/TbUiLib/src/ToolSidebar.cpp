@@ -29,6 +29,7 @@
 #include <QDropEvent>
 #include <QEnterEvent>
 #include <QEvent>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLayout>
 #include <QMenu>
@@ -184,7 +185,7 @@ ToolSidebar::ToolSidebar(QWidget* parent)
   m_lockAction = new QAction{this};
   m_lockAction->setCheckable(true);
   connect(
-    m_lockAction, &QAction::triggered, this, [this](const bool checked) {
+    m_lockAction, &QAction::toggled, this, [this](const bool checked) {
       setLocked(checked);
     });
 
@@ -294,6 +295,26 @@ void ToolSidebar::addEntry(const QString& entryId, QAction* action)
 
   reconcileLayoutFromPreferences();
   rebuildStrip();
+}
+
+void ToolSidebar::clearEntries()
+{
+  clearButtonEventFilters();
+  clearIslandGaps();
+  for (const auto& entry : m_entries)
+  {
+    if (entry.action)
+    {
+      entry.action->disconnect(this);
+      removeAction(entry.action.data());
+    }
+  }
+  m_entries.clear();
+  m_layout.islands.clear();
+  m_dropTarget.reset();
+  m_dragEntryId.clear();
+  m_dragButton = nullptr;
+  m_suppressedButton = nullptr;
 }
 
 void ToolSidebar::addEntry(QAction* action)
@@ -496,6 +517,25 @@ bool ToolSidebar::eventFilter(QObject* watched, QEvent* event)
     return QToolBar::eventFilter(watched, event);
   }
 
+  if (m_suppressedButton == button)
+  {
+    if (event->type() == QEvent::MouseMove)
+    {
+      button->setDown(false);
+      return true;
+    }
+    if (event->type() == QEvent::MouseButtonRelease)
+    {
+      m_suppressedButton = nullptr;
+      button->setDown(false);
+      return true;
+    }
+    if (event->type() == QEvent::MouseButtonPress)
+    {
+      m_suppressedButton = nullptr;
+    }
+  }
+
   if (m_locked)
   {
     return QToolBar::eventFilter(watched, event);
@@ -529,6 +569,7 @@ bool ToolSidebar::eventFilter(QObject* watched, QEvent* event)
       const auto dragId = m_dragEntryId;
       m_dragEntryId.clear();
       m_dragButton = nullptr;
+      m_suppressedButton = button;
       button->setDown(false);
 
       auto* drag = new QDrag{this};
@@ -541,8 +582,11 @@ bool ToolSidebar::eventFilter(QObject* watched, QEvent* event)
         const auto pixmap = action->icon().pixmap(QSize{24, 24});
         if (!pixmap.isNull())
         {
+          const auto logical = pixmap.deviceIndependentSize();
           drag->setPixmap(pixmap);
-          drag->setHotSpot(QPoint{pixmap.width() / 2, pixmap.height() / 2});
+          drag->setHotSpot(QPoint{
+            static_cast<int>(std::lround(logical.width() * 0.5)),
+            static_cast<int>(std::lround(logical.height() * 0.5))});
         }
       }
 
@@ -551,6 +595,10 @@ bool ToolSidebar::eventFilter(QObject* watched, QEvent* event)
       if (self)
       {
         self->m_dropTarget.reset();
+        if (!(QGuiApplication::mouseButtons() & Qt::LeftButton))
+        {
+          self->m_suppressedButton = nullptr;
+        }
         self->update();
       }
       return true;
@@ -923,7 +971,7 @@ std::optional<ToolSidebar::DropTarget> ToolSidebar::computeDropTarget(
     {
       auto* action = findActionById(m_layout.islands[i][j]);
       auto* widget = action ? widgetForAction(action) : nullptr;
-      if (widget && !widget->geometry().isEmpty())
+      if (widget && widget->isVisible() && !widget->geometry().isEmpty())
       {
         const auto rect = widget->geometry();
         minTop = std::min(minTop, rect.top());
@@ -980,16 +1028,22 @@ std::optional<ToolSidebar::DropTarget> ToolSidebar::computeDropTarget(
     }
   }
 
-  // Below the last island (in the spacer area above the lock button) -> new island at end
+  // Below the last island (in the spacer area above bottom controls) -> new island at end
   const int lastBottom = islandGeoms.back().bottom;
   if (y > lastBottom)
   {
-    auto* lockWidget =
+    const auto hitsBottomControl = [&](const QWidget* control) {
+      return control && control->isVisible() && !control->geometry().isEmpty()
+             && control->geometry().top() > lastBottom && y >= control->geometry().top();
+    };
+    const auto* lockWidget =
       m_lockWidgetAction ? widgetForAction(m_lockWidgetAction) : nullptr;
+    const auto* expandWidget =
+      m_expandAction ? widgetForAction(m_expandAction) : nullptr;
+    const auto* extWidget = findChild<QWidget*>(QStringLiteral("qt_toolbar_ext_button"));
     if (
-      m_lockWidgetAction && m_lockWidgetAction->isVisible() && lockWidget
-      && !lockWidget->geometry().isEmpty() && lockWidget->geometry().top() > lastBottom
-      && y >= lockWidget->geometry().top())
+      hitsBottomControl(lockWidget) || hitsBottomControl(expandWidget)
+      || hitsBottomControl(extWidget))
     {
       return std::nullopt;
     }
@@ -1090,7 +1144,10 @@ void ToolSidebar::showEntryContextMenu(const QString& entryId, const QPoint& glo
     }
   }
 
-  auto menu = QMenu{this};
+  // Do not parent a stack-allocated QMenu to `this`, otherwise destroying ToolSidebar
+  // while `menu.exec()` is running would call `delete` on the stack object.
+  auto menu = QMenu{};
+  menu.setPalette(palette());
   auto islandActions = std::vector<std::pair<QAction*, size_t>>{};
   for (size_t i = 0u; i < m_layout.islands.size(); ++i)
   {
@@ -1102,6 +1159,12 @@ void ToolSidebar::showEntryContextMenu(const QString& entryId, const QPoint& glo
 
   menu.addSeparator();
   auto* newIslandAction = menu.addAction(tr("Move to New Island"));
+  if (
+    currentIsland + 1u == m_layout.islands.size()
+    && m_layout.islands[currentIsland].size() == 1u)
+  {
+    newIslandAction->setEnabled(false);
+  }
   menu.addSeparator();
   auto* resetAction = menu.addAction(tr("Reset Sidebar Layout"));
 

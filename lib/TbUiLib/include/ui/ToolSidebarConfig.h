@@ -92,8 +92,10 @@ ToolSidebarLayoutConfig reconcileToolSidebarLayout(
   const ToolSidebarLayoutConfig& saved, const std::vector<QString>& registeredIds);
 
 /**
- * Moves `entryId` into `targetIsland` at `targetIndex`, clamping bounds and pruning any
- * source island that becomes empty.
+ * Moves `entryId` into `targetIsland` at pre-removal insertion slot `targetIndex`
+ * (in `[0, islands[targetIsland].size()]`; decremented by 1 when moving forward within
+ * the same island so slot indices match visual gap positions), clamping bounds and
+ * pruning any source island that becomes empty.
  */
 ToolSidebarLayoutConfig moveToolSidebarEntry(
   ToolSidebarLayoutConfig config,

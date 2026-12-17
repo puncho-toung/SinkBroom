@@ -1296,7 +1296,8 @@ void MapViewBase::createBrushEntity(const mdl::EntityDefinition& definition)
 bool MapViewBase::canCreateBrushEntity()
 {
   const auto& map = m_document.map();
-  return map.selection().hasOnlyGeometryNodes();
+  return map.editorContext().canChangeSelection()
+         && map.selection().hasOnlyGeometryNodes();
 }
 
 void MapViewBase::toggleTagVisible(const mdl::SmartTag& tag)
@@ -2531,9 +2532,9 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
 
               if (defType == mdl::EntityDefinitionType::Point)
               {
-                defAction.enabled = true;
+                defAction.enabled = curMap.editorContext().canChangeSelection();
                 defAction.callback = [self, defName]() {
-                  if (!self)
+                  if (!self || !self->m_document.map().editorContext().canChangeSelection())
                   {
                     return;
                   }
@@ -2592,7 +2593,8 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
       auto pointMenu = RadialMenuAction{};
       pointMenu.label = tr("Create Point Entity");
       pointMenu.submenu = buildEntityGroupsActions(mdl::EntityDefinitionType::Point, true);
-      pointMenu.enabled = !pointMenu.submenu.empty();
+      pointMenu.enabled =
+        !pointMenu.submenu.empty() && map.editorContext().canChangeSelection();
       sector.items.push_back(std::move(pointMenu));
     }
 
@@ -3168,12 +3170,12 @@ std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccess(
       auto item = RadialMenuAction{};
       item.label = tr("Create Light");
       item.icon = loadSVGIcon("LightEditor.svg");
-      item.enabled = lightDef != nullptr;
+      item.enabled = lightDef != nullptr && map.editorContext().canChangeSelection();
       if (lightDef)
       {
         const auto defName = lightDef->name;
         item.callback = [self, defName]() {
-          if (!self)
+          if (!self || !self->m_document.map().editorContext().canChangeSelection())
           {
             return;
           }
@@ -3196,12 +3198,12 @@ std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccess(
       auto item = RadialMenuAction{};
       item.label = tr("Create Sound");
       item.icon = loadSVGIcon("Add.svg");
-      item.enabled = soundDef != nullptr;
+      item.enabled = soundDef != nullptr && map.editorContext().canChangeSelection();
       if (soundDef)
       {
         const auto defName = soundDef->name;
         item.callback = [self, defName]() {
-          if (!self)
+          if (!self || !self->m_document.map().editorContext().canChangeSelection())
           {
             return;
           }

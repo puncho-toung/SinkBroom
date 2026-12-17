@@ -48,11 +48,17 @@ namespace tb::ui
 namespace
 {
 
-QString wedgePositionHint(const size_t index, const size_t total)
+QString wedgePositionHint(
+  const size_t index, const size_t total, const bool hasQuickAccess)
 {
   const size_t n = std::max<size_t>(1u, total);
-  // Matches RadialMenuWidget's 300° upper/side arc starting clockwise at +120° (~7 o'clock).
-  double angleDeg = 120.0 + (300.0 / static_cast<double>(n)) * (static_cast<double>(index) + 0.5);
+  // Matches RadialMenuWidget:
+  // - With Quick Access: 240° upper/side arc starting clockwise at +150° (~8 o'clock)
+  // - Without Quick Access: full 360° ring with Wedge 0 centered at 270° (12 o'clock)
+  double angleDeg =
+    hasQuickAccess
+      ? (150.0 + (240.0 / static_cast<double>(n)) * (static_cast<double>(index) + 0.5))
+      : (270.0 + (360.0 / static_cast<double>(n)) * static_cast<double>(index));
   angleDeg = std::fmod(angleDeg, 360.0);
   if (angleDeg < 0.0)
   {
@@ -60,7 +66,11 @@ QString wedgePositionHint(const size_t index, const size_t total)
   }
 
   QString clockLabel;
-  if (angleDeg >= 120.0 && angleDeg < 165.0)
+  if (angleDeg >= 65.0 && angleDeg < 115.0)
+  {
+    clockLabel = QStringLiteral("Bottom");
+  }
+  else if (angleDeg >= 115.0 && angleDeg < 165.0)
   {
     clockLabel = QStringLiteral("Lower-Left");
   }
@@ -296,7 +306,9 @@ void RadialMenuCustomizationModule::updateControls()
 
 void RadialMenuCustomizationModule::resetToDefaults()
 {
+  m_updatingControls = true;
   PreferenceManager::instance().resetToDefault(Preferences::RadialMenuConfig);
+  m_updatingControls = false;
   updateControls();
 }
 
@@ -312,7 +324,8 @@ void RadialMenuCustomizationModule::rebuildWedgeRows()
   for (size_t i = 0u; i < n; ++i)
   {
     const int row = static_cast<int>(i);
-    auto* posLabel = new QLabel{wedgePositionHint(i, n), m_wedgesContainer};
+    auto* posLabel = new QLabel{
+      wedgePositionHint(i, n, !m_config.quickAccessIds.empty()), m_wedgesContainer};
     posLabel->setMinimumWidth(110);
 
     auto* combo = new QComboBox{m_wedgesContainer};
@@ -491,8 +504,13 @@ void RadialMenuCustomizationModule::onAddQuickAccess()
   {
     return;
   }
+  const bool wasEmpty = m_config.quickAccessIds.empty();
   m_config.quickAccessIds.push_back(id);
   persistConfig();
+  if (wasEmpty)
+  {
+    rebuildWedgeRows();
+  }
   rebuildQuickAccessLists();
 
   for (int i = 0; i < m_activeQuickAccessList->count(); ++i)
@@ -521,6 +539,10 @@ void RadialMenuCustomizationModule::onRemoveQuickAccess()
   m_config.quickAccessIds.erase(
     m_config.quickAccessIds.begin() + static_cast<std::ptrdiff_t>(row));
   persistConfig();
+  if (m_config.quickAccessIds.empty())
+  {
+    rebuildWedgeRows();
+  }
   rebuildQuickAccessLists();
 
   if (m_activeQuickAccessList->count() > 0)

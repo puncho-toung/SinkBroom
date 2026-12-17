@@ -53,15 +53,14 @@ KeyboardShortcutModel::KeyboardShortcutModel(
 
 void KeyboardShortcutModel::reset()
 {
+  beginResetModel();
   m_actionCache.reset();
   m_actions.clear();
 
   initializeActions();
-  updateConflicts();
-  if (totalActionCount() > 0)
-  {
-    emit dataChanged(createIndex(0, 0), createIndex(totalActionCount() - 1, 3));
-  }
+  m_conflicts = findConflicts(m_actions);
+  endResetModel();
+  emit conflictsChanged();
 }
 
 int KeyboardShortcutModel::rowCount(const QModelIndex& /* parent */) const
@@ -154,6 +153,11 @@ QVariant KeyboardShortcutModel::data(const QModelIndex& index, const int role) c
   if (role == CategoryRole)
   {
     return static_cast<int>(classifyShortcutCategory(actionInfo(index.row())));
+  }
+
+  if (role == MaxKeySequenceCountRole)
+  {
+    return static_cast<qulonglong>(maxKeySequenceCount(index));
   }
 
   return QVariant{};
@@ -399,8 +403,10 @@ void KeyboardShortcutModel::updateConflicts()
 
   for (const auto& row : changedRows)
   {
-    const auto index = createIndex(int(row), 0);
-    emit dataChanged(index, index, {Qt::DisplayRole});
+    const auto leftIndex = createIndex(int(row), 0);
+    const auto rightIndex = createIndex(int(row), columnCount({}) - 1);
+    emit dataChanged(
+      leftIndex, rightIndex, {Qt::DisplayRole, Qt::ForegroundRole, ConflictRole});
   }
 
   emit conflictsChanged();

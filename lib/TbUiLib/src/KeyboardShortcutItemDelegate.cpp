@@ -28,8 +28,9 @@ namespace tb::ui
 {
 
 KeyboardShortcutItemDelegate::KeyboardShortcutItemDelegate(
-  const KeyboardShortcutModel& model)
-  : m_model{model}
+  const KeyboardShortcutModel& model, QObject* parent)
+  : QStyledItemDelegate{parent}
+  , m_model{model}
 {
   auto* itemEditorFactory = new QItemEditorFactory{};
   itemEditorFactory->registerEditor(
@@ -43,7 +44,11 @@ QWidget* KeyboardShortcutItemDelegate::createEditor(
   auto* widget = QStyledItemDelegate::createEditor(parent, option, index);
   if (auto* editor = dynamic_cast<KeySequenceEdit*>(widget))
   {
-    editor->setMaxCount(m_model.maxKeySequenceCount(index));
+    const auto maxCountVar = index.data(KeyboardShortcutModel::MaxKeySequenceCountRole);
+    const auto maxCount = maxCountVar.isValid()
+                            ? static_cast<size_t>(maxCountVar.toULongLong())
+                            : m_model.maxKeySequenceCount(index);
+    editor->setMaxCount(maxCount);
 
     connect(
       editor,

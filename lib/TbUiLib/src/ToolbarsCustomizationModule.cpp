@@ -230,9 +230,11 @@ void ToolbarsCustomizationModule::updateControls()
 
 void ToolbarsCustomizationModule::resetToDefaults()
 {
+  m_updatingControls = true;
   auto& prefs = PreferenceManager::instance();
   prefs.resetToDefault(Preferences::ToolSidebarLocked);
   prefs.resetToDefault(Preferences::ToolSidebarLayout);
+  m_updatingControls = false;
   updateControls();
 }
 

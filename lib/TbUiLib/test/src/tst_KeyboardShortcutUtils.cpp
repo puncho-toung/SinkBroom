@@ -156,6 +156,10 @@ TEST_CASE("KeyboardShortcutUtils")
       == ShortcutCategory::ToolsAndGeometry);
     CHECK(
       classifyShortcutCategory(makeTestActionInfo(
+        ActionInfoType::View, "Map View/Perform Inset/Subtract", dummyPref))
+      == ShortcutCategory::ToolsAndGeometry);
+    CHECK(
+      classifyShortcutCategory(makeTestActionInfo(
         ActionInfoType::View, "Map View/Decrease Sculpt Size", dummyPref))
       == ShortcutCategory::ToolsAndGeometry);
     CHECK(
@@ -291,7 +295,40 @@ TEST_CASE("KeyboardShortcutUtils")
       CHECK(cat == ShortcutCategory::ToolsAndGeometry);
     }
 
-    // Search filter narrows results case-insensitively
+    // Verify '&' is escaped as '&&' in non-All QTabBar labels so Qt never strips it
+    CHECK(tabs->tabText(toolsTabIndex).contains(QStringLiteral("Tools && Geometry")));
+
+    // Verify MaxKeySequenceCountRole maps correctly through the filtered Camera & View tab
+    int cameraTabIndex = -1;
+    for (int i = 0; i < tabs->count(); ++i)
+    {
+      if (
+        static_cast<ShortcutCategory>(tabs->tabData(i).toInt())
+        == ShortcutCategory::CameraAndView)
+      {
+        cameraTabIndex = i;
+        break;
+      }
+    }
+    REQUIRE(cameraTabIndex >= 0);
+    tabs->setCurrentIndex(cameraTabIndex);
+    bool foundFlyForward = false;
+    for (int r = 0; r < proxy->rowCount(); ++r)
+    {
+      const auto idx = proxy->index(r, 0);
+      if (proxy->data(idx, Qt::DisplayRole).toString().contains(QStringLiteral("Fly Forward")))
+      {
+        foundFlyForward = true;
+        CHECK(
+          proxy->data(idx, KeyboardShortcutModel::MaxKeySequenceCountRole).toULongLong()
+          == 1u);
+        break;
+      }
+    }
+    CHECK(foundFlyForward);
+
+    // Switch back to Tools & Geometry tab and verify search filter
+    tabs->setCurrentIndex(toolsTabIndex);
     auto* searchBox = pane.findChild<QLineEdit*>(
       QStringLiteral("KeyboardPreferencePane_searchBox"));
     REQUIRE(searchBox != nullptr);

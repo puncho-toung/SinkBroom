@@ -91,6 +91,7 @@ private:
   QPoint m_dragPressPos;
   QString m_dragEntryId;
   QPointer<QWidget> m_dragButton;
+  QPointer<QWidget> m_suppressedButton;
   std::optional<DropTarget> m_dropTarget;
 
   NotifierConnection m_notifierConnection;
@@ -135,6 +136,13 @@ public:
    * Convenience overload that derives the entry ID from the action's label.
    */
   void addEntry(QAction* action);
+
+  /**
+   * Detaches all registered entries without persisting layout changes. Used during
+   * MapWindow teardown to avoid redundant JSON parses and toolbar rebuilds as docks
+   * are destroyed one by one.
+   */
+  void clearEntries();
 
   /**
    * The live entries in their current island display order.

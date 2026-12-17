@@ -519,8 +519,9 @@ TEST_CASE("RadialMenuWidget")
 
   SECTION("Maya-style upper arc and 6 o'clock Quick Access geometry, hit-testing, and clamping")
   {
-    constexpr double UpperArcStartRad = 2.0 * Pi / 3.0;
-    constexpr double UpperArcSpanRad = 5.0 * Pi / 3.0;
+    constexpr double UpperArcStartRad = 5.0 * Pi / 6.0;
+    constexpr double UpperArcSpanRad = 4.0 * Pi / 3.0;
+    const double lowestWedgeOffsetY = RadialMenuWidget::OuterRadius * std::sin(Pi / 6.0);
 
     for (size_t wedgeCount = MinRadialWedges; wedgeCount <= MaxRadialWedges; ++wedgeCount)
     {
@@ -545,24 +546,25 @@ TEST_CASE("RadialMenuWidget")
       const auto wc = menu.wheelCenter();
       const auto qaRect = menu.quickAccessRect();
       REQUIRE_FALSE(qaRect.isNull());
-      CHECK(qaRect.top() >= wc.y() + RadialMenuWidget::InnerRadius);
+      // Quick Access box must sit strictly below the lowest wedge vertices for ZERO overlap
+      CHECK(qaRect.top() > wc.y() + lowestWedgeOffsetY);
       CHECK(qaRect.width() >= 210.0);
       CHECK(menu.height() >= static_cast<int>(std::ceil(qaRect.bottom())));
 
-      // South 60° gap centered at 6 o'clock (+pi/2) returns -1 for sectorAt
+      // South 120° gap centered at 6 o'clock (+pi/2) returns -1 for sectorAt
       const double midR =
         (RadialMenuWidget::InnerRadius + RadialMenuWidget::OuterRadius) * 0.5;
       CHECK(menu.sectorAt(wc + QPointF{0.0, midR}) == -1);
       CHECK(
         menu.sectorAt(
-          wc + QPointF{std::cos(Pi * 0.4) * midR, std::sin(Pi * 0.4) * midR})
+          wc + QPointF{std::cos(Pi * 0.25) * midR, std::sin(Pi * 0.25) * midR})
         == -1);
       CHECK(
         menu.sectorAt(
-          wc + QPointF{std::cos(Pi * 0.6) * midR, std::sin(Pi * 0.6) * midR})
+          wc + QPointF{std::cos(Pi * 0.75) * midR, std::sin(Pi * 0.75) * midR})
         == -1);
 
-      // All N wedges map cleanly across the 300° upper/side arc
+      // All N wedges map cleanly across the 240° upper/side arc and never overlap qaRect
       const double step = UpperArcSpanRad / static_cast<double>(wedgeCount);
       for (size_t i = 0u; i < wedgeCount; ++i)
       {
@@ -570,8 +572,14 @@ TEST_CASE("RadialMenuWidget")
           UpperArcStartRad + (static_cast<double>(i) + 0.5) * step;
         const auto pt =
           wc + QPointF{std::cos(midAngle) * midR, std::sin(midAngle) * midR};
+        const auto outerPt =
+          wc + QPointF{
+                 std::cos(midAngle) * RadialMenuWidget::OuterRadius,
+                 std::sin(midAngle) * RadialMenuWidget::OuterRadius};
         CAPTURE(wedgeCount, i);
         CHECK(menu.sectorAt(pt) == static_cast<int>(i));
+        CHECK_FALSE(qaRect.contains(pt));
+        CHECK_FALSE(qaRect.contains(outerPt));
       }
 
       // Render smoke test (ensures paintEvent draws upper arc + Quick Access without issues)
