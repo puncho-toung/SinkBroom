@@ -32,6 +32,7 @@
 #include <QInputDialog>
 #include <QKeyEvent>
 #include <QLabel>
+#include <QLayout>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
@@ -169,6 +170,7 @@
 #include "ui/SwitchableMapViewContainer.h"
 #include "ui/TerrainPanel.h"
 #include "ui/ToolSidebar.h"
+#include "ui/ToolSidebarConfig.h"
 #include "ui/VertexTool.h"
 #include "ui/ViewUtils.h"
 #include "ui/WadUtils.h"
@@ -214,6 +216,40 @@
 
 namespace tb::ui
 {
+
+class ViewportAlignSpacer : public QWidget
+{
+private:
+  int m_width = 0;
+
+public:
+  explicit ViewportAlignSpacer(QWidget* parent = nullptr)
+    : QWidget{parent}
+  {
+    setObjectName("MapWindow_TopToolbarViewportSpacer");
+    setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    setFocusPolicy(Qt::NoFocus);
+    setAttribute(Qt::WA_TransparentForMouseEvents);
+  }
+
+  int spacerWidth() const { return m_width; }
+
+  void setSpacerWidth(const int width)
+  {
+    const int clamped = std::max(0, width);
+    if (clamped == m_width)
+    {
+      return;
+    }
+    m_width = clamped;
+    updateGeometry();
+  }
+
+  QSize minimumSizeHint() const override { return QSize{0, 0}; }
+
+  QSize sizeHint() const override { return QSize{m_width, 0}; }
+};
+
 namespace
 {
 
@@ -1190,7 +1226,13 @@ void MapWindow::connectDockGeometryGuard(QDockWidget* dock)
           m_lastNormalSize = size();
         }
       }
+      scheduleTopToolbarViewportAlignment();
     });
+  connect(
+    dock,
+    &QDockWidget::dockLocationChanged,
+    this,
+    [this](const Qt::DockWidgetArea) { scheduleTopToolbarViewportAlignment(); });
 }
 
 void MapWindow::onDockHidden()
@@ -1522,6 +1564,22 @@ void MapWindow::createToolBar()
   {
     m_toolBar->addAction(compileOptionsAction);
   }
+
+  m_topToolbarViewportSpacer = new ViewportAlignSpacer{m_toolBar};
+  m_topToolbarViewportSpacerAction = m_toolBar->addWidget(m_topToolbarViewportSpacer);
+  m_topToolbarViewportSeparator = m_toolBar->addSeparator();
+  m_topToolbarPanelActions.clear();
+  if (m_sidebarManager)
+  {
+    for (const auto& panelId : topToolbarPanelIds())
+    {
+      if (auto* toggleAction = m_sidebarManager->toggleAction(panelId))
+      {
+        m_toolBar->addAction(toggleAction);
+        m_topToolbarPanelActions.push_back(toggleAction);
+      }
+    }
+  }
   refreshShortcutPrefPaths();
 }
 
@@ -1530,10 +1588,18 @@ void MapWindow::createToolSidebar()
   m_toolSidebar = new ToolSidebar{this};
   addToolBar(Qt::LeftToolBarArea, m_toolSidebar);
 
-  // one button per sidebar panel; the strip sorts its buttons
-  for (auto* dock : m_sidebarManager->docks())
+  // Add sidebar panels except the inspector/info panels hosted on the top toolbar.
+  for (auto* panel : m_sidebarManager->panels())
   {
-    m_toolSidebar->addEntry(dock->toggleViewAction());
+    const auto panelId = panel->panelId();
+    if (isTopToolbarPanelId(panelId))
+    {
+      continue;
+    }
+    if (auto* toggleAction = m_sidebarManager->toggleAction(panelId))
+    {
+      m_toolSidebar->addEntry(panelId, toggleAction);
+    }
   }
 
   populateToolSidebar(
@@ -1574,6 +1640,115 @@ void MapWindow::updateDefaultToolAction()
   m_defaultToolAction->setToolTip(
     isSelect ? tr("Select Tool (Esc switches to Draw Shape; turns off other tools)")
              : tr("Draw Shape Mode (Esc switches to Select Tool; turns off other tools)"));
+}
+
+void MapWindow::updateTopToolbarViewportAlignment()
+{
+  if (
+    !m_toolBar || !m_mapView || !m_topToolbarViewportSpacer
+    || !m_topToolbarViewportSpacerAction || !m_toolBar->isVisible()
+    || !m_mapView->isVisible() || m_toolBar->width() <= 0
+    || m_updatingTopToolbarAlignment)
+  {
+    return;
+  }
+
+  const auto guard = kdl::set_temp{m_updatingTopToolbarAlignment};
+
+  const int viewportLeftInWindow = m_mapView->mapTo(this, QPoint{0, 0}).x();
+  const int toolbarLeftInWindow = m_toolBar->mapTo(this, QPoint{0, 0}).x();
+  const int viewportLeftInToolbar = viewportLeftInWindow - toolbarLeftInWindow;
+
+  const auto* tbLayout = m_toolBar->layout();
+  const int spacing = tbLayout ? std::max(0, tbLayout->spacing()) : 0;
+
+  int leftContentRight = 0;
+  for (auto* action : m_toolBar->actions())
+  {
+    if (action == m_topToolbarViewportSpacerAction)
+    {
+      break;
+    }
+    if (!action || !action->isVisible())
+    {
+      continue;
+    }
+    if (auto* widget = m_toolBar->widgetForAction(action);
+        widget && widget->isVisible() && !widget->geometry().isEmpty())
+    {
+      leftContentRight =
+        std::max(leftContentRight, widget->geometry().right() + 1 + spacing);
+    }
+  }
+
+  if (leftContentRight <= 0)
+  {
+    return;
+  }
+
+  int rightGroupWidth = 0;
+  int visibleRightItems = 0;
+  const auto addRightActionWidth = [&](QAction* action) {
+    if (!action || !action->isVisible())
+    {
+      return;
+    }
+    if (auto* widget = m_toolBar->widgetForAction(action))
+    {
+      const int w =
+        widget->sizeHint().isValid() ? widget->sizeHint().width() : widget->width();
+      if (w > 0)
+      {
+        rightGroupWidth += w;
+        ++visibleRightItems;
+      }
+    }
+  };
+
+  addRightActionWidth(m_topToolbarViewportSeparator);
+  for (auto* action : m_topToolbarPanelActions)
+  {
+    addRightActionWidth(action);
+  }
+  if (visibleRightItems > 1)
+  {
+    rightGroupWidth += (visibleRightItems - 1) * spacing;
+  }
+
+  const int maxSpacer =
+    std::max(0, m_toolBar->width() - leftContentRight - rightGroupWidth - 4);
+  const int desiredSpacer =
+    std::clamp(viewportLeftInToolbar - leftContentRight, 0, maxSpacer);
+
+  if (desiredSpacer != m_topToolbarViewportSpacer->spacerWidth())
+  {
+    m_topToolbarViewportSpacer->setSpacerWidth(desiredSpacer);
+    if (auto* layout = m_toolBar->layout())
+    {
+      layout->invalidate();
+      layout->activate();
+    }
+  }
+}
+
+void MapWindow::scheduleTopToolbarViewportAlignment()
+{
+  if (
+    m_topToolbarAlignmentScheduled || !m_toolBar || !m_mapView
+    || !m_topToolbarViewportSpacer)
+  {
+    return;
+  }
+
+  m_topToolbarAlignmentScheduled = true;
+  QTimer::singleShot(0, this, [self = QPointer<MapWindow>{this}]() {
+    if (!self)
+    {
+      return;
+    }
+    self->m_topToolbarAlignmentScheduled = false;
+    self->updateTopToolbarViewportAlignment();
+  });
 }
 
 void MapWindow::createStatusBar()
@@ -5745,11 +5920,13 @@ void MapWindow::dropEvent(QDropEvent* event)
 bool MapWindow::event(QEvent* event)
 {
   const auto result = QMainWindow::event(event);
-  if (
-    event && event->type() == QEvent::LayoutRequest && m_pendingDockCloseClamp
-    && !m_clampingGeometry)
+  if (event && event->type() == QEvent::LayoutRequest)
   {
-    clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+    if (m_pendingDockCloseClamp && !m_clampingGeometry)
+    {
+      clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+    }
+    scheduleTopToolbarViewportAlignment();
   }
   return result;
 }
@@ -5757,6 +5934,8 @@ bool MapWindow::event(QEvent* event)
 void MapWindow::showEvent(QShowEvent* event)
 {
   QMainWindow::showEvent(event);
+  updateTopToolbarViewportAlignment();
+  scheduleTopToolbarViewportAlignment();
   if (!m_initialShowClampDone)
   {
     m_initialShowClampDone = true;
@@ -5771,6 +5950,10 @@ void MapWindow::showEvent(QShowEvent* event)
           self->m_lastNormalSize = self->size();
         }
       }
+      if (self && self->isVisible())
+      {
+        self->updateTopToolbarViewportAlignment();
+      }
     });
   }
 }
@@ -5781,6 +5964,7 @@ void MapWindow::resizeEvent(QResizeEvent* event)
 
   if (m_clampingGeometry)
   {
+    scheduleTopToolbarViewportAlignment();
     return;
   }
 
@@ -5802,6 +5986,8 @@ void MapWindow::resizeEvent(QResizeEvent* event)
   {
     m_lastNormalSize = size();
   }
+
+  updateTopToolbarViewportAlignment();
 }
 
 void MapWindow::changeEvent(QEvent*)
@@ -5902,6 +6088,12 @@ bool MapWindow::eventFilter(QObject* target, QEvent* event)
     || event->type() == QEvent::KeyRelease)
   {
     m_lastInputTime = std::chrono::system_clock::now();
+  }
+  else if (
+    (target == m_mapView || target == m_toolBar)
+    && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
+  {
+    updateTopToolbarViewportAlignment();
   }
   else if (event->type() == QEvent::ChildAdded)
   {

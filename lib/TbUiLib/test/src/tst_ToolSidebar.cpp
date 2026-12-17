@@ -18,25 +18,33 @@
  */
 
 #include <QAction>
+#include <QApplication>
 #include <QImage>
+#include <QLayout>
 #include <QLocale>
 #include <QMainWindow>
 #include <QPainter>
+#include <QPoint>
 #include <QSettings>
 #include <QSize>
 #include <QSvgRenderer>
+#include <QToolButton>
 #include <QWidget>
 #include <QWidgetAction>
 
+#include "base/PreferenceManager.h"
+#include "prefs/Preferences.h"
 #include "ui/CatchConfig.h"
 #include "ui/ImageUtils.h"
 #include "ui/QPathUtils.h"
 #include "ui/SystemPaths.h"
 #include "ui/ToolSidebar.h"
+#include "ui/ToolSidebarConfig.h"
 
 #include "kd/invoke.h"
 
 #include <filesystem>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -48,15 +56,25 @@ namespace
 
 const auto ExpandedKey = QString{"Windows/MapWindow_ToolSidebar/Expanded"};
 
-void removeExpandedKey()
+void resetToolSidebarState()
 {
   QSettings{}.remove(ExpandedKey);
+  auto& prefs = PreferenceManager::instance();
+  prefs.setAndSave(Preferences::ToolSidebarLayout, std::string{});
+  prefs.setAndSave(Preferences::ToolSidebarLocked, false);
 }
 
 QAction* spacerAction(const ToolSidebar& sidebar)
 {
   const auto actions = sidebar.actions();
-  REQUIRE(actions.size() >= 2);
+  REQUIRE(actions.size() >= 3);
+  return actions[actions.size() - 3];
+}
+
+QAction* lockWidgetAction(const ToolSidebar& sidebar)
+{
+  const auto actions = sidebar.actions();
+  REQUIRE(actions.size() >= 3);
   return actions[actions.size() - 2];
 }
 
@@ -69,10 +87,9 @@ qint64 iconKey(const std::filesystem::path& imagePath)
 
 TEST_CASE("ToolSidebar")
 {
-  // the strip reads and writes its Expanded key: start without it, also when a REQUIRE
-  // fails leave none behind, so that no other case and no settings of the user see it
-  removeExpandedKey();
-  const auto removeExpandedKeyLater = kdl::invoke_later{[] { removeExpandedKey(); }};
+  // start with clean QSettings and PreferenceManager state, and leave none behind
+  resetToolSidebarState();
+  const auto resetStateLater = kdl::invoke_later{[] { resetToolSidebarState(); }};
 
   SECTION("ToolSidebar")
   {
@@ -84,16 +101,20 @@ TEST_CASE("ToolSidebar")
     CHECK(!sidebar.isFloatable());
     CHECK(sidebar.iconSize() == QSize{24, 24});
     CHECK(sidebar.toolButtonStyle() == Qt::ToolButtonIconOnly);
+    CHECK(sidebar.acceptDrops());
 
     const auto actions = sidebar.actions();
-    REQUIRE(actions.size() == 2);
+    REQUIRE(actions.size() == 3);
     CHECK(qobject_cast<QWidgetAction*>(actions[0]) != nullptr);
+    CHECK(qobject_cast<QWidgetAction*>(actions[1]) != nullptr);
+    CHECK(actions[2] == sidebar.expandAction());
     CHECK(sidebar.entries().empty());
 
     SECTION("expanded when the key is absent")
     {
       CHECK(sidebar.expanded());
       CHECK(spacerAction(sidebar)->isVisible());
+      CHECK(lockWidgetAction(sidebar)->isVisible());
       CHECK(sidebar.expandAction()->text() == "Collapse Tool Sidebar");
       CHECK(
         sidebar.expandAction()->icon().cacheKey() == iconKey("ToolSidebarCollapse.svg"));
@@ -108,9 +129,13 @@ TEST_CASE("ToolSidebar")
 
       auto collapsed = ToolSidebar{};
       auto* spacer = spacerAction(collapsed);
+      auto* lockWidgetAct = lockWidgetAction(collapsed);
       CHECK(!collapsed.expanded());
-      CHECK(collapsed.actions() == QList<QAction*>{spacer, collapsed.expandAction()});
+      CHECK(
+        collapsed.actions()
+        == QList<QAction*>{spacer, lockWidgetAct, collapsed.expandAction()});
       CHECK(!spacer->isVisible());
+      CHECK(!lockWidgetAct->isVisible());
       CHECK(collapsed.expandAction()->text() == "Expand Tool Sidebar");
       CHECK(
         collapsed.expandAction()->icon().cacheKey() == iconKey("ToolSidebarExpand.svg"));
@@ -133,6 +158,139 @@ TEST_CASE("ToolSidebar")
     CHECK(!expander->isChecked());
   }
 
+  SECTION("lockAction")
+  {
+    auto sidebar = ToolSidebar{};
+    auto* spacer = spacerAction(sidebar);
+    auto* lockWidgetAct = lockWidgetAction(sidebar);
+    auto* expander = sidebar.expandAction();
+    auto* lockAct = sidebar.lockAction();
+    REQUIRE(lockAct != nullptr);
+
+    // placed directly after spacer and directly above expandAction
+    const auto actions = sidebar.actions();
+    REQUIRE(actions.size() == 3);
+    CHECK(actions[0] == spacer);
+    CHECK(actions[1] == lockWidgetAct);
+    CHECK(actions[2] == expander);
+
+    // small, unobtrusive lock button bound to lockAction
+    auto* lockButton = sidebar.findChild<QToolButton*>("MapWindow_ToolSidebar_LockButton");
+    REQUIRE(lockButton != nullptr);
+    CHECK(lockButton->defaultAction() == lockAct);
+    CHECK(lockButton->minimumSize() == QSize{20, 20});
+    CHECK(lockButton->maximumSize() == QSize{20, 20});
+    CHECK(lockButton->sizeHint() == QSize{20, 20});
+    CHECK(lockButton->iconSize() == QSize{12, 12});
+    CHECK(lockButton->autoRaise());
+
+    // starts unlocked
+    CHECK(lockAct->isCheckable());
+    CHECK(!sidebar.locked());
+    CHECK(!lockAct->isChecked());
+    CHECK(lockAct->icon().cacheKey() == iconKey("Lock_off.svg"));
+    CHECK(lockAct->toolTip() == "Lock Tool Sidebar (prevent rearranging icons)");
+
+    // visible ONLY when expanded
+    CHECK(lockWidgetAct->isVisible());
+    sidebar.setExpanded(false);
+    CHECK(!lockWidgetAct->isVisible());
+    sidebar.setExpanded(true);
+    CHECK(lockWidgetAct->isVisible());
+
+    // toggling persists to Preferences::ToolSidebarLocked and emits lockedChanged
+    auto changes = std::vector<bool>{};
+    QObject::connect(&sidebar, &ToolSidebar::lockedChanged, [&](const bool locked) {
+      changes.push_back(locked);
+    });
+
+    lockAct->trigger();
+    CHECK(sidebar.locked());
+    CHECK(lockAct->isChecked());
+    CHECK(lockAct->icon().cacheKey() == iconKey("Lock_on.svg"));
+    CHECK(lockAct->toolTip() == "Unlock Tool Sidebar (allow rearranging icons)");
+    CHECK(pref(Preferences::ToolSidebarLocked));
+    CHECK(changes == std::vector<bool>{true});
+
+    // new sidebar instance picks up persisted locked state
+    auto secondSidebar = ToolSidebar{};
+    CHECK(secondSidebar.locked());
+    CHECK(secondSidebar.lockAction()->isChecked());
+
+    sidebar.setLocked(false);
+    CHECK(!sidebar.locked());
+    CHECK(!lockAct->isChecked());
+    CHECK(!pref(Preferences::ToolSidebarLocked));
+    CHECK(changes == std::vector<bool>{true, false});
+  }
+
+  SECTION("default 3 islands")
+  {
+    auto terrain = QAction{"Terrain"};
+    auto prefabs = QAction{"Prefabs"};
+    auto entity = QAction{"Entity Palette"};
+    auto face = QAction{"Face Inspector"};
+    auto hotspot = QAction{"Hotspot Inspector"};
+    auto textureDoc = QAction{"TextureDoc..."};
+    auto lightEditor = QAction{"Light Editor"};
+    auto aas = QAction{"AAS"};
+
+    auto sidebar = ToolSidebar{};
+    // register in scrambled order to verify default island layout governs order
+    sidebar.addEntry(QStringLiteral("AAS"), &aas);
+    sidebar.addEntry(QStringLiteral("FaceInspector"), &face);
+    sidebar.addEntry(QStringLiteral("LightEditor"), &lightEditor);
+    sidebar.addEntry(&textureDoc); // convenience overload maps "TextureDoc..." -> "TextureDoc"
+    sidebar.addEntry(QStringLiteral("EntityInspector"), &entity);
+    sidebar.addEntry(QStringLiteral("HotspotInspector"), &hotspot);
+    sidebar.addEntry(QStringLiteral("Prefabs"), &prefabs);
+    sidebar.addEntry(QStringLiteral("Terrain"), &terrain);
+
+    const auto expectedLayout = ToolSidebarLayoutConfig{{
+      {QStringLiteral("Terrain"),
+       QStringLiteral("Prefabs"),
+       QStringLiteral("EntityInspector")},
+      {QStringLiteral("FaceInspector"),
+       QStringLiteral("HotspotInspector"),
+       QString::fromLatin1(TextureDocSidebarEntryId)},
+      {QStringLiteral("LightEditor"), QStringLiteral("AAS")},
+    }};
+    CHECK(sidebar.layoutConfig() == expectedLayout);
+    CHECK(
+      sidebar.entries()
+      == std::vector<QAction*>{
+        &terrain, &prefabs, &entity, &face, &hotspot, &textureDoc, &lightEditor, &aas});
+
+    // 8 entries + 2 inter-island gap widgets + spacer + lockWidgetAction + expandAction
+    const auto actions = sidebar.actions();
+    REQUIRE(actions.size() == 13);
+    CHECK(actions[0] == &terrain);
+    CHECK(actions[1] == &prefabs);
+    CHECK(actions[2] == &entity);
+    CHECK(qobject_cast<QWidgetAction*>(actions[3]) != nullptr);
+    CHECK(actions[4] == &face);
+    CHECK(actions[5] == &hotspot);
+    CHECK(actions[6] == &textureDoc);
+    CHECK(qobject_cast<QWidgetAction*>(actions[7]) != nullptr);
+    CHECK(actions[8] == &lightEditor);
+    CHECK(actions[9] == &aas);
+    CHECK(actions[10] == spacerAction(sidebar));
+    CHECK(actions[11] == lockWidgetAction(sidebar));
+    CHECK(actions[12] == sidebar.expandAction());
+
+    // collapsing removes all entries and gap widgets and hides spacer + lock widget
+    auto* spacer = spacerAction(sidebar);
+    auto* lockWidgetAct = lockWidgetAction(sidebar);
+    sidebar.setExpanded(false);
+    CHECK(
+      sidebar.actions() == QList<QAction*>{spacer, lockWidgetAct, sidebar.expandAction()});
+    CHECK(!spacer->isVisible());
+    CHECK(!lockWidgetAct->isVisible());
+    CHECK(sidebar.entries().size() == 8u);
+    CHECK(terrain.isVisible());
+    CHECK(aas.isVisible());
+  }
+
   SECTION("addEntry")
   {
     auto apple = QAction{"Apple"};
@@ -141,6 +299,7 @@ TEST_CASE("ToolSidebar")
 
     auto sidebar = ToolSidebar{};
     auto* spacer = spacerAction(sidebar);
+    auto* lockWidgetAct = lockWidgetAction(sidebar);
     auto* expander = sidebar.expandAction();
 
     SECTION("sorts the entries and inserts them before the spacer while expanded")
@@ -151,7 +310,8 @@ TEST_CASE("ToolSidebar")
 
       CHECK(sidebar.entries() == std::vector<QAction*>{&apple, &banana, &cherry});
       CHECK(
-        sidebar.actions() == QList<QAction*>{&apple, &banana, &cherry, spacer, expander});
+        sidebar.actions()
+        == QList<QAction*>{&apple, &banana, &cherry, spacer, lockWidgetAct, expander});
     }
 
     SECTION("puts an equal text after the existing entries")
@@ -164,7 +324,8 @@ TEST_CASE("ToolSidebar")
       CHECK(sidebar.entries() == std::vector<QAction*>{&apple, &secondApple, &banana});
       CHECK(
         sidebar.actions()
-        == QList<QAction*>{&apple, &secondApple, &banana, spacer, expander});
+        == QList<QAction*>{
+          &apple, &secondApple, &banana, spacer, lockWidgetAct, expander});
     }
 
     SECTION("lists the entry but leaves it out of the strip while collapsed")
@@ -174,10 +335,12 @@ TEST_CASE("ToolSidebar")
       sidebar.addEntry(&apple);
 
       CHECK(sidebar.entries() == std::vector<QAction*>{&apple, &banana});
-      CHECK(sidebar.actions() == QList<QAction*>{spacer, expander});
+      CHECK(sidebar.actions() == QList<QAction*>{spacer, lockWidgetAct, expander});
 
       sidebar.setExpanded(true);
-      CHECK(sidebar.actions() == QList<QAction*>{&apple, &banana, spacer, expander});
+      CHECK(
+        sidebar.actions()
+        == QList<QAction*>{&apple, &banana, spacer, lockWidgetAct, expander});
     }
   }
 
@@ -190,6 +353,7 @@ TEST_CASE("ToolSidebar")
     sidebar.addEntry(&banana);
     sidebar.addEntry(&apple);
     auto* spacer = spacerAction(sidebar);
+    auto* lockWidgetAct = lockWidgetAction(sidebar);
     auto* expander = sidebar.expandAction();
 
     auto changes = std::vector<bool>{};
@@ -201,9 +365,10 @@ TEST_CASE("ToolSidebar")
     {
       sidebar.setExpanded(false);
       CHECK(!sidebar.expanded());
-      CHECK(sidebar.actions() == QList<QAction*>{spacer, expander});
+      CHECK(sidebar.actions() == QList<QAction*>{spacer, lockWidgetAct, expander});
       CHECK(sidebar.entries() == std::vector<QAction*>{&apple, &banana});
       CHECK(!spacer->isVisible());
+      CHECK(!lockWidgetAct->isVisible());
       CHECK(expander->text() == "Expand Tool Sidebar");
       CHECK(expander->icon().cacheKey() == iconKey("ToolSidebarExpand.svg"));
       CHECK(QSettings{}.contains(ExpandedKey));
@@ -216,8 +381,11 @@ TEST_CASE("ToolSidebar")
 
       sidebar.setExpanded(true);
       CHECK(sidebar.expanded());
-      CHECK(sidebar.actions() == QList<QAction*>{&apple, &banana, spacer, expander});
+      CHECK(
+        sidebar.actions()
+        == QList<QAction*>{&apple, &banana, spacer, lockWidgetAct, expander});
       CHECK(spacer->isVisible());
+      CHECK(lockWidgetAct->isVisible());
       CHECK(expander->text() == "Collapse Tool Sidebar");
       CHECK(expander->icon().cacheKey() == iconKey("ToolSidebarCollapse.svg"));
       CHECK(QSettings{}.value(ExpandedKey).toBool());
@@ -227,7 +395,9 @@ TEST_CASE("ToolSidebar")
     SECTION("does nothing for the current state")
     {
       sidebar.setExpanded(true);
-      CHECK(sidebar.actions() == QList<QAction*>{&apple, &banana, spacer, expander});
+      CHECK(
+        sidebar.actions()
+        == QList<QAction*>{&apple, &banana, spacer, lockWidgetAct, expander});
       CHECK(!QSettings{}.contains(ExpandedKey));
       CHECK(changes.empty());
     }
@@ -242,16 +412,197 @@ TEST_CASE("ToolSidebar")
     sidebar.addEntry(banana);
     sidebar.addEntry(&apple);
     auto* spacer = spacerAction(sidebar);
+    auto* lockWidgetAct = lockWidgetAction(sidebar);
     auto* expander = sidebar.expandAction();
 
     // a destroyed entry leaves the strip and the list
     delete banana;
     CHECK(sidebar.entries() == std::vector<QAction*>{&apple});
-    CHECK(sidebar.actions() == QList<QAction*>{&apple, spacer, expander});
+    CHECK(sidebar.actions() == QList<QAction*>{&apple, spacer, lockWidgetAct, expander});
 
     sidebar.setExpanded(false);
     sidebar.setExpanded(true);
-    CHECK(sidebar.actions() == QList<QAction*>{&apple, spacer, expander});
+    CHECK(sidebar.actions() == QList<QAction*>{&apple, spacer, lockWidgetAct, expander});
+  }
+
+  SECTION("performDropForTesting")
+  {
+    auto terrain = QAction{"Terrain"};
+    auto prefabs = QAction{"Prefabs"};
+    auto entity = QAction{"Entity Palette"};
+    auto face = QAction{"Face Inspector"};
+    auto hotspot = QAction{"Hotspot Inspector"};
+    auto textureDoc = QAction{"TextureDoc..."};
+    auto lightEditor = QAction{"Light Editor"};
+    auto aas = QAction{"AAS"};
+
+    auto sidebar = ToolSidebar{};
+    sidebar.setOrientation(Qt::Vertical);
+    sidebar.addEntry(QStringLiteral("Terrain"), &terrain);
+    sidebar.addEntry(QStringLiteral("Prefabs"), &prefabs);
+    sidebar.addEntry(QStringLiteral("EntityInspector"), &entity);
+    sidebar.addEntry(QStringLiteral("FaceInspector"), &face);
+    sidebar.addEntry(QStringLiteral("HotspotInspector"), &hotspot);
+    sidebar.addEntry(QString::fromLatin1(TextureDocSidebarEntryId), &textureDoc);
+    sidebar.addEntry(QStringLiteral("LightEditor"), &lightEditor);
+    sidebar.addEntry(QStringLiteral("AAS"), &aas);
+
+    sidebar.resize(40, 480);
+    sidebar.show();
+    QApplication::processEvents();
+    if (auto* l = sidebar.layout())
+    {
+      l->activate();
+    }
+
+    int layoutChangeCount = 0;
+    QObject::connect(
+      &sidebar, &ToolSidebar::layoutChanged, [&]() { ++layoutChangeCount; });
+
+    const auto buttonRect = [&](QAction* action) {
+      auto* widget = sidebar.widgetForAction(action);
+      REQUIRE(widget != nullptr);
+      REQUIRE(!widget->geometry().isEmpty());
+      return widget->geometry();
+    };
+
+    // 1. Move within Island 0: drop EntityInspector onto top half of Terrain
+    {
+      const auto terrainRect = buttonRect(&terrain);
+      const auto dropPos = QPoint{terrainRect.center().x(), terrainRect.top() + 2};
+      REQUIRE(sidebar.performDropForTesting(QStringLiteral("EntityInspector"), dropPos));
+      CHECK(
+        sidebar.layoutConfig().islands[0]
+        == std::vector<QString>{
+          QStringLiteral("EntityInspector"),
+          QStringLiteral("Terrain"),
+          QStringLiteral("Prefabs")});
+      CHECK(layoutChangeCount == 1);
+      CHECK(
+        parseToolSidebarLayout(pref(Preferences::ToolSidebarLayout))
+        == sidebar.layoutConfig());
+    }
+
+    QApplication::processEvents();
+
+    // 2. Move across islands: drop Terrain onto bottom half of TextureDoc (Island 1)
+    {
+      const auto texRect = buttonRect(&textureDoc);
+      const auto dropPos = QPoint{texRect.center().x(), texRect.bottom() - 2};
+      REQUIRE(sidebar.performDropForTesting(QStringLiteral("Terrain"), dropPos));
+      REQUIRE(sidebar.layoutConfig().islands.size() == 3u);
+      CHECK(
+        sidebar.layoutConfig().islands[0]
+        == std::vector<QString>{
+          QStringLiteral("EntityInspector"), QStringLiteral("Prefabs")});
+      CHECK(
+        sidebar.layoutConfig().islands[1]
+        == std::vector<QString>{
+          QStringLiteral("FaceInspector"),
+          QStringLiteral("HotspotInspector"),
+          QString::fromLatin1(TextureDocSidebarEntryId),
+          QStringLiteral("Terrain")});
+    }
+
+    QApplication::processEvents();
+
+    // 3. Drop into the inter-island gap between Island 0 and Island 1 -> new island divider
+    {
+      const auto prefabsRect = buttonRect(&prefabs);
+      const auto faceRect = buttonRect(&face);
+      REQUIRE(faceRect.top() > prefabsRect.bottom() + 2);
+      const int gapMidY = (prefabsRect.bottom() + faceRect.top()) / 2;
+      REQUIRE(sidebar.performDropForTesting(
+        QStringLiteral("Prefabs"), QPoint{prefabsRect.center().x(), gapMidY}));
+      REQUIRE(sidebar.layoutConfig().islands.size() == 4u);
+      CHECK(
+        sidebar.layoutConfig().islands[0]
+        == std::vector<QString>{QStringLiteral("EntityInspector")});
+      CHECK(
+        sidebar.layoutConfig().islands[1]
+        == std::vector<QString>{QStringLiteral("Prefabs")});
+      CHECK(
+        sidebar.layoutConfig().islands[2]
+        == std::vector<QString>{
+          QStringLiteral("FaceInspector"),
+          QStringLiteral("HotspotInspector"),
+          QString::fromLatin1(TextureDocSidebarEntryId),
+          QStringLiteral("Terrain")});
+      CHECK(
+        sidebar.layoutConfig().islands[3]
+        == std::vector<QString>{QStringLiteral("LightEditor"), QStringLiteral("AAS")});
+    }
+
+    QApplication::processEvents();
+
+    // 4. Drop below the last island (in bottom spacer above lock button) -> new last island
+    {
+      const auto aasRect = buttonRect(&aas);
+      const auto dropPos = QPoint{aasRect.center().x(), aasRect.bottom() + 6};
+      REQUIRE(sidebar.performDropForTesting(QStringLiteral("AAS"), dropPos));
+      REQUIRE(sidebar.layoutConfig().islands.size() == 5u);
+      CHECK(
+        sidebar.layoutConfig().islands[3]
+        == std::vector<QString>{QStringLiteral("LightEditor")});
+      CHECK(
+        sidebar.layoutConfig().islands[4] == std::vector<QString>{QStringLiteral("AAS")});
+    }
+
+    QApplication::processEvents();
+
+    // 5. Locked state blocks all drops
+    {
+      const auto layoutBeforeLock = sidebar.layoutConfig();
+      sidebar.setLocked(true);
+      const auto entityRect = buttonRect(&entity);
+      CHECK_FALSE(sidebar.performDropForTesting(
+        QStringLiteral("AAS"), QPoint{entityRect.center().x(), entityRect.top() + 2}));
+      CHECK(sidebar.layoutConfig() == layoutBeforeLock);
+    }
+
+    // 6. Collapsed state blocks drops
+    {
+      sidebar.setLocked(false);
+      sidebar.setExpanded(false);
+      CHECK_FALSE(
+        sidebar.performDropForTesting(QStringLiteral("AAS"), QPoint{16, 16}));
+    }
+  }
+
+  SECTION("live preference updates")
+  {
+    auto terrain = QAction{"Terrain"};
+    auto prefabs = QAction{"Prefabs"};
+    auto face = QAction{"Face Inspector"};
+
+    auto sidebar = ToolSidebar{};
+    sidebar.addEntry(QStringLiteral("Terrain"), &terrain);
+    sidebar.addEntry(QStringLiteral("Prefabs"), &prefabs);
+    sidebar.addEntry(QStringLiteral("FaceInspector"), &face);
+
+    int layoutChanges = 0;
+    auto lockedChanges = std::vector<bool>{};
+    QObject::connect(
+      &sidebar, &ToolSidebar::layoutChanged, [&]() { ++layoutChanges; });
+    QObject::connect(&sidebar, &ToolSidebar::lockedChanged, [&](const bool locked) {
+      lockedChanges.push_back(locked);
+    });
+
+    const auto customLayout = ToolSidebarLayoutConfig{{
+      {QStringLiteral("FaceInspector")},
+      {QStringLiteral("Prefabs"), QStringLiteral("Terrain")},
+    }};
+    PreferenceManager::instance().setAndSave(
+      Preferences::ToolSidebarLayout, serializeToolSidebarLayout(customLayout));
+
+    CHECK(sidebar.layoutConfig() == customLayout);
+    CHECK(sidebar.entries() == std::vector<QAction*>{&face, &prefabs, &terrain});
+    CHECK(layoutChanges == 1);
+
+    PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLocked, true);
+    CHECK(sidebar.locked());
+    CHECK(sidebar.lockAction()->isChecked());
+    CHECK(lockedChanges == std::vector<bool>{true});
   }
 
   SECTION("stays at the left edge when a window state from before it is restored")

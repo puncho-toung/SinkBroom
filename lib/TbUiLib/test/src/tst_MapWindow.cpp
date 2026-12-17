@@ -35,6 +35,8 @@
 #include <QTest>
 #include <QTextEdit>
 #include <QToolBar>
+#include <QToolButton>
+#include <QWidgetAction>
 
 #include "TestEnvironment.h"
 #include "base/Logger.h"
@@ -113,6 +115,7 @@
 #include "ui/ToolChain.h"
 #include "ui/ToolController.h"
 #include "ui/ToolSidebar.h"
+#include "ui/ToolSidebarConfig.h"
 #include "ui/VertexTool.h"
 
 #ifdef TB_ENABLE_LIT_PREVIEW
@@ -363,11 +366,17 @@ TEST_CASE("MapWindow")
   auto appControllerFixture = AppControllerFixture{};
   auto& appController = appControllerFixture.appController();
 
-  // the window's tool sidebar reads its Expanded key: start without it, and leave none
-  // behind for the other cases and the next run
+  // the window's tool sidebar reads its Expanded key and layout/lock preferences: start
+  // clean and leave none behind for the other cases and the next run
   QSettings{}.remove(ToolSidebarExpandedKey);
-  const auto removeToolSidebarExpandedKey =
-    kdl::invoke_later{[] { QSettings{}.remove(ToolSidebarExpandedKey); }};
+  PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLayout, std::string{});
+  PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLocked, false);
+  const auto removeToolSidebarState = kdl::invoke_later{[] {
+    QSettings{}.remove(ToolSidebarExpandedKey);
+    PreferenceManager::instance().setAndSave(
+      Preferences::ToolSidebarLayout, std::string{});
+    PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLocked, false);
+  }};
 
   // the window restores its layout when it is built, and saveWindowState writes it: start
   // without a saved layout, and leave none behind; tests never close the window, which
@@ -582,7 +591,7 @@ TEST_CASE("MapWindow")
     CHECK(actions.mid(SidebarDockCount + 1).contains(toolSidebar->toggleViewAction()));
   }
 
-  SECTION("the tool sidebar has a button for each sidebar dock")
+  SECTION("the tool sidebar groups the left entries into 3 default islands")
   {
     auto* toolSidebar = window.findChild<ToolSidebar*>("MapWindow_ToolSidebar");
     REQUIRE(toolSidebar != nullptr);
@@ -590,21 +599,68 @@ TEST_CASE("MapWindow")
     CHECK(!toolSidebar->isMovable());
     CHECK(toolSidebar->expanded());
 
-    // sorted by title; the Quake game has no light editor, and its button is there all
-    // the same
     const auto docks = findSidebarDocks(window);
-    const auto toggleActions = docks.sortedToggleActions();
-    CHECK(toolSidebar->entries() == toggleActions);
-    for (const auto* action : toggleActions)
+    auto* textureDocAction = window.findAction("Menu/View/TextureDoc...");
+    REQUIRE(textureDocAction != nullptr);
+
+    // default 3 islands:
+    //  - Island 0: Terrain, Prefabs, Entity Palette
+    //  - Island 1: Face Inspector, Hotspot Inspector, TextureDoc...
+    //  - Island 2: Light Editor, AAS
+    CHECK(toolSidebar->layoutConfig() == defaultToolSidebarLayout());
+    const auto expectedLeftEntries = std::vector<QAction*>{
+      docks.terrain->toggleViewAction(),
+      docks.prefabs->toggleViewAction(),
+      docks.entity->toggleViewAction(),
+      docks.face->toggleViewAction(),
+      docks.hotspot->toggleViewAction(),
+      textureDocAction,
+      docks.lightEditor->toggleViewAction(),
+      docks.aas->toggleViewAction(),
+    };
+    CHECK(toolSidebar->entries() == expectedLeftEntries);
+
+    // MapInspector, LitPreview, Issues, Console live on the top toolbar instead
+    CHECK(!kdl::ranges::contains(toolSidebar->entries(), docks.map->toggleViewAction()));
+#ifdef TB_ENABLE_LIT_PREVIEW
+    CHECK(
+      !kdl::ranges::contains(toolSidebar->entries(), docks.litPreview->toggleViewAction()));
+#endif
+    CHECK(
+      !kdl::ranges::contains(toolSidebar->entries(), docks.issues->toggleViewAction()));
+    CHECK(
+      !kdl::ranges::contains(toolSidebar->entries(), docks.console->toggleViewAction()));
+
+    for (const auto* action : expectedLeftEntries)
     {
       // the AAS panel has a text button
       CHECK(action->icon().isNull() == (action == docks.aas->toggleViewAction()));
     }
 
+    // 8 entries + 2 inter-island gaps + spacer + lock widget + expand button
     const auto actions = toolSidebar->actions();
-    REQUIRE(actions.size() == SidebarDockCount + 2);
-    CHECK(actions.front() == toggleActions.front());
-    CHECK(actions.back() == toolSidebar->expandAction());
+    REQUIRE(actions.size() == 13);
+    CHECK(actions[0] == docks.terrain->toggleViewAction());
+    CHECK(actions[1] == docks.prefabs->toggleViewAction());
+    CHECK(actions[2] == docks.entity->toggleViewAction());
+    CHECK(qobject_cast<QWidgetAction*>(actions[3]) != nullptr);
+    CHECK(actions[4] == docks.face->toggleViewAction());
+    CHECK(actions[5] == docks.hotspot->toggleViewAction());
+    CHECK(actions[6] == textureDocAction);
+    CHECK(qobject_cast<QWidgetAction*>(actions[7]) != nullptr);
+    CHECK(actions[8] == docks.lightEditor->toggleViewAction());
+    CHECK(actions[9] == docks.aas->toggleViewAction());
+    auto* spacerAct = actions[10];
+    auto* lockWidgetAct = actions[11];
+    CHECK(qobject_cast<QWidgetAction*>(spacerAct) != nullptr);
+    CHECK(qobject_cast<QWidgetAction*>(lockWidgetAct) != nullptr);
+    CHECK(lockWidgetAct->isVisible());
+    CHECK(actions[12] == toolSidebar->expandAction());
+
+    auto* lockButton =
+      toolSidebar->findChild<QToolButton*>("MapWindow_ToolSidebar_LockButton");
+    REQUIRE(lockButton != nullptr);
+    CHECK(lockButton->defaultAction() == toolSidebar->lockAction());
 
     auto* dock = docks.lightEditor;
     auto* toggleAction = dock->toggleViewAction();
@@ -618,16 +674,111 @@ TEST_CASE("MapWindow")
     CHECK(dock->isHidden());
     CHECK(!toggleAction->isChecked());
 
-    // collapsing takes the buttons out of the strip, not out of View > Sidebar
+    // collapsing removes entries & gaps and hides spacer + lock button, leaving View > Sidebar intact
     toolSidebar->setExpanded(false);
     CHECK(
       toolSidebar->actions()
-      == QList<QAction*>{actions[SidebarDockCount], actions[SidebarDockCount + 1]});
+      == QList<QAction*>{spacerAct, lockWidgetAct, toolSidebar->expandAction()});
+    CHECK(!spacerAct->isVisible());
+    CHECK(!lockWidgetAct->isVisible());
     CHECK(toggleAction->isVisible());
 
+    const auto toggleActions = docks.sortedToggleActions();
     CHECK(
       findSidebarMenu(window)->actions()
       == QList<QAction*>{toggleActions.begin(), toggleActions.end()});
+  }
+
+  SECTION("the top toolbar hosts the viewport-aligned inspector panels")
+  {
+    const auto docks = findSidebarDocks(window);
+    auto* toolBar = window.findChild<QToolBar*>("MapWindowToolBar");
+    REQUIRE(toolBar != nullptr);
+
+    auto* spacerWidget = toolBar->findChild<QWidget*>("MapWindow_TopToolbarViewportSpacer");
+    REQUIRE(spacerWidget != nullptr);
+    CHECK(spacerWidget->minimumSizeHint() == QSize{0, 0});
+
+    const auto expectedTopPanelActions = std::vector<QAction*>{
+      docks.map->toggleViewAction(),
+#ifdef TB_ENABLE_LIT_PREVIEW
+      docks.litPreview->toggleViewAction(),
+#endif
+      docks.issues->toggleViewAction(),
+      docks.console->toggleViewAction(),
+    };
+
+    const auto tbActions = toolBar->actions();
+    const auto panelCount = static_cast<qsizetype>(expectedTopPanelActions.size());
+    REQUIRE(tbActions.size() >= panelCount + 2);
+
+    const auto spacerIdx = tbActions.size() - panelCount - 2;
+    const auto separatorIdx = tbActions.size() - panelCount - 1;
+    CHECK(toolBar->widgetForAction(tbActions[spacerIdx]) == spacerWidget);
+    CHECK(tbActions[separatorIdx]->isSeparator());
+    for (qsizetype i = 0; i < panelCount; ++i)
+    {
+      CHECK(tbActions[separatorIdx + 1 + i] == expectedTopPanelActions[static_cast<size_t>(i)]);
+    }
+
+    // View > Sidebar still lists all sidebar docks
+    const auto allToggleActions = docks.sortedToggleActions();
+    CHECK(
+      findSidebarMenu(window)->actions()
+      == QList<QAction*>{allToggleActions.begin(), allToggleActions.end()});
+
+    // Dynamic alignment over the viewport's left edge when a wide left dock opens/closes
+    const auto* screen =
+      window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    REQUIRE(screen != nullptr);
+    const auto avail = screen->availableGeometry();
+    REQUIRE(avail.isValid());
+
+    const int targetWidth = std::min(1600, avail.width());
+    const int targetHeight = std::min(768, std::max(400, avail.height() - 60));
+    window.move(avail.topLeft());
+    window.resize(targetWidth, targetHeight);
+    showWithoutGlViews(window);
+
+    // Measure where the left toolbar items end before the viewport spacer
+    int leftContentRight = 0;
+    for (qsizetype i = 0; i < spacerIdx; ++i)
+    {
+      if (auto* w = toolBar->widgetForAction(tbActions[i]); w && w->isVisible())
+      {
+        leftContentRight = std::max(leftContentRight, w->geometry().right() + 1);
+      }
+    }
+
+    // With no left docks open, the spacer collapses to 0
+    CHECK(spacerWidget->width() == 0);
+
+    // Dock a wide panel on the left if the available screen is wide enough to leave room
+    // for left content + top panel buttons
+    if (window.width() >= leftContentRight + 220)
+    {
+      window.removeDockWidget(docks.map);
+      window.addDockWidget(Qt::LeftDockWidgetArea, docks.map);
+      docks.map->show();
+      const int wideLeftDockWidth =
+        std::min(leftContentRight + 80, window.width() - 200);
+      window.resizeDocks({docks.map}, {wideLeftDockWidth}, Qt::Horizontal);
+      QApplication::processEvents();
+      QApplication::processEvents();
+
+      const int widthWithLeftDock = window.width();
+      const int heightWithLeftDock = window.height();
+      CHECK(spacerWidget->width() > 0);
+
+      // Closing the left dock collapses the spacer cleanly without widening MapWindow
+      docks.map->close();
+      QApplication::processEvents();
+      QApplication::processEvents();
+
+      CHECK(spacerWidget->width() == 0);
+      CHECK(window.width() <= widthWithLeftDock);
+      CHECK(window.height() <= heightWithLeftDock);
+    }
   }
 
   SECTION("the inspector docks start tabbed on the right, the light editor hidden")

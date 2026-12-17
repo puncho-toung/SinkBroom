@@ -19,34 +19,81 @@
 
 #pragma once
 
+#include <QPoint>
 #include <QPointer>
+#include <QRect>
+#include <QString>
 #include <QToolBar>
 
+#include "base/NotifierConnection.h"
+#include "ui/ToolSidebarConfig.h"
+
+#include <cstddef>
+#include <filesystem>
+#include <optional>
 #include <vector>
 
 class QAction;
+class QDragEnterEvent;
+class QDragLeaveEvent;
+class QDragMoveEvent;
+class QDropEvent;
+class QEvent;
 class QPaintEvent;
+class QWidget;
 
 namespace tb::ui
 {
 
 /**
- * A strip of icon buttons at the left edge of the map window, one for each window that
- * the editor can open from it, sorted by their texts. Its last button, the expander,
- * collapses the strip to that one button and expands it again; the state is saved.
+ * A strip of icon buttons at the left edge of the map window, grouped into separated
+ * visual islands that can be rearranged via drag-and-drop or Preferences. Its bottom
+ * hosts a compact unobtrusive lock toggle (visible only while expanded) above the
+ * collapse/expand button.
  *
  * The entries are shared actions (a dock's toggle action is also in View > Sidebar), so
  * the strip never changes their visibility: collapsing removes them from the strip and
- * expanding inserts them again. The strip owns only its spacer and its expander.
+ * expanding inserts them again.
  */
 class ToolSidebar : public QToolBar
 {
   Q_OBJECT
 private:
-  std::vector<QPointer<QAction>> m_entries;
+  struct RegisteredEntry
+  {
+    QString id;
+    QPointer<QAction> action;
+  };
+
+  struct DropTarget
+  {
+    size_t islandIndex = 0u;
+    size_t entryIndex = 0u;
+    bool createNewIsland = false;
+    int indicatorY = 0;
+    QRect indicatorRect;
+  };
+
+  std::vector<RegisteredEntry> m_entries;
+  ToolSidebarLayoutConfig m_layout;
+  std::vector<QPointer<QAction>> m_islandGapActions;
+  std::vector<QPointer<QWidget>> m_filteredButtons;
+
   QAction* m_spacerAction = nullptr;
+  QAction* m_lockAction = nullptr;
+  QAction* m_lockWidgetAction = nullptr;
   QAction* m_expandAction = nullptr;
+
   bool m_expanded = false;
+  bool m_locked = false;
+  bool m_updatingPreferences = false;
+
+  QPoint m_dragPressPos;
+  QString m_dragEntryId;
+  QPointer<QWidget> m_dragButton;
+  std::optional<DropTarget> m_dropTarget;
+
+  NotifierConnection m_notifierConnection;
 
 public:
   explicit ToolSidebar(QWidget* parent = nullptr);
@@ -57,41 +104,95 @@ public:
    */
   QAction* expandAction() const;
 
+  /**
+   * Checkable action controlling whether drag-and-drop rearrangement is locked.
+   */
+  QAction* lockAction() const;
+
   bool expanded() const;
 
   /**
-   * Inserts the entries before the spacer and shows the spacer, or removes the entries
-   * and hides the spacer; saves the state and emits expandedChanged. Does nothing if the
-   * state does not change.
+   * Inserts the island entries and gaps before the spacer and shows the spacer and lock
+   * control, or removes them and hides the spacer and lock control; saves the state and
+   * emits expandedChanged. Does nothing if the state does not change.
    */
   void setExpanded(bool expanded);
 
+  bool locked() const;
+
   /**
-   * Adds the given action at its place in the order of toolSidebarEntryLess, after the
-   * entries that compare equal to it. The action is in the strip only while the strip
-   * is expanded. The action must not be an entry already.
+   * Locks or unlocks drag-and-drop rearrangement of entries; persists to
+   * Preferences::ToolSidebarLocked and emits lockedChanged.
+   */
+  void setLocked(bool locked);
+
+  /**
+   * Registers an action under the given stable entry ID and updates the island strip.
+   */
+  void addEntry(const QString& entryId, QAction* action);
+
+  /**
+   * Convenience overload that derives the entry ID from the action's label.
    */
   void addEntry(QAction* action);
 
   /**
-   * The entries that still exist, in sorted order.
+   * The live entries in their current island display order.
    */
   std::vector<QAction*> entries() const;
 
+  ToolSidebarLayoutConfig layoutConfig() const;
+
+  /**
+   * Reconciles `config` against registered entries, persists it to
+   * Preferences::ToolSidebarLayout, rebuilds the toolbar strip, and emits layoutChanged.
+   */
+  void setLayoutConfig(const ToolSidebarLayoutConfig& config);
+
+  /**
+   * Deterministic test helper that performs a drop of `entryId` at `localPos`.
+   * Returns false when locked, collapsed, or invalid.
+   */
+  bool performDropForTesting(const QString& entryId, const QPoint& localPos);
+
 signals:
   void expandedChanged(bool expanded);
+  void lockedChanged(bool locked);
+  void layoutChanged();
 
 protected:
   void paintEvent(QPaintEvent* event) override;
+  bool eventFilter(QObject* watched, QEvent* event) override;
+  void dragEnterEvent(QDragEnterEvent* event) override;
+  void dragMoveEvent(QDragMoveEvent* event) override;
+  void dragLeaveEvent(QDragLeaveEvent* event) override;
+  void dropEvent(QDropEvent* event) override;
 
 private:
   void applyExpanded(bool expanded);
+  void applyLocked(bool locked);
+  void rebuildStrip();
+  void clearIslandGaps();
+  void clearButtonEventFilters();
   void dropDeadEntries();
+  void onEntryDestroyed(const QString& entryId);
+
+  std::vector<QString> registeredIds() const;
+  QAction* findActionById(const QString& entryId) const;
+  QString findEntryIdForAction(const QAction* action) const;
+  bool hasEntry(const QString& entryId) const;
+
+  void reconcileLayoutFromPreferences();
+  void preferenceDidChange(const std::filesystem::path& path);
+
+  std::optional<DropTarget> computeDropTarget(const QPoint& localPos) const;
+  void applyDropTarget(const QString& entryId, const DropTarget& target);
+  void showEntryContextMenu(const QString& entryId, const QPoint& globalPos);
 };
 
 /**
- * The order of the tool sidebar's entries and of View > Sidebar: the actions' texts
- * without mnemonic ampersands, compared with QString::localeAwareCompare.
+ * The order of the tool sidebar's fallback entries and of View > Sidebar: the actions'
+ * texts without mnemonic ampersands, compared with QString::localeAwareCompare.
  */
 bool toolSidebarEntryLess(const QAction& lhs, const QAction& rhs);
 

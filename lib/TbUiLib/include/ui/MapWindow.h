@@ -110,6 +110,7 @@ class SignalDelayer;
 class SwitchableMapViewContainer;
 class Tool;
 class ToolSidebar;
+class ViewportAlignSpacer;
 
 class MapWindow : public QMainWindow
 {
@@ -137,6 +138,12 @@ private:
   QTimer* m_autosaveTimer = nullptr;
 
   QToolBar* m_toolBar = nullptr;
+  ViewportAlignSpacer* m_topToolbarViewportSpacer = nullptr;
+  QAction* m_topToolbarViewportSpacerAction = nullptr;
+  QAction* m_topToolbarViewportSeparator = nullptr;
+  std::vector<QAction*> m_topToolbarPanelActions;
+  bool m_updatingTopToolbarAlignment = false;
+  bool m_topToolbarAlignmentScheduled = false;
   ToolSidebar* m_toolSidebar = nullptr;
 
   SwitchableMapViewContainer* m_mapView = nullptr;
@@ -330,6 +337,8 @@ private: // tool bar
   void createToolSidebar();
   void updateToolBarWidgets();
   void updateDefaultToolAction();
+  void updateTopToolbarViewportAlignment();
+  void scheduleTopToolbarViewportAlignment();
 
 private: // status bar
   void createStatusBar();
