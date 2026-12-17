@@ -26,6 +26,7 @@
 #include <cmath>
 #include <cstddef>
 #include <limits>
+#include <utility>
 
 namespace tb::mdl
 {
@@ -250,12 +251,20 @@ public:
   }
 
   /** Adds the prism of the given polygon between bottom and top, if it is clean. */
-  void add(const Polygon& poly, const double bottom, const double top, const size_t step)
+  void add(
+    const Polygon& poly,
+    const double bottom,
+    const double top,
+    const size_t step,
+    const bool countDropped = true)
   {
     const auto height = top - bottom;
     if (poly.size() < 3 || height < StairMinFeature - 1e-9)
     {
-      ++m_result.dropped;
+      if (countDropped)
+      {
+        ++m_result.dropped;
+      }
       return;
     }
 
@@ -273,14 +282,20 @@ public:
 
     if (height < thinTol - 1e-9)
     {
-      ++m_result.dropped;
+      if (countDropped)
+      {
+        ++m_result.dropped;
+      }
       return;
     }
 
     const auto clean = cleanPolygon(poly, hullTol, chordTol, thinTol);
     if (clean.empty())
     {
-      ++m_result.dropped;
+      if (countDropped)
+      {
+        ++m_result.dropped;
+      }
       return;
     }
 
@@ -297,7 +312,94 @@ public:
     m_result.brushes.push_back(std::move(points));
     m_result.stepOfBrush.push_back(step);
   }
+
+  void addWall(
+    const Polygon& poly, const double bottom, const double top, const size_t wallStepIndex)
+  {
+    add(poly, bottom, top, wallStepIndex, false);
+  }
 };
+
+double enclosureWallThickness(const double span)
+{
+  if (span >= 128.0)
+  {
+    return 16.0;
+  }
+  if (span >= 32.0)
+  {
+    return 8.0;
+  }
+  if (span >= 16.0)
+  {
+    return 4.0;
+  }
+  if (span >= 4.0 * StairMinFeature)
+  {
+    return span * 0.25;
+  }
+  return 0.0;
+}
+
+Polygon rectPolygon(const vm::vec2d& min, const vm::vec2d& max)
+{
+  return Polygon{
+    min,
+    vm::vec2d{max.x(), min.y()},
+    max,
+    vm::vec2d{min.x(), max.y()},
+  };
+}
+
+void emitLinearEnclosureWalls(
+  Builder& builder,
+  const vm::bbox3d& bounds,
+  const size_t axis,
+  const size_t lateral,
+  const double wallT,
+  const size_t wallStepIndex)
+{
+  auto w1Min = vm::vec2d{};
+  auto w1Max = vm::vec2d{};
+  w1Min[axis] = bounds.min[axis];
+  w1Max[axis] = bounds.max[axis];
+  w1Min[lateral] = bounds.min[lateral];
+  w1Max[lateral] = bounds.min[lateral] + wallT;
+  builder.addWall(rectPolygon(w1Min, w1Max), bounds.min.z(), bounds.max.z(), wallStepIndex);
+
+  auto w2Min = vm::vec2d{};
+  auto w2Max = vm::vec2d{};
+  w2Min[axis] = bounds.min[axis];
+  w2Max[axis] = bounds.max[axis];
+  w2Min[lateral] = bounds.max[lateral] - wallT;
+  w2Max[lateral] = bounds.max[lateral];
+  builder.addWall(rectPolygon(w2Min, w2Max), bounds.min.z(), bounds.max.z(), wallStepIndex);
+}
+
+double rayEllipseExit(
+  const vm::vec2d& p,
+  const vm::vec2d& d,
+  const vm::vec2d& center,
+  const double halfX,
+  const double halfY)
+{
+  if (halfX <= 1e-9 || halfY <= 1e-9)
+  {
+    return 0.0;
+  }
+  const auto q = p - center;
+  const double invA2 = 1.0 / (halfX * halfX);
+  const double invB2 = 1.0 / (halfY * halfY);
+  const double a = d.x() * d.x() * invA2 + d.y() * d.y() * invB2;
+  const double b = 2.0 * (q.x() * d.x() * invA2 + q.y() * d.y() * invB2);
+  const double c = q.x() * q.x() * invA2 + q.y() * q.y() * invB2 - 1.0;
+  const double disc = b * b - 4.0 * a * c;
+  if (a <= 1e-12 || disc < 0.0)
+  {
+    return 0.0;
+  }
+  return std::max(0.0, (-b + std::sqrt(disc)) / (2.0 * a));
+}
 
 size_t stairAxis(const StairPlanDirection direction)
 {
@@ -407,14 +509,27 @@ StairShapeResult makeSquareStairs(
   }
 
   const auto axis = stairAxis(params.direction);
+  const auto lateral = 1u - axis;
   const auto positive = isPositive(params.direction);
   const auto treadDepth = bounds.size()[axis] / double(numSteps);
   const auto thickness = std::max(StairMinFeature, params.thickness);
+
+  const auto wallT =
+    params.enclosed ? enclosureWallThickness(bounds.size()[lateral]) : 0.0;
+  const auto buildEnclosure =
+    params.enclosed && wallT >= StairMinFeature
+    && (bounds.size()[lateral] - 2.0 * wallT) >= StairMinFeature;
+  const auto stepLatMin =
+    buildEnclosure ? (bounds.min[lateral] + wallT) : bounds.min[lateral];
+  const auto stepLatMax =
+    buildEnclosure ? (bounds.max[lateral] - wallT) : bounds.max[lateral];
 
   for (size_t i = 0; i < numSteps; ++i)
   {
     auto min = vm::vec2d{bounds.min.x(), bounds.min.y()};
     auto max = vm::vec2d{bounds.max.x(), bounds.max.y()};
+    min[lateral] = stepLatMin;
+    max[lateral] = stepLatMax;
     const auto top = stairStepTop(bounds, params.stepHeight, i);
     auto bottom = bounds.min.z();
 
@@ -453,8 +568,12 @@ StairShapeResult makeSquareStairs(
       }
     }
 
-    builder.add(
-      {min, vm::vec2d{max.x(), min.y()}, max, vm::vec2d{min.x(), max.y()}}, bottom, top, i);
+    builder.add(rectPolygon(min, max), bottom, top, i);
+  }
+
+  if (buildEnclosure)
+  {
+    emitLinearEnclosureWalls(builder, bounds, axis, lateral, wallT, numSteps);
   }
 
   return result;
@@ -488,15 +607,33 @@ StairShapeResult makeSpiralStairs(
 
   const auto rectMin = vm::vec2d{bounds.min.x(), bounds.min.y()};
   const auto rectMax = vm::vec2d{bounds.max.x(), bounds.max.y()};
-  const auto rect = Polygon{
-    rectMin,
-    vm::vec2d{rectMax.x(), rectMin.y()},
-    rectMax,
-    vm::vec2d{rectMin.x(), rectMax.y()}};
   const auto center = (rectMin + rectMax) / 2.0;
   const auto halfX = (rectMax.x() - rectMin.x()) / 2.0;
   const auto halfY = (rectMax.y() - rectMin.y()) / 2.0;
   const auto radius = std::min(halfX, halfY);
+
+  auto wallT = params.enclosed ? enclosureWallThickness(2.0 * radius) : 0.0;
+  bool buildEnclosure = false;
+  if (params.enclosed && wallT >= StairMinFeature)
+  {
+    const auto maxWallT = radius - std::max(0.0, params.innerRadius) - StairMinFeature;
+    if (maxWallT >= StairMinFeature)
+    {
+      wallT = std::min(wallT, maxWallT);
+      buildEnclosure = true;
+    }
+    else
+    {
+      wallT = 0.0;
+    }
+  }
+
+  const auto stepRectMin = buildEnclosure ? (rectMin + vm::vec2d{wallT, wallT}) : rectMin;
+  const auto stepRectMax = buildEnclosure ? (rectMax - vm::vec2d{wallT, wallT}) : rectMax;
+  const auto stepRect = rectPolygon(stepRectMin, stepRectMax);
+  const auto stepHalfX = buildEnclosure ? (halfX - wallT) : halfX;
+  const auto stepHalfY = buildEnclosure ? (halfY - wallT) : halfY;
+  const auto stepRadius = std::min(stepHalfX, stepHalfY);
 
   // one step covers at most a full turn
   const auto turn = std::clamp(
@@ -505,16 +642,20 @@ StairShapeResult makeSpiralStairs(
   const auto sign = params.clockwise ? -1.0 : 1.0;
   const auto startAngle = directionAngle(params.direction);
   const auto innerRadius =
-    std::clamp(params.innerRadius, 0.0, std::max(0.0, radius - StairMinFeature));
+    std::clamp(params.innerRadius, 0.0, std::max(0.0, stepRadius - StairMinFeature));
   const auto thickness = std::max(StairMinFeature, params.thickness);
 
-  const auto ellipsePoint = [&](const double angle) {
+  const auto ellipsePointWithRadii = [&](const double angle, const double rx, const double ry) {
     const auto d = unit(angle);
     const auto r =
-      1.0
-      / std::sqrt(
-        (d.x() * d.x()) / (halfX * halfX) + (d.y() * d.y()) / (halfY * halfY));
+      1.0 / std::sqrt((d.x() * d.x()) / (rx * rx) + (d.y() * d.y()) / (ry * ry));
     return center + d * r;
+  };
+  const auto stepEllipsePoint = [&](const double angle) {
+    return ellipsePointWithRadii(angle, stepHalfX, stepHalfY);
+  };
+  const auto outerEllipsePoint = [&](const double angle) {
+    return ellipsePointWithRadii(angle, halfX, halfY);
   };
 
   const auto emitWedges = [&](
@@ -536,7 +677,7 @@ StairShapeResult makeSpiralStairs(
       auto poly = Polygon{};
       if (params.shape == SpiralStepShape::BoxWedges)
       {
-        poly = clipHalfPlane(rect, vm::vec2d{-d0.y(), d0.x()}, cross2(d0, center));
+        poly = clipHalfPlane(stepRect, vm::vec2d{-d0.y(), d0.x()}, cross2(d0, center));
         poly = clipHalfPlane(poly, vm::vec2d{d1.y(), -d1.x()}, -cross2(d1, center));
         if (innerRadius > 0.0)
         {
@@ -553,13 +694,13 @@ StairShapeResult makeSpiralStairs(
         for (size_t s = 0; s <= numSegments; ++s)
         {
           poly.push_back(
-            ellipsePoint(b0 + (b1 - b0) * double(s) / double(numSegments)));
+            stepEllipsePoint(b0 + (b1 - b0) * double(s) / double(numSegments)));
         }
         if (innerRadius > 0.0)
         {
           poly.push_back(center + d1 * innerRadius);
         }
-        poly = clipToRect(poly, rectMin, rectMax);
+        poly = clipToRect(poly, stepRectMin, stepRectMax);
       }
       builder.add(poly, bottom, top, step);
     }
@@ -621,11 +762,17 @@ StairShapeResult makeSpiralStairs(
       const auto d = unit(mid);
       const auto n = vm::vec2d{-d.y(), d.x()};
       const auto halfWidth = std::min(
-        radius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0), radius / 2.0);
+        stepRadius * std::tan(std::min(delta, vm::Cd::half_pi()) / 2.0),
+        stepRadius / 2.0);
       const auto left = center + n * halfWidth;
       const auto right = center - n * halfWidth;
       const auto outer =
-        std::min(rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
+        buildEnclosure
+          ? std::min(
+              rayEllipseExit(left, d, center, stepHalfX, stepHalfY),
+              rayEllipseExit(right, d, center, stepHalfX, stepHalfY))
+          : std::min(
+              rayExit(left, d, rectMin, rectMax), rayExit(right, d, rectMin, rectMax));
       const auto inner = std::max(0.0, params.innerRadius);
       if (outer - inner < StairMinFeature)
       {
@@ -641,6 +788,219 @@ StairShapeResult makeSpiralStairs(
     }
 
     emitWedges(lo, hi, vm::Cd::half_pi(), bottom, top, i);
+  }
+
+  if (buildEnclosure)
+  {
+    const auto perimeterStrips = std::vector<Polygon>{
+      rectPolygon(rectMin, vm::vec2d{rectMax.x(), stepRectMin.y()}),
+      rectPolygon(vm::vec2d{rectMin.x(), stepRectMax.y()}, rectMax),
+      rectPolygon(
+        vm::vec2d{rectMin.x(), stepRectMin.y()},
+        vm::vec2d{stepRectMin.x(), stepRectMax.y()}),
+      rectPolygon(
+        vm::vec2d{stepRectMax.x(), stepRectMin.y()},
+        vm::vec2d{rectMax.x(), stepRectMax.y()}),
+    };
+
+    const auto emitWallSector =
+      [&](const double lo, const double hi, const double zBottom, const double zTop) {
+        if (hi <= lo + 1e-6 || zTop <= zBottom + StairMinFeature - 1e-9)
+        {
+          return;
+        }
+
+        if (params.shape == SpiralStepShape::BoxWedges)
+        {
+          const auto numPieces =
+            std::max(size_t{1}, size_t(std::ceil((hi - lo) / vm::Cd::half_pi() - 1e-9)));
+          for (size_t k = 0; k < numPieces; ++k)
+          {
+            const auto b0 = lo + (hi - lo) * double(k) / double(numPieces);
+            const auto b1 = lo + (hi - lo) * double(k + 1) / double(numPieces);
+            const auto d0 = unit(b0);
+            const auto d1 = unit(b1);
+            for (const auto& strip : perimeterStrips)
+            {
+              auto poly = clipHalfPlane(strip, vm::vec2d{-d0.y(), d0.x()}, cross2(d0, center));
+              poly = clipHalfPlane(poly, vm::vec2d{d1.y(), -d1.x()}, -cross2(d1, center));
+              if (poly.size() >= 3u)
+              {
+                builder.addWall(poly, zBottom, zTop, numSteps);
+              }
+            }
+          }
+          return;
+        }
+
+        auto maxWallChunk = vm::Cd::pi() / 12.0; // <= 15 degrees
+        const auto maxInnerR = std::max(stepHalfX, stepHalfY);
+        if (maxInnerR > 1e-6 && wallT > 1e-6)
+        {
+          while (
+            maxWallChunk > vm::Cd::pi() / 180.0
+            && maxInnerR * (1.0 / std::cos(maxWallChunk * 0.5) - 1.0) > 0.25 * wallT
+            && stepRadius * maxWallChunk > 2.0 * StairMinFeature)
+          {
+            maxWallChunk *= 0.5;
+          }
+        }
+
+        const auto numPieces =
+          std::max(size_t{1}, size_t(std::ceil((hi - lo) / maxWallChunk - 1e-9)));
+        for (size_t k = 0; k < numPieces; ++k)
+        {
+          const auto b0 = lo + (hi - lo) * double(k) / double(numPieces);
+          const auto b1 = lo + (hi - lo) * double(k + 1) / double(numPieces);
+          const auto d0 = unit(b0);
+          const auto d1 = unit(b1);
+
+          const auto t0 = std::atan2(stepHalfX * d0.y(), stepHalfY * d0.x());
+          const auto t1 = std::atan2(stepHalfX * d1.y(), stepHalfY * d1.x());
+          auto dt = t1 - t0;
+          while (dt <= 0.0)
+          {
+            dt += TwoPi;
+          }
+          while (dt > TwoPi)
+          {
+            dt -= TwoPi;
+          }
+          const auto secScale =
+            (dt < vm::Cd::pi() - 1e-6) ? (1.0 / std::cos(dt * 0.5)) : 1.0;
+
+          const auto rawI0 = stepEllipsePoint(b0);
+          const auto rawI1 = stepEllipsePoint(b1);
+          const auto o0 = outerEllipsePoint(b0);
+          const auto o1 = outerEllipsePoint(b1);
+
+          const auto clampInner = [&](const vm::vec2d& rawI, const vm::vec2d& outerPt) {
+            const auto scaled = center + (rawI - center) * secScale;
+            const auto outLen = vm::length(outerPt - center);
+            const auto inLen = vm::length(scaled - center);
+            if (inLen >= outLen - StairMinFeature)
+            {
+              return rawI;
+            }
+            return scaled;
+          };
+
+          const auto i0 = clampInner(rawI0, o0);
+          const auto i1 = clampInner(rawI1, o1);
+          builder.addWall({i0, o0, o1, i1}, zBottom, zTop, numSteps);
+        }
+      };
+
+    if (turn <= TwoPi + 1e-6)
+    {
+      // Case 1: Single turn or partial turn -> leave step 0 (entry) and step numSteps-1 (exit) open
+      if (numSteps >= 3u)
+      {
+        const auto a1 = startAngle + sign * delta;
+        const auto aEnd = startAngle + sign * delta * double(numSteps - 1u);
+        emitWallSector(
+          std::min(a1, aEnd), std::max(a1, aEnd), bounds.min.z(), bounds.max.z());
+      }
+    }
+    else
+    {
+      // Case 2: Multi-turn spiral -> wrap 360 deg with ground entry doorway and top exit opening
+      const auto sanitizedStepHeight = sanitizeStepHeight(params.stepHeight);
+      auto stepAbove0 = numSteps - 1u;
+      for (size_t j = 1u; j < numSteps; ++j)
+      {
+        if (sectorsOverlap(j, 0u, delta))
+        {
+          stepAbove0 = j;
+          break;
+        }
+      }
+      const auto entryDoorTop = std::clamp(
+        stairStepTop(bounds, params.stepHeight, stepAbove0) - sanitizedStepHeight,
+        bounds.min.z(),
+        bounds.max.z());
+      const auto exitFloor =
+        numSteps >= 2u ? stairStepTop(bounds, params.stepHeight, numSteps - 2u)
+                       : bounds.min.z();
+
+      const auto entrySpan = std::min(delta, TwoPi);
+      auto exitStart = std::fmod(turn - delta, TwoPi);
+      if (exitStart < 0.0)
+      {
+        exitStart += TwoPi;
+      }
+      const auto exitSpan = std::min(delta, TwoPi);
+
+      auto exitIntervals = std::vector<std::pair<double, double>>{};
+      if (exitStart + exitSpan <= TwoPi + 1e-9)
+      {
+        exitIntervals.emplace_back(exitStart, std::min(TwoPi, exitStart + exitSpan));
+      }
+      else
+      {
+        exitIntervals.emplace_back(exitStart, TwoPi);
+        exitIntervals.emplace_back(0.0, exitStart + exitSpan - TwoPi);
+      }
+
+      auto breaks = std::vector<double>{0.0, TwoPi, entrySpan};
+      for (const auto& [es, ee] : exitIntervals)
+      {
+        breaks.push_back(es);
+        breaks.push_back(ee);
+      }
+      std::sort(breaks.begin(), breaks.end());
+      auto uniqBreaks = std::vector<double>{};
+      for (const auto b : breaks)
+      {
+        if (uniqBreaks.empty() || b - uniqBreaks.back() > 1e-7)
+        {
+          uniqBreaks.push_back(b);
+        }
+      }
+
+      for (size_t bi = 0u; bi + 1u < uniqBreaks.size(); ++bi)
+      {
+        const auto u0 = uniqBreaks[bi];
+        const auto u1 = uniqBreaks[bi + 1u];
+        if (u1 - u0 <= 1e-6)
+        {
+          continue;
+        }
+        const auto uMid = 0.5 * (u0 + u1);
+        const bool inEntry = uMid < entrySpan;
+        bool inExit = false;
+        for (const auto& [es, ee] : exitIntervals)
+        {
+          if (uMid >= es && uMid <= ee)
+          {
+            inExit = true;
+            break;
+          }
+        }
+
+        const auto w0 = startAngle + sign * u0;
+        const auto w1 = startAngle + sign * u1;
+        const auto lo = std::min(w0, w1);
+        const auto hi = std::max(w0, w1);
+
+        if (!inEntry && !inExit)
+        {
+          emitWallSector(lo, hi, bounds.min.z(), bounds.max.z());
+        }
+        else if (inEntry && !inExit)
+        {
+          emitWallSector(lo, hi, entryDoorTop, bounds.max.z());
+        }
+        else if (!inEntry && inExit)
+        {
+          emitWallSector(lo, hi, bounds.min.z(), exitFloor);
+        }
+        else if (exitFloor > entryDoorTop + StairMinFeature)
+        {
+          emitWallSector(lo, hi, entryDoorTop, exitFloor);
+        }
+      }
+    }
   }
 
   return result;
@@ -664,8 +1024,18 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
   const auto risePositive = isPositive(params.direction);
   const auto tipsPositive = params.tipsTowardPositive;
 
+  const auto wallT =
+    params.enclosed ? enclosureWallThickness(bounds.size()[lateral]) : 0.0;
+  const auto buildEnclosure =
+    params.enclosed && wallT >= StairMinFeature
+    && (bounds.size()[lateral] - 2.0 * wallT) >= StairMinFeature;
+  const auto stepLatMin =
+    buildEnclosure ? (bounds.min[lateral] + wallT) : bounds.min[lateral];
+  const auto stepLatMax =
+    buildEnclosure ? (bounds.max[lateral] - wallT) : bounds.max[lateral];
+
   const auto length = bounds.size()[axis];
-  const auto width = bounds.size()[lateral];
+  const auto width = stepLatMax - stepLatMin;
   const auto halfWidth = width / 2.0;
 
   // the C may be at most so deep that every step keeps a tread of the minimum size
@@ -742,10 +1112,7 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
 
   const auto toPlan = [&](const double u, const double q) {
     auto p = vm::vec2d{};
-    p[lateral] = std::clamp(
-      bounds.min[lateral] + (u + 1.0) * halfWidth,
-      bounds.min[lateral],
-      bounds.max[lateral]);
+    p[lateral] = std::clamp(stepLatMin + (u + 1.0) * halfWidth, stepLatMin, stepLatMax);
     p[axis] = std::clamp(
       tipsPositive ? bounds.min[axis] + q : bounds.max[axis] - q,
       bounds.min[axis],
@@ -785,30 +1152,35 @@ StairShapeResult makeAlienStairs(const vm::bbox3d& bounds, const AlienStairParam
           s);
       }
     }
-
-    return result;
+  }
+  else
+  {
+    for (size_t k = 0; k < numSteps; ++k)
+    {
+      const auto step = risePositive == tipsPositive ? k : numSteps - 1 - k;
+      const auto top = stairStepTop(bounds, params.stepHeight, step);
+      const auto bottom = params.buildMode == StairBuildMode::Floating
+                            ? std::max(bounds.min.z(), top - thickness)
+                            : bounds.min.z();
+      const auto g0 = tread * double(k);
+      const auto g1 = k + 1 == numSteps ? length - depth : tread * double(k + 1);
+      for (size_t j = 0; j < numSegments; ++j)
+      {
+        builder.add(
+          {toPlan(cu[j], g0 + cf[j]),
+           toPlan(cu[j + 1], g0 + cf[j + 1]),
+           toPlan(cu[j + 1], g1 + cf[j + 1]),
+           toPlan(cu[j], g1 + cf[j])},
+          bottom,
+          top,
+          step);
+      }
+    }
   }
 
-  for (size_t k = 0; k < numSteps; ++k)
+  if (buildEnclosure)
   {
-    const auto step = risePositive == tipsPositive ? k : numSteps - 1 - k;
-    const auto top = stairStepTop(bounds, params.stepHeight, step);
-    const auto bottom = params.buildMode == StairBuildMode::Floating
-                          ? std::max(bounds.min.z(), top - thickness)
-                          : bounds.min.z();
-    const auto g0 = tread * double(k);
-    const auto g1 = k + 1 == numSteps ? length - depth : tread * double(k + 1);
-    for (size_t j = 0; j < numSegments; ++j)
-    {
-      builder.add(
-        {toPlan(cu[j], g0 + cf[j]),
-         toPlan(cu[j + 1], g0 + cf[j + 1]),
-         toPlan(cu[j + 1], g1 + cf[j + 1]),
-         toPlan(cu[j], g1 + cf[j])},
-        bottom,
-        top,
-        step);
-    }
+    emitLinearEnclosureWalls(builder, bounds, axis, lateral, wallT, numSteps);
   }
 
   return result;

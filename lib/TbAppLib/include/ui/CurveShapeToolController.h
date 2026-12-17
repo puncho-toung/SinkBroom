@@ -25,6 +25,7 @@
 
 #include "vm/vec.h"
 
+#include <cstddef>
 #include <memory>
 #include <optional>
 
@@ -37,6 +38,7 @@ class CurveShapeToolController2D : public ToolController
 private:
   CurveShapeTool& m_tool;
   std::optional<vm::vec3d> m_hoverPoint;
+  std::optional<size_t> m_hoveredPointIndex;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
   ScrollNotchAccumulator m_scrollAccumulator;
@@ -49,6 +51,7 @@ public:
   const Tool& tool() const override;
 
   const std::optional<vm::vec3d>& hoverPoint() const;
+  const std::optional<size_t>& hoveredPointIndex() const;
   bool hoveringStartPoint() const;
   bool shiftHoverBand() const;
 
@@ -77,6 +80,7 @@ private:
   CurveShapeTool& m_tool;
   std::optional<vm::vec3d> m_hoverPoint;
   std::optional<vm::vec3d> m_hoverNormal;
+  std::optional<size_t> m_hoveredPointIndex;
   bool m_hoverOnBrush = false;
   bool m_hoveringStartPoint = false;
   bool m_shiftHoverBand = false;
@@ -91,6 +95,7 @@ public:
 
   const std::optional<vm::vec3d>& hoverPoint() const;
   const std::optional<vm::vec3d>& hoverNormal() const;
+  const std::optional<size_t>& hoveredPointIndex() const;
   bool hoverOnBrush() const;
   bool hoveringStartPoint() const;
   bool shiftHoverBand() const;

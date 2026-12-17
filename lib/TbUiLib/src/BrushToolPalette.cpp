@@ -247,6 +247,26 @@ QWidget* makeInlinePair(QWidget* parent, QWidget* first, QWidget* second)
   return container;
 }
 
+void updateParamStackPagePolicies(QStackedWidget* paramStack)
+{
+  if (!paramStack)
+  {
+    return;
+  }
+
+  const int currentIdx = paramStack->currentIndex();
+  for (int i = 0; i < paramStack->count(); ++i)
+  {
+    if (auto* page = paramStack->widget(i))
+    {
+      const auto vPolicy =
+        (i == currentIdx) ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+      page->setSizePolicy(QSizePolicy::Preferred, vPolicy);
+    }
+  }
+  paramStack->updateGeometry();
+}
+
 int addLabeledRow(
   QFormLayout& form,
   QWidget* parent,
@@ -489,6 +509,13 @@ void BrushToolPalette::createGui()
     m_stairFloatingCheck->setToolTip(
       tr("Build each step as an independent floating slab of the specified thickness"));
 
+    m_stairEnclosedCheck = new QCheckBox{tr("Enclosed"), page};
+    m_stairEnclosedCheck->setObjectName("stairEnclosedCheckBox");
+    m_stairEnclosedCheck->setFocusPolicy(Qt::NoFocus);
+    m_stairEnclosedCheck->setToolTip(
+      tr("Add full-height solid side walls along the stair edges, leaving only the "
+         "bottom entry and top exit open"));
+
     addLabeledRow(*form, page, tr("Style"), m_stairStyleCombo, tr("Plan-view stair shape"));
     form->addRow(tr("Step Height"), m_stairStepHeightSpin);
     form->addRow(tr("Direction"), m_stairDirCombo);
@@ -499,7 +526,7 @@ void BrushToolPalette::createGui()
       m_stairStepLayoutCombo,
       tr("How solid stairs are decomposed into brushes (disabled when Free-Floating is "
          "checked)"));
-    form->addRow(m_stairFloatingCheck);
+    form->addRow(makeInlinePair(page, m_stairFloatingCheck, m_stairEnclosedCheck));
 
     m_stairThicknessSpin = new QDoubleSpinBox{page};
     m_stairThicknessSpin->setObjectName("stairThickness");
@@ -629,6 +656,11 @@ void BrushToolPalette::createGui()
     connect(
       m_stairFloatingCheck, &QCheckBox::toggled, this, [this](const bool floating) {
         m_tool.extensionManager().parameters().setStairFloating(floating);
+        emit requestMapViewFocus();
+      });
+    connect(
+      m_stairEnclosedCheck, &QCheckBox::toggled, this, [this](const bool enclosed) {
+        m_tool.extensionManager().parameters().setStairEnclosed(enclosed);
         emit requestMapViewFocus();
       });
     connect(
@@ -1381,6 +1413,8 @@ void BrushToolPalette::createGui()
     });
   }
 
+  updateParamStackPagePolicies(m_paramStack);
+
   m_groupCheck = new QCheckBox{tr("Group Multi-Brush Shapes"), this};
   m_groupCheck->setFocusPolicy(Qt::NoFocus);
   m_groupCheck->setToolTip(
@@ -1462,6 +1496,7 @@ void BrushToolPalette::syncFromTool()
   if (m_paramStack)
   {
     m_paramStack->setCurrentIndex(static_cast<int>(slot));
+    updateParamStackPagePolicies(m_paramStack);
   }
 
   const auto& params = m_tool.extensionManager().parameters();
@@ -1587,13 +1622,14 @@ void BrushToolPalette::syncFromTool()
 
   if (
     m_stairStepHeightSpin && m_stairDirCombo && m_stairStyleCombo
-    && m_stairStepLayoutCombo && m_stairFloatingCheck)
+    && m_stairStepLayoutCombo && m_stairFloatingCheck && m_stairEnclosedCheck)
   {
     const QSignalBlocker b1{m_stairStyleCombo};
     const QSignalBlocker b2{m_stairStepHeightSpin};
     const QSignalBlocker b3{m_stairDirCombo};
     const QSignalBlocker b4{m_stairStepLayoutCombo};
     const QSignalBlocker b5{m_stairFloatingCheck};
+    const QSignalBlocker bEnclosed{m_stairEnclosedCheck};
 
     const auto selectedStairStyle = params.stairStyle();
     const auto floating = params.stairFloating();
@@ -1612,6 +1648,7 @@ void BrushToolPalette::syncFromTool()
         ? tr("Rotated spiral blocks always build solid columns unless Free-Floating is enabled")
         : tr("Choose whether solid stairs are built as Horizontal Layers or Vertical Columns"));
     m_stairFloatingCheck->setChecked(floating);
+    m_stairEnclosedCheck->setChecked(params.stairEnclosed());
 
     if (m_stairForm)
     {

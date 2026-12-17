@@ -25,6 +25,7 @@
 #include "vm/vec.h"
 
 #include <cstddef>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -105,6 +106,12 @@ bool isCoplanarCurve(
   const std::vector<vm::vec3d>& points,
   const std::vector<vm::vec3d>& pointNormals,
   const vm::plane3d& plane);
+
+std::optional<vm::plane3d> findCoplanarCurvePlane(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const std::vector<std::optional<vm::vec3d>>& pointSeamNormals,
+  const vm::plane3d& referencePlane);
 
 CurveBandGeometry buildCurveBandGeometry(
   const std::vector<vm::vec3d>& points,

@@ -210,7 +210,11 @@ std::vector<mdl::Brush> createStairShapeBrushes(
       return mdl::makeSquareStairs(
         bounds,
         mdl::SquareStairParams{
-          parameters.stepHeight(), direction, buildMode, parameters.stairThickness()});
+          parameters.stepHeight(),
+          direction,
+          buildMode,
+          parameters.stairThickness(),
+          parameters.stairEnclosed()});
     case DrawShapeToolParameters::StairStyle::Spiral:
       return mdl::makeSpiralStairs(
         bounds,
@@ -222,7 +226,8 @@ std::vector<mdl::Brush> createStairShapeBrushes(
           toSpiralStepShape(parameters.spiralStepShape()),
           parameters.spiralInnerRadius(),
           buildMode,
-          parameters.stairThickness()});
+          parameters.stairThickness(),
+          parameters.stairEnclosed()});
     case DrawShapeToolParameters::StairStyle::Alien: {
       const auto axis = stairDirectionToAxis(parameters.stairDirection());
       return mdl::makeAlienStairs(
@@ -234,7 +239,8 @@ std::vector<mdl::Brush> createStairShapeBrushes(
           parameters.alienSegments(),
           parameters.stairDragDirection()[axis] > 0.5,
           buildMode,
-          parameters.stairThickness()});
+          parameters.stairThickness(),
+          parameters.stairEnclosed()});
     }
     }
     return mdl::StairShapeResult{};
@@ -543,7 +549,7 @@ Result<std::vector<mdl::Brush>> DrawShapeToolStairsExtension::createBrushes(
 
   if (
     stairStyle != DrawShapeToolParameters::StairStyle::Square
-    || parameters.stairFloating())
+    || parameters.stairFloating() || parameters.stairEnclosed())
   {
     return createStairShapeBrushes(
       builder, bounds, parameters, materialName, m_lastWarning);

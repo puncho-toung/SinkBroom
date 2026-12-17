@@ -81,6 +81,76 @@ bool convexCcwContains(const std::vector<vm::vec2d>& poly, const vm::vec2d& pt)
   return true;
 }
 
+std::optional<vm::vec3d> normalizeOptionalNormal(const std::optional<vm::vec3d>& normal)
+{
+  if (!normal)
+  {
+    return std::nullopt;
+  }
+  const double len = vm::length(*normal);
+  if (len <= EpsDistance)
+  {
+    return std::nullopt;
+  }
+  return *normal / len;
+}
+
+bool snapshotsEqual(
+  const CurveShapeTool::StateSnapshot& a, const CurveShapeTool::StateSnapshot& b)
+{
+  if (
+    a.closed != b.closed || std::abs(a.extrudeHeight - b.extrudeHeight) > EpsDistance
+    || a.plane.has_value() != b.plane.has_value() || a.points.size() != b.points.size()
+    || a.pointNormals.size() != b.pointNormals.size()
+    || a.pointSeamNormals.size() != b.pointSeamNormals.size())
+  {
+    return false;
+  }
+
+  if (a.plane && b.plane)
+  {
+    if (
+      vm::squared_distance(a.plane->normal, b.plane->normal) > EpsDistance * EpsDistance
+      || std::abs(a.plane->distance - b.plane->distance) > EpsDistance)
+    {
+      return false;
+    }
+  }
+
+  for (size_t i = 0u; i < a.points.size(); ++i)
+  {
+    if (vm::squared_distance(a.points[i], b.points[i]) > EpsDistance * EpsDistance)
+    {
+      return false;
+    }
+  }
+  for (size_t i = 0u; i < a.pointNormals.size(); ++i)
+  {
+    if (
+      vm::squared_distance(a.pointNormals[i], b.pointNormals[i])
+      > EpsDistance * EpsDistance)
+    {
+      return false;
+    }
+  }
+  for (size_t i = 0u; i < a.pointSeamNormals.size(); ++i)
+  {
+    if (a.pointSeamNormals[i].has_value() != b.pointSeamNormals[i].has_value())
+    {
+      return false;
+    }
+    if (
+      a.pointSeamNormals[i]
+      && vm::squared_distance(*a.pointSeamNormals[i], *b.pointSeamNormals[i])
+           > EpsDistance * EpsDistance)
+    {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 } // namespace
 
 CurveShapeTool::CurveShapeTool(MapDocument& document)
@@ -110,6 +180,8 @@ CurveShapeTool::CurveShapeTool(MapDocument& document)
       refreshViews();
     }
   });
+  m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
+    [this](const mdl::SelectionChange&) { refreshViews(); });
 }
 
 CurveShapeTool::~CurveShapeTool()
@@ -209,6 +281,11 @@ const std::vector<vm::vec3d>& CurveShapeTool::pointNormals() const
   return m_pointNormals;
 }
 
+const std::vector<std::optional<vm::vec3d>>& CurveShapeTool::pointSeamNormals() const
+{
+  return m_pointSeamNormals;
+}
+
 vm::vec3d CurveShapeTool::pointNormalAt(const size_t index) const
 {
   if (index < m_pointNormals.size())
@@ -224,6 +301,15 @@ vm::vec3d CurveShapeTool::pointNormalAt(const size_t index) const
     return vm::normalize(m_plane->normal);
   }
   return vm::vec3d{0.0, 0.0, 1.0};
+}
+
+std::optional<vm::vec3d> CurveShapeTool::pointSeamNormalAt(const size_t index) const
+{
+  if (index < m_pointSeamNormals.size())
+  {
+    return normalizeOptionalNormal(m_pointSeamNormals[index]);
+  }
+  return std::nullopt;
 }
 
 bool CurveShapeTool::isCoplanar() const
@@ -276,7 +362,9 @@ vm::vec3d CurveShapeTool::activeExtrudeDirection(
 
   if (m_isCoplanar && m_plane)
   {
-    return curveExtrudeDirection(CurveExtrudeOrientation::Orthogonal, m_plane->normal);
+    const auto& orthoNormal =
+      vm::length(m_band.frame.normal) > EpsDistance ? m_band.frame.normal : m_plane->normal;
+    return curveExtrudeDirection(CurveExtrudeOrientation::Orthogonal, orthoNormal);
   }
 
   if (nearPoint && !m_points.empty())
@@ -350,7 +438,8 @@ void CurveShapeTool::setFarClickHint(const bool hint)
 bool CurveShapeTool::addPoint(
   const vm::vec3d& point,
   const vm::plane3d& plane,
-  const std::optional<vm::vec3d> surfaceNormal)
+  const std::optional<vm::vec3d> surfaceNormal,
+  const std::optional<vm::vec3d> seamNormal)
 {
   if (m_closed)
   {
@@ -380,6 +469,7 @@ bool CurveShapeTool::addPoint(
                                    : vm::vec3d{0.0, 0.0, 1.0});
     m_points.push_back(point);
     m_pointNormals.push_back(unitNormal);
+    m_pointSeamNormals.push_back(normalizeOptionalNormal(seamNormal));
   }
   else
   {
@@ -389,12 +479,72 @@ bool CurveShapeTool::addPoint(
                               : vm::vec3d{0.0, 0.0, 1.0};
     m_points.push_back(coplanarPoint);
     m_pointNormals.push_back(unitNormal);
+    m_pointSeamNormals.push_back(std::nullopt);
   }
 
   m_needsExtrudeHint = false;
   m_farClickHint = false;
 
   pushUndoState(std::move(prev), "Add Curve Point");
+  rebuildGeometryAndPreview();
+  refreshViews();
+  return true;
+}
+
+bool CurveShapeTool::movePointPreview(
+  const size_t index,
+  const vm::vec3d& point,
+  const vm::plane3d& plane,
+  const std::optional<vm::vec3d> surfaceNormal,
+  const std::optional<vm::vec3d> seamNormal)
+{
+  if (index >= m_points.size() || isExtruded())
+  {
+    return false;
+  }
+
+  if (m_pointNormals.size() < m_points.size())
+  {
+    m_pointNormals.resize(m_points.size(), vm::vec3d{0.0, 0.0, 1.0});
+  }
+  if (m_pointSeamNormals.size() < m_points.size())
+  {
+    m_pointSeamNormals.resize(m_points.size(), std::nullopt);
+  }
+
+  if (surfaceNormal)
+  {
+    const double nLen = vm::length(*surfaceNormal);
+    const auto unitNormal = nLen > EpsDistance
+                              ? (*surfaceNormal / nLen)
+                              : (vm::length(plane.normal) > EpsDistance
+                                   ? vm::normalize(plane.normal)
+                                   : vm::vec3d{0.0, 0.0, 1.0});
+    m_points[index] = point;
+    m_pointNormals[index] = unitNormal;
+    m_pointSeamNormals[index] = normalizeOptionalNormal(seamNormal);
+    if (index == 0u && vm::length(plane.normal) > EpsDistance)
+    {
+      m_plane = plane;
+    }
+  }
+  else
+  {
+    if (!m_plane)
+    {
+      m_plane = plane;
+    }
+    const auto coplanarPoint = m_plane->project_point(point);
+    const auto unitNormal = vm::length(m_plane->normal) > EpsDistance
+                              ? vm::normalize(m_plane->normal)
+                              : vm::vec3d{0.0, 0.0, 1.0};
+    m_points[index] = coplanarPoint;
+    m_pointNormals[index] = unitNormal;
+    m_pointSeamNormals[index] = std::nullopt;
+  }
+
+  m_needsExtrudeHint = false;
+  m_farClickHint = false;
   rebuildGeometryAndPreview();
   refreshViews();
   return true;
@@ -462,9 +612,14 @@ bool CurveShapeTool::removeLastPoint()
   {
     m_pointNormals.pop_back();
   }
+  if (!m_pointSeamNormals.empty())
+  {
+    m_pointSeamNormals.pop_back();
+  }
   if (m_points.empty())
   {
     m_pointNormals.clear();
+    m_pointSeamNormals.clear();
     m_surfacePieces.clear();
     m_isCoplanar = true;
     m_plane.reset();
@@ -479,6 +634,105 @@ bool CurveShapeTool::removeLastPoint()
   return true;
 }
 
+bool CurveShapeTool::cancelStep()
+{
+  if (isExtruded() || hasBrushes())
+  {
+    m_extrudeHeight = 0.0;
+    m_needsExtrudeHint = false;
+    m_farClickHint = false;
+
+    bool historyChanged = !m_redoStack.empty();
+    m_redoStack.clear();
+    if (!m_undoStack.empty() && m_undoStack.back().name == "Extrude Curve")
+    {
+      m_undoStack.pop_back();
+      historyChanged = true;
+    }
+
+    rebuildPreviewBrushesOnly();
+    if (historyChanged)
+    {
+      undoStateDidChangeNotifier();
+    }
+    refreshViews();
+    return true;
+  }
+
+  if (m_closed)
+  {
+    m_closed = false;
+    m_needsExtrudeHint = false;
+    m_farClickHint = false;
+
+    bool historyChanged = !m_redoStack.empty();
+    m_redoStack.clear();
+    if (!m_undoStack.empty() && m_undoStack.back().name == "Close Curve")
+    {
+      m_undoStack.pop_back();
+      historyChanged = true;
+    }
+
+    rebuildGeometryAndPreview();
+    if (historyChanged)
+    {
+      undoStateDidChangeNotifier();
+    }
+    refreshViews();
+    return true;
+  }
+
+  if (!m_points.empty())
+  {
+    m_points.pop_back();
+    if (!m_pointNormals.empty())
+    {
+      m_pointNormals.pop_back();
+    }
+    if (!m_pointSeamNormals.empty())
+    {
+      m_pointSeamNormals.pop_back();
+    }
+    m_needsExtrudeHint = false;
+    m_farClickHint = false;
+
+    if (m_points.empty())
+    {
+      m_pointNormals.clear();
+      m_pointSeamNormals.clear();
+      m_plane.reset();
+      m_surfacePieces.clear();
+      m_band = CurveBandGeometry{};
+      m_isCoplanar = true;
+      m_extrudeHeight = 0.0;
+      m_builtBrushCount = 0u;
+      m_skippedBrushCount = 0u;
+      clearBrushes();
+      clearHistory();
+      refreshViews();
+      return true;
+    }
+
+    bool historyChanged = !m_redoStack.empty();
+    m_redoStack.clear();
+    if (!m_undoStack.empty() && m_undoStack.back().name == "Add Curve Point")
+    {
+      m_undoStack.pop_back();
+      historyChanged = true;
+    }
+
+    rebuildGeometryAndPreview();
+    if (historyChanged)
+    {
+      undoStateDidChangeNotifier();
+    }
+    refreshViews();
+    return true;
+  }
+
+  return false;
+}
+
 void CurveShapeTool::clearCurve()
 {
   if (
@@ -491,6 +745,7 @@ void CurveShapeTool::clearCurve()
   auto prev = currentSnapshot();
   m_points.clear();
   m_pointNormals.clear();
+  m_pointSeamNormals.clear();
   m_closed = false;
   m_plane.reset();
   m_extrudeHeight = 0.0;
@@ -505,6 +760,27 @@ void CurveShapeTool::clearCurve()
 
   pushUndoState(std::move(prev), "Clear Curve");
   refreshViews();
+}
+
+CurveShapeTool::StateSnapshot CurveShapeTool::captureSnapshot() const
+{
+  return currentSnapshot();
+}
+
+void CurveShapeTool::restoreSnapshot(const StateSnapshot& snapshot)
+{
+  applySnapshot(snapshot);
+  refreshViews();
+}
+
+void CurveShapeTool::commitSnapshotChange(
+  StateSnapshot previousState, std::string actionName)
+{
+  if (!snapshotsEqual(previousState, currentSnapshot()))
+  {
+    pushUndoState(std::move(previousState), std::move(actionName));
+    refreshViews();
+  }
 }
 
 void CurveShapeTool::setExtrudeHeightPreview(const double height)
@@ -779,13 +1055,19 @@ void CurveShapeTool::clearRedoHistory()
 
 CurveShapeTool::StateSnapshot CurveShapeTool::currentSnapshot() const
 {
-  return StateSnapshot{m_points, m_pointNormals, m_closed, m_plane, m_extrudeHeight};
+  return StateSnapshot{
+    m_points, m_pointNormals, m_pointSeamNormals, m_closed, m_plane, m_extrudeHeight};
 }
 
 void CurveShapeTool::applySnapshot(const StateSnapshot& snapshot)
 {
   m_points = snapshot.points;
   m_pointNormals = snapshot.pointNormals;
+  m_pointSeamNormals = snapshot.pointSeamNormals;
+  if (m_pointSeamNormals.size() < m_points.size())
+  {
+    m_pointSeamNormals.resize(m_points.size(), std::nullopt);
+  }
   m_closed = snapshot.closed;
   m_plane = snapshot.plane;
   m_extrudeHeight = snapshot.extrudeHeight;
@@ -814,16 +1096,52 @@ void CurveShapeTool::rebuildGeometryAndPreview()
     return;
   }
 
-  m_isCoplanar = isCoplanarCurve(m_points, m_pointNormals, *m_plane);
+  const auto commonPlane =
+    findCoplanarCurvePlane(m_points, m_pointNormals, m_pointSeamNormals, *m_plane);
+  m_isCoplanar = commonPlane.has_value();
   if (m_isCoplanar)
   {
     m_surfacePieces.clear();
-    m_band = buildCurveBandGeometry(m_points, m_closed, *m_plane, m_params, grid());
+    m_band = buildCurveBandGeometry(m_points, m_closed, *commonPlane, m_params, grid());
   }
   else
   {
+    const size_t n = m_points.size();
+    auto resolvedNormals = std::vector<vm::vec3d>{};
+    resolvedNormals.reserve(n);
+    for (size_t i = 0u; i < n; ++i)
+    {
+      const auto baseN = pointNormalAt(i);
+      const auto seamN = pointSeamNormalAt(i);
+      bool useSeam = false;
+      if (seamN)
+      {
+        const auto checkNeighbor = [&](const size_t nbIdx) {
+          const auto delta = m_points[nbIdx] - m_points[i];
+          const double len = vm::length(delta);
+          if (len > EpsDistance && std::abs(vm::dot(delta / len, baseN)) > 0.05)
+          {
+            useSeam = true;
+          }
+          if (vm::dot(pointNormalAt(nbIdx), baseN) < 0.999)
+          {
+            useSeam = true;
+          }
+        };
+        if (i > 0u || m_closed)
+        {
+          checkNeighbor((i + n - 1u) % n);
+        }
+        if (i + 1u < n || m_closed)
+        {
+          checkNeighbor((i + 1u) % n);
+        }
+      }
+      resolvedNormals.push_back(useSeam ? *seamN : baseN);
+    }
+
     m_surfacePieces =
-      buildSurfaceTrackedCurveRibbon(m_points, m_pointNormals, m_closed, m_params);
+      buildSurfaceTrackedCurveRibbon(m_points, resolvedNormals, m_closed, m_params);
     m_band = CurveBandGeometry{};
     m_band.frame = makeCurvePlaneFrame(*m_plane, m_points.front());
     m_band.polygons3D.reserve(m_surfacePieces.size());
@@ -960,6 +1278,7 @@ void CurveShapeTool::resetAllState()
 {
   m_points.clear();
   m_pointNormals.clear();
+  m_pointSeamNormals.clear();
   m_closed = false;
   m_plane.reset();
   m_extrudeHeight = 0.0;

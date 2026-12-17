@@ -39,16 +39,18 @@ class MapDocument;
 
 class CurveShapeTool : public CreateBrushesToolBase
 {
-private:
+public:
   struct StateSnapshot
   {
     std::vector<vm::vec3d> points;
     std::vector<vm::vec3d> pointNormals;
+    std::vector<std::optional<vm::vec3d>> pointSeamNormals;
     bool closed = false;
     std::optional<vm::plane3d> plane;
     double extrudeHeight = 0.0;
   };
 
+private:
   struct HistoryEntry
   {
     std::string name;
@@ -58,6 +60,7 @@ private:
   CurveShapeParameters m_params;
   std::vector<vm::vec3d> m_points;
   std::vector<vm::vec3d> m_pointNormals;
+  std::vector<std::optional<vm::vec3d>> m_pointSeamNormals;
   bool m_closed = false;
   std::optional<vm::plane3d> m_plane;
   double m_extrudeHeight = 0.0;
@@ -92,7 +95,9 @@ public:
 
   const std::vector<vm::vec3d>& points() const;
   const std::vector<vm::vec3d>& pointNormals() const;
+  const std::vector<std::optional<vm::vec3d>>& pointSeamNormals() const;
   vm::vec3d pointNormalAt(size_t index) const;
+  std::optional<vm::vec3d> pointSeamNormalAt(size_t index) const;
   bool isCoplanar() const;
   bool isBrushTrackingActive() const;
   bool closed() const;
@@ -112,11 +117,23 @@ public:
   bool addPoint(
     const vm::vec3d& point,
     const vm::plane3d& plane,
-    std::optional<vm::vec3d> surfaceNormal = std::nullopt);
+    std::optional<vm::vec3d> surfaceNormal = std::nullopt,
+    std::optional<vm::vec3d> seamNormal = std::nullopt);
+  bool movePointPreview(
+    size_t index,
+    const vm::vec3d& point,
+    const vm::plane3d& plane,
+    std::optional<vm::vec3d> surfaceNormal = std::nullopt,
+    std::optional<vm::vec3d> seamNormal = std::nullopt);
   bool closeCurve();
   bool resetExtrudeHeight();
   bool removeLastPoint();
+  bool cancelStep();
   void clearCurve();
+
+  StateSnapshot captureSnapshot() const;
+  void restoreSnapshot(const StateSnapshot& snapshot);
+  void commitSnapshotChange(StateSnapshot previousState, std::string actionName);
 
   void setExtrudeHeightPreview(double height);
   void commitExtrudeHeight(double previousHeight, double newHeight);

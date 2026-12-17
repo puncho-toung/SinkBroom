@@ -77,6 +77,7 @@ struct SquareStairParams
   StairPlanDirection direction = StairPlanDirection::PosX;
   StairBuildMode buildMode = StairBuildMode::HorizontalLayers;
   double thickness = 8.0; // height of each floating slab
+  bool enclosed = false;
 };
 
 struct FloatingStairParams
@@ -96,6 +97,7 @@ struct SpiralStairParams
   double innerRadius = 0.0;
   StairBuildMode buildMode = StairBuildMode::VerticalColumns;
   double thickness = 8.0; // height of each floating slab
+  bool enclosed = false;
 };
 
 struct AlienStairParams
@@ -107,6 +109,7 @@ struct AlienStairParams
   bool tipsTowardPositive = true; // the C's tips point toward + along the stair axis
   StairBuildMode buildMode = StairBuildMode::VerticalColumns;
   double thickness = 8.0; // height of each floating slab
+  bool enclosed = false;
 };
 
 /** The number of steps for the given box and step height, as the existing styles. */

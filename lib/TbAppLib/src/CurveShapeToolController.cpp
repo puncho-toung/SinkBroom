@@ -73,6 +73,7 @@ struct ResolvedPoint
   vm::vec3d point;
   vm::plane3d plane;
   std::optional<vm::vec3d> surfaceNormal;
+  std::optional<vm::vec3d> seamNormal;
   bool onBrush = false;
 };
 
@@ -149,13 +150,15 @@ std::optional<ResolvedPoint> resolvePoint2D(
   {
     const auto hitPt = vm::point_at_distance(inputState.pickRay(), *t);
     const auto snapped = tool.grid().snap(hitPt, plane);
-    return ResolvedPoint{snapped, plane, std::nullopt, false};
+    return ResolvedPoint{snapped, plane, std::nullopt, std::nullopt, false};
   }
   return std::nullopt;
 }
 
 Resolve3DResult resolvePoint3DBrushTracking(
-  const CurveShapeTool& tool, const InputState& inputState)
+  const CurveShapeTool& tool,
+  const InputState& inputState,
+  const std::optional<vm::plane3d>& fallbackEmptyPlane = std::nullopt)
 {
   using namespace mdl::HitFilters;
   const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
@@ -171,9 +174,10 @@ Resolve3DResult resolvePoint3DBrushTracking(
     const auto hitPt = hit.hitPoint();
     const auto snappedOnFace = grid.snap(hitPt, facePlane);
     const double worldTol = std::max(1.0, grid.actualSize() * 0.25);
+    const double maxScreenWorldDist = std::max(worldTol * 3.0, grid.actualSize() * 1.25);
     const double handleRadius = static_cast<double>(pref(Preferences::HandleRadius));
 
-    // 1. Check vertex snap first (world distance or screen-space handle pick)
+    // 1. Check vertex snap first (bounded world distance or screen-space handle pick)
     const mdl::BrushVertex* bestVertex = nullptr;
     double bestVertexDist = std::numeric_limits<double>::max();
     for (const auto* vertex : face.vertices())
@@ -185,7 +189,9 @@ Resolve3DResult resolvePoint3DBrushTracking(
       const bool screenHit = inputState.camera()
                                .pickPointHandle(inputState.pickRay(), pos, handleRadius)
                                .has_value();
-      if ((minWorldDist < worldTol || screenHit) && rawDist < bestVertexDist)
+      if (
+        (minWorldDist < worldTol || (screenHit && rawDist < maxScreenWorldDist))
+        && rawDist < bestVertexDist)
       {
         bestVertex = vertex;
         bestVertexDist = rawDist;
@@ -206,12 +212,7 @@ Resolve3DResult resolvePoint3DBrushTracking(
         vm::length(normalSum) > 1e-6 ? vm::normalize(normalSum) : faceNormal;
       const auto vertexPos = bestVertex->position();
       return Resolve3DResult{
-        ResolvedPoint{
-          vertexPos,
-          vm::plane3d{vertexPos, vertexNormal},
-          vertexNormal,
-          true},
-        false};
+        ResolvedPoint{vertexPos, facePlane, faceNormal, vertexNormal, true}, false};
     }
 
     // 2. Check edge snap
@@ -226,7 +227,10 @@ Resolve3DResult resolvePoint3DBrushTracking(
         inputState.camera()
           .pickLineSegmentHandle(inputState.pickRay(), seg, handleRadius)
           .has_value();
-      if ((distRes.distance < worldTol || screenHit) && distRes.distance < bestEdgeDist)
+      if (
+        (distRes.distance < worldTol
+         || (screenHit && distRes.distance < maxScreenWorldDist))
+        && distRes.distance < bestEdgeDist)
       {
         bestEdge = edge;
         bestEdgeDist = distRes.distance;
@@ -237,6 +241,8 @@ Resolve3DResult resolvePoint3DBrushTracking(
     if (bestEdge != nullptr)
     {
       const auto seg = bestEdge->segment();
+      const auto segVec = seg.end() - seg.start();
+      const double segLen = vm::length(segVec);
       auto edgePt = hitPt;
       if (grid.snap())
       {
@@ -246,21 +252,51 @@ Resolve3DResult resolvePoint3DBrushTracking(
         }
         else
         {
-          const auto segVec = seg.end() - seg.start();
-          const double segLen = vm::length(segVec);
           edgePt = segLen > 1e-6
-                     ? (seg.start() + bestEdgeProj * (segVec / segLen))
+                     ? (seg.start() + std::clamp(bestEdgeProj, 0.0, segLen) * (segVec / segLen))
                      : seg.start();
         }
       }
       else
       {
-        const auto segVec = seg.end() - seg.start();
-        const double segLen = vm::length(segVec);
         edgePt = segLen > 1e-6
-                   ? (seg.start() + bestEdgeProj * (segVec / segLen))
+                   ? (seg.start() + std::clamp(bestEdgeProj, 0.0, segLen) * (segVec / segLen))
                    : seg.start();
       }
+
+      if (segLen > 1e-6)
+      {
+        const auto segDir = segVec / segLen;
+        const double tProj = std::clamp(vm::dot(edgePt - seg.start(), segDir), 0.0, segLen);
+        if (tProj <= 1e-6)
+        {
+          edgePt = seg.start();
+        }
+        else if (tProj >= segLen - 1e-6)
+        {
+          edgePt = seg.end();
+        }
+        else
+        {
+          edgePt = seg.start() + tProj * segDir;
+          for (size_t axis = 0u; axis < 3u; ++axis)
+          {
+            if (std::abs(seg.start()[axis] - seg.end()[axis]) <= 1e-6)
+            {
+              edgePt[axis] = seg.start()[axis];
+            }
+            else
+            {
+              const double rounded = std::round(edgePt[axis]);
+              if (std::abs(edgePt[axis] - rounded) < 1e-9)
+              {
+                edgePt[axis] = rounded;
+              }
+            }
+          }
+        }
+      }
+
       auto normalSum = vm::vec3d::zero();
       const auto addEdgeFaceNormal = [&](const mdl::BrushFaceGeometry* faceGeom) {
         if (faceGeom)
@@ -283,15 +319,30 @@ Resolve3DResult resolvePoint3DBrushTracking(
       const auto edgeNormal =
         vm::length(normalSum) > 1e-6 ? vm::normalize(normalSum) : faceNormal;
       return Resolve3DResult{
-        ResolvedPoint{edgePt, vm::plane3d{edgePt, edgeNormal}, edgeNormal, true}, false};
+        ResolvedPoint{edgePt, facePlane, faceNormal, edgeNormal, true}, false};
     }
 
     // 3. Face interior
     return Resolve3DResult{
-      ResolvedPoint{snappedOnFace, facePlane, faceNormal, true}, false};
+      ResolvedPoint{snappedOnFace, facePlane, faceNormal, std::nullopt, true}, false};
   }
 
-  // Empty space fallback in brush-tracking mode
+  // Empty space fallback in brush-tracking mode (always uses a face plane, never a 45 deg seam)
+  if (fallbackEmptyPlane && vm::length(fallbackEmptyPlane->normal) > 1e-6)
+  {
+    const auto fbNormal = vm::normalize(fallbackEmptyPlane->normal);
+    const auto fbPlane = vm::plane3d{
+      fallbackEmptyPlane->distance / vm::length(fallbackEmptyPlane->normal), fbNormal};
+    if (const auto t = vm::intersect_ray_plane(inputState.pickRay(), fbPlane))
+    {
+      const auto hitPt = vm::point_at_distance(inputState.pickRay(), *t);
+      const auto snapped = tool.grid().snap(hitPt, fbPlane);
+      return Resolve3DResult{
+        ResolvedPoint{snapped, fbPlane, fbNormal, std::nullopt, false}, false};
+    }
+    return Resolve3DResult{std::nullopt, false};
+  }
+
   if (!tool.points().empty())
   {
     const auto lastNormal = tool.pointNormalAt(tool.points().size() - 1u);
@@ -300,7 +351,8 @@ Resolve3DResult resolvePoint3DBrushTracking(
     {
       const auto hitPt = vm::point_at_distance(inputState.pickRay(), *t);
       const auto snapped = tool.grid().snap(hitPt, lastPlane);
-      return Resolve3DResult{ResolvedPoint{snapped, lastPlane, lastNormal, false}, false};
+      return Resolve3DResult{
+        ResolvedPoint{snapped, lastPlane, lastNormal, std::nullopt, false}, false};
     }
     return Resolve3DResult{std::nullopt, false};
   }
@@ -319,7 +371,7 @@ Resolve3DResult resolvePoint3DBrushTracking(
     }
     const auto snapped = tool.grid().snap(hitPt, plane);
     return Resolve3DResult{
-      ResolvedPoint{snapped, plane, plane.normal, false}, false};
+      ResolvedPoint{snapped, plane, plane.normal, std::nullopt, false}, false};
   }
   return Resolve3DResult{std::nullopt, true};
 }
@@ -337,7 +389,8 @@ Resolve3DResult resolvePoint3D(const CurveShapeTool& tool, const InputState& inp
     {
       const auto hitPt = vm::point_at_distance(inputState.pickRay(), *t);
       const auto snapped = tool.grid().snap(hitPt, *lockedPlane);
-      return Resolve3DResult{ResolvedPoint{snapped, *lockedPlane, std::nullopt, false}, false};
+      return Resolve3DResult{
+        ResolvedPoint{snapped, *lockedPlane, std::nullopt, std::nullopt, false}, false};
     }
     return Resolve3DResult{std::nullopt, false};
   }
@@ -348,7 +401,8 @@ Resolve3DResult resolvePoint3D(const CurveShapeTool& tool, const InputState& inp
   {
     const auto plane = faceHandle->face().boundary();
     const auto snapped = tool.grid().snap(hit.hitPoint(), plane);
-    return Resolve3DResult{ResolvedPoint{snapped, plane, std::nullopt, false}, false};
+    return Resolve3DResult{
+      ResolvedPoint{snapped, plane, std::nullopt, std::nullopt, false}, false};
   }
 
   // Fallback horizontal plane when clicking empty space in 3D
@@ -365,9 +419,95 @@ Resolve3DResult resolvePoint3D(const CurveShapeTool& tool, const InputState& inp
       return Resolve3DResult{std::nullopt, true};
     }
     const auto snapped = tool.grid().snap(hitPt, plane);
-    return Resolve3DResult{ResolvedPoint{snapped, plane, std::nullopt, false}, false};
+    return Resolve3DResult{
+      ResolvedPoint{snapped, plane, std::nullopt, std::nullopt, false}, false};
   }
   return Resolve3DResult{std::nullopt, true};
+}
+
+Resolve3DResult resolvePoint3DForMove(
+  const CurveShapeTool& tool,
+  const InputState& inputState,
+  const size_t movingIndex,
+  const CurveShapeTool::StateSnapshot& initialSnapshot)
+{
+  if (isBrushTrackingActive(tool))
+  {
+    std::optional<vm::plane3d> fallbackPlane;
+    const auto planeForIndex = [&](const size_t idx) -> std::optional<vm::plane3d> {
+      if (idx < initialSnapshot.points.size() && idx < initialSnapshot.pointNormals.size())
+      {
+        const auto& n = initialSnapshot.pointNormals[idx];
+        if (vm::length(n) > 1e-6)
+        {
+          return vm::plane3d{initialSnapshot.points[idx], vm::normalize(n)};
+        }
+      }
+      return std::nullopt;
+    };
+
+    if (movingIndex > 0u)
+    {
+      fallbackPlane = planeForIndex(movingIndex - 1u);
+    }
+    if (!fallbackPlane && movingIndex + 1u < initialSnapshot.points.size())
+    {
+      fallbackPlane = planeForIndex(movingIndex + 1u);
+    }
+    if (!fallbackPlane)
+    {
+      fallbackPlane = initialSnapshot.plane;
+    }
+    if (!fallbackPlane)
+    {
+      fallbackPlane = planeForIndex(movingIndex);
+    }
+
+    return resolvePoint3DBrushTracking(tool, inputState, fallbackPlane);
+  }
+
+  const auto lockedPlane = tool.plane() ? tool.plane() : initialSnapshot.plane;
+  if (lockedPlane)
+  {
+    if (const auto t = vm::intersect_ray_plane(inputState.pickRay(), *lockedPlane))
+    {
+      const auto hitPt = vm::point_at_distance(inputState.pickRay(), *t);
+      const auto snapped = tool.grid().snap(hitPt, *lockedPlane);
+      return Resolve3DResult{
+        ResolvedPoint{snapped, *lockedPlane, std::nullopt, std::nullopt, false}, false};
+    }
+  }
+  return Resolve3DResult{std::nullopt, false};
+}
+
+std::optional<size_t> pickCurveVertex(
+  const CurveShapeTool& tool, const InputState& inputState)
+{
+  const auto& pts = tool.points();
+  if (pts.empty())
+  {
+    return std::nullopt;
+  }
+
+  const double handleRadius = static_cast<double>(pref(Preferences::HandleRadius));
+  const double pickRadius = handleRadius * 1.5;
+
+  double bestDist = std::numeric_limits<double>::max();
+  std::optional<size_t> bestIdx;
+  for (size_t i = 0u; i < pts.size(); ++i)
+  {
+    if (
+      const auto dist = inputState.camera().pickPointHandle(
+        inputState.pickRay(), pts[i], pickRadius))
+    {
+      if (*dist < bestDist)
+      {
+        bestDist = *dist;
+        bestIdx = i;
+      }
+    }
+  }
+  return bestIdx;
 }
 
 bool isClosingHit(
@@ -573,6 +713,98 @@ public:
   bool needsPickResult() const override { return false; }
 };
 
+class CurveMovePointTracker : public GestureTracker
+{
+private:
+  CurveShapeTool& m_tool;
+  size_t m_pointIndex;
+  bool m_is3D;
+  CurveShapeTool::StateSnapshot m_initialSnapshot;
+  ScrollNotchAccumulator m_scrollAccumulator;
+
+public:
+  CurveMovePointTracker(CurveShapeTool& tool, const size_t pointIndex, const bool is3D)
+    : m_tool{tool}
+    , m_pointIndex{pointIndex}
+    , m_is3D{is3D}
+    , m_initialSnapshot{tool.captureSnapshot()}
+  {
+  }
+
+  void mouseScroll(const InputState& inputState) override
+  {
+    applyCurveMouseScroll(m_tool, inputState, m_scrollAccumulator, true);
+  }
+
+  bool update(const InputState& inputState) override
+  {
+    if (m_pointIndex >= m_tool.points().size() || m_tool.isExtruded())
+    {
+      return false;
+    }
+
+    if (m_is3D)
+    {
+      if (
+        const auto res =
+          resolvePoint3DForMove(m_tool, inputState, m_pointIndex, m_initialSnapshot);
+        res.resolved)
+      {
+        m_tool.movePointPreview(
+          m_pointIndex,
+          res.resolved->point,
+          res.resolved->plane,
+          res.resolved->surfaceNormal,
+          res.resolved->seamNormal);
+      }
+    }
+    else
+    {
+      if (const auto resolved = resolvePoint2D(m_tool, inputState))
+      {
+        m_tool.movePointPreview(m_pointIndex, resolved->point, resolved->plane);
+      }
+    }
+
+    return true;
+  }
+
+  void end(const InputState&) override
+  {
+    if (
+      m_pointIndex >= m_tool.points().size()
+      || m_pointIndex >= m_initialSnapshot.points.size())
+    {
+      return;
+    }
+
+    const bool moved =
+      vm::distance(m_tool.points()[m_pointIndex], m_initialSnapshot.points[m_pointIndex])
+      > 1e-6;
+    const bool normalChanged =
+      m_pointIndex < m_initialSnapshot.pointNormals.size()
+      && vm::distance(
+           m_tool.pointNormalAt(m_pointIndex), m_initialSnapshot.pointNormals[m_pointIndex])
+           > 1e-6;
+    const auto curSeam = m_tool.pointSeamNormalAt(m_pointIndex);
+    const auto initSeam = m_pointIndex < m_initialSnapshot.pointSeamNormals.size()
+                            ? m_initialSnapshot.pointSeamNormals[m_pointIndex]
+                            : std::nullopt;
+    const bool seamChanged =
+      curSeam.has_value() != initSeam.has_value()
+      || (curSeam && initSeam && vm::distance(*curSeam, *initSeam) > 1e-6);
+
+    if (moved || normalChanged || seamChanged)
+    {
+      m_tool.commitSnapshotChange(std::move(m_initialSnapshot), "Move Curve Point");
+    }
+  }
+
+  void cancel() override { m_tool.restoreSnapshot(m_initialSnapshot); }
+
+  bool needsPickResult() const override { return m_is3D; }
+};
+
 bool cancelCurveTool(CurveShapeTool& tool, const bool isActive)
 {
   if (!isActive)
@@ -580,17 +812,7 @@ bool cancelCurveTool(CurveShapeTool& tool, const bool isActive)
     return false;
   }
 
-  if (tool.resetExtrudeHeight())
-  {
-    return true;
-  }
-
-  if (tool.removeLastPoint())
-  {
-    return true;
-  }
-
-  return false;
+  return tool.cancelStep();
 }
 
 void renderCurveTool(
@@ -598,6 +820,7 @@ void renderCurveTool(
   const InputState& inputState,
   const std::optional<vm::vec3d>& hoverPoint,
   const std::optional<vm::vec3d>& hoverNormal,
+  const std::optional<size_t>& hoveredPointIndex,
   const bool hoverOnBrush,
   const bool hoveringStartPoint,
   const bool shiftHoverBand,
@@ -699,7 +922,11 @@ void renderCurveTool(
     renderService.setForegroundColor(pref(Preferences::HandleColor));
     for (size_t i = 0u; i < points.size(); ++i)
     {
-      if (i == 0u && hoveringStartPoint && !tool.closed() && points.size() >= 3u)
+      const bool highlightStart =
+        (i == 0u && hoveringStartPoint && !tool.closed() && points.size() >= 3u);
+      const bool highlightHovered =
+        (!isExtruded && hoveredPointIndex && *hoveredPointIndex == i);
+      if (highlightStart || highlightHovered)
       {
         renderService.renderHandleHighlight(vm::vec3f{points[i]});
       }
@@ -758,8 +985,8 @@ void renderCurveTool(
     else
     {
       headsUp = fmt::format(
-        "Curve Shape{} ({} pts, {} pieces, W {:.1f}, {}, Extrude: {}) | Shift+Drag: "
-        "Extrude, Wheel: Width, Shift+Wheel: Axis",
+        "Curve Shape{} ({} pts, {} pieces, W {:.1f}, {}, Extrude: {}) | Drag pt: Move, "
+        "Shift+Drag: Extrude, Wheel: Width, Shift+Wheel: Axis",
         trackTag,
         points.size(),
         pieceCount,
@@ -830,6 +1057,11 @@ const std::optional<vm::vec3d>& CurveShapeToolController2D::hoverPoint() const
   return m_hoverPoint;
 }
 
+const std::optional<size_t>& CurveShapeToolController2D::hoveredPointIndex() const
+{
+  return m_hoveredPointIndex;
+}
+
 bool CurveShapeToolController2D::hoveringStartPoint() const
 {
   return m_hoveringStartPoint;
@@ -844,9 +1076,14 @@ void CurveShapeToolController2D::modifierKeyChange(const InputState& inputState)
 {
   const bool nextShiftHover =
     computeShiftHoverBand(m_tool, inputState, EdgePickRadiusScale2D);
-  if (nextShiftHover != m_shiftHoverBand)
+  const auto nextHoveredIdx =
+    (!m_tool.isExtruded() && !inputState.modifierKeysDown(ModifierKeys::Shift))
+      ? pickCurveVertex(m_tool, inputState)
+      : std::nullopt;
+  if (nextShiftHover != m_shiftHoverBand || nextHoveredIdx != m_hoveredPointIndex)
   {
     m_shiftHoverBand = nextShiftHover;
+    m_hoveredPointIndex = nextHoveredIdx;
     refreshViews();
   }
 }
@@ -864,14 +1101,19 @@ void CurveShapeToolController2D::mouseMove(const InputState& inputState)
     }
   }
 
+  const auto nextHoveredIdx =
+    (!m_tool.isExtruded() && !inputState.modifierKeysDown(ModifierKeys::Shift))
+      ? pickCurveVertex(m_tool, inputState)
+      : std::nullopt;
   const bool nextShiftHover =
     computeShiftHoverBand(m_tool, inputState, EdgePickRadiusScale2D);
 
   if (
-    nextHover != m_hoverPoint || nextHoverStart != m_hoveringStartPoint
-    || nextShiftHover != m_shiftHoverBand)
+    nextHover != m_hoverPoint || nextHoveredIdx != m_hoveredPointIndex
+    || nextHoverStart != m_hoveringStartPoint || nextShiftHover != m_shiftHoverBand)
   {
     m_hoverPoint = nextHover;
+    m_hoveredPointIndex = nextHoveredIdx;
     m_hoveringStartPoint = nextHoverStart;
     m_shiftHoverBand = nextShiftHover;
     refreshViews();
@@ -921,29 +1163,43 @@ bool CurveShapeToolController2D::mouseClick(const InputState& inputState)
 std::unique_ptr<GestureTracker> CurveShapeToolController2D::acceptMouseDrag(
   const InputState& inputState)
 {
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  {
+    return nullptr;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    if (m_tool.points().size() < 2u || !m_tool.plane().has_value())
+    {
+      return nullptr;
+    }
+
+    auto hitPt = m_tool.pickFlatBand(inputState.pickRay());
+    if (!hitPt)
+    {
+      hitPt = pickCurveEdge(m_tool, inputState, EdgePickRadiusScale2D);
+    }
+    if (!hitPt)
+    {
+      return nullptr;
+    }
+
+    return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
+  }
+
   if (
-    !inputState.mouseButtonsPressed(MouseButtons::Left)
-    || !inputState.modifierKeysPressed(ModifierKeys::Shift))
+    inputState.checkModifierKeys(
+      ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No)
+    && !m_tool.isExtruded())
   {
-    return nullptr;
+    if (const auto idx = pickCurveVertex(m_tool, inputState))
+    {
+      return std::make_unique<CurveMovePointTracker>(m_tool, *idx, false);
+    }
   }
 
-  if (m_tool.points().size() < 2u || !m_tool.plane().has_value())
-  {
-    return nullptr;
-  }
-
-  auto hitPt = m_tool.pickFlatBand(inputState.pickRay());
-  if (!hitPt)
-  {
-    hitPt = pickCurveEdge(m_tool, inputState, EdgePickRadiusScale2D);
-  }
-  if (!hitPt)
-  {
-    return nullptr;
-  }
-
-  return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
+  return nullptr;
 }
 
 void CurveShapeToolController2D::render(
@@ -956,6 +1212,7 @@ void CurveShapeToolController2D::render(
     inputState,
     m_hoverPoint,
     std::nullopt,
+    m_hoveredPointIndex,
     false,
     m_hoveringStartPoint,
     m_shiftHoverBand,
@@ -965,12 +1222,18 @@ void CurveShapeToolController2D::render(
 
 bool CurveShapeToolController2D::cancel()
 {
-  return cancelCurveTool(m_tool, toolActive());
+  if (cancelCurveTool(m_tool, toolActive()))
+  {
+    syncHoverStateFromTool();
+    return true;
+  }
+  return false;
 }
 
 void CurveShapeToolController2D::resetHoverState()
 {
   m_hoverPoint.reset();
+  m_hoveredPointIndex.reset();
   m_hoveringStartPoint = false;
   m_shiftHoverBand = false;
   m_scrollAccumulator.reset();
@@ -982,6 +1245,14 @@ void CurveShapeToolController2D::syncHoverStateFromTool()
   {
     resetHoverState();
     return;
+  }
+  if (m_tool.isExtruded())
+  {
+    m_hoveredPointIndex.reset();
+  }
+  else if (m_hoveredPointIndex && *m_hoveredPointIndex >= m_tool.points().size())
+  {
+    m_hoveredPointIndex.reset();
   }
   if (m_tool.closed())
   {
@@ -1029,6 +1300,11 @@ const std::optional<vm::vec3d>& CurveShapeToolController3D::hoverNormal() const
   return m_hoverNormal;
 }
 
+const std::optional<size_t>& CurveShapeToolController3D::hoveredPointIndex() const
+{
+  return m_hoveredPointIndex;
+}
+
 bool CurveShapeToolController3D::hoverOnBrush() const
 {
   return m_hoverOnBrush;
@@ -1048,9 +1324,14 @@ void CurveShapeToolController3D::modifierKeyChange(const InputState& inputState)
 {
   const bool nextShiftHover =
     computeShiftHoverBand(m_tool, inputState, EdgePickRadiusScale3D);
-  if (nextShiftHover != m_shiftHoverBand)
+  const auto nextHoveredIdx =
+    (!m_tool.isExtruded() && !inputState.modifierKeysDown(ModifierKeys::Shift))
+      ? pickCurveVertex(m_tool, inputState)
+      : std::nullopt;
+  if (nextShiftHover != m_shiftHoverBand || nextHoveredIdx != m_hoveredPointIndex)
   {
     m_shiftHoverBand = nextShiftHover;
+    m_hoveredPointIndex = nextHoveredIdx;
     refreshViews();
   }
 }
@@ -1072,16 +1353,21 @@ void CurveShapeToolController3D::mouseMove(const InputState& inputState)
     }
   }
 
+  const auto nextHoveredIdx =
+    (!m_tool.isExtruded() && !inputState.modifierKeysDown(ModifierKeys::Shift))
+      ? pickCurveVertex(m_tool, inputState)
+      : std::nullopt;
   const bool nextShiftHover =
     computeShiftHoverBand(m_tool, inputState, EdgePickRadiusScale3D);
 
   if (
     nextHover != m_hoverPoint || nextHoverNormal != m_hoverNormal
-    || nextHoverOnBrush != m_hoverOnBrush || nextHoverStart != m_hoveringStartPoint
-    || nextShiftHover != m_shiftHoverBand)
+    || nextHoveredIdx != m_hoveredPointIndex || nextHoverOnBrush != m_hoverOnBrush
+    || nextHoverStart != m_hoveringStartPoint || nextShiftHover != m_shiftHoverBand)
   {
     m_hoverPoint = nextHover;
     m_hoverNormal = nextHoverNormal;
+    m_hoveredPointIndex = nextHoveredIdx;
     m_hoverOnBrush = nextHoverOnBrush;
     m_hoveringStartPoint = nextHoverStart;
     m_shiftHoverBand = nextShiftHover;
@@ -1127,7 +1413,10 @@ bool CurveShapeToolController3D::mouseClick(const InputState& inputState)
       return m_tool.closeCurve();
     }
     return m_tool.addPoint(
-      res.resolved->point, res.resolved->plane, res.resolved->surfaceNormal);
+      res.resolved->point,
+      res.resolved->plane,
+      res.resolved->surfaceNormal,
+      res.resolved->seamNormal);
   }
   if (res.tooFarEmptySpace)
   {
@@ -1139,29 +1428,43 @@ bool CurveShapeToolController3D::mouseClick(const InputState& inputState)
 std::unique_ptr<GestureTracker> CurveShapeToolController3D::acceptMouseDrag(
   const InputState& inputState)
 {
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  {
+    return nullptr;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    if (m_tool.points().size() < 2u || !m_tool.plane().has_value())
+    {
+      return nullptr;
+    }
+
+    auto hitPt = m_tool.pickFlatBand(inputState.pickRay());
+    if (!hitPt)
+    {
+      hitPt = pickCurveEdge(m_tool, inputState, EdgePickRadiusScale3D);
+    }
+    if (!hitPt)
+    {
+      return nullptr;
+    }
+
+    return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
+  }
+
   if (
-    !inputState.mouseButtonsPressed(MouseButtons::Left)
-    || !inputState.modifierKeysPressed(ModifierKeys::Shift))
+    inputState.checkModifierKeys(
+      ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No)
+    && !m_tool.isExtruded())
   {
-    return nullptr;
+    if (const auto idx = pickCurveVertex(m_tool, inputState))
+    {
+      return std::make_unique<CurveMovePointTracker>(m_tool, *idx, true);
+    }
   }
 
-  if (m_tool.points().size() < 2u || !m_tool.plane().has_value())
-  {
-    return nullptr;
-  }
-
-  auto hitPt = m_tool.pickFlatBand(inputState.pickRay());
-  if (!hitPt)
-  {
-    hitPt = pickCurveEdge(m_tool, inputState, EdgePickRadiusScale3D);
-  }
-  if (!hitPt)
-  {
-    return nullptr;
-  }
-
-  return std::make_unique<CurveExtrudeTracker>(m_tool, inputState, *hitPt);
+  return nullptr;
 }
 
 void CurveShapeToolController3D::render(
@@ -1174,6 +1477,7 @@ void CurveShapeToolController3D::render(
     inputState,
     m_hoverPoint,
     m_hoverNormal,
+    m_hoveredPointIndex,
     m_hoverOnBrush,
     m_hoveringStartPoint,
     m_shiftHoverBand,
@@ -1183,13 +1487,19 @@ void CurveShapeToolController3D::render(
 
 bool CurveShapeToolController3D::cancel()
 {
-  return cancelCurveTool(m_tool, toolActive());
+  if (cancelCurveTool(m_tool, toolActive()))
+  {
+    syncHoverStateFromTool();
+    return true;
+  }
+  return false;
 }
 
 void CurveShapeToolController3D::resetHoverState()
 {
   m_hoverPoint.reset();
   m_hoverNormal.reset();
+  m_hoveredPointIndex.reset();
   m_hoverOnBrush = false;
   m_hoveringStartPoint = false;
   m_shiftHoverBand = false;
@@ -1202,6 +1512,14 @@ void CurveShapeToolController3D::syncHoverStateFromTool()
   {
     resetHoverState();
     return;
+  }
+  if (m_tool.isExtruded())
+  {
+    m_hoveredPointIndex.reset();
+  }
+  else if (m_hoveredPointIndex && *m_hoveredPointIndex >= m_tool.points().size())
+  {
+    m_hoveredPointIndex.reset();
   }
   if (m_tool.closed())
   {

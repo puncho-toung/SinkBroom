@@ -1215,6 +1215,148 @@ bool isCoplanarCurve(
   return true;
 }
 
+std::optional<vm::plane3d> findCoplanarCurvePlane(
+  const std::vector<vm::vec3d>& points,
+  const std::vector<vm::vec3d>& pointNormals,
+  const std::vector<std::optional<vm::vec3d>>& pointSeamNormals,
+  const vm::plane3d& referencePlane)
+{
+  if (points.empty())
+  {
+    return referencePlane;
+  }
+
+  const auto unitOrFallback = [](const vm::vec3d& n) {
+    const double len = vm::length(n);
+    return len > EpsZero ? (n / len) : vm::vec3d{0.0, 0.0, 1.0};
+  };
+
+  const auto isValidCommonPlane = [&](const vm::plane3d& candidate) {
+    const double cLen = vm::length(candidate.normal);
+    if (cLen <= EpsZero)
+    {
+      return false;
+    }
+    const auto cNorm = candidate.normal / cLen;
+    const auto unitPlane = vm::plane3d{candidate.distance / cLen, cNorm};
+
+    for (size_t i = 0u; i < points.size(); ++i)
+    {
+      if (std::abs(unitPlane.point_distance(points[i])) > EpsPoint)
+      {
+        return false;
+      }
+
+      const bool hasSeam = i < pointSeamNormals.size() && pointSeamNormals[i].has_value();
+      if (i < pointNormals.size() && vm::length(pointNormals[i]) > EpsZero)
+      {
+        const auto ptNorm = vm::normalize(pointNormals[i]);
+        if (vm::dot(ptNorm, cNorm) <= 1.0 - EpsPoint && !hasSeam)
+        {
+          return false;
+        }
+      }
+    }
+    return true;
+  };
+
+  // 1. Try reference plane first
+  if (vm::length(referencePlane.normal) > EpsZero)
+  {
+    const auto refNorm = vm::normalize(referencePlane.normal);
+    const auto normRef =
+      vm::plane3d{referencePlane.distance / vm::length(referencePlane.normal), refNorm};
+    if (isValidCommonPlane(normRef))
+    {
+      return normRef;
+    }
+  }
+
+  // 2. Try each unique point face normal anchored at its point
+  auto testedNormals = std::vector<vm::vec3d>{};
+  if (vm::length(referencePlane.normal) > EpsZero)
+  {
+    testedNormals.push_back(vm::normalize(referencePlane.normal));
+  }
+  for (size_t i = 0u; i < points.size() && i < pointNormals.size(); ++i)
+  {
+    if (vm::length(pointNormals[i]) <= EpsZero)
+    {
+      continue;
+    }
+    const auto n = vm::normalize(pointNormals[i]);
+    bool alreadyTested = false;
+    for (const auto& prevN : testedNormals)
+    {
+      if (vm::dot(n, prevN) > 1.0 - EpsPoint)
+      {
+        alreadyTested = true;
+        break;
+      }
+    }
+    if (alreadyTested)
+    {
+      continue;
+    }
+    testedNormals.push_back(n);
+    const auto candidate = vm::plane3d{points[i], n};
+    if (isValidCommonPlane(candidate))
+    {
+      return candidate;
+    }
+  }
+
+  // 3. If >= 3 points, try plane through first non-collinear triple oriented with avg normal
+  if (points.size() >= 3u)
+  {
+    auto avgNormal = vm::vec3d::zero();
+    for (const auto& n : pointNormals)
+    {
+      if (vm::length(n) > EpsZero)
+      {
+        avgNormal = avgNormal + vm::normalize(n);
+      }
+    }
+    const auto orientRef = vm::length(avgNormal) > EpsZero
+                             ? vm::normalize(avgNormal)
+                             : unitOrFallback(referencePlane.normal);
+
+    for (size_t i = 0u; i < points.size(); ++i)
+    {
+      for (size_t j = i + 1u; j < points.size(); ++j)
+      {
+        const auto e1 = points[j] - points[i];
+        if (vm::length(e1) <= EpsPoint)
+        {
+          continue;
+        }
+        for (size_t k = j + 1u; k < points.size(); ++k)
+        {
+          const auto e2 = points[k] - points[i];
+          const auto cr = vm::cross(e1, e2);
+          const double crLen = vm::length(cr);
+          if (crLen > 1e-4)
+          {
+            auto triN = cr / crLen;
+            if (vm::dot(triN, orientRef) < 0.0)
+            {
+              triN = -triN;
+            }
+            const auto candidate = vm::plane3d{points[i], triN};
+            if (isValidCommonPlane(candidate))
+            {
+              return candidate;
+            }
+            return std::nullopt;
+          }
+        }
+      }
+    }
+  }
+
+  return std::nullopt;
+}
+
 namespace
 {
 
@@ -1274,6 +1416,48 @@ double tetrahedronVolume(
   return std::abs(vm::dot(vm::cross(p1 - p0, p2 - p0), p3 - p0)) / 6.0;
 }
 
+double triangleArea3D(const vm::vec3d& a, const vm::vec3d& b, const vm::vec3d& c)
+{
+  return 0.5 * vm::length(vm::cross(b - a, c - a));
+}
+
+double triangleMinAltitude3D(const vm::vec3d& a, const vm::vec3d& b, const vm::vec3d& c)
+{
+  const double area = triangleArea3D(a, b, c);
+  const double maxEdge = std::max(
+    vm::distance(a, b), std::max(vm::distance(b, c), vm::distance(c, a)));
+  return maxEdge > EpsZero ? (2.0 * area / maxEdge) : 0.0;
+}
+
+bool isValidRibbonQuad(const std::vector<vm::vec3d>& verts)
+{
+  if (verts.size() != 4u)
+  {
+    return false;
+  }
+  const auto rawN = polygonNewellNormal(verts);
+  const double nLen = vm::length(rawN);
+  if (nLen < 0.5)
+  {
+    return false;
+  }
+  const auto polyN = rawN / nLen;
+  for (size_t i = 0u; i < 4u; ++i)
+  {
+    const auto e0 = verts[(i + 1u) % 4u] - verts[i];
+    const auto e1 = verts[(i + 2u) % 4u] - verts[(i + 1u) % 4u];
+    if (vm::length(e0) <= EpsZero || vm::length(e1) <= EpsZero)
+    {
+      return false;
+    }
+    if (vm::dot(vm::cross(e0, e1), polyN) <= 0.0)
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
 } // namespace
 
 std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
@@ -1289,10 +1473,10 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
   }
 
   // Deduplicate consecutive near-identical points while preserving their normals
-  auto cleanPts = std::vector<vm::vec3d>{};
-  auto cleanNorms = std::vector<vm::vec3d>{};
-  cleanPts.reserve(points.size());
-  cleanNorms.reserve(points.size());
+  auto dedupPts = std::vector<vm::vec3d>{};
+  auto dedupNorms = std::vector<vm::vec3d>{};
+  dedupPts.reserve(points.size());
+  dedupNorms.reserve(points.size());
   const double epsPtSq = EpsPoint * EpsPoint;
 
   for (size_t i = 0u; i < points.size(); ++i)
@@ -1304,21 +1488,117 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     const auto n = (i < pointNormals.size() && vm::is_finite(pointNormals[i]))
                      ? safeUnitNormal(pointNormals[i])
                      : vm::vec3d{0.0, 0.0, 1.0};
-    if (cleanPts.empty() || vm::squared_distance(cleanPts.back(), points[i]) >= epsPtSq)
+    if (dedupPts.empty() || vm::squared_distance(dedupPts.back(), points[i]) >= epsPtSq)
     {
-      cleanPts.push_back(points[i]);
-      cleanNorms.push_back(n);
+      dedupPts.push_back(points[i]);
+      dedupNorms.push_back(n);
     }
   }
 
   if (closed)
   {
     while (
-      cleanPts.size() >= 2u
-      && vm::squared_distance(cleanPts.back(), cleanPts.front()) < epsPtSq)
+      dedupPts.size() >= 2u
+      && vm::squared_distance(dedupPts.back(), dedupPts.front()) < epsPtSq)
+    {
+      dedupPts.pop_back();
+      dedupNorms.pop_back();
+    }
+  }
+
+  if (dedupPts.size() < 2u)
+  {
+    return pieces;
+  }
+
+  // Collapse consecutive micro-segments while preserving start/end endpoints & loop topology
+  const double minSegmentLen = std::clamp(params.width * 0.05, 0.5, 2.0);
+  auto cleanPts = std::vector<vm::vec3d>{};
+  auto cleanNorms = std::vector<vm::vec3d>{};
+  cleanPts.reserve(dedupPts.size());
+  cleanNorms.reserve(dedupNorms.size());
+
+  cleanPts.push_back(dedupPts.front());
+  cleanNorms.push_back(dedupNorms.front());
+
+  if (closed)
+  {
+    for (size_t i = 1u; i < dedupPts.size(); ++i)
+    {
+      if (vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
+      {
+        cleanPts.push_back(dedupPts[i]);
+        cleanNorms.push_back(dedupNorms[i]);
+      }
+    }
+    while (
+      cleanPts.size() > 3u
+      && vm::distance(cleanPts.back(), cleanPts.front()) < minSegmentLen)
     {
       cleanPts.pop_back();
       cleanNorms.pop_back();
+    }
+  }
+  else
+  {
+    for (size_t i = 1u; i + 1u < dedupPts.size(); ++i)
+    {
+      if (vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
+      {
+        cleanPts.push_back(dedupPts[i]);
+        cleanNorms.push_back(dedupNorms[i]);
+      }
+    }
+    if (cleanPts.size() >= 2u && vm::distance(cleanPts.back(), dedupPts.back()) < minSegmentLen)
+    {
+      cleanPts.back() = dedupPts.back();
+      cleanNorms.back() = dedupNorms.back();
+    }
+    else if (vm::squared_distance(cleanPts.back(), dedupPts.back()) >= epsPtSq)
+    {
+      cleanPts.push_back(dedupPts.back());
+      cleanNorms.push_back(dedupNorms.back());
+    }
+  }
+
+  // Collapse near-collinear jitter points on the same flat surface
+  bool removedJitter = true;
+  while (removedJitter && cleanPts.size() >= (closed ? 4u : 3u))
+  {
+    removedJitter = false;
+    const size_t n = cleanPts.size();
+    const size_t startIdx = closed ? 0u : 1u;
+    const size_t endIdx = closed ? n : (n - 1u);
+    for (size_t i = startIdx; i < endIdx; ++i)
+    {
+      const size_t prevIdx = (i + n - 1u) % n;
+      const size_t nextIdx = (i + 1u) % n;
+      const auto dIn = cleanPts[i] - cleanPts[prevIdx];
+      const auto dOut = cleanPts[nextIdx] - cleanPts[i];
+      const double lenIn = vm::length(dIn);
+      const double lenOut = vm::length(dOut);
+      if (lenIn <= EpsZero || lenOut <= EpsZero)
+      {
+        cleanPts.erase(cleanPts.begin() + static_cast<std::ptrdiff_t>(i));
+        cleanNorms.erase(cleanNorms.begin() + static_cast<std::ptrdiff_t>(i));
+        removedJitter = true;
+        break;
+      }
+      const auto tIn = dIn / lenIn;
+      const auto tOut = dOut / lenOut;
+      const auto& nPrev = cleanNorms[prevIdx];
+      const auto& nCurr = cleanNorms[i];
+      const auto& nNext = cleanNorms[nextIdx];
+      if (
+        vm::dot(tIn, tOut) > 0.9994 && vm::dot(nPrev, nCurr) > 0.9994
+        && vm::dot(nCurr, nNext) > 0.9994 && std::abs(vm::dot(tIn, nCurr)) < 0.05
+        && std::abs(vm::dot(tOut, nCurr)) < 0.05)
+      {
+        cleanPts.erase(cleanPts.begin() + static_cast<std::ptrdiff_t>(i));
+        cleanNorms.erase(cleanNorms.begin() + static_cast<std::ptrdiff_t>(i));
+        removedJitter = true;
+        break;
+      }
     }
   }
 
@@ -1485,13 +1765,29 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     const auto aPt = seg.a + seg.uStart * seg.t;
     const auto bPt = seg.b - seg.uEnd * seg.t;
 
-    auto piece = CurveSurfacePiece{};
-    piece.baseVertices = {
+    auto quadVerts = std::vector<vm::vec3d>{
       aPt - seg.halfStart,
       bPt - seg.halfEnd,
       bPt + seg.halfEnd,
       aPt + seg.halfStart,
     };
+    if (!isValidRibbonQuad(quadVerts))
+    {
+      // Miter may have folded or crossed a short segment: clamp back to un-mitered ribbon
+      quadVerts = {
+        aPt - seg.sideStart * r,
+        bPt - seg.sideEnd * r,
+        bPt + seg.sideEnd * r,
+        aPt + seg.sideStart * r,
+      };
+      if (!isValidRibbonQuad(quadVerts))
+      {
+        continue;
+      }
+    }
+
+    auto piece = CurveSurfacePiece{};
+    piece.baseVertices = std::move(quadVerts);
     piece.vertexNormals = {
       seg.nStart,
       seg.nEnd,
@@ -1556,6 +1852,11 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
           joint.innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
       }
       fanVerts.push_back(joint.outerStart);
+    }
+
+    if (vm::length(polygonNewellNormal(fanVerts)) < 0.5)
+    {
+      continue;
     }
 
     auto piece = CurveSurfacePiece{};
@@ -1680,10 +1981,25 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
       return isPlanarConvexPolygon(std::vector<vm::vec3d>{p0, p1, p2, p3}, planeTol);
     };
 
-    constexpr double PlanarityTol = 1e-2;
+    auto minExtentPt = piece.baseVertices[0];
+    auto maxExtentPt = piece.baseVertices[0];
+    for (size_t i = 0u; i < n; ++i)
+    {
+      for (size_t axis = 0u; axis < 3u; ++axis)
+      {
+        minExtentPt[axis] =
+          std::min(minExtentPt[axis], std::min(piece.baseVertices[i][axis], topVertices[i][axis]));
+        maxExtentPt[axis] =
+          std::max(maxExtentPt[axis], std::max(piece.baseVertices[i][axis], topVertices[i][axis]));
+      }
+    }
+    const double pieceMaxExtent = vm::length(maxExtentPt - minExtentPt);
+    const double planarityTol = std::clamp(1e-3 * pieceMaxExtent, 0.05, 0.5);
+    const double minSliverAlt = std::min(0.5, 0.25 * std::abs(extrudeHeight));
+
     bool canUseSingleHull =
-      isPlanarConvexPolygon(piece.baseVertices, PlanarityTol)
-      && isPlanarConvexPolygon(topVertices, PlanarityTol);
+      isPlanarConvexPolygon(piece.baseVertices, planarityTol)
+      && isPlanarConvexPolygon(topVertices, planarityTol);
     if (canUseSingleHull)
     {
       for (size_t i = 0u; i < n; ++i)
@@ -1694,7 +2010,7 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
               piece.baseVertices[next],
               topVertices[next],
               topVertices[i],
-              PlanarityTol))
+              planarityTol))
         {
           canUseSingleHull = false;
           break;
@@ -1721,35 +2037,80 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
     }
 
     // Fallback for twisted/non-planar 3D segments: split into triangular prisms / tetrahedra
-    size_t subBuilt = 0u;
-    for (size_t j = 1u; j + 1u < n; ++j)
-    {
-      const auto& b0 = piece.baseVertices[0];
-      const auto& b1 = piece.baseVertices[j];
-      const auto& b2 = piece.baseVertices[j + 1u];
-      const auto& t0 = topVertices[0];
-      const auto& t1 = topVertices[j];
-      const auto& t2 = topVertices[j + 1u];
+    const auto isValidPlanarPrism =
+      [&](const size_t i0, const size_t i1, const size_t i2) {
+        const auto& b0 = piece.baseVertices[i0];
+        const auto& b1 = piece.baseVertices[i1];
+        const auto& b2 = piece.baseVertices[i2];
+        const auto& t0 = topVertices[i0];
+        const auto& t1 = topVertices[i1];
+        const auto& t2 = topVertices[i2];
 
-      const bool prismSidesPlanar =
-        isPlanarConvexQuad(b0, b1, t1, t0, PlanarityTol)
-        && isPlanarConvexQuad(b1, b2, t2, t1, PlanarityTol)
-        && isPlanarConvexQuad(b2, b0, t0, t2, PlanarityTol);
-      if (prismSidesPlanar)
-      {
-        const auto prismPts = std::vector<vm::vec3d>{b0, b1, b2, t0, t1, t2};
-        if (auto prismRes = builder.createBrush(prismPts, materialName);
-            prismRes.is_success())
+        if (
+          triangleMinAltitude3D(b0, b1, b2) < 0.5
+          || triangleMinAltitude3D(t0, t1, t2) < 0.5)
         {
-          result.brushes.push_back(std::move(prismRes).value());
-          ++subBuilt;
-          continue;
+          return false;
         }
-      }
 
-      const auto tryTet =
-        [&](const vm::vec3d& p0, const vm::vec3d& p1, const vm::vec3d& p2, const vm::vec3d& p3) {
-          if (tetrahedronVolume(p0, p1, p2, p3) <= 1e-3)
+        const auto baseCross = vm::cross(b1 - b0, b2 - b0);
+        const double baseCrossLen = vm::length(baseCross);
+        if (baseCrossLen <= EpsZero)
+        {
+          return false;
+        }
+        const auto baseN = baseCross / baseCrossLen;
+        const double h0 = std::abs(vm::dot(t0 - b0, baseN));
+        const double h1 = std::abs(vm::dot(t1 - b0, baseN));
+        const double h2 = std::abs(vm::dot(t2 - b0, baseN));
+        if (std::min(h0, std::min(h1, h2)) < minSliverAlt)
+        {
+          return false;
+        }
+
+        return isPlanarConvexQuad(b0, b1, t1, t0, planarityTol)
+               && isPlanarConvexQuad(b1, b2, t2, t1, planarityTol)
+               && isPlanarConvexQuad(b2, b0, t0, t2, planarityTol);
+      };
+
+    size_t subBuilt = 0u;
+    const auto emitTrianglePrismOrTets =
+      [&](const size_t i0, const size_t i1, const size_t i2) {
+        const auto& b0 = piece.baseVertices[i0];
+        const auto& b1 = piece.baseVertices[i1];
+        const auto& b2 = piece.baseVertices[i2];
+        const auto& t0 = topVertices[i0];
+        const auto& t1 = topVertices[i1];
+        const auto& t2 = topVertices[i2];
+
+        if (isValidPlanarPrism(i0, i1, i2))
+        {
+          const auto prismPts = std::vector<vm::vec3d>{b0, b1, b2, t0, t1, t2};
+          if (auto prismRes = builder.createBrush(prismPts, materialName);
+              prismRes.is_success())
+          {
+            result.brushes.push_back(std::move(prismRes).value());
+            ++subBuilt;
+            return;
+          }
+        }
+
+        const auto tryTet = [&](
+                              const vm::vec3d& p0,
+                              const vm::vec3d& p1,
+                              const vm::vec3d& p2,
+                              const vm::vec3d& p3) {
+          const double vol = tetrahedronVolume(p0, p1, p2, p3);
+          const double maxFaceArea = std::max(
+            std::max(triangleArea3D(p0, p1, p2), triangleArea3D(p0, p1, p3)),
+            std::max(triangleArea3D(p0, p2, p3), triangleArea3D(p1, p2, p3)));
+          const double minAlt = (maxFaceArea > 1e-9) ? (3.0 * vol / maxFaceArea) : 0.0;
+          const double minEdgeLen = std::min(
+            std::min(vm::distance(p0, p1), vm::distance(p0, p2)),
+            std::min(
+              std::min(vm::distance(p0, p3), vm::distance(p1, p2)),
+              std::min(vm::distance(p1, p3), vm::distance(p2, p3))));
+          if (vol < 0.125 || minAlt < minSliverAlt || minEdgeLen < 0.25)
           {
             return;
           }
@@ -1762,9 +2123,50 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
           }
         };
 
-      tryTet(b0, b1, b2, t0);
-      tryTet(b1, b2, t0, t1);
-      tryTet(b2, t0, t1, t2);
+        tryTet(b0, b1, b2, t0);
+        tryTet(b1, b2, t0, t1);
+        tryTet(b2, t0, t1, t2);
+      };
+
+    if (n == 4u)
+    {
+      const auto scoreDiagonal =
+        [&](const size_t a0, const size_t a1, const size_t a2,
+            const size_t b0, const size_t b1, const size_t b2) {
+          const size_t validPrisms = (isValidPlanarPrism(a0, a1, a2) ? 1u : 0u)
+                                     + (isValidPlanarPrism(b0, b1, b2) ? 1u : 0u);
+          const double minAltA = std::min(
+            triangleMinAltitude3D(
+              piece.baseVertices[a0], piece.baseVertices[a1], piece.baseVertices[a2]),
+            triangleMinAltitude3D(topVertices[a0], topVertices[a1], topVertices[a2]));
+          const double minAltB = std::min(
+            triangleMinAltitude3D(
+              piece.baseVertices[b0], piece.baseVertices[b1], piece.baseVertices[b2]),
+            triangleMinAltitude3D(topVertices[b0], topVertices[b1], topVertices[b2]));
+          return std::pair<size_t, double>{validPrisms, std::min(minAltA, minAltB)};
+        };
+
+      const auto score02 = scoreDiagonal(0u, 1u, 2u, 0u, 2u, 3u);
+      const auto score13 = scoreDiagonal(1u, 2u, 3u, 1u, 3u, 0u);
+      if (
+        score13.first > score02.first
+        || (score13.first == score02.first && score13.second > score02.second))
+      {
+        emitTrianglePrismOrTets(1u, 2u, 3u);
+        emitTrianglePrismOrTets(1u, 3u, 0u);
+      }
+      else
+      {
+        emitTrianglePrismOrTets(0u, 1u, 2u);
+        emitTrianglePrismOrTets(0u, 2u, 3u);
+      }
+    }
+    else
+    {
+      for (size_t j = 1u; j + 1u < n; ++j)
+      {
+        emitTrianglePrismOrTets(0u, j, j + 1u);
+      }
     }
 
     if (subBuilt == 0u)

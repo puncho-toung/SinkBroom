@@ -20,8 +20,11 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QHBoxLayout>
 #include <QLabel>
+#include <QLayout>
 #include <QSpinBox>
+#include <QStackedWidget>
 #include <QToolButton>
 #include <QWidget>
 
@@ -343,6 +346,93 @@ TEST_CASE("BrushToolPalette.archPresetAndModifierControls")
   flareLSpin->setValue(56.0);
   CHECK(parameters.archProfile().flareHeight == 24.0);
   CHECK(parameters.archProfile().flareLength == 56.0);
+}
+
+TEST_CASE("DrawShapeToolStairsExtensionPage.enclosedCheckBoxSyncsAndSitsNextToFloating")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto parameters = DrawShapeToolParameters{};
+  auto page = DrawShapeToolStairsExtensionPage{document, parameters};
+  parameters.parametersDidChangeNotifier();
+
+  auto* floatingCheckBox = page.findChild<QCheckBox*>("stairFloatingCheckBox");
+  auto* enclosedCheckBox = page.findChild<QCheckBox*>("stairEnclosedCheckBox");
+  REQUIRE(floatingCheckBox != nullptr);
+  REQUIRE(enclosedCheckBox != nullptr);
+  CHECK(enclosedCheckBox->text() == "Enclosed");
+  CHECK_FALSE(enclosedCheckBox->isChecked());
+
+  // Enclosed sits immediately after Free-Floating in the page layout
+  auto* layout = page.layout();
+  REQUIRE(layout != nullptr);
+  const int floatingIdx = layout->indexOf(floatingCheckBox);
+  const int enclosedIdx = layout->indexOf(enclosedCheckBox);
+  REQUIRE(floatingIdx >= 0);
+  CHECK(enclosedIdx == floatingIdx + 1);
+
+  // UI -> parameters
+  enclosedCheckBox->setChecked(true);
+  CHECK(parameters.stairEnclosed());
+  enclosedCheckBox->setChecked(false);
+  CHECK_FALSE(parameters.stairEnclosed());
+
+  // parameters -> UI
+  parameters.setStairEnclosed(true);
+  CHECK(enclosedCheckBox->isChecked());
+  parameters.setStairEnclosed(false);
+  CHECK_FALSE(enclosedCheckBox->isChecked());
+}
+
+TEST_CASE("BrushToolPalette.stairEnclosedAndStackSizePolicy")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto tool = AssembleBrushTool{document};
+  auto palette = BrushToolPalette{document, tool};
+  auto& parameters = tool.extensionManager().parameters();
+
+  palette.shapeButton(DrawShapeToolExtensionKind::Stairs)->click();
+
+  auto* floatingCheck = palette.findChild<QCheckBox*>("stairFloatingCheckBox");
+  auto* enclosedCheck = palette.findChild<QCheckBox*>("stairEnclosedCheckBox");
+  REQUIRE(floatingCheck != nullptr);
+  REQUIRE(enclosedCheck != nullptr);
+  CHECK(enclosedCheck->text() == "Enclosed");
+  CHECK_FALSE(enclosedCheck->isChecked());
+
+  // Both checkboxes share the same inline row container, with Enclosed right next to Free-Floating
+  REQUIRE(floatingCheck->parentWidget() != nullptr);
+  CHECK(floatingCheck->parentWidget() == enclosedCheck->parentWidget());
+  auto* rowLayout = qobject_cast<QHBoxLayout*>(floatingCheck->parentWidget()->layout());
+  REQUIRE(rowLayout != nullptr);
+  CHECK(rowLayout->indexOf(floatingCheck) == 0);
+  CHECK(rowLayout->indexOf(enclosedCheck) == 1);
+
+  // Bidirectional sync
+  enclosedCheck->setChecked(true);
+  CHECK(parameters.stairEnclosed());
+  parameters.setStairEnclosed(false);
+  CHECK_FALSE(enclosedCheck->isChecked());
+  parameters.setStairEnclosed(true);
+  CHECK(enclosedCheck->isChecked());
+
+  // Verify QStackedWidget vertical size policy ignores inactive pages (so Arch never inflates height)
+  auto* paramStack = palette.findChild<QStackedWidget*>();
+  REQUIRE(paramStack != nullptr);
+  const int stairsIdx = paramStack->currentIndex();
+  for (int i = 0; i < paramStack->count(); ++i)
+  {
+    const auto expectedV =
+      (i == stairsIdx) ? QSizePolicy::Preferred : QSizePolicy::Ignored;
+    CHECK(paramStack->widget(i)->sizePolicy().verticalPolicy() == expectedV);
+  }
+
+  palette.shapeButton(DrawShapeToolExtensionKind::Arch)->click();
+  const int archIdx = paramStack->currentIndex();
+  CHECK(archIdx != stairsIdx);
+  CHECK(paramStack->widget(archIdx)->sizePolicy().verticalPolicy() == QSizePolicy::Preferred);
+  CHECK(paramStack->widget(stairsIdx)->sizePolicy().verticalPolicy() == QSizePolicy::Ignored);
 }
 
 } // namespace tb::ui

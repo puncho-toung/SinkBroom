@@ -611,6 +611,56 @@ TEST_CASE("DrawShapeToolStairsExtension")
       }
     }
   }
+
+  SECTION("Enclosed stairs build steps plus full-height walls for Square, Spiral, and Alien")
+  {
+    const auto bounds = vm::bbox3d{{0, 0, 0}, {128, 128, 64}};
+    parameters.setStepHeight(16.0);
+    parameters.setStairEnclosed(true);
+
+    SECTION("Square")
+    {
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Square);
+      const auto result = extension.createBrushes(bounds, parameters);
+      REQUIRE(result.is_success());
+      CHECK(extension.takeLastWarning().empty());
+      // 4 steps + 2 full-height side walls
+      REQUIRE(result.value().size() == 6u);
+      size_t fullHeightWalls = 0u;
+      for (const auto& brush : result.value())
+      {
+        if (
+          std::abs(brush.bounds().min.z() - bounds.min.z()) < 1e-6
+          && std::abs(brush.bounds().max.z() - bounds.max.z()) < 1e-6
+          && std::abs(brush.bounds().size().y() - 16.0) < 1e-6)
+        {
+          ++fullHeightWalls;
+        }
+      }
+      CHECK(fullHeightWalls == 2u);
+    }
+
+    SECTION("Spiral")
+    {
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Spiral);
+      parameters.setSpiralTurn(360.0);
+      parameters.setSpiralStepShape(
+        DrawShapeToolParameters::SpiralStepShape::CircleWedges);
+      const auto result = extension.createBrushes(bounds, parameters);
+      REQUIRE(result.is_success());
+      CHECK(extension.takeLastWarning().empty());
+      CHECK(result.value().size() > 4u);
+    }
+
+    SECTION("Alien")
+    {
+      parameters.setStairStyle(DrawShapeToolParameters::StairStyle::Alien);
+      const auto result = extension.createBrushes(bounds, parameters);
+      REQUIRE(result.is_success());
+      CHECK(extension.takeLastWarning().empty());
+      CHECK(result.value().size() >= 6u);
+    }
+  }
 }
 
 TEST_CASE("DrawShapeToolArchExtension")
@@ -682,6 +732,7 @@ TEST_CASE("DrawShapeToolParameters")
       parameters.stairStepLayout()
       == DrawShapeToolParameters::StairStepLayout::HorizontalLayers);
     REQUIRE(parameters.stairFloating() == false);
+    REQUIRE(parameters.stairEnclosed() == false);
   }
 
   SECTION("Axis modifications")
@@ -871,6 +922,16 @@ TEST_CASE("DrawShapeToolParameters")
     parameters.setStairFloating(true);
     REQUIRE(parameters.stairFloating());
     CHECK(parametersDidChange.notifications.size() == 3u);
+
+    parameters.setStairEnclosed(false);
+    CHECK(parametersDidChange.notifications.size() == 3u);
+
+    parameters.setStairEnclosed(true);
+    REQUIRE(parameters.stairEnclosed());
+    CHECK(parametersDidChange.notifications.size() == 4u);
+
+    parameters.setStairEnclosed(true);
+    CHECK(parametersDidChange.notifications.size() == 4u);
   }
 
   SECTION("CircleShape modifications")

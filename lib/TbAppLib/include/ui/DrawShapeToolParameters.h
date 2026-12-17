@@ -90,6 +90,7 @@ private:
   StairStyle m_stairStyle = StairStyle::Square;
   StairStepLayout m_stairStepLayout = StairStepLayout::HorizontalLayers;
   bool m_stairFloating = false;
+  bool m_stairEnclosed = false;
   double m_stairThickness = 8.0;
   double m_spiralTurn = 360.0;
   bool m_spiralClockwise = false;
@@ -144,6 +145,9 @@ public:
 
   bool stairFloating() const;
   void setStairFloating(bool stairFloating);
+
+  bool stairEnclosed() const;
+  void setStairEnclosed(bool stairEnclosed);
 
   double stairThickness() const;
   void setStairThickness(double stairThickness);

@@ -223,6 +223,20 @@ void DrawShapeToolParameters::setStairFloating(const bool stairFloating)
   }
 }
 
+bool DrawShapeToolParameters::stairEnclosed() const
+{
+  return m_stairEnclosed;
+}
+
+void DrawShapeToolParameters::setStairEnclosed(const bool stairEnclosed)
+{
+  if (stairEnclosed != m_stairEnclosed)
+  {
+    m_stairEnclosed = stairEnclosed;
+    parametersDidChangeNotifier();
+  }
+}
+
 double DrawShapeToolParameters::stairThickness() const
 {
   return m_stairThickness;

@@ -26,6 +26,7 @@
 #include "mdl/StairShapes.h"
 
 #include "vm/bbox.h"
+#include "vm/scalar.h"
 #include "vm/vec.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -901,6 +902,375 @@ TEST_CASE("StairShapes.alien")
       }
     }
   }
+}
+
+namespace
+{
+
+struct EnclosedCheckResult
+{
+  std::vector<Brush> stepBrushes;
+  std::vector<Brush> wallBrushes;
+};
+
+EnclosedCheckResult checkEnclosedStairs(
+  const StairShapeResult& res,
+  const vm::bbox3d& box,
+  const double stepHeight,
+  const bool allowStepSelfOverlap)
+{
+  const vm::bbox3d worldBounds{16384.0};
+  const auto builder = BrushBuilder{MapFormat::Standard, worldBounds};
+
+  CHECK(res.stepCount == stairStepCount(box, stepHeight));
+  REQUIRE(res.brushes.size() == res.stepOfBrush.size());
+
+  auto out = EnclosedCheckResult{};
+  auto stepPolys = std::vector<Polyhedron3>{};
+  auto wallPolys = std::vector<Polyhedron3>{};
+  auto steps = std::set<size_t>{};
+
+  for (size_t b = 0; b < res.brushes.size(); ++b)
+  {
+    const auto& pts = res.brushes[b];
+    auto brushRes = builder.createBrush(pts, "stone");
+    REQUIRE(brushRes.is_success());
+    auto brush = std::move(brushRes).value();
+    CHECK(brush.closed());
+    CHECK(brush.faceCount() >= 5u);
+    CHECK(brush.vertexCount() == pts.size());
+    for (const auto* edge : brush.edges())
+    {
+      CHECK(vm::length(edge->vector()) >= StairMinFeature - 1e-6);
+    }
+    for (const auto& v : brush.vertexPositions())
+    {
+      for (size_t i = 0; i < 3; ++i)
+      {
+        CHECK(v[i] >= box.min[i] - 1e-6);
+        CHECK(v[i] <= box.max[i] + 1e-6);
+      }
+    }
+
+    const auto step = res.stepOfBrush[b];
+    if (step < res.stepCount)
+    {
+      CHECK(
+        std::abs(brush.bounds().max.z() - stairStepTop(box, stepHeight, step)) < 1e-6);
+      steps.insert(step);
+      stepPolys.emplace_back(brush.vertexPositions());
+      out.stepBrushes.push_back(std::move(brush));
+    }
+    else
+    {
+      CHECK(step == res.stepCount);
+      wallPolys.emplace_back(brush.vertexPositions());
+      out.wallBrushes.push_back(std::move(brush));
+    }
+  }
+
+  if (res.dropped == 0u && !out.stepBrushes.empty())
+  {
+    CHECK(steps.size() == res.stepCount);
+  }
+
+  // Zero overlap between walls and steps
+  for (size_t wi = 0; wi < wallPolys.size(); ++wi)
+  {
+    for (size_t si = 0; si < stepPolys.size(); ++si)
+    {
+      if (!boundsOverlap(out.wallBrushes[wi].bounds(), out.stepBrushes[si].bounds()))
+      {
+        continue;
+      }
+      const auto inter = wallPolys[wi].intersect(stepPolys[si]);
+      CHECK(polyhedronVolume(inter) <= 0.05);
+    }
+    // Zero overlap among wall brushes themselves
+    for (size_t wj = wi + 1; wj < wallPolys.size(); ++wj)
+    {
+      if (!boundsOverlap(out.wallBrushes[wi].bounds(), out.wallBrushes[wj].bounds()))
+      {
+        continue;
+      }
+      const auto inter = wallPolys[wi].intersect(wallPolys[wj]);
+      CHECK(polyhedronVolume(inter) <= 0.05);
+    }
+  }
+
+  if (!allowStepSelfOverlap)
+  {
+    for (size_t i = 0; i < stepPolys.size(); ++i)
+    {
+      for (size_t j = i + 1; j < stepPolys.size(); ++j)
+      {
+        if (!boundsOverlap(out.stepBrushes[i].bounds(), out.stepBrushes[j].bounds()))
+        {
+          continue;
+        }
+        const auto inter = stepPolys[i].intersect(stepPolys[j]);
+        CHECK(polyhedronVolume(inter) <= 0.05);
+      }
+    }
+  }
+
+  return out;
+}
+
+bool pointInsideAnyBrush3D(const std::vector<Brush>& brushes, const vm::vec3d& pt)
+{
+  for (const auto& brush : brushes)
+  {
+    if (brush.containsPoint(pt))
+    {
+      return true;
+    }
+  }
+  return false;
+}
+
+} // namespace
+
+TEST_CASE("StairShapes.enclosedSquare")
+{
+  const auto box = vm::bbox3d{{0, 0, 0}, {128, 128, 64}};
+  for (const auto direction : Directions)
+  {
+    const auto axis = axisOf(direction);
+    const auto lateral = 1u - axis;
+    for (const auto mode :
+         {StairBuildMode::HorizontalLayers,
+          StairBuildMode::VerticalColumns,
+          StairBuildMode::Floating})
+    {
+      const auto res = makeSquareStairs(
+        box, SquareStairParams{16.0, direction, mode, 8.0, true});
+      CHECK(res.dropped == 0u);
+      const auto checked = checkEnclosedStairs(res, box, 16.0, false);
+      REQUIRE(checked.stepBrushes.size() == 4u);
+      REQUIRE(checked.wallBrushes.size() == 2u);
+
+      // Both walls span full height and full stair axis length, 16u thick on lateral sides
+      for (const auto& wall : checked.wallBrushes)
+      {
+        CHECK(std::abs(wall.bounds().min.z() - box.min.z()) < 1e-6);
+        CHECK(std::abs(wall.bounds().max.z() - box.max.z()) < 1e-6);
+        CHECK(std::abs(wall.bounds().min[axis] - box.min[axis]) < 1e-6);
+        CHECK(std::abs(wall.bounds().max[axis] - box.max[axis]) < 1e-6);
+        CHECK(std::abs(wall.bounds().size()[lateral] - 16.0) < 1e-6);
+      }
+
+      // Steps are recessed strictly between the two walls
+      for (const auto& step : checked.stepBrushes)
+      {
+        CHECK(std::abs(step.bounds().min[lateral] - (box.min[lateral] + 16.0)) < 1e-6);
+        CHECK(std::abs(step.bounds().max[lateral] - (box.max[lateral] - 16.0)) < 1e-6);
+      }
+
+      // Entrance and exit along stair axis center remain completely open (no wall blocking)
+      auto entryPt = vm::vec3d{64.0, 64.0, 32.0};
+      entryPt[axis] = box.min[axis] + 1.0;
+      auto exitPt = vm::vec3d{64.0, 64.0, 60.0};
+      exitPt[axis] = box.max[axis] - 1.0;
+      CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, entryPt));
+      CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, exitPt));
+    }
+  }
+}
+
+TEST_CASE("StairShapes.enclosedAlien")
+{
+  const auto box = vm::bbox3d{{0, 0, 0}, {256, 128, 64}};
+  for (const auto direction : Directions)
+  {
+    const auto axis = axisOf(direction);
+    const auto lateral = 1u - axis;
+    for (const auto mode :
+         {StairBuildMode::HorizontalLayers,
+          StairBuildMode::VerticalColumns,
+          StairBuildMode::Floating})
+    {
+      const auto res = makeAlienStairs(
+        box, AlienStairParams{16.0, direction, 30.0, 4, true, mode, 8.0, true});
+      CHECK(res.dropped == 0u);
+      const auto checked = checkEnclosedStairs(res, box, 16.0, false);
+      REQUIRE(checked.wallBrushes.size() == 2u);
+      CHECK(!checked.stepBrushes.empty());
+
+      for (const auto& wall : checked.wallBrushes)
+      {
+        CHECK(std::abs(wall.bounds().min.z() - box.min.z()) < 1e-6);
+        CHECK(std::abs(wall.bounds().max.z() - box.max.z()) < 1e-6);
+        CHECK(std::abs(wall.bounds().min[axis] - box.min[axis]) < 1e-6);
+        CHECK(std::abs(wall.bounds().max[axis] - box.max[axis]) < 1e-6);
+      }
+
+      // Center corridor along entry and exit remains open (unblocked by walls)
+      auto entryPt = box.center();
+      entryPt[axis] = box.min[axis] + 1.0;
+      auto exitPt = box.center();
+      exitPt[axis] = box.max[axis] - 1.0;
+      CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, entryPt));
+      CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, exitPt));
+    }
+  }
+}
+
+TEST_CASE("StairShapes.enclosedSpiral")
+{
+  const auto box = vm::bbox3d{{-64, -64, 0}, {64, 64, 128}};
+
+  SECTION("single and partial turns leave bottom entry and top exit open")
+  {
+    for (const auto shape :
+         {SpiralStepShape::BoxWedges,
+          SpiralStepShape::CircleWedges,
+          SpiralStepShape::RotatedBlocks})
+    {
+      for (const auto mode :
+           {StairBuildMode::HorizontalLayers,
+            StairBuildMode::VerticalColumns,
+            StairBuildMode::Floating})
+      {
+        for (const auto turn : {180.0, 360.0})
+        {
+          for (const auto clockwise : {false, true})
+          {
+            const auto res = makeSpiralStairs(
+              box,
+              SpiralStairParams{
+                16.0,
+                StairPlanDirection::PosX,
+                turn,
+                clockwise,
+                shape,
+                0.0,
+                mode,
+                8.0,
+                true});
+            CHECK(res.dropped == 0u);
+            const auto checked = checkEnclosedStairs(
+              res, box, 16.0, shape == SpiralStepShape::RotatedBlocks);
+            REQUIRE(!checked.wallBrushes.empty());
+            for (const auto& wall : checked.wallBrushes)
+            {
+              CHECK(std::abs(wall.bounds().min.z() - box.min.z()) < 1e-6);
+              CHECK(std::abs(wall.bounds().max.z() - box.max.z()) < 1e-6);
+            }
+
+            const double sign = clockwise ? -1.0 : 1.0;
+            const double deltaRad = vm::to_radians(turn) / 8.0;
+            // Step 0 midpoint angle on outer perimeter -> open bottom entry
+            const double entryAngle = sign * 0.5 * deltaRad;
+            const auto entryPt =
+              vm::vec3d{56.0 * std::cos(entryAngle), 56.0 * std::sin(entryAngle), 8.0};
+            CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, entryPt));
+
+            // Step 7 midpoint angle on outer perimeter -> open top exit
+            const double exitAngle = sign * 7.5 * deltaRad;
+            const auto exitPt =
+              vm::vec3d{56.0 * std::cos(exitAngle), 56.0 * std::sin(exitAngle), 120.0};
+            CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, exitPt));
+
+            // Middle step (step 3) midpoint angle on outer perimeter -> enclosed by wall
+            const double midAngle = sign * 3.5 * deltaRad;
+            const auto midPt =
+              vm::vec3d{56.0 * std::cos(midAngle), 56.0 * std::sin(midAngle), 64.0};
+            CHECK(pointInsideAnyBrush3D(checked.wallBrushes, midPt));
+          }
+        }
+      }
+    }
+  }
+
+  SECTION("multi-turn spiral wraps 360 degrees with entry doorway and top exit opening")
+  {
+    const auto tallBox = vm::bbox3d{{-64, -64, 0}, {64, 64, 256}};
+    for (const auto shape :
+         {SpiralStepShape::BoxWedges,
+          SpiralStepShape::CircleWedges,
+          SpiralStepShape::RotatedBlocks})
+    {
+      for (const auto turn : {540.0, 720.0})
+      {
+        for (const auto clockwise : {false, true})
+        {
+          const auto res = makeSpiralStairs(
+            tallBox,
+            SpiralStairParams{
+              16.0,
+              StairPlanDirection::PosX,
+              turn,
+              clockwise,
+              shape,
+              0.0,
+              StairBuildMode::VerticalColumns,
+              8.0,
+              true});
+          CHECK(res.dropped == 0u);
+          const auto checked = checkEnclosedStairs(
+            res, tallBox, 16.0, shape == SpiralStepShape::RotatedBlocks);
+          REQUIRE(!checked.wallBrushes.empty());
+
+          const double sign = clockwise ? -1.0 : 1.0;
+          const double deltaRad = vm::to_radians(turn) / 16.0;
+
+          // Step 0 ground-level doorway is open at z = 8, enclosed above entryDoorTop at z = 200
+          const double entryAngle = sign * 0.5 * deltaRad;
+          const auto entryLowPt =
+            vm::vec3d{56.0 * std::cos(entryAngle), 56.0 * std::sin(entryAngle), 8.0};
+          const auto entryHighPt =
+            vm::vec3d{56.0 * std::cos(entryAngle), 56.0 * std::sin(entryAngle), 200.0};
+          CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, entryLowPt));
+          CHECK(pointInsideAnyBrush3D(checked.wallBrushes, entryHighPt));
+
+          // Top exit (step 15) is open above exitFloor (z = 248) and enclosed below (z = 32)
+          const double exitAngle = sign * 15.5 * deltaRad;
+          const auto exitHighPt =
+            vm::vec3d{56.0 * std::cos(exitAngle), 56.0 * std::sin(exitAngle), 248.0};
+          const auto exitLowPt =
+            vm::vec3d{56.0 * std::cos(exitAngle), 56.0 * std::sin(exitAngle), 32.0};
+          CHECK_FALSE(pointInsideAnyBrush3D(checked.wallBrushes, exitHighPt));
+          CHECK(pointInsideAnyBrush3D(checked.wallBrushes, exitLowPt));
+        }
+      }
+    }
+  }
+}
+
+TEST_CASE("StairShapes.enclosedSmallBoundsDegradeGracefully")
+{
+  const auto tinyBox = vm::bbox3d{{0, 0, 0}, {1.5, 1.5, 16}};
+  const auto sqRes = makeSquareStairs(
+    tinyBox,
+    SquareStairParams{
+      16.0, StairPlanDirection::PosX, StairBuildMode::HorizontalLayers, 8.0, true});
+  CHECK(sqRes.dropped == 0u);
+  const auto sqChecked = checkEnclosedStairs(sqRes, tinyBox, 16.0, false);
+  CHECK(sqChecked.wallBrushes.empty());
+
+  const auto alienRes = makeAlienStairs(
+    tinyBox,
+    AlienStairParams{
+      16.0, StairPlanDirection::PosX, 25.0, 4, true, StairBuildMode::VerticalColumns, 8.0, true});
+  CHECK(alienRes.dropped == 0u);
+  const auto alienChecked = checkEnclosedStairs(alienRes, tinyBox, 16.0, false);
+  CHECK(alienChecked.wallBrushes.empty());
+
+  const auto spiralRes = makeSpiralStairs(
+    tinyBox,
+    SpiralStairParams{
+      16.0,
+      StairPlanDirection::PosX,
+      360.0,
+      false,
+      SpiralStepShape::CircleWedges,
+      0.0,
+      StairBuildMode::VerticalColumns,
+      8.0,
+      true});
+  const auto spiralChecked = checkEnclosedStairs(spiralRes, tinyBox, 16.0, false);
+  CHECK(spiralChecked.wallBrushes.empty());
 }
 
 } // namespace tb::mdl

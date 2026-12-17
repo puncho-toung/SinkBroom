@@ -807,6 +807,8 @@ TEST_CASE("CurveShapeTool")
 
     // 6th Esc: nothing left -> returns false so ToolBox deactivates the tool
     CHECK_FALSE(controller2D.cancel());
+    CHECK_FALSE(tool.canUndo());
+    CHECK_FALSE(tool.canRedo());
   }
 
   SECTION("3D empty-space first click farther than 8192 units is refused with hint")
@@ -1139,7 +1141,7 @@ TEST_CASE("CurveShapeTool")
     CHECK_FALSE(tool.isCoplanar());
   }
 
-  SECTION("brush-tracking snaps to face interior normal and vertex averaged incident normal")
+  SECTION("brush-tracking keeps face normal coplanar and stores vertex/edge seam normals")
   {
     const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
     auto* cube = new mdl::BrushNode{
@@ -1167,7 +1169,7 @@ TEST_CASE("CurveShapeTool")
     REQUIRE(tool.activate());
     REQUIRE(tool.isBrushTrackingActive());
 
-    // Click top face interior -> exact top face normal (0, 0, 1)
+    // Click top face interior -> exact top face normal (0, 0, 1), no seam normal
     REQUIRE(click3D({64.0, 64.0, 128.0}));
     REQUIRE(tool.points().size() == 1u);
     CHECK(tool.points()[0].x() == Catch::Approx(64.0));
@@ -1176,40 +1178,42 @@ TEST_CASE("CurveShapeTool")
     CHECK(tool.pointNormalAt(0u).x() == Catch::Approx(0.0).margin(1e-4));
     CHECK(tool.pointNormalAt(0u).y() == Catch::Approx(0.0).margin(1e-4));
     CHECK(tool.pointNormalAt(0u).z() == Catch::Approx(1.0).margin(1e-4));
+    CHECK_FALSE(tool.pointSeamNormalAt(0u).has_value());
 
-    // Click right near corner vertex (0, 0, 128) -> snaps to exact vertex with averaged
-    // incident face normal normalize(-1, -1, 1)
+    // Click right near corner vertex (0, 0, 128) -> snaps to exact vertex, preserves
+    // face normal (0, 0, 1) and coplanarity while storing seam normal normalize(-1, -1, 1)
     REQUIRE(click3D({0.5, 0.5, 128.0}));
     REQUIRE(tool.points().size() == 2u);
     CHECK(tool.points()[1].x() == Catch::Approx(0.0).margin(1e-4));
     CHECK(tool.points()[1].y() == Catch::Approx(0.0).margin(1e-4));
     CHECK(tool.points()[1].z() == Catch::Approx(128.0).margin(1e-4));
-
+    CHECK(tool.pointNormalAt(1u).z() == Catch::Approx(1.0).margin(1e-4));
+    REQUIRE(tool.pointSeamNormalAt(1u).has_value());
     const auto expectedVertexNormal = vm::normalize(vm::vec3d{-1.0, -1.0, 1.0});
-    const auto actualVertexNormal = tool.pointNormalAt(1u);
-    CHECK(actualVertexNormal.x() == Catch::Approx(expectedVertexNormal.x()).margin(1e-4));
-    CHECK(actualVertexNormal.y() == Catch::Approx(expectedVertexNormal.y()).margin(1e-4));
-    CHECK(actualVertexNormal.z() == Catch::Approx(expectedVertexNormal.z()).margin(1e-4));
-    CHECK_FALSE(tool.isCoplanar());
+    CHECK(tool.pointSeamNormalAt(1u)->x() == Catch::Approx(expectedVertexNormal.x()).margin(1e-4));
+    CHECK(tool.pointSeamNormalAt(1u)->y() == Catch::Approx(expectedVertexNormal.y()).margin(1e-4));
+    CHECK(tool.pointSeamNormalAt(1u)->z() == Catch::Approx(expectedVertexNormal.z()).margin(1e-4));
+    CHECK(tool.isCoplanar());
 
-    // Orthogonal extrusion builds valid brush(es) extending along the vertex normal
+    // Orthogonal extrusion builds clean coplanar brush(es)
     tool.commitExtrudeHeight(0.0, 32.0);
     CHECK(tool.hasBrushes());
-    CHECK(tool.builtBrushCount() >= 1u);
+    CHECK(tool.builtBrushCount() == 1u);
     CHECK(tool.skippedBrushCount() == 0u);
 
-    // Click near top-front edge (y = 0, z = 128) -> snaps to edge with averaged incident
-    // face normal normalize(0, -1, 1)
+    // Click near top-front edge (y = 0, z = 128) -> snaps to edge with face normal (0, 0, 1)
+    // and seam normal normalize(0, -1, 1)
     tool.clearCurve();
     REQUIRE(click3D({64.0, 0.5, 128.0}));
     REQUIRE(tool.points().size() == 1u);
     CHECK(tool.points()[0].y() == Catch::Approx(0.0).margin(1e-4));
     CHECK(tool.points()[0].z() == Catch::Approx(128.0).margin(1e-4));
+    CHECK(tool.pointNormalAt(0u).z() == Catch::Approx(1.0).margin(1e-4));
+    REQUIRE(tool.pointSeamNormalAt(0u).has_value());
     const auto expectedEdgeNormal = vm::normalize(vm::vec3d{0.0, -1.0, 1.0});
-    const auto actualEdgeNormal = tool.pointNormalAt(0u);
-    CHECK(actualEdgeNormal.x() == Catch::Approx(expectedEdgeNormal.x()).margin(1e-4));
-    CHECK(actualEdgeNormal.y() == Catch::Approx(expectedEdgeNormal.y()).margin(1e-4));
-    CHECK(actualEdgeNormal.z() == Catch::Approx(expectedEdgeNormal.z()).margin(1e-4));
+    CHECK(tool.pointSeamNormalAt(0u)->x() == Catch::Approx(expectedEdgeNormal.x()).margin(1e-4));
+    CHECK(tool.pointSeamNormalAt(0u)->y() == Catch::Approx(expectedEdgeNormal.y()).margin(1e-4));
+    CHECK(tool.pointSeamNormalAt(0u)->z() == Catch::Approx(expectedEdgeNormal.z()).margin(1e-4));
   }
 
   SECTION("non-coplanar multi-face curve tracking builds valid positive-volume brushes")
@@ -1480,6 +1484,223 @@ TEST_CASE("CurveShapeTool")
         CHECK(r0 == Catch::Approx(32.0).margin(1e-3));
         CHECK(rLast == Catch::Approx(32.0).margin(1e-3));
       }
+    }
+  }
+
+  SECTION("Esc unwinding after committing grouped curve leaves canUndo false so single Ctrl+Z deletes Curve group")
+  {
+    setPref(Preferences::GroupBrushesCreatedByShapeTool, true);
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setCornerStyle(CurveCornerStyle::Square);
+
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 128.0, 0.0}, xyPlane));
+    tool.commitExtrudeHeight(0.0, 64.0);
+    REQUIRE(tool.hasBrushes());
+    REQUIRE(tool.builtBrushCount() == 3u);
+    REQUIRE(tool.commitBrushes());
+
+    REQUIRE(map.worldNode().defaultLayer()->childCount() == 1u);
+    REQUIRE(map.selection().groups.size() == 1u);
+    CHECK(map.selection().groups.front()->name() == "Curve");
+    CHECK(map.selection().groups.front()->childCount() == 3u);
+    CHECK_FALSE(tool.canUndo());
+
+    // Start a second curve (3 points + extrude), then press Esc repeatedly until empty
+    REQUIRE(tool.addPoint({0.0, 256.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 256.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 384.0, 0.0}, xyPlane));
+    tool.commitExtrudeHeight(0.0, 48.0);
+    REQUIRE(tool.hasBrushes());
+
+    CHECK(controller3D.cancel()); // drops extrusion
+    CHECK_FALSE(tool.isExtruded());
+    CHECK(controller3D.cancel()); // removes 3rd point
+    CHECK(controller3D.cancel()); // removes 2nd point
+    CHECK(controller3D.cancel()); // removes 1st point -> empty
+    CHECK(tool.points().empty());
+    CHECK_FALSE(controller3D.cancel());
+    CHECK_FALSE(tool.canUndo());
+    CHECK_FALSE(tool.canRedo());
+
+    // Single map.undoCommand() removes the entire committed Curve group and all its brushes
+    map.undoCommand();
+    CHECK(map.worldNode().defaultLayer()->childCount() == 0u);
+    CHECK(map.selection().groups.empty());
+    CHECK(map.selection().brushes.empty());
+  }
+
+  SECTION("moving placed vertices before extrusion supports preview, commit, undo/redo, cancel, and locks after extrusion")
+  {
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setCornerStyle(CurveCornerStyle::Square);
+
+    auto camXY = gl::OrthographicCamera{
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{64.0f, 64.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 128.0, 0.0}, xyPlane));
+
+    // Hover over vertex 1 -> hoveredPointIndex tracks index 1
+    const auto v1Sp = worldToScreen(camXY, viewport, {128.0, 0.0, 0.0});
+    auto hoverSt = makeInputStateAt(camXY, map, v1Sp);
+    controller2D.mouseMove(hoverSt);
+    REQUIRE(controller2D.hoveredPointIndex().has_value());
+    CHECK(*controller2D.hoveredPointIndex() == 1u);
+
+    // Drag vertex 1 to (160, 32, 0) and cancel -> restores exact original position, no undo entry
+    auto dragStart = makeInputStateAt(camXY, map, v1Sp);
+    dragStart.mouseDown(MouseButtons::Left);
+    auto cancelTracker = controller2D.acceptMouseDrag(dragStart);
+    REQUIRE(cancelTracker != nullptr);
+    CHECK_FALSE(cancelTracker->needsPickResult());
+
+    const auto movedSp = worldToScreen(camXY, viewport, {160.0, 32.0, 0.0});
+    auto dragMove = makeInputStateAt(camXY, map, movedSp);
+    dragMove.mouseDown(MouseButtons::Left);
+    REQUIRE(cancelTracker->update(dragMove));
+    CHECK(tool.points()[1].x() == Catch::Approx(160.0));
+    CHECK(tool.points()[1].y() == Catch::Approx(32.0));
+
+    cancelTracker->cancel();
+    CHECK(tool.points()[1].x() == Catch::Approx(128.0));
+    CHECK(tool.points()[1].y() == Catch::Approx(0.0));
+    REQUIRE(tool.undoName() != nullptr);
+    CHECK(*tool.undoName() == "Add Curve Point");
+
+    // Drag vertex 1 again and end -> commits single "Move Curve Point" undo entry
+    auto commitTracker = controller2D.acceptMouseDrag(dragStart);
+    REQUIRE(commitTracker != nullptr);
+    REQUIRE(commitTracker->update(dragMove));
+    commitTracker->end(dragMove);
+    CHECK(tool.points()[1].x() == Catch::Approx(160.0));
+    CHECK(tool.points()[1].y() == Catch::Approx(32.0));
+    REQUIRE(tool.undoName() != nullptr);
+    CHECK(*tool.undoName() == "Move Curve Point");
+
+    // Undo and redo "Move Curve Point"
+    REQUIRE(tool.undo());
+    CHECK(tool.points()[1].x() == Catch::Approx(128.0));
+    CHECK(tool.points()[1].y() == Catch::Approx(0.0));
+    REQUIRE(tool.redo());
+    CHECK(tool.points()[1].x() == Catch::Approx(160.0));
+    CHECK(tool.points()[1].y() == Catch::Approx(32.0));
+
+    // Once extruded, moving placed vertices is disabled
+    tool.commitExtrudeHeight(0.0, 64.0);
+    REQUIRE(tool.isExtruded());
+    CHECK_FALSE(tool.movePointPreview(1u, {192.0, 64.0, 0.0}, xyPlane));
+    auto postExtrudeDrag = makeInputStateAt(camXY, map, movedSp);
+    postExtrudeDrag.mouseDown(MouseButtons::Left);
+    CHECK(controller2D.acceptMouseDrag(postExtrudeDrag) == nullptr);
+  }
+
+  SECTION("tracing along flat square brush face touching edges and corners stays coplanar and orthogonal")
+  {
+    setPref(Preferences::GroupBrushesCreatedByShapeTool, false);
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* cube = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0.0, 0.0, 0.0}, {256.0, 256.0, 128.0}}, "stone")
+      | kdl::value()};
+    REQUIRE(!mdl::addNodes(map, {{&mdl::parentForNodes(map), {cube}}}).empty());
+    mdl::selectNodes(map, {cube});
+
+    auto cam3D = gl::PerspectiveCamera{
+      90.0f,
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{128.0f, -192.0f, 384.0f},
+      vm::normalize(vm::vec3f{0.0f, 320.0f, -256.0f}),
+      vm::normalize(vm::vec3f{0.0f, 256.0f, 320.0f})};
+
+    const auto click3D = [&](const vm::vec3d& target) {
+      const auto sp = worldToScreen(cam3D, viewport, target);
+      auto st = makeInputStateAt(cam3D, map, sp);
+      REQUIRE(!st.pickResult().empty());
+      st.mouseDown(MouseButtons::Left);
+      const bool ok = controller3D.mouseClick(st);
+      st.mouseUp(MouseButtons::Left);
+      return ok;
+    };
+
+    REQUIRE(tool.activate());
+    tool.setWidth(32.0);
+    tool.setCornerStyle(CurveCornerStyle::Square);
+
+    // Trace from top-face interior -> front edge -> corner vertex -> left edge
+    REQUIRE(click3D({128.0, 128.0, 128.0}));
+    REQUIRE(click3D({128.0, 0.5, 128.0}));
+    REQUIRE(click3D({0.5, 0.5, 128.0}));
+    REQUIRE(click3D({0.5, 128.0, 128.0}));
+
+    REQUIRE(tool.points().size() == 4u);
+    CHECK(tool.isCoplanar());
+    for (size_t i = 0u; i < tool.points().size(); ++i)
+    {
+      CHECK(tool.points()[i].z() == Catch::Approx(128.0).margin(1e-4));
+      CHECK(tool.pointNormalAt(i).z() == Catch::Approx(1.0).margin(1e-4));
+    }
+
+    tool.commitExtrudeHeight(0.0, 32.0);
+    REQUIRE(tool.hasBrushes());
+    CHECK(tool.skippedBrushCount() == 0u);
+    REQUIRE(tool.commitBrushes());
+
+    // Every emitted brush must be strictly orthogonal to +Z: z in [128, 160]
+    REQUIRE(map.selection().brushes.size() >= 3u);
+    for (const auto* brushNode : map.selection().brushes)
+    {
+      const auto b = brushNode->logicalBounds();
+      CHECK(b.min.z() == Catch::Approx(128.0).margin(1e-3));
+      CHECK(b.max.z() == Catch::Approx(160.0).margin(1e-3));
+    }
+  }
+
+  SECTION("irregular slightly twisted surface avoids sliver soup and minimizes brush fragmentation")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto params = CurveShapeParameters{};
+    params.width = 32.0;
+    params.cornerStyle = CurveCornerStyle::Square;
+    params.extrudeOrientation = CurveExtrudeOrientation::Orthogonal;
+
+    // Slightly twisted irregular surface + micro-segment that should collapse
+    const auto pts = std::vector<vm::vec3d>{
+      {0.0, 0.0, 0.0},
+      {0.2, 0.0, 0.0}, // micro-segment (< MinSegmentLen) should collapse
+      {64.0, 0.0, 0.0},
+      {128.0, 0.0, 0.2},
+    };
+    const auto n0 = vm::vec3d{0.0, 0.0, 1.0};
+    const auto n1 = vm::normalize(vm::vec3d{0.0, 0.002, 1.0});
+    const auto norms = std::vector<vm::vec3d>{n0, n0, n0, n1};
+
+    const auto built =
+      buildSurfaceTrackedCurveBrushes(pts, norms, false, params, 32.0, builder, "stone");
+    CHECK(built.skippedCount == 0u);
+    REQUIRE(!built.brushes.empty());
+    // Scaled planarity tolerance keeps mild twist as clean single hulls/prisms, NOT 6-tet soup
+    CHECK(built.brushes.size() <= 4u);
+    for (const auto& brush : built.brushes)
+    {
+      CHECK(brush.faceCount() >= 4u);
+      const auto sz = brush.bounds().size();
+      CHECK(sz.x() >= 0.5);
+      CHECK(sz.y() >= 0.5);
+      CHECK(sz.z() >= 0.5);
     }
   }
 }

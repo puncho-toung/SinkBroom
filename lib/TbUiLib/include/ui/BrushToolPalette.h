@@ -132,6 +132,7 @@ private:
   QComboBox* m_stairDirCombo = nullptr;
   QComboBox* m_stairStepLayoutCombo = nullptr;
   QCheckBox* m_stairFloatingCheck = nullptr;
+  QCheckBox* m_stairEnclosedCheck = nullptr;
   QDoubleSpinBox* m_stairThicknessSpin = nullptr;
   int m_stairThicknessRow = -1;
   QDoubleSpinBox* m_spiralTurnSpin = nullptr;

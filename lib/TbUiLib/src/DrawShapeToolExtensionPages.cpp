@@ -512,6 +512,12 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   floatingCheckBox->setToolTip(
     tr("Build each step as an independent floating slab of the specified thickness"));
 
+  auto* enclosedCheckBox = new QCheckBox{tr("Enclosed")};
+  enclosedCheckBox->setObjectName("stairEnclosedCheckBox");
+  enclosedCheckBox->setToolTip(
+    tr("Add full-height solid side walls along the stair edges, leaving only the bottom "
+       "entry and top exit open"));
+
   auto* thicknessBox = new QDoubleSpinBox{};
   thicknessBox->setRange(1.0, 1024.0);
   thicknessBox->setDecimals(0);
@@ -611,6 +617,10 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
     m_parameters.setStairFloating(floating);
   });
 
+  connect(enclosedCheckBox, &QCheckBox::toggled, this, [&](const auto enclosed) {
+    m_parameters.setStairEnclosed(enclosed);
+  });
+
   connect(
     thicknessBox,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
@@ -658,6 +668,7 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
   addWidget(stepLayoutLabel);
   addWidget(stepLayoutComboBox);
   addWidget(floatingCheckBox);
+  addWidget(enclosedCheckBox);
   addWidget(thicknessWidget);
   addWidget(turnWidget);
   addWidget(turnDirectionWidget);
@@ -673,6 +684,7 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
     const auto b3 = QSignalBlocker{directionComboBox};
     const auto b4 = QSignalBlocker{stepLayoutComboBox};
     const auto b5 = QSignalBlocker{floatingCheckBox};
+    const auto bEnclosed = QSignalBlocker{enclosedCheckBox};
     const auto b6 = QSignalBlocker{thicknessBox};
     const auto b7 = QSignalBlocker{turnBox};
     const auto b8 = QSignalBlocker{turnDirectionComboBox};
@@ -699,6 +711,7 @@ DrawShapeToolStairsExtensionPage::DrawShapeToolStairsExtensionPage(
         ? tr("Rotated spiral blocks always build solid columns unless Free-Floating is enabled")
         : tr("Choose whether solid stairs are built as Horizontal Layers or Vertical Columns"));
     floatingCheckBox->setChecked(floating);
+    enclosedCheckBox->setChecked(m_parameters.stairEnclosed());
 
     thicknessWidget->setVisible(floating);
     turnWidget->setVisible(style == StairStyle::Spiral);
