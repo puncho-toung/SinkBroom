@@ -19,7 +19,9 @@
 
 #pragma once
 
+#include <QFont>
 #include <QIcon>
+#include <QPoint>
 #include <QPointer>
 #include <QRectF>
 #include <QString>
@@ -32,6 +34,7 @@
 class QEventLoop;
 class QMenu;
 class QTimer;
+class QWheelEvent;
 
 namespace tb::ui
 {
@@ -67,9 +70,9 @@ struct RadialMenuSector
  * Maya-inspired frameless radial popup menu widget.
  *
  * Displays related tool/pipeline sectors in a translucent ring around the click point.
- * When quick-access items are supplied, reserves a 60° South channel at 6 o'clock for
+ * When quick-access items are supplied, reserves a 120° South channel at 6 o'clock for
  * an integrated vertical Quick Access action list and distributes the radial wedges
- * evenly across the remaining 300° upper/side arc.
+ * evenly across the remaining 240° upper/side arc.
  */
 class RadialMenuWidget : public QWidget
 {
@@ -82,11 +85,17 @@ public:
   static constexpr double QuickAccessSeparatorHeight = 8.0;
   static constexpr double QuickAccessPanelGap = 8.0;
   static constexpr double QuickAccessPanelPaddingY = 6.0;
+  static constexpr size_t MaxVisibleQuickAccessRows = 10u;
 
 private:
   std::vector<RadialMenuSector> m_sectors;
   std::vector<RadialMenuAction> m_quickAccessItems;
+  std::vector<QString> m_elidedQuickAccessLabels;
+  QFont m_labelFont;
+  QFont m_centerFont;
+  QFont m_qaFont;
   double m_quickAccessWidth = 0.0;
+  double m_quickAccessScrollY = 0.0;
   int m_hoveredSector = -1;
   int m_hoveredQuickAccess = -1;
   int m_activeSubmenuSector = -1;
@@ -96,6 +105,10 @@ private:
   QEventLoop* m_eventLoop = nullptr;
   std::function<void()> m_pendingCallback;
   bool m_closing = false;
+  bool m_closeSubmenuPending = false;
+  bool m_openedShifted = false;
+  bool m_pointerMovedSinceShow = false;
+  QPoint m_openGlobalPos;
 
 public:
   explicit RadialMenuWidget(
@@ -113,6 +126,7 @@ public:
   }
   int hoveredSector() const { return m_hoveredSector; }
   int hoveredQuickAccessIndex() const { return m_hoveredQuickAccess; }
+  double quickAccessScrollOffset() const { return m_quickAccessScrollY; }
   QMenu* activeSubmenu() const;
   int activeSubmenuSector() const { return m_activeSubmenuSector; }
 
@@ -184,6 +198,7 @@ protected:
   void paintEvent(QPaintEvent* event) override;
   void mouseMoveEvent(QMouseEvent* event) override;
   void mousePressEvent(QMouseEvent* event) override;
+  void wheelEvent(QWheelEvent* event) override;
   void keyPressEvent(QKeyEvent* event) override;
   void hideEvent(QHideEvent* event) override;
 
@@ -197,6 +212,9 @@ private:
 
   SectorAngles sectorAngles(size_t index) const;
   double quickAccessContentHeight() const;
+  double quickAccessPanelHeight() const;
+  double quickAccessMaxScroll() const;
+  bool scrollQuickAccessBy(double deltaY);
   bool isPointInActiveSubmenuTree(const QPoint& globalPos) const;
   QPoint submenuAnchorGlobalPos(int sectorIndex) const;
   void openSubmenuForSector(int sectorIndex);

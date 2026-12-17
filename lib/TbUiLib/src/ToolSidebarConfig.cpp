@@ -216,6 +216,26 @@ ToolSidebarLayoutConfig reconcileToolSidebarLayout(
     }
   }
 
+  if (result.islands.empty())
+  {
+    const auto fallbackDefault = defaultToolSidebarLayout();
+    for (const auto& island : fallbackDefault.islands)
+    {
+      auto filtered = std::vector<QString>{};
+      for (const auto& id : island)
+      {
+        if (registeredSet.contains(id) && placed.insert(id).second)
+        {
+          filtered.push_back(id);
+        }
+      }
+      if (!filtered.empty())
+      {
+        result.islands.push_back(std::move(filtered));
+      }
+    }
+  }
+
   for (const auto& id : registeredIds)
   {
     if (!id.isEmpty() && placed.insert(id).second)
@@ -326,6 +346,26 @@ ToolSidebarLayoutConfig moveToolSidebarEntryToNewIsland(
 
   removeEmptyIslands(config);
   return config;
+}
+
+int computeTopToolbarViewportSpacerWidth(
+  const int viewportLeftInToolbar,
+  const int toolbarWidth,
+  const int leftContentRight,
+  const bool anyLeftOverflowed,
+  const int rightGroupWidth,
+  const int postSpacerSpacing,
+  const int rightMargin)
+{
+  if (anyLeftOverflowed || leftContentRight <= 0 || toolbarWidth <= 0)
+  {
+    return 0;
+  }
+  const int maxSpacer = std::max(
+    0,
+    toolbarWidth - leftContentRight - postSpacerSpacing - rightGroupWidth
+      - std::max(0, rightMargin) - 2);
+  return std::clamp(viewportLeftInToolbar - leftContentRight, 0, maxSpacer);
 }
 
 } // namespace tb::ui

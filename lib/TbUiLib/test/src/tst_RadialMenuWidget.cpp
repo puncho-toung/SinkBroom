@@ -19,11 +19,14 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QGuiApplication>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
 #include <QPixmap>
+#include <QScreen>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include "ui/CatchConfig.h"
 #include "ui/RadialMenuConfig.h"
@@ -31,6 +34,7 @@
 
 #include <cmath>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -681,15 +685,24 @@ TEST_CASE("RadialMenuWidget")
     CHECK_FALSE(menu.triggerQuickAccessForTesting(2)); // disabled
     CHECK(qaDisabledCount == 0);
 
+    bool submenuOpened1 = false;
+    bool submenuOpened2 = false;
     bool submenuClosedOnQaHover = false;
+    bool submenuClosedOnQaPaddingHover = false;
     int hoveredQaDuringHover = -1;
     int hoveredSectorDuringHover = 0;
 
     // Hovering a Quick Access row while a submenu is open clears sector hover & closes submenu,
-    // then clicking row 0 runs callback strictly after teardown.
+    // then hovering Quick Access padding also closes submenu, then clicking row 0 runs callback
+    // strictly after teardown.
     QTimer::singleShot(0, &menu, [&]() {
       menu.openSubmenuForTesting(2);
-      REQUIRE(menu.activeSubmenu() != nullptr);
+      submenuOpened1 = (menu.activeSubmenu() != nullptr);
+      if (!submenuOpened1)
+      {
+        menu.dismiss();
+        return;
+      }
 
       const auto row0Global = QPointF{menu.mapToGlobal(row0Pos.toPoint())};
       auto hoverEv = QMouseEvent{
@@ -705,9 +718,31 @@ TEST_CASE("RadialMenuWidget")
       QApplication::processEvents();
       submenuClosedOnQaHover = (menu.activeSubmenu() == nullptr);
 
+      // Re-open submenu and hover Quick Access separator/padding (row == -1, sector == -1)
+      menu.openSubmenuForTesting(2);
+      if (menu.activeSubmenu() != nullptr)
+      {
+        const auto sepGlobal = QPointF{menu.mapToGlobal(sepPos.toPoint())};
+        auto padHoverEv = QMouseEvent{
+          QEvent::MouseMove,
+          QPointF{0.0, 0.0},
+          sepGlobal,
+          Qt::NoButton,
+          Qt::NoButton,
+          Qt::NoModifier};
+        QApplication::sendEvent(menu.activeSubmenu(), &padHoverEv);
+        QApplication::processEvents();
+        submenuClosedOnQaPaddingHover = (menu.activeSubmenu() == nullptr);
+      }
+
       // Re-open submenu and click Quick Access row 0 directly through eventFilter
       menu.openSubmenuForTesting(2);
-      REQUIRE(menu.activeSubmenu() != nullptr);
+      submenuOpened2 = (menu.activeSubmenu() != nullptr);
+      if (!submenuOpened2)
+      {
+        menu.dismiss();
+        return;
+      }
       auto clickEv = QMouseEvent{
         QEvent::MouseButtonPress,
         QPointF{0.0, 0.0},
@@ -721,13 +756,87 @@ TEST_CASE("RadialMenuWidget")
     menu.exec(QPoint{400, 400});
     QApplication::processEvents();
 
+    CHECK(submenuOpened1);
+    CHECK(submenuOpened2);
     CHECK(hoveredQaDuringHover == 0);
     CHECK(hoveredSectorDuringHover == -1);
     CHECK(submenuClosedOnQaHover);
+    CHECK(submenuClosedOnQaPaddingHover);
     CHECK(qa0Count == 1);
     CHECK_FALSE(visibleDuringCallback);
     CHECK_FALSE(submenuActiveDuringCallback);
     CHECK(menu.activeSubmenu() == nullptr);
+  }
+
+  SECTION("Quick Access height is capped and scrollable, and shifted open ignores unmoved click")
+  {
+    auto sectors = std::vector<RadialMenuSector>{};
+    for (int i = 0; i < 6; ++i)
+    {
+      auto s = RadialMenuSector{};
+      s.label = QString{"Sector %1"}.arg(i);
+      sectors.push_back(std::move(s));
+    }
+
+    int firedCount = 0;
+    auto qa = std::vector<RadialMenuAction>{};
+    for (int i = 0; i < 22; ++i)
+    {
+      auto a = RadialMenuAction{};
+      a.label = QString{"Action %1"}.arg(i);
+      a.enabled = true;
+      a.callback = [&]() { ++firedCount; };
+      qa.push_back(std::move(a));
+    }
+
+    auto menu = RadialMenuWidget{std::move(sectors), std::move(qa), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+
+    CHECK(menu.height() <= 540);
+
+    const auto qaRect = menu.quickAccessRect();
+    const auto firstRowPos = QPointF{
+      qaRect.center().x(),
+      qaRect.top() + RadialMenuWidget::QuickAccessPanelPaddingY
+        + RadialMenuWidget::QuickAccessRowHeight * 0.5};
+    CHECK(menu.quickAccessRowAt(firstRowPos) == 0);
+
+    auto wheelDown = QWheelEvent{
+      firstRowPos,
+      menu.mapToGlobal(firstRowPos.toPoint()),
+      QPoint{},
+      QPoint{0, -120},
+      Qt::NoButton,
+      Qt::NoModifier,
+      Qt::NoScrollPhase,
+      false};
+    QApplication::sendEvent(&menu, &wheelDown);
+    CHECK(menu.quickAccessScrollOffset() > 0.0);
+    CHECK(menu.quickAccessRowAt(firstRowPos) > 0);
+
+    // Open near bottom edge of available screen geometry so the menu is shifted up and
+    // the original cursor position lands directly over Quick Access rows; an immediate
+    // right-click without moving the pointer must dismiss without firing any callback.
+    const auto* screen = QGuiApplication::primaryScreen();
+    const auto avail = screen ? screen->availableGeometry() : QRect{0, 0, 1920, 1080};
+    const auto nearBottom = QPoint{avail.center().x(), avail.bottom() - 20};
+
+    QTimer::singleShot(0, &menu, [&]() {
+      const auto localPos = QPointF{menu.mapFromGlobal(nearBottom)};
+      auto rightClick = QMouseEvent{
+        QEvent::MouseButtonPress,
+        localPos,
+        QPointF{nearBottom},
+        Qt::RightButton,
+        Qt::RightButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(&menu, &rightClick);
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(nearBottom);
+    QApplication::processEvents();
+
+    CHECK(firedCount == 0);
   }
 }
 
@@ -821,6 +930,16 @@ TEST_CASE("RadialMenuConfig")
     CHECK(
       clamped.quickAccessIds
       == std::vector<QString>{QStringLiteral("duplicate"), QStringLiteral("delete")});
+
+    // Duplicate wedge categories are deduplicated into distinct valid categories
+    const auto dedupWedges = parseRadialMenuConfig(
+      R"({"wedgeCount":3,"wedges":["create","create","surface"]})");
+    REQUIRE(dedupWedges.wedgeCategoryIds.size() == 3u);
+    CHECK(dedupWedges.wedgeCategoryIds[0] == QStringLiteral("create"));
+    CHECK(dedupWedges.wedgeCategoryIds[2] == QStringLiteral("surface"));
+    const auto uniqueSet = std::unordered_set<QString>{
+      dedupWedges.wedgeCategoryIds.begin(), dedupWedges.wedgeCategoryIds.end()};
+    CHECK(uniqueSet.size() == 3u);
   }
 }
 

@@ -52,11 +52,15 @@ public:
   PreferenceDialog(
     AppController& appController, MapDocument* document, QWidget* parent = nullptr);
 
+public slots:
+  void reject() override;
+
 protected: // QWidget overrides
   void closeEvent(QCloseEvent* event) override;
   bool eventFilter(QObject* o, QEvent* e) override;
 
 private:
+  bool confirmClose();
   void createGui();
   QSize initialDialogSize() const;
   void switchToPane(PrefPane pane);

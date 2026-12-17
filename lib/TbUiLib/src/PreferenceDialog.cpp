@@ -98,40 +98,53 @@ PreferenceDialog::PreferenceDialog(
   connectObservers();
 }
 
+bool PreferenceDialog::confirmClose()
+{
+  if (!currentPane()->validate())
+  {
+    return false;
+  }
+
+  auto& prefs = PreferenceManager::instance();
+  if (!prefs.hasUnsavedChanges())
+  {
+    return true;
+  }
+
+  auto msgBox = QMessageBox{
+    QMessageBox::Question,
+    "Unsaved Preference Changes",
+    "You have unsaved preference changes. Would you like to save or discard them?",
+    QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
+    this};
+
+  switch (msgBox.exec())
+  {
+  case QMessageBox::Save:
+    prefs.saveChanges();
+    return true;
+  case QMessageBox::Discard:
+    prefs.discardChanges();
+    m_appController.clearStagedAutoDetectedGamePaths();
+    return true;
+  default:
+    return false;
+  }
+}
+
+void PreferenceDialog::reject()
+{
+  if (confirmClose())
+  {
+    QDialog::reject();
+  }
+}
+
 void PreferenceDialog::closeEvent(QCloseEvent* event)
 {
-  if (currentPane()->validate())
+  if (confirmClose())
   {
-    auto& prefs = PreferenceManager::instance();
-    if (prefs.hasUnsavedChanges())
-    {
-      auto msgBox = QMessageBox{
-        QMessageBox::Question,
-        "Unsaved Preference Changes",
-        "You have unsaved preference changes. Would you like to save or discard them?",
-        QMessageBox::Save | QMessageBox::Discard | QMessageBox::Cancel,
-        this};
-
-      switch (msgBox.exec())
-      {
-      case QMessageBox::Save:
-        prefs.saveChanges();
-        event->accept();
-        break;
-      case QMessageBox::Discard:
-        prefs.discardChanges();
-        m_appController.clearStagedAutoDetectedGamePaths();
-        event->accept();
-        break;
-      default:
-        event->ignore();
-        break;
-      }
-    }
-    else
-    {
-      event->accept();
-    }
+    event->accept();
   }
   else
   {
@@ -205,7 +218,7 @@ void PreferenceDialog::createGui()
         auto& prefs = PreferenceManager::instance();
         prefs.discardChanges();
         m_appController.clearStagedAutoDetectedGamePaths();
-        this->close();
+        QDialog::reject();
       });
   }
 

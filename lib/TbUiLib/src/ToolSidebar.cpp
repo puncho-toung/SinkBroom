@@ -293,8 +293,25 @@ void ToolSidebar::addEntry(const QString& entryId, QAction* action)
     onEntryDestroyed(entryId);
   });
 
-  reconcileLayoutFromPreferences();
-  rebuildStrip();
+  if (m_batchUpdateDepth == 0)
+  {
+    reconcileLayoutFromPreferences();
+    rebuildStrip();
+  }
+}
+
+void ToolSidebar::beginBatchUpdate()
+{
+  ++m_batchUpdateDepth;
+}
+
+void ToolSidebar::endBatchUpdate()
+{
+  if (m_batchUpdateDepth > 0 && --m_batchUpdateDepth == 0)
+  {
+    reconcileLayoutFromPreferences();
+    rebuildStrip();
+  }
 }
 
 void ToolSidebar::clearEntries()
@@ -368,7 +385,11 @@ void ToolSidebar::setLayoutConfig(const ToolSidebarLayoutConfig& config)
   dropDeadEntries();
 
   auto reconciled = reconcileToolSidebarLayout(config, registeredIds());
-  const bool changed = (reconciled != m_layout);
+  if (reconciled == m_layout)
+  {
+    return;
+  }
+
   m_layout = std::move(reconciled);
 
   const auto serialized = serializeToolSidebarLayout(m_layout);
@@ -379,11 +400,8 @@ void ToolSidebar::setLayoutConfig(const ToolSidebarLayoutConfig& config)
     PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLayout, serialized);
   }
 
-  if (changed)
-  {
-    rebuildStrip();
-    emit layoutChanged();
-  }
+  rebuildStrip();
+  emit layoutChanged();
 }
 
 bool ToolSidebar::performDropForTesting(const QString& entryId, const QPoint& localPos)
@@ -591,15 +609,26 @@ bool ToolSidebar::eventFilter(QObject* watched, QEvent* event)
       }
 
       const auto self = QPointer<ToolSidebar>{this};
+      m_dragInProgress = true;
+      m_deferredRebuild = false;
       drag->exec(Qt::MoveAction);
       if (self)
       {
+        self->m_dragInProgress = false;
         self->m_dropTarget.reset();
         if (!(QGuiApplication::mouseButtons() & Qt::LeftButton))
         {
           self->m_suppressedButton = nullptr;
         }
-        self->update();
+        if (self->m_deferredRebuild)
+        {
+          self->m_deferredRebuild = false;
+          self->rebuildStrip();
+        }
+        else
+        {
+          self->update();
+        }
       }
       return true;
     }
@@ -641,8 +670,11 @@ void ToolSidebar::dragMoveEvent(QDragMoveEvent* event)
 {
   if (m_locked || !m_expanded)
   {
-    m_dropTarget.reset();
-    update();
+    if (m_dropTarget.has_value())
+    {
+      m_dropTarget.reset();
+      update();
+    }
     event->ignore();
     return;
   }
@@ -650,14 +682,21 @@ void ToolSidebar::dragMoveEvent(QDragMoveEvent* event)
   const auto entryId = extractDragEntryId(event->mimeData());
   if (entryId.isEmpty() || !hasEntry(entryId))
   {
-    m_dropTarget.reset();
-    update();
+    if (m_dropTarget.has_value())
+    {
+      m_dropTarget.reset();
+      update();
+    }
     event->ignore();
     return;
   }
 
-  m_dropTarget = computeDropTarget(event->position().toPoint());
-  update();
+  const auto newTarget = computeDropTarget(event->position().toPoint());
+  if (newTarget != m_dropTarget)
+  {
+    m_dropTarget = newTarget;
+    update();
+  }
   if (m_dropTarget)
   {
     event->acceptProposedAction();
@@ -757,6 +796,12 @@ void ToolSidebar::applyLocked(const bool locked)
 
 void ToolSidebar::rebuildStrip()
 {
+  if (m_dragInProgress)
+  {
+    m_deferredRebuild = true;
+    return;
+  }
+
   clearButtonEventFilters();
   dropDeadEntries();
 
@@ -1049,7 +1094,7 @@ std::optional<ToolSidebar::DropTarget> ToolSidebar::computeDropTarget(
     }
 
     return DropTarget{
-      m_layout.islands.size(),
+      islandGeoms.back().islandIndex + 1u,
       0u,
       true,
       0,
@@ -1168,6 +1213,7 @@ void ToolSidebar::showEntryContextMenu(const QString& entryId, const QPoint& glo
   menu.addSeparator();
   auto* resetAction = menu.addAction(tr("Reset Sidebar Layout"));
 
+  const auto layoutSnapshot = m_layout;
   const auto self = QPointer<ToolSidebar>{this};
   auto* chosen = menu.exec(globalPos);
   if (!self || !chosen || self->m_locked)
@@ -1177,7 +1223,27 @@ void ToolSidebar::showEntryContextMenu(const QString& entryId, const QPoint& glo
 
   if (chosen == resetAction)
   {
-    self->setLayoutConfig(defaultToolSidebarLayout());
+    self->dropDeadEntries();
+    if (!pref(Preferences::ToolSidebarLayout).empty())
+    {
+      self->m_updatingPreferences = true;
+      const auto resetGuard =
+        kdl::invoke_later{[self] { if (self) { self->m_updatingPreferences = false; } }};
+      PreferenceManager::instance().setAndSave(
+        Preferences::ToolSidebarLayout, std::string{});
+    }
+    const auto prevLayout = self->m_layout;
+    self->reconcileLayoutFromPreferences();
+    if (self->m_layout != prevLayout)
+    {
+      self->rebuildStrip();
+      emit self->layoutChanged();
+    }
+    return;
+  }
+
+  if (self->m_layout != layoutSnapshot)
+  {
     return;
   }
 

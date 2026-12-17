@@ -32,38 +32,9 @@ namespace tb::ui
 namespace
 {
 
-bool isValidWedgeCategoryId(const QString& id)
+const std::vector<RadialWedgeCategoryMeta>& cachedWedgeCategories()
 {
-  const auto categories = radialWedgeCategories();
-  return std::ranges::any_of(
-    categories, [&](const auto& meta) { return meta.id == id; });
-}
-
-bool isValidQuickAccessId(const QString& id)
-{
-  const auto actions = radialQuickAccessActions();
-  return std::ranges::any_of(actions, [&](const auto& meta) { return meta.id == id; });
-}
-
-QString pickFallbackCategory(
-  const std::unordered_set<QString>& usedIds, const size_t slotIndex)
-{
-  const auto categories = radialWedgeCategories();
-  for (const auto& meta : categories)
-  {
-    if (!usedIds.contains(meta.id))
-    {
-      return meta.id;
-    }
-  }
-  return categories[slotIndex % categories.size()].id;
-}
-
-} // namespace
-
-std::vector<RadialWedgeCategoryMeta> radialWedgeCategories()
-{
-  return {
+  static const auto categories = std::vector<RadialWedgeCategoryMeta>{
     {
       QStringLiteral("geometry"),
       QStringLiteral("Geometry"),
@@ -127,23 +98,12 @@ std::vector<RadialWedgeCategoryMeta> radialWedgeCategories()
       QStringLiteral("ViewPreferences.svg"),
     },
   };
+  return categories;
 }
 
-std::optional<RadialWedgeCategoryMeta> findRadialWedgeCategory(const QString& id)
+const std::vector<RadialQuickAccessActionMeta>& cachedQuickAccessActions()
 {
-  for (const auto& meta : radialWedgeCategories())
-  {
-    if (meta.id == id)
-    {
-      return meta;
-    }
-  }
-  return std::nullopt;
-}
-
-std::vector<RadialQuickAccessActionMeta> radialQuickAccessActions()
-{
-  return {
+  static const auto actions = std::vector<RadialQuickAccessActionMeta>{
     // Default 6 quick-access items (exact order)
     {
       QStringLiteral("properties"),
@@ -258,11 +218,63 @@ std::vector<RadialQuickAccessActionMeta> radialQuickAccessActions()
       QStringLiteral("ViewPreferences.svg"),
     },
   };
+  return actions;
+}
+
+bool isValidWedgeCategoryId(const QString& id)
+{
+  const auto& categories = cachedWedgeCategories();
+  return std::ranges::any_of(
+    categories, [&](const auto& meta) { return meta.id == id; });
+}
+
+bool isValidQuickAccessId(const QString& id)
+{
+  const auto& actions = cachedQuickAccessActions();
+  return std::ranges::any_of(actions, [&](const auto& meta) { return meta.id == id; });
+}
+
+QString pickFallbackCategory(
+  const std::unordered_set<QString>& usedIds, const size_t slotIndex)
+{
+  const auto& categories = cachedWedgeCategories();
+  for (const auto& meta : categories)
+  {
+    if (!usedIds.contains(meta.id))
+    {
+      return meta.id;
+    }
+  }
+  return categories[slotIndex % categories.size()].id;
+}
+
+} // namespace
+
+std::vector<RadialWedgeCategoryMeta> radialWedgeCategories()
+{
+  return cachedWedgeCategories();
+}
+
+std::optional<RadialWedgeCategoryMeta> findRadialWedgeCategory(const QString& id)
+{
+  for (const auto& meta : cachedWedgeCategories())
+  {
+    if (meta.id == id)
+    {
+      return meta;
+    }
+  }
+  return std::nullopt;
+}
+
+std::vector<RadialQuickAccessActionMeta> radialQuickAccessActions()
+{
+  return cachedQuickAccessActions();
 }
 
 std::optional<RadialQuickAccessActionMeta> findRadialQuickAccessAction(const QString& id)
 {
-  for (const auto& meta : radialQuickAccessActions())
+  for (const auto& meta : cachedQuickAccessActions())
   {
     if (meta.id == id)
     {
@@ -305,17 +317,19 @@ RadialMenuConfigData normalizeRadialMenuConfig(RadialMenuConfigData config)
   }
 
   auto usedWedgeIds = std::unordered_set<QString>{};
-  for (const auto& id : config.wedgeCategoryIds)
+  auto keepSlot = std::vector<bool>(config.wedgeCategoryIds.size(), false);
+  for (size_t i = 0u; i < config.wedgeCategoryIds.size(); ++i)
   {
-    if (isValidWedgeCategoryId(id))
+    const auto& id = config.wedgeCategoryIds[i];
+    if (isValidWedgeCategoryId(id) && usedWedgeIds.insert(id).second)
     {
-      usedWedgeIds.insert(id);
+      keepSlot[i] = true;
     }
   }
 
   for (size_t i = 0u; i < config.wedgeCategoryIds.size(); ++i)
   {
-    if (!isValidWedgeCategoryId(config.wedgeCategoryIds[i]))
+    if (!keepSlot[i])
     {
       const auto fallback = pickFallbackCategory(usedWedgeIds, i);
       config.wedgeCategoryIds[i] = fallback;

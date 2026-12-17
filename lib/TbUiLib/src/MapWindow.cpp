@@ -183,6 +183,7 @@
 
 #include "kd/const_overload.h"
 #include "kd/contracts.h"
+#include "kd/invoke.h"
 #include "kd/k.h"
 #include "kd/overload.h"
 #include "kd/path_utils.h"
@@ -1594,6 +1595,14 @@ void MapWindow::createToolSidebar()
   m_toolSidebar = new ToolSidebar{this};
   addToolBar(Qt::LeftToolBarArea, m_toolSidebar);
 
+  m_toolSidebar->beginBatchUpdate();
+  const auto finishBatch = kdl::invoke_later{[this] {
+    if (m_toolSidebar)
+    {
+      m_toolSidebar->endBatchUpdate();
+    }
+  }};
+
   // Add sidebar panels except the inspector/info panels hosted on the top toolbar.
   for (auto* panel : m_sidebarManager->panels())
   {
@@ -1721,14 +1730,14 @@ void MapWindow::updateTopToolbarViewportAlignment()
 
   const int rightMargin = tbLayout ? std::max(0, tbLayout->contentsMargins().right()) : 4;
   const int postSpacerSpacing = visibleRightItems > 0 ? spacing : 0;
-  const int maxSpacer = std::max(
-    0,
-    m_toolBar->width() - leftContentRight - postSpacerSpacing - rightGroupWidth
-      - rightMargin - 2);
-  const int desiredSpacer =
-    (anyLeftOverflowed || leftContentRight <= 0)
-      ? 0
-      : std::clamp(viewportLeftInToolbar - leftContentRight, 0, maxSpacer);
+  const int desiredSpacer = computeTopToolbarViewportSpacerWidth(
+    viewportLeftInToolbar,
+    m_toolBar->width(),
+    leftContentRight,
+    anyLeftOverflowed,
+    rightGroupWidth,
+    postSpacerSpacing,
+    rightMargin);
 
   if (desiredSpacer != m_topToolbarViewportSpacer->spacerWidth())
   {
@@ -6003,7 +6012,7 @@ void MapWindow::resizeEvent(QResizeEvent* event)
     m_lastNormalSize = size();
   }
 
-  updateTopToolbarViewportAlignment();
+  scheduleTopToolbarViewportAlignment();
 }
 
 void MapWindow::changeEvent(QEvent*)
@@ -6109,7 +6118,7 @@ bool MapWindow::eventFilter(QObject* target, QEvent* event)
     (target == m_mapView || target == m_toolBar.data())
     && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
   {
-    updateTopToolbarViewportAlignment();
+    scheduleTopToolbarViewportAlignment();
   }
   else if (event->type() == QEvent::ChildAdded)
   {

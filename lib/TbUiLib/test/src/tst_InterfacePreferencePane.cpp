@@ -19,6 +19,8 @@
 
 #include <QCheckBox>
 #include <QComboBox>
+#include <QDialogButtonBox>
+#include <QGroupBox>
 #include <QListWidget>
 #include <QPushButton>
 #include <QSpinBox>
@@ -30,6 +32,7 @@
 #include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
 #include "ui/InterfacePreferencePane.h"
+#include "ui/PreferenceDialog.h"
 #include "ui/RadialMenuConfig.h"
 #include "ui/RadialMenuCustomizationModule.h"
 #include "ui/ToolSidebarConfig.h"
@@ -84,6 +87,56 @@ TEST_CASE("InterfacePreferencePane")
     CHECK(radialMod->wedgeCountSpinBox()->value() == 6);
     CHECK(radialMod->wedgeComboBoxes().size() == 6u);
     CHECK(radialMod->activeQuickAccessList()->count() == 6);
+
+    // Group box title escapes '&' so it does not claim Alt+Space mnemonic
+    const auto groupBoxes = radialMod->findChildren<QGroupBox*>();
+    bool foundWedgesGroup = false;
+    for (const auto* gb : groupBoxes)
+    {
+      if (gb->title().contains(QStringLiteral("Radial Wedges")))
+      {
+        foundWedgesGroup = true;
+        CHECK(gb->title().contains(QStringLiteral("Upper && Side Arc")));
+      }
+    }
+    CHECK(foundWedgesGroup);
+
+    // Selecting an already-assigned category in another wedge swaps the two slots
+    {
+      auto* c0 = radialMod->wedgeComboBoxes()[0];
+      const QString orig0 = radialMod->config().wedgeCategoryIds[0];
+      const QString orig1 = radialMod->config().wedgeCategoryIds[1];
+      const int idxOf1 = c0->findData(orig1);
+      REQUIRE(idxOf1 >= 0);
+      c0->setCurrentIndex(idxOf1);
+      CHECK(radialMod->config().wedgeCategoryIds[0] == orig1);
+      CHECK(radialMod->config().wedgeCategoryIds[1] == orig0);
+      // Swap back to original
+      auto* c0Again = radialMod->wedgeComboBoxes()[0];
+      const int idxOf0 = c0Again->findData(orig0);
+      REQUIRE(idxOf0 >= 0);
+      c0Again->setCurrentIndex(idxOf0);
+      if (!prefs.saveInstantly())
+      {
+        CHECK_FALSE(prefs.hasUnsavedChanges());
+      }
+    }
+
+    // Shrinking wedge count 6 -> 2 -> 6 preserves custom wedge assignments
+    {
+      auto* c3 = radialMod->wedgeComboBoxes()[3];
+      const int editIdx = c3->findData(QStringLiteral("edit"));
+      REQUIRE(editIdx >= 0);
+      c3->setCurrentIndex(editIdx);
+      const auto beforeShrink = radialMod->config().wedgeCategoryIds;
+      REQUIRE(beforeShrink.size() == 6u);
+      CHECK(beforeShrink[3] == QStringLiteral("edit"));
+
+      radialMod->wedgeCountSpinBox()->setValue(2);
+      CHECK(radialMod->wedgeComboBoxes().size() == 2u);
+      radialMod->wedgeCountSpinBox()->setValue(6);
+      CHECK(radialMod->config().wedgeCategoryIds == beforeShrink);
+    }
 
     // Change wedge count to 4
     radialMod->wedgeCountSpinBox()->setValue(4);
@@ -168,13 +221,95 @@ TEST_CASE("InterfacePreferencePane")
       parseToolSidebarLayout(prefs.getPendingValue(Preferences::ToolSidebarLayout));
     CHECK(savedLayout.islands.size() == defaultLayout.islands.size() + 1u);
 
-    // Reset to defaults restores both sidebar lock and default 3-island grouping
+    // Reset to defaults while Toolbars tab is active resets Toolbars without wiping Radial Menu
+    radialMod->wedgeCountSpinBox()->setValue(3);
+    CHECK(
+      parseRadialMenuConfig(prefs.getPendingValue(Preferences::RadialMenuConfig)).wedgeCount
+      == 3u);
+
+    tabs->setCurrentIndex(1);
     pane.resetToDefaults();
     CHECK_FALSE(toolbarsMod->lockCheckBox()->isChecked());
     CHECK(prefs.getPendingValue(Preferences::ToolSidebarLocked) == false);
     CHECK(
       parseToolSidebarLayout(prefs.getPendingValue(Preferences::ToolSidebarLayout))
       == defaultToolSidebarLayout());
+    CHECK(
+      parseRadialMenuConfig(prefs.getPendingValue(Preferences::RadialMenuConfig)).wedgeCount
+      == 3u);
+
+    // Clicking "Reset Default Islands" clears spurious unsaved state when committed is ""
+    if (!prefs.saveInstantly())
+    {
+      prefs.discardChanges();
+      pane.updateControls();
+      CHECK_FALSE(prefs.hasUnsavedChanges());
+
+      auto* resetIsland0 = toolbarsMod->islandTree()->topLevelItem(0);
+      REQUIRE(resetIsland0 != nullptr);
+      toolbarsMod->islandTree()->setCurrentItem(resetIsland0->child(0));
+      toolbarsMod->moveDownButton()->click();
+      CHECK(prefs.hasUnsavedChanges());
+
+      toolbarsMod->resetIslandsButton()->click();
+      CHECK_FALSE(prefs.hasUnsavedChanges());
+    }
+  }
+
+  SECTION("ToolbarsCustomizationModule preserves unknown saved panel IDs")
+  {
+    const auto withUnknown = ToolSidebarLayoutConfig{{
+      {QStringLiteral("Terrain"), QStringLiteral("FutureCustomPanel")},
+      {QStringLiteral("Prefabs"), QStringLiteral("EntityInspector")},
+    }};
+    prefs.setAndSave(
+      Preferences::ToolSidebarLayout, serializeToolSidebarLayout(withUnknown));
+    toolbarsMod->updateControls();
+
+    const auto& loaded = toolbarsMod->layoutConfig();
+    bool foundUnknown = false;
+    for (const auto& island : loaded.islands)
+    {
+      if (
+        std::ranges::find(island, QStringLiteral("FutureCustomPanel")) != island.end())
+      {
+        foundUnknown = true;
+      }
+    }
+    CHECK(foundUnknown);
+  }
+
+  SECTION("PreferenceDialog Cancel discards pending Interface changes and clean Esc closes")
+  {
+    if (!prefs.saveInstantly())
+    {
+      auto dialog = PreferenceDialog{appControllerFixture.appController(), nullptr};
+
+      // Clean reject() (Esc with no unsaved changes) closes cleanly without pending changes
+      dialog.reject();
+      CHECK_FALSE(prefs.hasUnsavedChanges());
+
+      // Pending Interface changes are discarded cleanly by Cancel button
+      prefs.set(
+        Preferences::RadialMenuConfig,
+        std::string{R"({"wedgeCount":3,"wedges":["geometry","create","surface"]})"});
+      prefs.set(
+        Preferences::ToolSidebarLayout,
+        std::string{R"({"version":1,"islands":[["Terrain"]]})"});
+      prefs.set(Preferences::ToolSidebarLocked, true);
+      REQUIRE(prefs.hasUnsavedChanges());
+
+      auto* buttonBox = dialog.findChild<QDialogButtonBox*>();
+      REQUIRE(buttonBox != nullptr);
+      auto* cancelButton = buttonBox->button(QDialogButtonBox::Cancel);
+      REQUIRE(cancelButton != nullptr);
+      cancelButton->click();
+
+      CHECK_FALSE(prefs.hasUnsavedChanges());
+      CHECK(prefs.getPendingValue(Preferences::RadialMenuConfig).empty());
+      CHECK(prefs.getPendingValue(Preferences::ToolSidebarLayout).empty());
+      CHECK_FALSE(prefs.getPendingValue(Preferences::ToolSidebarLocked));
+    }
   }
 }
 

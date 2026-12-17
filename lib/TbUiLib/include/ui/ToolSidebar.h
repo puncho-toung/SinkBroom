@@ -72,6 +72,8 @@ private:
     bool createNewIsland = false;
     int indicatorY = 0;
     QRect indicatorRect;
+
+    bool operator==(const DropTarget&) const = default;
   };
 
   std::vector<RegisteredEntry> m_entries;
@@ -87,6 +89,9 @@ private:
   bool m_expanded = false;
   bool m_locked = false;
   bool m_updatingPreferences = false;
+  int m_batchUpdateDepth = 0;
+  bool m_dragInProgress = false;
+  bool m_deferredRebuild = false;
 
   QPoint m_dragPressPos;
   QString m_dragEntryId;
@@ -131,6 +136,13 @@ public:
    * Registers an action under the given stable entry ID and updates the island strip.
    */
   void addEntry(const QString& entryId, QAction* action);
+
+  /**
+   * Batches multiple addEntry() calls so layout reconciliation and toolbar strip
+   * construction happen once when the outermost batch ends.
+   */
+  void beginBatchUpdate();
+  void endBatchUpdate();
 
   /**
    * Convenience overload that derives the entry ID from the action's label.

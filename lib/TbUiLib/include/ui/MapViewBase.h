@@ -85,6 +85,7 @@ class MapDocument;
 class MapViewToolBox;
 class SignalDelayer;
 class Tool;
+struct RadialMenuConfigData;
 
 class MapViewBase : public RenderView,
                     public MapView,
@@ -451,12 +452,15 @@ private:
     const mdl::PickResult& currentPickResult);
   RadialMenuSector buildRadialSectorForCategory(
     const QString& categoryId,
+    const RadialMenuConfigData& config,
     const std::shared_ptr<PopupMenuState>& state,
     const mdl::PickResult& currentPickResult);
   std::vector<RadialMenuSector> buildRadialMenuSectors(
+    const RadialMenuConfigData& config,
     const std::shared_ptr<PopupMenuState>& state,
     const mdl::PickResult& currentPickResult);
   std::vector<RadialMenuAction> buildRadialMenuQuickAccess(
+    const RadialMenuConfigData& config,
     const std::shared_ptr<PopupMenuState>& state,
     const mdl::PickResult& currentPickResult);
   virtual void beforePopupMenu();

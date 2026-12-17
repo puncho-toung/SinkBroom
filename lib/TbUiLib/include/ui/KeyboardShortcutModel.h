@@ -44,6 +44,8 @@ private:
   MapDocument* m_document;
   std::unique_ptr<MapDocumentActionCache> m_actionCache;
   std::vector<ActionInfo> m_actions;
+  std::vector<ShortcutCategory> m_categories;
+  std::vector<QString> m_displayPaths;
   std::unordered_set<size_t> m_conflicts;
 
 public:

@@ -634,6 +634,61 @@ TEST_CASE("ToolSidebar")
     CHECK(lockedChanges == std::vector<bool>{true});
   }
 
+  SECTION("self-drop does not clobber default empty preference and two sidebars sync cleanly")
+  {
+    auto t1 = QAction{"Terrain"};
+    auto p1 = QAction{"Prefabs"};
+    auto f1 = QAction{"Face Inspector"};
+
+    auto sidebarA = ToolSidebar{};
+    sidebarA.setOrientation(Qt::Vertical);
+    sidebarA.beginBatchUpdate();
+    sidebarA.addEntry(QStringLiteral("Terrain"), &t1);
+    sidebarA.addEntry(QStringLiteral("Prefabs"), &p1);
+    sidebarA.addEntry(QStringLiteral("FaceInspector"), &f1);
+    sidebarA.endBatchUpdate();
+    sidebarA.resize(40, 300);
+    sidebarA.show();
+    QApplication::processEvents();
+    if (auto* l = sidebarA.layout())
+    {
+      l->activate();
+    }
+
+    // Self-drop while preference is still empty "" must NOT overwrite it with JSON
+    REQUIRE(pref(Preferences::ToolSidebarLayout).empty());
+    auto* t1Widget = sidebarA.widgetForAction(&t1);
+    REQUIRE(t1Widget != nullptr);
+    REQUIRE(sidebarA.performDropForTesting(
+      QStringLiteral("Terrain"), QPoint{t1Widget->geometry().center().x(), t1Widget->geometry().top() + 2}));
+    CHECK(pref(Preferences::ToolSidebarLayout).empty());
+
+    // Second sidebar syncs automatically when sidebarA changes layout, with zero write-back loop
+    auto t2 = QAction{"Terrain"};
+    auto p2 = QAction{"Prefabs"};
+    auto f2 = QAction{"Face Inspector"};
+    auto sidebarB = ToolSidebar{};
+    sidebarB.beginBatchUpdate();
+    sidebarB.addEntry(QStringLiteral("Terrain"), &t2);
+    sidebarB.addEntry(QStringLiteral("Prefabs"), &p2);
+    sidebarB.addEntry(QStringLiteral("FaceInspector"), &f2);
+    sidebarB.endBatchUpdate();
+
+    int changesA = 0;
+    int changesB = 0;
+    QObject::connect(&sidebarA, &ToolSidebar::layoutChanged, [&]() { ++changesA; });
+    QObject::connect(&sidebarB, &ToolSidebar::layoutChanged, [&]() { ++changesB; });
+
+    auto* f1Widget = sidebarA.widgetForAction(&f1);
+    REQUIRE(f1Widget != nullptr);
+    REQUIRE(sidebarA.performDropForTesting(
+      QStringLiteral("Terrain"),
+      QPoint{f1Widget->geometry().center().x(), f1Widget->geometry().bottom() - 2}));
+    CHECK(changesA == 1);
+    CHECK(changesB == 1);
+    CHECK(sidebarB.layoutConfig() == sidebarA.layoutConfig());
+  }
+
   SECTION("stays at the left edge when a window state from before it is restored")
   {
     // a window layout saved before the strip existed knows the top toolbar only (F7)

@@ -19,6 +19,7 @@
 
 #include "ui/KeyboardShortcutItemDelegate.h"
 
+#include <QAbstractProxyModel>
 #include <QItemEditorFactory>
 
 #include "ui/KeySequenceEdit.h"
@@ -31,12 +32,14 @@ KeyboardShortcutItemDelegate::KeyboardShortcutItemDelegate(
   const KeyboardShortcutModel& model, QObject* parent)
   : QStyledItemDelegate{parent}
   , m_model{model}
+  , m_editorFactory{std::make_unique<QItemEditorFactory>()}
 {
-  auto* itemEditorFactory = new QItemEditorFactory{};
-  itemEditorFactory->registerEditor(
+  m_editorFactory->registerEditor(
     QMetaType::Type::QKeySequence, new QStandardItemEditorCreator<KeySequenceEdit>{});
-  setItemEditorFactory(itemEditorFactory);
+  setItemEditorFactory(m_editorFactory.get());
 }
+
+KeyboardShortcutItemDelegate::~KeyboardShortcutItemDelegate() = default;
 
 QWidget* KeyboardShortcutItemDelegate::createEditor(
   QWidget* parent, const QStyleOptionViewItem& option, const QModelIndex& index) const
@@ -45,9 +48,19 @@ QWidget* KeyboardShortcutItemDelegate::createEditor(
   if (auto* editor = dynamic_cast<KeySequenceEdit*>(widget))
   {
     const auto maxCountVar = index.data(KeyboardShortcutModel::MaxKeySequenceCountRole);
-    const auto maxCount = maxCountVar.isValid()
-                            ? static_cast<size_t>(maxCountVar.toULongLong())
-                            : m_model.maxKeySequenceCount(index);
+    size_t maxCount = 4u;
+    if (maxCountVar.isValid())
+    {
+      maxCount = static_cast<size_t>(maxCountVar.toULongLong());
+    }
+    else if (const auto* proxy = qobject_cast<const QAbstractProxyModel*>(index.model()))
+    {
+      maxCount = m_model.maxKeySequenceCount(proxy->mapToSource(index));
+    }
+    else
+    {
+      maxCount = m_model.maxKeySequenceCount(index);
+    }
     editor->setMaxCount(maxCount);
 
     connect(

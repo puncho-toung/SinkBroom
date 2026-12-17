@@ -327,11 +327,15 @@ TEST_CASE("KeyboardShortcutUtils")
     }
     CHECK(foundFlyForward);
 
-    // Switch back to Tools & Geometry tab and verify search filter
-    tabs->setCurrentIndex(toolsTabIndex);
+    // Switch back to Tools & Geometry tab and verify search filter excludes Context column
+    tabs->setCurrentIndex(0);
     auto* searchBox = pane.findChild<QLineEdit*>(
       QStringLiteral("KeyboardPreferencePane_searchBox"));
     REQUIRE(searchBox != nullptr);
+    searchBox->setText(QStringLiteral("any or no selection"));
+    CHECK(proxy->rowCount() == 0);
+
+    tabs->setCurrentIndex(toolsTabIndex);
     searchBox->setText(QStringLiteral("clip"));
     CHECK(proxy->rowCount() > 0);
     CHECK(proxy->rowCount() < toolsCount);
@@ -339,6 +343,63 @@ TEST_CASE("KeyboardShortcutUtils")
     searchBox->clear();
     tabs->setCurrentIndex(0);
     CHECK(proxy->rowCount() == allCount);
+
+    // Cross-category conflict shows exact (n) badge on both affected tabs and All, and clears
+    int editTabIndex = -1;
+    for (int i = 0; i < tabs->count(); ++i)
+    {
+      if (
+        static_cast<ShortcutCategory>(tabs->tabData(i).toInt())
+        == ShortcutCategory::EditAndSelection)
+      {
+        editTabIndex = i;
+        break;
+      }
+    }
+    REQUIRE(editTabIndex >= 0);
+
+    int rowA = -1;
+    int rowB = -1;
+    for (int r = 0; r < model->rowCount(QModelIndex{}); ++r)
+    {
+      const auto cat = static_cast<ShortcutCategory>(
+        model->data(model->index(r, 0), KeyboardShortcutModel::CategoryRole).toInt());
+      const auto ctx = model->data(model->index(r, 1), Qt::DisplayRole).toString();
+      if (cat == ShortcutCategory::EditAndSelection && ctx.contains(QStringLiteral("any")) && rowA < 0)
+      {
+        rowA = r;
+      }
+      else if (cat == ShortcutCategory::ToolsAndGeometry && ctx.contains(QStringLiteral("any")) && rowB < 0)
+      {
+        rowB = r;
+      }
+      if (rowA >= 0 && rowB >= 0)
+      {
+        break;
+      }
+    }
+    REQUIRE(rowA >= 0);
+    REQUIRE(rowB >= 0);
+
+    const auto origSeqA = model->data(model->index(rowA, 2), Qt::EditRole);
+    const auto origSeqB = model->data(model->index(rowB, 2), Qt::EditRole);
+    const auto conflictKey =
+      QVariant::fromValue(QKeySequence{Qt::CTRL | Qt::ALT | Qt::SHIFT | Qt::Key_F11});
+
+    REQUIRE(model->setData(model->index(rowA, 2), conflictKey, Qt::EditRole));
+    REQUIRE(model->setData(model->index(rowB, 2), conflictKey, Qt::EditRole));
+
+    CHECK(model->conflictCountForCategory(ShortcutCategory::EditAndSelection) >= 1u);
+    CHECK(model->conflictCountForCategory(ShortcutCategory::ToolsAndGeometry) >= 1u);
+    CHECK(model->conflictCountForCategory(ShortcutCategory::All) >= 2u);
+    CHECK(tabs->tabText(editTabIndex).contains(QStringLiteral("(1)")));
+    CHECK(tabs->tabText(toolsTabIndex).contains(QStringLiteral("(1)")));
+    CHECK(tabs->tabText(0).contains(QStringLiteral("(")));
+
+    REQUIRE(model->setData(model->index(rowA, 2), origSeqA, Qt::EditRole));
+    REQUIRE(model->setData(model->index(rowB, 2), origSeqB, Qt::EditRole));
+    CHECK_FALSE(tabs->tabText(editTabIndex).contains(QStringLiteral("(")));
+    CHECK_FALSE(tabs->tabText(toolsTabIndex).contains(QStringLiteral("(")));
   }
 }
 

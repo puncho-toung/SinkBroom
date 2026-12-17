@@ -56,6 +56,8 @@ void KeyboardShortcutModel::reset()
   beginResetModel();
   m_actionCache.reset();
   m_actions.clear();
+  m_categories.clear();
+  m_displayPaths.clear();
 
   initializeActions();
   m_conflicts = findConflicts(m_actions);
@@ -103,34 +105,31 @@ QVariant KeyboardShortcutModel::data(const QModelIndex& index, const int role) c
 
   if (role == Qt::DisplayRole || role == Qt::EditRole)
   {
+    const auto row = static_cast<size_t>(index.row());
     const auto& actionInfo = this->actionInfo(index.row());
-
-    auto& prefs = PreferenceManager::instance();
-    const auto& keyboardShortcuts =
-      prefs.getPendingValue(actionInfo.keyboardShortcutPreference());
-
-    const auto s = std::filesystem::path{"a/b"};
-    const std::string blah =
-      s | std::views::transform([](const auto& e) { return e.string(); })
-      | kdl::views::join_with(std::string{" > "}) | kdl::ranges::to<std::string>();
 
     switch (index.column())
     {
     case 0:
-      return QString::fromStdString(
-        actionInfo.displayPath()
-        | std::views::transform([](const auto& e) { return e.string(); })
-        | kdl::views::join_with(std::string{" » "}) | kdl::ranges::to<std::string>());
+      return m_displayPaths[row];
     case 1:
       return QString::fromStdString(actionContextName(actionInfo.actionContext()));
-    case 2:
+    case 2: {
+      auto& prefs = PreferenceManager::instance();
+      const auto& keyboardShortcuts =
+        prefs.getPendingValue(actionInfo.keyboardShortcutPreference());
       return QVariant::fromValue(
         !keyboardShortcuts.empty() ? toQKeySequence(keyboardShortcuts[0])
                                    : QKeySequence{});
-    case 3:
+    }
+    case 3: {
+      auto& prefs = PreferenceManager::instance();
+      const auto& keyboardShortcuts =
+        prefs.getPendingValue(actionInfo.keyboardShortcutPreference());
       return QVariant::fromValue(
         keyboardShortcuts.size() > 1 ? toQKeySequence(keyboardShortcuts[1])
                                      : QKeySequence{});
+    }
     }
   }
 
@@ -152,7 +151,7 @@ QVariant KeyboardShortcutModel::data(const QModelIndex& index, const int role) c
 
   if (role == CategoryRole)
   {
-    return static_cast<int>(classifyShortcutCategory(actionInfo(index.row())));
+    return static_cast<int>(m_categories[static_cast<size_t>(index.row())]);
   }
 
   if (role == MaxKeySequenceCountRole)
@@ -277,9 +276,7 @@ size_t KeyboardShortcutModel::conflictCountForCategory(
   size_t count = 0u;
   for (const auto row : m_conflicts)
   {
-    if (
-      row < m_actions.size()
-      && classifyShortcutCategory(m_actions[row]) == category)
+    if (row < m_categories.size() && m_categories[row] == category)
     {
       ++count;
     }
@@ -301,6 +298,18 @@ void KeyboardShortcutModel::initializeActions()
   }
 
   std::ranges::stable_sort(m_actions);
+
+  m_categories.clear();
+  m_displayPaths.clear();
+  m_categories.reserve(m_actions.size());
+  m_displayPaths.reserve(m_actions.size());
+  for (const auto& info : m_actions)
+  {
+    m_categories.push_back(classifyShortcutCategory(info));
+    m_displayPaths.push_back(QString::fromStdString(
+      info.displayPath() | std::views::transform([](const auto& e) { return e.string(); })
+      | kdl::views::join_with(std::string{" » "}) | kdl::ranges::to<std::string>()));
+  }
 }
 
 void KeyboardShortcutModel::initializeMenuActions()

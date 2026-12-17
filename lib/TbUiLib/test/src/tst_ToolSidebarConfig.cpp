@@ -171,6 +171,41 @@ TEST_CASE("ToolSidebarConfig")
         {QStringLiteral("C")},
       }});
   }
+
+  SECTION("reconcileToolSidebarLayout recovers 3-island default when saved IDs are disjoint")
+  {
+    const auto disjointSaved = ToolSidebarLayoutConfig{{
+      {QStringLiteral("UnknownA")},
+      {QStringLiteral("UnknownB")},
+    }};
+    const auto catalog = defaultToolSidebarEntryCatalog();
+    auto allDefaultIds = std::vector<QString>{};
+    for (const auto& meta : catalog)
+    {
+      allDefaultIds.push_back(meta.id);
+    }
+    CHECK(
+      reconcileToolSidebarLayout(disjointSaved, allDefaultIds)
+      == defaultToolSidebarLayout());
+  }
+
+  SECTION("computeTopToolbarViewportSpacerWidth handles exact alignment, overflow, and clamping")
+  {
+    // Exact alignment when room permits: viewport at 400, left ends at 250 -> 150
+    CHECK(
+      computeTopToolbarViewportSpacerWidth(400, 1200, 250, false, 160, 4, 4) == 150);
+    // Viewport left already behind left content -> 0
+    CHECK(computeTopToolbarViewportSpacerWidth(200, 1200, 250, false, 160, 4, 4) == 0);
+    // Any left overflow collapses spacer to 0
+    CHECK(computeTopToolbarViewportSpacerWidth(400, 1200, 250, true, 160, 4, 4) == 0);
+    // Narrow toolbar clamps spacer so right group is never pushed offscreen
+    CHECK(
+      computeTopToolbarViewportSpacerWidth(500, 600, 250, false, 200, 4, 4)
+      == (600 - 250 - 4 - 200 - 4 - 2));
+    // Zero width or empty left content -> 0
+    CHECK(computeTopToolbarViewportSpacerWidth(400, 0, 250, false, 160, 4, 4) == 0);
+    CHECK(computeTopToolbarViewportSpacerWidth(400, 1200, 0, false, 160, 4, 4) == 0);
+  }
 }
 
 } // namespace tb::ui

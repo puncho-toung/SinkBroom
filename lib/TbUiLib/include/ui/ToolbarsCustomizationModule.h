@@ -37,6 +37,8 @@ class ToolbarsCustomizationModule : public UiCustomizationModule
   Q_OBJECT
 private:
   ToolSidebarLayoutConfig m_layout;
+  bool m_locked = false;
+  bool m_initialized = false;
   bool m_updatingControls = false;
 
   QCheckBox* m_lockCheckBox = nullptr;

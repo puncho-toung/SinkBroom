@@ -333,56 +333,62 @@ std::string formatMemoryCounter(const uint64_t processBytes, const uint64_t maxB
 const mdl::EntityDefinition* findQuickPointEntityDefinition(
   const mdl::EntityDefinitionManager& manager, const bool isLight)
 {
-  const auto defs = manager.definitions(
-    mdl::EntityDefinitionType::Point, mdl::EntityDefinitionSortOrder::Name);
-  const auto findExact = [&](const std::string_view name) -> const mdl::EntityDefinition* {
-    for (const auto* def : defs)
+  const mdl::EntityDefinition* best = nullptr;
+  int bestRank = 100;
+
+  for (const auto& def : manager.definitions())
+  {
+    if (mdl::getType(def) != mdl::EntityDefinitionType::Point || !def.pointEntityDefinition)
     {
-      if (kdl::ci::str_is_equal(def->name, name))
+      continue;
+    }
+
+    int rank = 100;
+    if (isLight)
+    {
+      if (kdl::ci::str_is_equal(def.name, "light"))
       {
-        return def;
+        return &def;
+      }
+      if (kdl::ci::str_is_equal(def.name, "idLight"))
+      {
+        rank = 1;
+      }
+      else if (kdl::ci::str_is_prefix(def.name, "light_"))
+      {
+        rank = 2;
       }
     }
-    return nullptr;
-  };
-  const auto findPrefix =
-    [&](const std::string_view prefix) -> const mdl::EntityDefinition* {
-    for (const auto* def : defs)
+    else
     {
-      if (kdl::ci::str_is_prefix(def->name, prefix))
+      if (kdl::ci::str_is_equal(def.name, "speaker"))
       {
-        return def;
+        return &def;
+      }
+      if (kdl::ci::str_is_equal(def.name, "idSound"))
+      {
+        rank = 1;
+      }
+      else if (kdl::ci::str_is_equal(def.name, "ambient_sound"))
+      {
+        rank = 2;
+      }
+      else if (kdl::ci::str_is_prefix(def.name, "sound_"))
+      {
+        rank = 3;
       }
     }
-    return nullptr;
-  };
 
-  if (isLight)
-  {
-    if (const auto* def = findExact("light"))
+    if (
+      rank < bestRank
+      || (rank == bestRank && best && kdl::ci::str_compare(def.name, best->name) < 0))
     {
-      return def;
+      best = &def;
+      bestRank = rank;
     }
-    if (const auto* def = findExact("idLight"))
-    {
-      return def;
-    }
-    return findPrefix("light_");
   }
 
-  if (const auto* def = findExact("speaker"))
-  {
-    return def;
-  }
-  if (const auto* def = findExact("idSound"))
-  {
-    return def;
-  }
-  if (const auto* def = findExact("ambient_sound"))
-  {
-    return def;
-  }
-  return findPrefix("sound_");
+  return best;
 }
 
 } // namespace
@@ -2119,16 +2125,18 @@ std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectorsForTesting(
   const mdl::PickResult* pickResultOverride)
 {
   auto state = std::make_shared<PopupMenuState>();
+  const auto config = parseRadialMenuConfig(pref(Preferences::RadialMenuConfig));
   return buildRadialMenuSectors(
-    state, pickResultOverride ? *pickResultOverride : pickResult());
+    config, state, pickResultOverride ? *pickResultOverride : pickResult());
 }
 
 std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccessForTesting(
   const mdl::PickResult* pickResultOverride)
 {
   auto state = std::make_shared<PopupMenuState>();
+  const auto config = parseRadialMenuConfig(pref(Preferences::RadialMenuConfig));
   return buildRadialMenuQuickAccess(
-    state, pickResultOverride ? *pickResultOverride : pickResult());
+    config, state, pickResultOverride ? *pickResultOverride : pickResult());
 }
 
 void MapViewBase::initPopupMenuState(
@@ -2183,10 +2191,15 @@ void MapViewBase::initPopupMenuState(
 
 RadialMenuSector MapViewBase::buildRadialSectorForCategory(
   const QString& categoryId,
+  const RadialMenuConfigData& config,
   const std::shared_ptr<PopupMenuState>& state,
   const mdl::PickResult& currentPickResult)
 {
   initPopupMenuState(state, currentPickResult);
+
+  const auto hasQuickAccessId = [&](const QLatin1StringView id) {
+    return std::ranges::find(config.quickAccessIds, id) != config.quickAccessIds.end();
+  };
 
   auto self = QPointer<MapViewBase>{this};
   auto* mapWindow = dynamic_cast<MapWindow*>(window());
@@ -2589,6 +2602,53 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
     sector.label = tr("Create");
     sector.icon = loadSVGIcon("Add.svg");
 
+    const bool addFallbackLight = !hasQuickAccessId(QLatin1StringView{"create_light"});
+    const bool addFallbackSound = !hasQuickAccessId(QLatin1StringView{"create_sound"});
+    if (addFallbackLight || addFallbackSound)
+    {
+      const auto makeQuickEntityAction =
+        [this, self, &map](
+          const QString& label, const char* iconFile, const bool isLight) {
+          const auto* entityDef =
+            findQuickPointEntityDefinition(map.entityDefinitionManager(), isLight);
+          auto item = RadialMenuAction{};
+          item.label = label;
+          item.icon = loadSVGIcon(iconFile);
+          item.enabled = entityDef != nullptr && map.editorContext().canChangeSelection();
+          if (entityDef)
+          {
+            const auto defName = entityDef->name;
+            item.callback = [self, defName]() {
+              if (!self || !self->m_document.map().editorContext().canChangeSelection())
+              {
+                return;
+              }
+              if (
+                const auto* def =
+                  self->m_document.map().entityDefinitionManager().definition(defName);
+                def && mdl::getType(*def) == mdl::EntityDefinitionType::Point
+                && def->pointEntityDefinition)
+              {
+                self->createPointEntity(*def);
+              }
+            };
+          }
+          return item;
+        };
+
+      if (addFallbackLight)
+      {
+        sector.items.push_back(
+          makeQuickEntityAction(tr("Create Light"), "LightEditor.svg", true));
+      }
+      if (addFallbackSound)
+      {
+        sector.items.push_back(
+          makeQuickEntityAction(tr("Create Sound"), "Add.svg", false));
+      }
+      sector.items.push_back(RadialMenuAction::separator());
+    }
+
     {
       auto pointMenu = RadialMenuAction{};
       pointMenu.label = tr("Create Point Entity");
@@ -2694,6 +2754,30 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
     auto sector = RadialMenuSector{};
     sector.label = tr("Groups");
     sector.icon = loadSVGIcon("DuplicateObjects.svg");
+
+    const size_t beforeFallbackGroupItems = sector.items.size();
+    if (!hasQuickAccessId(QLatin1StringView{"group_objects"}))
+    {
+      addMainMenuAction(
+        sector.items, "Menu/Edit/Group", tr("Group Objects"), "DuplicateObjects.svg");
+    }
+    if (!hasQuickAccessId(QLatin1StringView{"ungroup_objects"}))
+    {
+      addMainMenuAction(
+        sector.items, "Menu/Edit/Ungroup", tr("Ungroup Objects"), "DuplicateObjects.svg");
+    }
+    if (!hasQuickAccessId(QLatin1StringView{"save_prefab"}))
+    {
+      addMainMenuAction(
+        sector.items,
+        "Menu/Edit/Save Selection as Prefab...",
+        tr("Save Selection as Prefab..."),
+        "Prefabs.svg");
+    }
+    if (sector.items.size() > beforeFallbackGroupItems)
+    {
+      sector.items.push_back(RadialMenuAction::separator());
+    }
 
     {
       auto mergeItem = RadialMenuAction{};
@@ -3078,27 +3162,30 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
 
   // Fallback for unknown category IDs (should not occur after normalization)
   return buildRadialSectorForCategory(
-    QStringLiteral("geometry"), state, currentPickResult);
+    QStringLiteral("geometry"), config, state, currentPickResult);
 }
 
 std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectors(
-  const std::shared_ptr<PopupMenuState>& state, const mdl::PickResult& currentPickResult)
+  const RadialMenuConfigData& config,
+  const std::shared_ptr<PopupMenuState>& state,
+  const mdl::PickResult& currentPickResult)
 {
   initPopupMenuState(state, currentPickResult);
 
-  const auto config = parseRadialMenuConfig(pref(Preferences::RadialMenuConfig));
   auto sectors = std::vector<RadialMenuSector>{};
   sectors.reserve(config.wedgeCategoryIds.size());
   for (const auto& categoryId : config.wedgeCategoryIds)
   {
     sectors.push_back(
-      buildRadialSectorForCategory(categoryId, state, currentPickResult));
+      buildRadialSectorForCategory(categoryId, config, state, currentPickResult));
   }
   return sectors;
 }
 
 std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccess(
-  const std::shared_ptr<PopupMenuState>& state, const mdl::PickResult& currentPickResult)
+  const RadialMenuConfigData& config,
+  const std::shared_ptr<PopupMenuState>& state,
+  const mdl::PickResult& currentPickResult)
 {
   initPopupMenuState(state, currentPickResult);
 
@@ -3141,7 +3228,6 @@ std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccess(
       return item;
     };
 
-  const auto config = parseRadialMenuConfig(pref(Preferences::RadialMenuConfig));
   auto items = std::vector<RadialMenuAction>{};
   items.reserve(config.quickAccessIds.size());
 
@@ -3426,8 +3512,9 @@ void MapViewBase::showPopupMenuLater()
 
   auto state = std::make_shared<PopupMenuState>();
   const auto& currentPick = pickResult();
-  auto sectors = buildRadialMenuSectors(state, currentPick);
-  auto quickAccess = buildRadialMenuQuickAccess(state, currentPick);
+  const auto config = parseRadialMenuConfig(pref(Preferences::RadialMenuConfig));
+  auto sectors = buildRadialMenuSectors(config, state, currentPick);
+  auto quickAccess = buildRadialMenuQuickAccess(config, state, currentPick);
 
   auto radialMenu =
     RadialMenuWidget{std::move(sectors), std::move(quickAccess), nullptr};

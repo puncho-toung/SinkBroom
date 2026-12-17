@@ -117,7 +117,7 @@ protected:
       return true;
     }
 
-    for (int col = 0; col < 4; ++col)
+    for (const int col : {0, 2, 3})
     {
       const auto val =
         model->data(model->index(sourceRow, col, sourceParent), Qt::DisplayRole);
@@ -261,10 +261,12 @@ void KeyboardPreferencePane::updateCategoryTabTitles()
     auto baseLabel = shortcutCategoryLabel(category);
     baseLabel.replace(QLatin1Char('&'), QStringLiteral("&&"));
     const auto conflicts = m_model->conflictCountForCategory(category);
-    m_categoryTabs->setTabText(
-      i,
-      conflicts > 0u ? QStringLiteral("%1 (%2)").arg(baseLabel).arg(conflicts)
-                     : baseLabel);
+    const auto newText =
+      conflicts > 0u ? QStringLiteral("%1 (%2)").arg(baseLabel).arg(conflicts) : baseLabel;
+    if (m_categoryTabs->tabText(i) != newText)
+    {
+      m_categoryTabs->setTabText(i, newText);
+    }
   }
 }
 

@@ -34,6 +34,7 @@
 #include <QPalette>
 #include <QScreen>
 #include <QTimer>
+#include <QWheelEvent>
 
 #include <algorithm>
 #include <cmath>
@@ -105,16 +106,24 @@ RadialMenuWidget::RadialMenuWidget(
   setMouseTracking(true);
   setFocusPolicy(Qt::StrongFocus);
 
+  m_labelFont = font();
+  m_labelFont.setPointSizeF(std::max(8.5, m_labelFont.pointSizeF() * 0.92));
+  m_labelFont.setWeight(QFont::DemiBold);
+
+  m_centerFont = font();
+  m_centerFont.setPointSizeF(11.0);
+
+  m_qaFont = font();
+  m_qaFont.setPointSizeF(std::max(8.5, m_qaFont.pointSizeF() * 0.94));
+  m_qaFont.setWeight(QFont::Medium);
+
   const int wheelDiameter = static_cast<int>(std::ceil(OuterRadius * 2.0)) + Padding * 2;
   int totalWidth = wheelDiameter;
   int totalHeight = wheelDiameter;
 
   if (!m_quickAccessItems.empty())
   {
-    QFont qaFont = font();
-    qaFont.setPointSizeF(std::max(8.5, qaFont.pointSizeF() * 0.94));
-    qaFont.setWeight(QFont::Medium);
-    const QFontMetricsF fm{qaFont};
+    const QFontMetricsF fm{m_qaFont};
 
     double maxTextWidth = 0.0;
     for (const auto& item : m_quickAccessItems)
@@ -128,9 +137,25 @@ RadialMenuWidget::RadialMenuWidget(
     m_quickAccessWidth =
       std::clamp(maxTextWidth + 62.0, QuickAccessMinWidth, QuickAccessMaxWidth);
 
+    m_elidedQuickAccessLabels.resize(m_quickAccessItems.size());
+    const double rowWidth = m_quickAccessWidth - 8.0;
+    for (size_t i = 0u; i < m_quickAccessItems.size(); ++i)
+    {
+      const auto& item = m_quickAccessItems[i];
+      if (!item.isSeparator)
+      {
+        const double textLeftOffset = item.icon.isNull() ? 10.0 : 30.0;
+        const double textRightInset = item.checked ? 22.0 : 8.0;
+        const double availWidth =
+          std::max(0.0, rowWidth - textLeftOffset - textRightInset);
+        m_elidedQuickAccessLabels[i] =
+          fm.elidedText(item.label, Qt::ElideRight, availWidth);
+      }
+    }
+
     const double qaBottom =
       Padding + OuterRadius + QuickAccessTopOffset + QuickAccessPanelGap
-      + quickAccessContentHeight();
+      + quickAccessPanelHeight();
     totalWidth =
       std::max(wheelDiameter, static_cast<int>(std::ceil(m_quickAccessWidth)) + Padding * 2);
     totalHeight = std::max(wheelDiameter, static_cast<int>(std::ceil(qaBottom)) + Padding);
@@ -203,6 +228,40 @@ double RadialMenuWidget::quickAccessContentHeight() const
   return h;
 }
 
+double RadialMenuWidget::quickAccessPanelHeight() const
+{
+  const double contentHeight = quickAccessContentHeight();
+  if (contentHeight <= 0.0)
+  {
+    return 0.0;
+  }
+  const double maxHeight =
+    QuickAccessPanelPaddingY * 2.0
+    + static_cast<double>(MaxVisibleQuickAccessRows) * QuickAccessRowHeight;
+  return std::min(contentHeight, maxHeight);
+}
+
+double RadialMenuWidget::quickAccessMaxScroll() const
+{
+  return std::max(0.0, quickAccessContentHeight() - quickAccessPanelHeight());
+}
+
+bool RadialMenuWidget::scrollQuickAccessBy(const double deltaY)
+{
+  const double maxScroll = quickAccessMaxScroll();
+  if (maxScroll <= 0.0)
+  {
+    return false;
+  }
+  const double nextScroll = std::clamp(m_quickAccessScrollY + deltaY, 0.0, maxScroll);
+  if (std::abs(nextScroll - m_quickAccessScrollY) < 0.01)
+  {
+    return false;
+  }
+  m_quickAccessScrollY = nextScroll;
+  return true;
+}
+
 QRectF RadialMenuWidget::quickAccessRect() const
 {
   if (m_quickAccessItems.empty())
@@ -210,7 +269,7 @@ QRectF RadialMenuWidget::quickAccessRect() const
     return QRectF{};
   }
   const auto center = wheelCenter();
-  const double panelHeight = quickAccessContentHeight();
+  const double panelHeight = quickAccessPanelHeight();
   const double top = center.y() + QuickAccessTopOffset + QuickAccessPanelGap;
   const double left = center.x() - m_quickAccessWidth * 0.5;
   return QRectF{left, top, m_quickAccessWidth, panelHeight};
@@ -227,8 +286,14 @@ int RadialMenuWidget::quickAccessRowAt(const QPointF& pos) const
   {
     return -1;
   }
+  const double clipTop = panelRect.top() + QuickAccessPanelPaddingY;
+  const double clipBottom = panelRect.bottom() - QuickAccessPanelPaddingY;
+  if (pos.y() < clipTop || pos.y() >= clipBottom)
+  {
+    return -1;
+  }
 
-  double y = panelRect.top() + QuickAccessPanelPaddingY;
+  double y = clipTop - m_quickAccessScrollY;
   for (size_t i = 0u; i < m_quickAccessItems.size(); ++i)
   {
     const auto& item = m_quickAccessItems[i];
@@ -352,8 +417,19 @@ void RadialMenuWidget::exec(const QPoint& globalCenter)
   }
   const auto avail = screen ? screen->availableGeometry() : QRect{0, 0, 1920, 1080};
 
-  move(clampedTopLeftForWheelCenter(globalCenter, wheelCenter(), size(), avail));
+  const auto wc = wheelCenter();
+  const auto unclampedTopLeft = QPoint{
+    globalCenter.x() - static_cast<int>(std::lround(wc.x())),
+    globalCenter.y() - static_cast<int>(std::lround(wc.y()))};
+  const auto clampedTopLeft = clampedTopLeftForWheelCenter(globalCenter, wc, size(), avail);
+  move(clampedTopLeft);
+
   m_closing = false;
+  m_closeSubmenuPending = false;
+  m_quickAccessScrollY = 0.0;
+  m_openedShifted = (clampedTopLeft != unclampedTopLeft);
+  m_pointerMovedSinceShow = false;
+  m_openGlobalPos = globalCenter;
   m_hoveredSector = -1;
   m_hoveredQuickAccess = -1;
   m_activeSubmenuSector = -1;
@@ -512,10 +588,15 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
   {
     const auto* mouseEv = static_cast<const QMouseEvent*>(event);
     const auto globalPos = mouseEv->globalPosition().toPoint();
+    if (!m_pointerMovedSinceShow && (globalPos - m_openGlobalPos).manhattanLength() >= 3)
+    {
+      m_pointerMovedSinceShow = true;
+    }
     if (isPointInActiveSubmenuTree(globalPos))
     {
       // Cursor entered or moved inside the active submenu: cancel any queued close.
       ++m_submenuGeneration;
+      m_closeSubmenuPending = false;
       m_hoverSubmenuTimer->stop();
     }
     else
@@ -526,7 +607,7 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
       {
         if (
           m_hoveredQuickAccess != qaIdx || m_hoveredSector != -1
-          || m_activeSubmenu != nullptr)
+          || (m_activeSubmenu != nullptr && !m_closeSubmenuPending))
         {
           m_hoveredQuickAccess = qaIdx;
           m_hoveredSector = -1;
@@ -547,6 +628,7 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
       if (idx == m_activeSubmenuSector)
       {
         ++m_submenuGeneration;
+        m_closeSubmenuPending = false;
         m_hoverSubmenuTimer->stop();
       }
       if (idx != m_hoveredSector)
@@ -581,6 +663,29 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
       }
     }
   }
+  else if (event->type() == QEvent::Wheel)
+  {
+    const auto* wheelEv = static_cast<const QWheelEvent*>(event);
+    const auto globalPos = wheelEv->globalPosition().toPoint();
+    if (!isPointInActiveSubmenuTree(globalPos))
+    {
+      const auto localPos = QPointF{mapFromGlobal(globalPos)};
+      if (quickAccessRect().contains(localPos) && quickAccessMaxScroll() > 0.0)
+      {
+        const double angleY = static_cast<double>(wheelEv->angleDelta().y());
+        const double deltaY =
+          angleY != 0.0
+            ? (-angleY / 120.0 * QuickAccessRowHeight * 2.0)
+            : (-static_cast<double>(wheelEv->pixelDelta().y()));
+        if (scrollQuickAccessBy(deltaY))
+        {
+          m_hoveredQuickAccess = quickAccessRowAt(localPos);
+          update();
+        }
+        return true;
+      }
+    }
+  }
   else if (event->type() == QEvent::MouseButtonPress)
   {
     const auto* mouseEv = static_cast<const QMouseEvent*>(event);
@@ -590,6 +695,21 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
     {
       if (btn != Qt::LeftButton && btn != Qt::RightButton)
       {
+        return true;
+      }
+      if (m_openedShifted && !m_pointerMovedSinceShow)
+      {
+        m_closing = true;
+        m_hoverSubmenuTimer->stop();
+        QMetaObject::invokeMethod(
+          this,
+          [self = QPointer<RadialMenuWidget>{this}]() {
+            if (self)
+            {
+              self->finishDismiss();
+            }
+          },
+          Qt::QueuedConnection);
         return true;
       }
       const auto localPos = QPointF{mapFromGlobal(globalPos)};
@@ -634,6 +754,7 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
             if (idx == m_activeSubmenuSector && m_activeSubmenu && m_activeSubmenu->isVisible())
             {
               ++m_submenuGeneration;
+              m_closeSubmenuPending = false;
               return true;
             }
             const auto expectedGen = m_submenuGeneration;
@@ -741,10 +862,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       painter.drawPath(shadowPath);
     }
 
-    QFont labelFont = font();
-    labelFont.setPointSizeF(std::max(8.5, labelFont.pointSizeF() * 0.92));
-    labelFont.setWeight(QFont::DemiBold);
-    painter.setFont(labelFont);
+    painter.setFont(m_labelFont);
 
     for (size_t i = 0u; i < n; ++i)
     {
@@ -781,7 +899,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         QPen{QColor{96, 108, 126, isHovered ? 235 : 155}, isHovered ? 1.5 : 1.0});
       painter.drawPath(path);
 
-      // Label + icon positioned along the sector's midpoint radius
+      // Label + icon positioned along the sector's midpoint radius, clipped to the wedge
       const double midRadius = (InnerRadius + OuterRadius) * 0.52;
       const double labelAngle = angles.midScreenRad;
       const auto labelCenter = QPointF{
@@ -792,7 +910,11 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       const bool hasSubmenu = !sector.items.empty();
       const QString text =
         hasSubmenu ? (sector.label + QStringLiteral(" \u25B8")) : sector.label;
+      const double chordWidth = 2.0 * midRadius * std::sin(angles.stepRad * 0.5);
+      const double textWidth = std::min(82.0, std::max(46.0, chordWidth - 6.0));
 
+      painter.save();
+      painter.setClipPath(path);
       if (hasIcon)
       {
         const int iconSize = 18;
@@ -806,9 +928,9 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       }
 
       const auto textRect = QRectF{
-        labelCenter.x() - 41.0,
+        labelCenter.x() - textWidth * 0.5,
         hasIcon ? labelCenter.y() + 1.0 : labelCenter.y() - 18.0,
-        82.0,
+        textWidth,
         36.0};
       painter.setPen(
         !sector.enabled
@@ -818,6 +940,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         textRect,
         Qt::AlignHCenter | (hasIcon ? Qt::AlignTop : Qt::AlignVCenter) | Qt::TextWordWrap,
         text);
+      painter.restore();
     }
 
     // Center cancel disc
@@ -825,9 +948,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
     painter.setPen(QPen{QColor{110, 122, 140, 180}, 1.25});
     painter.drawEllipse(center, InnerRadius - 2.0, InnerRadius - 2.0);
 
-    QFont centerFont = font();
-    centerFont.setPointSizeF(11.0);
-    painter.setFont(centerFont);
+    painter.setFont(m_centerFont);
     painter.setPen(QColor{185, 194, 208});
     painter.drawText(
       QRectF{center.x() - 16.0, center.y() - 16.0, 32.0, 32.0},
@@ -848,15 +969,25 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
     painter.setPen(QPen{QColor{92, 134, 204, 185}, 1.2});
     painter.drawRoundedRect(qaPanelRect, 8.0, 8.0);
 
-    QFont qaFont = font();
-    qaFont.setPointSizeF(std::max(8.5, qaFont.pointSizeF() * 0.94));
-    qaFont.setWeight(QFont::Medium);
-    painter.setFont(qaFont);
+    painter.setFont(m_qaFont);
 
-    double y = qaPanelRect.top() + QuickAccessPanelPaddingY;
+    const auto innerClip = qaPanelRect.adjusted(
+      2.0, QuickAccessPanelPaddingY, -2.0, -QuickAccessPanelPaddingY);
+    painter.save();
+    painter.setClipRect(innerClip);
+
+    double y = innerClip.top() - m_quickAccessScrollY;
     for (size_t i = 0u; i < m_quickAccessItems.size(); ++i)
     {
       const auto& item = m_quickAccessItems[i];
+      const double rowH =
+        item.isSeparator ? QuickAccessSeparatorHeight : QuickAccessRowHeight;
+      if (y + rowH < innerClip.top() || y > innerClip.bottom())
+      {
+        y += rowH;
+        continue;
+      }
+
       if (item.isSeparator)
       {
         const double lineY = y + QuickAccessSeparatorHeight * 0.5;
@@ -910,8 +1041,8 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         !item.enabled
           ? QColor{150, 158, 170, 118}
           : (isHovered ? QColor{255, 255, 255} : QColor{234, 239, 246}));
-      const QString elidedLabel =
-        QFontMetricsF{qaFont}.elidedText(item.label, Qt::ElideRight, textRect.width());
+      const QString& elidedLabel =
+        i < m_elidedQuickAccessLabels.size() ? m_elidedQuickAccessLabels[i] : item.label;
       painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elidedLabel);
 
       if (item.checked)
@@ -927,6 +1058,31 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
 
       y += QuickAccessRowHeight;
     }
+    painter.restore();
+
+    const double maxScroll = quickAccessMaxScroll();
+    if (maxScroll > 0.5)
+    {
+      painter.setPen(QColor{150, 175, 215, 200});
+      if (m_quickAccessScrollY > 0.5)
+      {
+        painter.drawText(
+          QRectF{qaPanelRect.left(), qaPanelRect.top(), qaPanelRect.width(), QuickAccessPanelPaddingY + 5.0},
+          Qt::AlignHCenter | Qt::AlignTop,
+          QStringLiteral("\u25B4"));
+      }
+      if (m_quickAccessScrollY < maxScroll - 0.5)
+      {
+        painter.drawText(
+          QRectF{
+            qaPanelRect.left(),
+            qaPanelRect.bottom() - QuickAccessPanelPaddingY - 5.0,
+            qaPanelRect.width(),
+            QuickAccessPanelPaddingY + 5.0},
+          Qt::AlignHCenter | Qt::AlignBottom,
+          QStringLiteral("\u25BE"));
+      }
+    }
   }
 }
 
@@ -937,13 +1093,19 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
     return;
   }
 
+  const auto globalPos = event->globalPosition().toPoint();
+  if (!m_pointerMovedSinceShow && (globalPos - m_openGlobalPos).manhattanLength() >= 3)
+  {
+    m_pointerMovedSinceShow = true;
+  }
+
   const auto pos = event->position();
   const int newQaHover = quickAccessRowAt(pos);
   if (newQaHover >= 0 || quickAccessRect().contains(pos))
   {
     if (
       newQaHover != m_hoveredQuickAccess || m_hoveredSector != -1
-      || m_activeSubmenu != nullptr)
+      || (m_activeSubmenu != nullptr && !m_closeSubmenuPending))
     {
       m_hoveredQuickAccess = newQaHover;
       m_hoveredSector = -1;
@@ -965,6 +1127,7 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
   if (newHover == m_activeSubmenuSector && m_activeSubmenu)
   {
     ++m_submenuGeneration;
+    m_closeSubmenuPending = false;
     m_hoverSubmenuTimer->stop();
   }
   if (newHover != m_hoveredSector)
@@ -1019,6 +1182,12 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
     return;
   }
 
+  if (m_openedShifted && !m_pointerMovedSinceShow)
+  {
+    dismiss();
+    return;
+  }
+
   const auto pos = event->position();
   const int qaIdx = quickAccessRowAt(pos);
   if (qaIdx >= 0 && qaIdx < static_cast<int>(m_quickAccessItems.size()))
@@ -1060,6 +1229,7 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
     if (idx == m_activeSubmenuSector && m_activeSubmenu && m_activeSubmenu->isVisible())
     {
       ++m_submenuGeneration;
+      m_closeSubmenuPending = false;
     }
     else
     {
@@ -1074,6 +1244,33 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
     m_pendingCallback = sector.callback;
     dismiss();
   }
+}
+
+void RadialMenuWidget::wheelEvent(QWheelEvent* event)
+{
+  if (m_closing)
+  {
+    return;
+  }
+
+  const auto pos = event->position();
+  if (quickAccessRect().contains(pos) && quickAccessMaxScroll() > 0.0)
+  {
+    const double angleY = static_cast<double>(event->angleDelta().y());
+    const double deltaY =
+      angleY != 0.0
+        ? (-angleY / 120.0 * QuickAccessRowHeight * 2.0)
+        : (-static_cast<double>(event->pixelDelta().y()));
+    if (scrollQuickAccessBy(deltaY))
+    {
+      m_hoveredQuickAccess = quickAccessRowAt(pos);
+      update();
+    }
+    event->accept();
+    return;
+  }
+
+  QWidget::wheelEvent(event);
 }
 
 void RadialMenuWidget::keyPressEvent(QKeyEvent* event)
@@ -1201,6 +1398,7 @@ void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
   populateQMenu(*menu, sector.items);
 
   ++m_submenuGeneration;
+  m_closeSubmenuPending = false;
   m_activeSubmenu = menu;
   m_activeSubmenuSector = sectorIndex;
 
@@ -1263,6 +1461,7 @@ void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
 void RadialMenuWidget::closeActiveSubmenu()
 {
   ++m_submenuGeneration;
+  m_closeSubmenuPending = false;
   if (m_activeSubmenu)
   {
     const auto menu = m_activeSubmenu;
@@ -1291,15 +1490,24 @@ void RadialMenuWidget::scheduleCloseActiveSubmenu()
 {
   const auto expectedMenu = m_activeSubmenu;
   const auto expectedGen = m_submenuGeneration;
-  if (!expectedMenu)
+  if (!expectedMenu || m_closeSubmenuPending)
   {
     return;
   }
+  m_closeSubmenuPending = true;
   QMetaObject::invokeMethod(
     this,
     [self = QPointer<RadialMenuWidget>{this}, expectedMenu, expectedGen]() {
+      if (!self)
+      {
+        return;
+      }
+      if (self->m_submenuGeneration == expectedGen)
+      {
+        self->m_closeSubmenuPending = false;
+      }
       if (
-        self && !self->m_closing && self->m_submenuGeneration == expectedGen
+        !self->m_closing && self->m_submenuGeneration == expectedGen
         && self->m_activeSubmenu == expectedMenu
         && !self->isPointInActiveSubmenuTree(QCursor::pos())
         && self->m_hoveredSector != self->m_activeSubmenuSector)

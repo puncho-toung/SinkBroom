@@ -110,4 +110,18 @@ ToolSidebarLayoutConfig moveToolSidebarEntry(
 ToolSidebarLayoutConfig moveToolSidebarEntryToNewIsland(
   ToolSidebarLayoutConfig config, const QString& entryId, size_t insertIslandIndex);
 
+/**
+ * Pure calculation for the dynamic top-toolbar spacer width that aligns the viewport
+ * inspector panel buttons over the left edge of the viewport without overflowing the
+ * toolbar or widening the main window.
+ */
+int computeTopToolbarViewportSpacerWidth(
+  int viewportLeftInToolbar,
+  int toolbarWidth,
+  int leftContentRight,
+  bool anyLeftOverflowed,
+  int rightGroupWidth,
+  int postSpacerSpacing,
+  int rightMargin);
+
 } // namespace tb::ui

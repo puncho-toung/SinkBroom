@@ -371,11 +371,13 @@ TEST_CASE("MapWindow")
   QSettings{}.remove(ToolSidebarExpandedKey);
   PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLayout, std::string{});
   PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLocked, false);
+  PreferenceManager::instance().setAndSave(Preferences::RadialMenuConfig, std::string{});
   const auto removeToolSidebarState = kdl::invoke_later{[] {
     QSettings{}.remove(ToolSidebarExpandedKey);
     PreferenceManager::instance().setAndSave(
       Preferences::ToolSidebarLayout, std::string{});
     PreferenceManager::instance().setAndSave(Preferences::ToolSidebarLocked, false);
+    PreferenceManager::instance().setAndSave(Preferences::RadialMenuConfig, std::string{});
   }};
 
   // the window restores its layout when it is built, and saveWindowState writes it: start
@@ -783,6 +785,7 @@ TEST_CASE("MapWindow")
             sepWidget && sepWidget->isVisible())
         {
           CHECK(sepWidget->geometry().left() + toolbarLeftX <= viewportLeftX + 16);
+          CHECK(sepWidget->geometry().left() + toolbarLeftX >= leftContentRight + toolbarLeftX - 4);
         }
       }
 
@@ -2101,11 +2104,39 @@ TEST_CASE("MapWindow")
       if (const auto* groupsSectorCheck = findSector(sectors, QStringLiteral("Groups")))
       {
         CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Group")) == nullptr);
+        CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Group Objects")) == nullptr);
         CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Ungroup")) == nullptr);
+        CHECK(findAction(groupsSectorCheck->items, QStringLiteral("Ungroup Objects")) == nullptr);
         CHECK(
           findAction(
             groupsSectorCheck->items, QStringLiteral("Save Selection as Prefab..."))
           == nullptr);
+      }
+
+      // When Quick Access is emptied, moved items reappear in their Create/Groups wedges
+      {
+        const auto restoreRadial = kdl::invoke_later{[] {
+          PreferenceManager::instance().setAndSave(
+            Preferences::RadialMenuConfig, std::string{});
+        }};
+        PreferenceManager::instance().setAndSave(
+          Preferences::RadialMenuConfig,
+          std::string{
+            R"({"wedgeCount":6,"wedges":["geometry","brush_shape","sculpt","create","groups","surface"],"quickAccess":[]})"});
+        const auto fallbackSectors = view->buildRadialMenuSectorsForTesting();
+        const auto* createFallback = findSector(fallbackSectors, QStringLiteral("Create"));
+        REQUIRE(createFallback != nullptr);
+        CHECK(findAction(createFallback->items, QStringLiteral("Create Light")) != nullptr);
+        CHECK(findAction(createFallback->items, QStringLiteral("Create Sound")) != nullptr);
+
+        const auto* groupsFallback = findSector(fallbackSectors, QStringLiteral("Groups"));
+        REQUIRE(groupsFallback != nullptr);
+        CHECK(findAction(groupsFallback->items, QStringLiteral("Group Objects")) != nullptr);
+        CHECK(findAction(groupsFallback->items, QStringLiteral("Ungroup Objects")) != nullptr);
+        CHECK(
+          findAction(
+            groupsFallback->items, QStringLiteral("Save Selection as Prefab..."))
+          != nullptr);
       }
 
       // Sector 2: Brush / Shape callbacks (Freeform, Cuboid, Stairs, Arch)

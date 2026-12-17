@@ -21,6 +21,10 @@
 
 #include <QStyledItemDelegate>
 
+#include <memory>
+
+class QItemEditorFactory;
+
 namespace tb::ui
 {
 class KeyboardShortcutModel;
@@ -30,10 +34,12 @@ class KeyboardShortcutItemDelegate : public QStyledItemDelegate
   Q_OBJECT
 private:
   const KeyboardShortcutModel& m_model;
+  std::unique_ptr<QItemEditorFactory> m_editorFactory;
 
 public:
   explicit KeyboardShortcutItemDelegate(
     const KeyboardShortcutModel& model, QObject* parent = nullptr);
+  ~KeyboardShortcutItemDelegate() override;
 
   QWidget* createEditor(
     QWidget* parent,

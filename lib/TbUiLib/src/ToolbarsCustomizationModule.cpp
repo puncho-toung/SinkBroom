@@ -38,6 +38,7 @@
 #include "ui/ViewConstants.h"
 
 #include <unordered_map>
+#include <unordered_set>
 
 namespace tb::ui
 {
@@ -54,6 +55,23 @@ std::vector<QString> catalogIds()
   for (const auto& entry : catalog)
   {
     ids.push_back(entry.id);
+  }
+  return ids;
+}
+
+std::vector<QString> knownIdsWithSaved(const ToolSidebarLayoutConfig& saved)
+{
+  auto ids = catalogIds();
+  auto seen = std::unordered_set<QString>{ids.begin(), ids.end()};
+  for (const auto& island : saved.islands)
+  {
+    for (const auto& id : island)
+    {
+      if (!id.isEmpty() && seen.insert(id).second)
+      {
+        ids.push_back(id);
+      }
+    }
   }
   return ids;
 }
@@ -206,20 +224,30 @@ void ToolbarsCustomizationModule::updateControls()
   {
     return;
   }
-  m_updatingControls = true;
 
   auto& prefs = PreferenceManager::instance();
-  {
-    const QSignalBlocker blocker{m_lockCheckBox};
-    m_lockCheckBox->setChecked(prefs.getPendingValue(Preferences::ToolSidebarLocked));
-  }
-
+  const bool pendingLocked = prefs.getPendingValue(Preferences::ToolSidebarLocked);
   const auto parsed =
     parseToolSidebarLayout(prefs.getPendingValue(Preferences::ToolSidebarLayout));
-  m_layout = reconcileToolSidebarLayout(parsed, catalogIds());
-  if (m_layout.islands.empty())
+  auto nextLayout = reconcileToolSidebarLayout(parsed, knownIdsWithSaved(parsed));
+  if (nextLayout.islands.empty())
   {
-    m_layout = defaultToolSidebarLayout();
+    nextLayout = defaultToolSidebarLayout();
+  }
+
+  if (m_initialized && nextLayout == m_layout && pendingLocked == m_locked)
+  {
+    return;
+  }
+
+  m_updatingControls = true;
+  m_locked = pendingLocked;
+  m_layout = std::move(nextLayout);
+  m_initialized = true;
+
+  {
+    const QSignalBlocker blocker{m_lockCheckBox};
+    m_lockCheckBox->setChecked(m_locked);
   }
 
   const auto prevSelected = selectedEntry();
@@ -231,6 +259,7 @@ void ToolbarsCustomizationModule::updateControls()
 void ToolbarsCustomizationModule::resetToDefaults()
 {
   m_updatingControls = true;
+  m_initialized = false;
   auto& prefs = PreferenceManager::instance();
   prefs.resetToDefault(Preferences::ToolSidebarLocked);
   prefs.resetToDefault(Preferences::ToolSidebarLayout);
@@ -338,10 +367,19 @@ void ToolbarsCustomizationModule::updateButtonStates()
 
 void ToolbarsCustomizationModule::persistLayout()
 {
+  auto& prefs = PreferenceManager::instance();
+  const auto& committedRaw = prefs.get(Preferences::ToolSidebarLayout);
+  const auto committedParsed = parseToolSidebarLayout(committedRaw);
+  const auto committedReconciled =
+    reconcileToolSidebarLayout(committedParsed, knownIdsWithSaved(committedParsed));
+  const auto valueToStore =
+    (m_layout == committedReconciled)
+      ? committedRaw
+      : (m_layout == defaultToolSidebarLayout() ? std::string{} : serializeToolSidebarLayout(m_layout));
+
   const bool prevUpdating = m_updatingControls;
   m_updatingControls = true;
-  PreferenceManager::instance().set(
-    Preferences::ToolSidebarLayout, serializeToolSidebarLayout(m_layout));
+  prefs.set(Preferences::ToolSidebarLayout, valueToStore);
   m_updatingControls = prevUpdating;
 }
 
@@ -351,10 +389,10 @@ void ToolbarsCustomizationModule::onLockToggled(const bool locked)
   {
     return;
   }
-  const bool prevUpdating = m_updatingControls;
+  m_locked = locked;
   m_updatingControls = true;
   PreferenceManager::instance().set(Preferences::ToolSidebarLocked, locked);
-  m_updatingControls = prevUpdating;
+  m_updatingControls = false;
 }
 
 void ToolbarsCustomizationModule::onMoveUp()

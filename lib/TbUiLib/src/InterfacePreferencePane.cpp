@@ -49,7 +49,6 @@ InterfacePreferencePane::InterfacePreferencePane(
   , m_document{document}
 {
   createGui();
-  updateControls();
 }
 
 void InterfacePreferencePane::createGui()
@@ -73,7 +72,6 @@ void InterfacePreferencePane::createGui()
     LayoutConstants::WideHMargin,
     LayoutConstants::MediumVMargin);
   layout->addWidget(m_tabWidget, 1);
-  setLayout(layout);
 }
 
 bool InterfacePreferencePane::canResetToDefaults()
@@ -83,9 +81,9 @@ bool InterfacePreferencePane::canResetToDefaults()
 
 void InterfacePreferencePane::doResetToDefaults()
 {
-  for (auto* module : m_modules)
+  if (auto* current = qobject_cast<UiCustomizationModule*>(m_tabWidget->currentWidget()))
   {
-    module->resetToDefaults();
+    current->resetToDefaults();
   }
 }
 

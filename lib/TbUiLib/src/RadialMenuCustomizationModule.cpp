@@ -150,7 +150,7 @@ void RadialMenuCustomizationModule::createGui()
   contentLayout->setSpacing(LayoutConstants::WideVMargin);
 
   // Wedge count + wedge assignments group
-  auto* wedgesGroup = new QGroupBox{tr("Radial Wedges (Upper & Side Arc)"), content};
+  auto* wedgesGroup = new QGroupBox{tr("Radial Wedges (Upper && Side Arc)"), content};
   auto* wedgesGroupLayout = new QVBoxLayout{wedgesGroup};
   wedgesGroupLayout->setSpacing(LayoutConstants::MediumVMargin);
 
@@ -284,15 +284,36 @@ void RadialMenuCustomizationModule::createGui()
     [this](int) { updateQuickAccessButtonStates(); });
 }
 
+void RadialMenuCustomizationModule::syncWedgeShadow()
+{
+  if (m_wedgeShadow.size() < m_config.wedgeCategoryIds.size())
+  {
+    m_wedgeShadow.resize(m_config.wedgeCategoryIds.size());
+  }
+  for (size_t i = 0u; i < m_config.wedgeCategoryIds.size(); ++i)
+  {
+    m_wedgeShadow[i] = m_config.wedgeCategoryIds[i];
+  }
+}
+
 void RadialMenuCustomizationModule::updateControls()
 {
   if (m_updatingControls)
   {
     return;
   }
-  m_updatingControls = true;
   auto& prefs = PreferenceManager::instance();
-  m_config = parseRadialMenuConfig(prefs.getPendingValue(Preferences::RadialMenuConfig));
+  auto parsed =
+    parseRadialMenuConfig(prefs.getPendingValue(Preferences::RadialMenuConfig));
+  if (m_initialized && parsed == m_config)
+  {
+    return;
+  }
+
+  m_updatingControls = true;
+  m_config = std::move(parsed);
+  m_initialized = true;
+  syncWedgeShadow();
 
   {
     const QSignalBlocker blocker{m_wedgeCountSpinBox};
@@ -307,6 +328,8 @@ void RadialMenuCustomizationModule::updateControls()
 void RadialMenuCustomizationModule::resetToDefaults()
 {
   m_updatingControls = true;
+  m_wedgeShadow.clear();
+  m_initialized = false;
   PreferenceManager::instance().resetToDefault(Preferences::RadialMenuConfig);
   m_updatingControls = false;
   updateControls();
@@ -439,10 +462,15 @@ void RadialMenuCustomizationModule::updateQuickAccessButtonStates()
 void RadialMenuCustomizationModule::persistConfig()
 {
   m_config = normalizeRadialMenuConfig(std::move(m_config));
+  auto& prefs = PreferenceManager::instance();
+  const auto& committedRaw = prefs.get(Preferences::RadialMenuConfig);
+  const auto valueToStore =
+    (m_config == parseRadialMenuConfig(committedRaw))
+      ? committedRaw
+      : (m_config == defaultRadialMenuConfig() ? std::string{} : serializeRadialMenuConfig(m_config));
   const bool prevUpdating = m_updatingControls;
   m_updatingControls = true;
-  PreferenceManager::instance().set(
-    Preferences::RadialMenuConfig, serializeRadialMenuConfig(m_config));
+  prefs.set(Preferences::RadialMenuConfig, valueToStore);
   m_updatingControls = prevUpdating;
 }
 
@@ -452,10 +480,32 @@ void RadialMenuCustomizationModule::onWedgeCountChanged(const int count)
   {
     return;
   }
-  m_config.wedgeCount = std::clamp(
+  const size_t newCount = std::clamp(
     static_cast<size_t>(std::max(0, count)), MinRadialWedges, MaxRadialWedges);
-  m_config = normalizeRadialMenuConfig(std::move(m_config));
+  m_config.wedgeCount = newCount;
+
+  if (newCount > m_config.wedgeCategoryIds.size())
+  {
+    auto used = std::unordered_set<QString>{
+      m_config.wedgeCategoryIds.begin(), m_config.wedgeCategoryIds.end()};
+    for (size_t i = m_config.wedgeCategoryIds.size();
+         i < newCount && i < m_wedgeShadow.size();
+         ++i)
+    {
+      const auto& shadowId = m_wedgeShadow[i];
+      if (!shadowId.isEmpty() && used.insert(shadowId).second)
+      {
+        m_config.wedgeCategoryIds.push_back(shadowId);
+      }
+      else
+      {
+        m_config.wedgeCategoryIds.emplace_back();
+      }
+    }
+  }
+
   persistConfig();
+  syncWedgeShadow();
   rebuildWedgeRows();
 }
 
@@ -466,7 +516,25 @@ void RadialMenuCustomizationModule::onWedgeCategoryChanged(
   {
     return;
   }
+  if (m_config.wedgeCategoryIds[index] == categoryId)
+  {
+    return;
+  }
+
+  auto existingIt = std::ranges::find(m_config.wedgeCategoryIds, categoryId);
+  if (existingIt != m_config.wedgeCategoryIds.end())
+  {
+    const auto otherIdx =
+      static_cast<size_t>(std::distance(m_config.wedgeCategoryIds.begin(), existingIt));
+    std::swap(m_config.wedgeCategoryIds[index], m_config.wedgeCategoryIds[otherIdx]);
+    syncWedgeShadow();
+    persistConfig();
+    rebuildWedgeRows();
+    return;
+  }
+
   m_config.wedgeCategoryIds[index] = categoryId;
+  syncWedgeShadow();
   persistConfig();
 }
 
@@ -484,6 +552,7 @@ void RadialMenuCustomizationModule::onMoveWedge(const size_t index, const int de
   std::swap(
     m_config.wedgeCategoryIds[index],
     m_config.wedgeCategoryIds[static_cast<size_t>(target)]);
+  syncWedgeShadow();
   persistConfig();
   rebuildWedgeRows();
 }

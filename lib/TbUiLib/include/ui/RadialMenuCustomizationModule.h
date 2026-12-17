@@ -39,6 +39,8 @@ class RadialMenuCustomizationModule : public UiCustomizationModule
   Q_OBJECT
 private:
   RadialMenuConfigData m_config;
+  std::vector<QString> m_wedgeShadow;
+  bool m_initialized = false;
   bool m_updatingControls = false;
 
   QSpinBox* m_wedgeCountSpinBox = nullptr;
@@ -73,6 +75,7 @@ public:
 
 private:
   void createGui();
+  void syncWedgeShadow();
   void rebuildWedgeRows();
   void rebuildQuickAccessLists();
   void updateQuickAccessButtonStates();
