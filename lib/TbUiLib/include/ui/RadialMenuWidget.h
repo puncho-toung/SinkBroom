@@ -21,6 +21,7 @@
 
 #include <QIcon>
 #include <QPointer>
+#include <QRectF>
 #include <QString>
 #include <QWidget>
 
@@ -66,8 +67,9 @@ struct RadialMenuSector
  * Maya-inspired frameless radial popup menu widget.
  *
  * Displays related tool/pipeline sectors in a translucent ring around the click point.
- * Hovering or clicking a sector with child items opens an anchored dropdown menu right
- * beside that sector; clicking a direct-action sector runs its callback immediately.
+ * When quick-access items are supplied, reserves a 60° South channel at 6 o'clock for
+ * an integrated vertical Quick Access action list and distributes the radial wedges
+ * evenly across the remaining 300° upper/side arc.
  */
 class RadialMenuWidget : public QWidget
 {
@@ -76,10 +78,17 @@ public:
   static constexpr double InnerRadius = 38.0;
   static constexpr double OuterRadius = 146.0;
   static constexpr int Padding = 12;
+  static constexpr double QuickAccessRowHeight = 26.0;
+  static constexpr double QuickAccessSeparatorHeight = 8.0;
+  static constexpr double QuickAccessPanelGap = 8.0;
+  static constexpr double QuickAccessPanelPaddingY = 6.0;
 
 private:
   std::vector<RadialMenuSector> m_sectors;
+  std::vector<RadialMenuAction> m_quickAccessItems;
+  double m_quickAccessWidth = 0.0;
   int m_hoveredSector = -1;
+  int m_hoveredQuickAccess = -1;
   int m_activeSubmenuSector = -1;
   QPointer<QMenu> m_activeSubmenu;
   uint64_t m_submenuGeneration = 0u;
@@ -91,16 +100,39 @@ private:
 public:
   explicit RadialMenuWidget(
     std::vector<RadialMenuSector> sectors, QWidget* parent = nullptr);
+  RadialMenuWidget(
+    std::vector<RadialMenuSector> sectors,
+    std::vector<RadialMenuAction> quickAccessItems,
+    QWidget* parent = nullptr);
   ~RadialMenuWidget() override;
 
   const std::vector<RadialMenuSector>& sectors() const { return m_sectors; }
+  const std::vector<RadialMenuAction>& quickAccessItems() const
+  {
+    return m_quickAccessItems;
+  }
   int hoveredSector() const { return m_hoveredSector; }
+  int hoveredQuickAccessIndex() const { return m_hoveredQuickAccess; }
   QMenu* activeSubmenu() const;
   int activeSubmenuSector() const { return m_activeSubmenuSector; }
 
+  QPointF wheelCenter() const;
+
+  /**
+   * Returns the bounding rectangle of the 6 o'clock Quick Access panel in widget-local
+   * coordinates, or a null QRectF when no quick-access items are configured.
+   */
+  QRectF quickAccessRect() const;
+
+  /**
+   * Returns the quick-access item index at widget-local point `pos`, or -1 if outside
+   * the panel or on a separator.
+   */
+  int quickAccessRowAt(const QPointF& pos) const;
+
   /**
    * Returns the sector index at widget-local point `pos`, or -1 if in the center
-   * cancel zone or outside the wheel.
+   * cancel zone, the 6 o'clock gap, or outside the wheel.
    */
   int sectorAt(const QPointF& pos) const;
 
@@ -112,8 +144,18 @@ public:
     const QPoint& globalCenter, const QSize& widgetSize, const QRect& availableGeometry);
 
   /**
-   * Executes the radial menu modally centered on `globalCenter`, and invokes the chosen
-   * callback after closing cleanly.
+   * Computes the top-left position so that `wheelCenterOffset` inside `widgetSize`
+   * lands at `globalCenter` while clamping the entire widget inside `availableGeometry`.
+   */
+  static QPoint clampedTopLeftForWheelCenter(
+    const QPoint& globalCenter,
+    const QPointF& wheelCenterOffset,
+    const QSize& widgetSize,
+    const QRect& availableGeometry);
+
+  /**
+   * Executes the radial menu modally with `wheelCenter()` on `globalCenter`, and invokes
+   * the chosen callback after closing cleanly.
    */
   void exec(const QPoint& globalCenter);
 
@@ -126,6 +168,11 @@ public:
    * Triggers a sector programmatically (used for tests and keyboard shortcuts).
    */
   bool triggerSectorForTesting(int index);
+
+  /**
+   * Triggers a quick-access item programmatically (used for tests).
+   */
+  bool triggerQuickAccessForTesting(int index);
 
   /**
    * Opens the submenu for the given sector programmatically (used for tests).
@@ -141,7 +188,15 @@ protected:
   void hideEvent(QHideEvent* event) override;
 
 private:
-  QPointF wheelCenter() const;
+  struct SectorAngles
+  {
+    double startScreenRad = 0.0;
+    double stepRad = 0.0;
+    double midScreenRad = 0.0;
+  };
+
+  SectorAngles sectorAngles(size_t index) const;
+  double quickAccessContentHeight() const;
   bool isPointInActiveSubmenuTree(const QPoint& globalPos) const;
   QPoint submenuAnchorGlobalPos(int sectorIndex) const;
   void openSubmenuForSector(int sectorIndex);

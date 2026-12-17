@@ -22,12 +22,15 @@
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPixmap>
 #include <QTimer>
 
 #include "ui/CatchConfig.h"
+#include "ui/RadialMenuConfig.h"
 #include "ui/RadialMenuWidget.h"
 
 #include <cmath>
+#include <string>
 #include <vector>
 
 #include <catch2/catch_test_macros.hpp>
@@ -512,6 +515,304 @@ TEST_CASE("RadialMenuWidget")
     CHECK(sameSubmenuAfterClick);
     CHECK(stillVisibleAfterMiddleClick);
     CHECK(leafFired == 0);
+  }
+
+  SECTION("Maya-style upper arc and 6 o'clock Quick Access geometry, hit-testing, and clamping")
+  {
+    constexpr double UpperArcStartRad = 2.0 * Pi / 3.0;
+    constexpr double UpperArcSpanRad = 5.0 * Pi / 3.0;
+
+    for (size_t wedgeCount = MinRadialWedges; wedgeCount <= MaxRadialWedges; ++wedgeCount)
+    {
+      auto sectors = std::vector<RadialMenuSector>{};
+      for (size_t i = 0u; i < wedgeCount; ++i)
+      {
+        auto s = RadialMenuSector{};
+        s.label = QString{"Wedge %1"}.arg(i);
+        sectors.push_back(std::move(s));
+      }
+
+      auto qa = std::vector<RadialMenuAction>{};
+      for (int i = 0; i < 6; ++i)
+      {
+        auto act = RadialMenuAction{};
+        act.label = i == 5 ? QStringLiteral("Save Selection as Prefab...")
+                           : QString{"Quick %1"}.arg(i);
+        qa.push_back(std::move(act));
+      }
+
+      auto menu = RadialMenuWidget{std::move(sectors), std::move(qa), nullptr};
+      const auto wc = menu.wheelCenter();
+      const auto qaRect = menu.quickAccessRect();
+      REQUIRE_FALSE(qaRect.isNull());
+      CHECK(qaRect.top() >= wc.y() + RadialMenuWidget::InnerRadius);
+      CHECK(qaRect.width() >= 210.0);
+      CHECK(menu.height() >= static_cast<int>(std::ceil(qaRect.bottom())));
+
+      // South 60° gap centered at 6 o'clock (+pi/2) returns -1 for sectorAt
+      const double midR =
+        (RadialMenuWidget::InnerRadius + RadialMenuWidget::OuterRadius) * 0.5;
+      CHECK(menu.sectorAt(wc + QPointF{0.0, midR}) == -1);
+      CHECK(
+        menu.sectorAt(
+          wc + QPointF{std::cos(Pi * 0.4) * midR, std::sin(Pi * 0.4) * midR})
+        == -1);
+      CHECK(
+        menu.sectorAt(
+          wc + QPointF{std::cos(Pi * 0.6) * midR, std::sin(Pi * 0.6) * midR})
+        == -1);
+
+      // All N wedges map cleanly across the 300° upper/side arc
+      const double step = UpperArcSpanRad / static_cast<double>(wedgeCount);
+      for (size_t i = 0u; i < wedgeCount; ++i)
+      {
+        const double midAngle =
+          UpperArcStartRad + (static_cast<double>(i) + 0.5) * step;
+        const auto pt =
+          wc + QPointF{std::cos(midAngle) * midR, std::sin(midAngle) * midR};
+        CAPTURE(wedgeCount, i);
+        CHECK(menu.sectorAt(pt) == static_cast<int>(i));
+      }
+
+      // Render smoke test (ensures paintEvent draws upper arc + Quick Access without issues)
+      const auto pixmap = menu.grab();
+      CHECK(!pixmap.isNull());
+    }
+
+    // clampedTopLeftForWheelCenter aligns wheelCenter on cursor and clamps tall widget
+    const auto avail = QRect{0, 0, 1000, 700};
+    const auto sz = QSize{316, 440};
+    const auto offset = QPointF{158.0, 158.0};
+
+    CHECK(
+      RadialMenuWidget::clampedTopLeftForWheelCenter(
+        QPoint{500, 300}, offset, sz, avail)
+      == QPoint{342, 142});
+    // Near bottom clamps entire widget inside avail
+    CHECK(
+      RadialMenuWidget::clampedTopLeftForWheelCenter(
+        QPoint{500, 620}, offset, sz, avail)
+      == QPoint{342, 260});
+  }
+
+  SECTION("Quick Access hover closes active submenu and click defers callback until after teardown")
+  {
+    int qa0Count = 0;
+    int qaDisabledCount = 0;
+    bool visibleDuringCallback = true;
+    bool submenuActiveDuringCallback = true;
+    RadialMenuWidget* menuPtr = nullptr;
+
+    auto sectors = std::vector<RadialMenuSector>{};
+    for (int i = 0; i < 6; ++i)
+    {
+      auto s = RadialMenuSector{};
+      s.label = QString{"Sector %1"}.arg(i);
+      if (i == 2)
+      {
+        auto item = RadialMenuAction{};
+        item.label = QStringLiteral("Subitem");
+        s.items.push_back(std::move(item));
+      }
+      sectors.push_back(std::move(s));
+    }
+
+    auto qa = std::vector<RadialMenuAction>{};
+    {
+      auto a0 = RadialMenuAction{};
+      a0.label = QStringLiteral("Properties");
+      a0.enabled = true;
+      a0.checked = true;
+      a0.callback = [&]() {
+        ++qa0Count;
+        if (menuPtr)
+        {
+          visibleDuringCallback = menuPtr->isVisible();
+          submenuActiveDuringCallback = menuPtr->activeSubmenu() != nullptr;
+        }
+      };
+      qa.push_back(std::move(a0));
+    }
+    qa.push_back(RadialMenuAction::separator());
+    {
+      auto a2 = RadialMenuAction{};
+      a2.label = QStringLiteral("Disabled Action");
+      a2.enabled = false;
+      a2.callback = [&]() { ++qaDisabledCount; };
+      qa.push_back(std::move(a2));
+    }
+
+    auto menu = RadialMenuWidget{std::move(sectors), std::move(qa), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+    menuPtr = &menu;
+
+    const auto qaRect = menu.quickAccessRect();
+    const auto row0Pos = QPointF{
+      qaRect.center().x(),
+      qaRect.top() + RadialMenuWidget::QuickAccessPanelPaddingY
+        + RadialMenuWidget::QuickAccessRowHeight * 0.5};
+    const auto sepPos = QPointF{
+      qaRect.center().x(),
+      qaRect.top() + RadialMenuWidget::QuickAccessPanelPaddingY
+        + RadialMenuWidget::QuickAccessRowHeight
+        + RadialMenuWidget::QuickAccessSeparatorHeight * 0.5};
+    const auto row2Pos = QPointF{
+      qaRect.center().x(),
+      qaRect.top() + RadialMenuWidget::QuickAccessPanelPaddingY
+        + RadialMenuWidget::QuickAccessRowHeight
+        + RadialMenuWidget::QuickAccessSeparatorHeight
+        + RadialMenuWidget::QuickAccessRowHeight * 0.5};
+
+    CHECK(menu.quickAccessRowAt(row0Pos) == 0);
+    CHECK(menu.quickAccessRowAt(sepPos) == -1);
+    CHECK(menu.quickAccessRowAt(row2Pos) == 2);
+    CHECK(menu.quickAccessRowAt(QPointF{0.0, 0.0}) == -1);
+
+    CHECK_FALSE(menu.triggerQuickAccessForTesting(-1));
+    CHECK_FALSE(menu.triggerQuickAccessForTesting(1)); // separator
+    CHECK_FALSE(menu.triggerQuickAccessForTesting(2)); // disabled
+    CHECK(qaDisabledCount == 0);
+
+    bool submenuClosedOnQaHover = false;
+    int hoveredQaDuringHover = -1;
+    int hoveredSectorDuringHover = 0;
+
+    // Hovering a Quick Access row while a submenu is open clears sector hover & closes submenu,
+    // then clicking row 0 runs callback strictly after teardown.
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+
+      const auto row0Global = QPointF{menu.mapToGlobal(row0Pos.toPoint())};
+      auto hoverEv = QMouseEvent{
+        QEvent::MouseMove,
+        QPointF{0.0, 0.0},
+        row0Global,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &hoverEv);
+      hoveredQaDuringHover = menu.hoveredQuickAccessIndex();
+      hoveredSectorDuringHover = menu.hoveredSector();
+      QApplication::processEvents();
+      submenuClosedOnQaHover = (menu.activeSubmenu() == nullptr);
+
+      // Re-open submenu and click Quick Access row 0 directly through eventFilter
+      menu.openSubmenuForTesting(2);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+      auto clickEv = QMouseEvent{
+        QEvent::MouseButtonPress,
+        QPointF{0.0, 0.0},
+        row0Global,
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &clickEv);
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+
+    CHECK(hoveredQaDuringHover == 0);
+    CHECK(hoveredSectorDuringHover == -1);
+    CHECK(submenuClosedOnQaHover);
+    CHECK(qa0Count == 1);
+    CHECK_FALSE(visibleDuringCallback);
+    CHECK_FALSE(submenuActiveDuringCallback);
+    CHECK(menu.activeSubmenu() == nullptr);
+  }
+}
+
+TEST_CASE("RadialMenuConfig")
+{
+  SECTION("defaultRadialMenuConfig has 6 upper wedges (without properties) and 6 Quick Access actions")
+  {
+    const auto cfg = defaultRadialMenuConfig();
+    CHECK(cfg.wedgeCount == 6u);
+    CHECK(
+      cfg.wedgeCategoryIds
+      == std::vector<QString>{
+        QStringLiteral("geometry"),
+        QStringLiteral("brush_shape"),
+        QStringLiteral("sculpt"),
+        QStringLiteral("create"),
+        QStringLiteral("groups"),
+        QStringLiteral("surface"),
+      });
+    CHECK(
+      cfg.quickAccessIds
+      == std::vector<QString>{
+        QStringLiteral("properties"),
+        QStringLiteral("create_light"),
+        QStringLiteral("create_sound"),
+        QStringLiteral("group_objects"),
+        QStringLiteral("ungroup_objects"),
+        QStringLiteral("save_prefab"),
+      });
+  }
+
+  SECTION("serialize and parse round-trip custom wedge counts 2..8 and Quick Access")
+  {
+    for (size_t count = MinRadialWedges; count <= MaxRadialWedges; ++count)
+    {
+      auto cfg = defaultRadialMenuConfig();
+      cfg.wedgeCount = count;
+      cfg = normalizeRadialMenuConfig(cfg);
+      CHECK(cfg.wedgeCategoryIds.size() == count);
+
+      const auto json = serializeRadialMenuConfig(cfg);
+      const auto parsed = parseRadialMenuConfig(json);
+      CHECK(parsed == cfg);
+    }
+
+    auto custom = RadialMenuConfigData{
+      4u,
+      {
+        QStringLiteral("properties"),
+        QStringLiteral("edit"),
+        QStringLiteral("view"),
+        QStringLiteral("surface"),
+      },
+      {
+        QStringLiteral("duplicate"),
+        QStringLiteral("center_camera"),
+      },
+    };
+    const auto parsed = parseRadialMenuConfig(serializeRadialMenuConfig(custom));
+    CHECK(parsed == custom);
+  }
+
+  SECTION("distinguishes explicit empty quickAccess array from missing key and recovers from corrupt JSON")
+  {
+    // Empty or malformed input falls back to defaults
+    CHECK(parseRadialMenuConfig("") == defaultRadialMenuConfig());
+    CHECK(parseRadialMenuConfig("{not valid json") == defaultRadialMenuConfig());
+    CHECK(parseRadialMenuConfig("[]") == defaultRadialMenuConfig());
+
+    // Explicit empty quickAccess array stays empty
+    const auto emptyQa = parseRadialMenuConfig(
+      R"({"wedgeCount":3,"wedges":["geometry","create","surface"],"quickAccess":[]})");
+    CHECK(emptyQa.wedgeCount == 3u);
+    CHECK(emptyQa.wedgeCategoryIds.size() == 3u);
+    CHECK(emptyQa.quickAccessIds.empty());
+
+    // Missing quickAccess key falls back to default quickAccess items
+    const auto missingQa = parseRadialMenuConfig(
+      R"({"wedgeCount":3,"wedges":["geometry","create","surface"]})");
+    CHECK(missingQa.quickAccessIds == defaultRadialMenuConfig().quickAccessIds);
+
+    // Out-of-range wedgeCount, unknown IDs, and duplicate quickAccess are normalized
+    const auto clamped = parseRadialMenuConfig(
+      R"({"wedgeCount":99,"wedges":["bogus_id","edit"],"quickAccess":["duplicate","bogus","duplicate","delete"]})");
+    CHECK(clamped.wedgeCount == MaxRadialWedges);
+    CHECK(clamped.wedgeCategoryIds.size() == MaxRadialWedges);
+    for (const auto& id : clamped.wedgeCategoryIds)
+    {
+      CHECK(findRadialWedgeCategory(id).has_value());
+    }
+    CHECK(
+      clamped.quickAccessIds
+      == std::vector<QString>{QStringLiteral("duplicate"), QStringLiteral("delete")});
   }
 }
 

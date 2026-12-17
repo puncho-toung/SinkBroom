@@ -151,6 +151,11 @@ QVariant KeyboardShortcutModel::data(const QModelIndex& index, const int role) c
     return hasConflicts(index) ? index.row() : totalActionCount() + index.row();
   }
 
+  if (role == CategoryRole)
+  {
+    return static_cast<int>(classifyShortcutCategory(actionInfo(index.row())));
+  }
+
   return QVariant{};
 }
 
@@ -255,6 +260,27 @@ bool KeyboardShortcutModel::hasConflicts(const QModelIndex& index) const
   }
 
   return m_conflicts.count(size_t(index.row())) > 0u;
+}
+
+size_t KeyboardShortcutModel::conflictCountForCategory(
+  const ShortcutCategory category) const
+{
+  if (category == ShortcutCategory::All)
+  {
+    return m_conflicts.size();
+  }
+
+  size_t count = 0u;
+  for (const auto row : m_conflicts)
+  {
+    if (
+      row < m_actions.size()
+      && classifyShortcutCategory(m_actions[row]) == category)
+    {
+      ++count;
+    }
+  }
+  return count;
 }
 
 void KeyboardShortcutModel::initializeActions()
@@ -376,6 +402,8 @@ void KeyboardShortcutModel::updateConflicts()
     const auto index = createIndex(int(row), 0);
     emit dataChanged(index, index, {Qt::DisplayRole});
   }
+
+  emit conflictsChanged();
 }
 
 const ActionInfo& KeyboardShortcutModel::actionInfo(const int index) const

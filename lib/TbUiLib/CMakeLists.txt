@@ -106,6 +106,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ImageUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/InputEvent.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/InterfacePreferencePane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/IssueBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/IssueBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/KeySequenceEdit.cpp
@@ -166,6 +167,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QThreadUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QWidgetUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QuickCompileDialog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/RadialMenuConfig.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/RadialMenuCustomizationModule.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RadialMenuWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocumentListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RecentDocuments.cpp
@@ -207,6 +210,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolBoxConnector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebarConfig.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolbarsCustomizationModule.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TwoPaneMapView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvView.cpp
@@ -329,6 +333,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ImageListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ImageUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InputEvent.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InterfacePreferencePane.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/IssueBrowser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/IssueBrowserView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/KeySequenceEdit.h
@@ -392,6 +397,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QVecUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QWidgetUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/QuickCompileDialog.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RadialMenuConfig.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RadialMenuCustomizationModule.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RadialMenuWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocumentListBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/RecentDocuments.h
@@ -433,7 +440,9 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolBoxConnector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebar.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebarConfig.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolbarsCustomizationModule.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TwoPaneMapView.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UiCustomizationModule.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UpdateConfig.h

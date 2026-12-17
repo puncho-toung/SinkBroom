@@ -22,6 +22,7 @@
 #include <QAbstractTableModel>
 
 #include "ui/ActionInfo.h"
+#include "ui/KeyboardShortcutUtils.h"
 #include "ui/MapDocumentActionCache.h"
 
 #include <memory>
@@ -47,6 +48,7 @@ private:
 
 public:
   static constexpr int ConflictRole = Qt::UserRole + 1;
+  static constexpr int CategoryRole = Qt::UserRole + 2;
 
   explicit KeyboardShortcutModel(
     ActionManager& actionManager, MapDocument* document, QObject* parent = nullptr);
@@ -66,6 +68,10 @@ public:
 
   bool hasConflicts() const;
   bool hasConflicts(const QModelIndex& index) const;
+  size_t conflictCountForCategory(ShortcutCategory category) const;
+
+signals:
+  void conflictsChanged();
 
 private:
   void initializeActions();

@@ -29,6 +29,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GeometryToolsPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_TextureDoc.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_InputEvent.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_InterfacePreferencePane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_IssueBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LaunchGameEngine.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LightEditorPanel.cpp

@@ -41,6 +41,7 @@
 #include "ui/ColorsPreferencePane.h"
 #include "ui/DialogButtonLayout.h"
 #include "ui/GamesPreferencePane.h"
+#include "ui/InterfacePreferencePane.h"
 #include "ui/KeyboardPreferencePane.h"
 #include "ui/MousePreferencePane.h"
 #include "ui/PreferencePane.h"
@@ -67,9 +68,10 @@ enum class PreferenceDialog::PrefPane
   Colors = 2,
   Mouse = 3,
   Keyboard = 4,
-  Update = 5,
-  Last = 5
-} PrefPane;
+  Interface = 5,
+  Update = 6,
+  Last = 6
+};
 
 
 PreferenceDialog::PreferenceDialog(
@@ -156,6 +158,8 @@ void PreferenceDialog::createGui()
   m_toolBar->addAction(mouseImage, "Mouse", [&]() { switchToPane(PrefPane::Mouse); });
   m_toolBar->addAction(
     keyboardImage, "Keyboard", [&]() { switchToPane(PrefPane::Keyboard); });
+  m_toolBar->addAction(
+    viewImage, "Interface", [&]() { switchToPane(PrefPane::Interface); });
   m_toolBar->addAction(updateImage, "Update", [&]() { switchToPane(PrefPane::Update); });
 
   // Don't display tooltips for pane switcher buttons...
@@ -170,6 +174,7 @@ void PreferenceDialog::createGui()
   m_stackedWidget->addWidget(new ColorsPreferencePane{});
   m_stackedWidget->addWidget(new MousePreferencePane{});
   m_stackedWidget->addWidget(new KeyboardPreferencePane{m_appController, m_document});
+  m_stackedWidget->addWidget(new InterfacePreferencePane{m_appController, m_document});
   m_stackedWidget->addWidget(new UpdatePreferencePane{m_appController});
 
   m_buttonBox = new QDialogButtonBox{

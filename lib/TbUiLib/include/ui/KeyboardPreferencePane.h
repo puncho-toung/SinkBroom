@@ -14,20 +14,22 @@
  GNU General Public License for more details.
 
  You should have received a copy of the GNU General Public License
- along with TrenchBroom.  If not, see <http://www.gnu.org/licenses/>.
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
 #pragma once
 
 #include "ui/PreferencePane.h"
 
-class QWidget;
-class QTableView;
 class QSortFilterProxyModel;
+class QTabBar;
+class QTableView;
+class QWidget;
 
 namespace tb::ui
 {
 class AppController;
+class KeyboardShortcutFilterProxyModel;
 class KeyboardShortcutModel;
 class MapDocument;
 
@@ -36,15 +38,22 @@ class KeyboardPreferencePane : public PreferencePane
   Q_OBJECT
 private:
   AppController& m_appController;
+  QTabBar* m_categoryTabs = nullptr;
   QTableView* m_table = nullptr;
   KeyboardShortcutModel* m_model = nullptr;
-  QSortFilterProxyModel* m_proxy = nullptr;
+  KeyboardShortcutFilterProxyModel* m_proxy = nullptr;
 
 public:
   explicit KeyboardPreferencePane(
     AppController& appController, MapDocument* document, QWidget* parent = nullptr);
 
+  QTabBar* categoryTabs() const { return m_categoryTabs; }
+  QTableView* tableView() const { return m_table; }
+  KeyboardShortcutModel* shortcutModel() const { return m_model; }
+  QSortFilterProxyModel* proxyModel() const;
+
 private:
+  void updateCategoryTabTitles();
   bool canResetToDefaults() override;
   void doResetToDefaults() override;
   void updateControls() override;

@@ -441,10 +441,22 @@ public slots:
 public:
   std::vector<RadialMenuSector> buildRadialMenuSectorsForTesting(
     const mdl::PickResult* pickResultOverride = nullptr);
+  std::vector<RadialMenuAction> buildRadialMenuQuickAccessForTesting(
+    const mdl::PickResult* pickResultOverride = nullptr);
 
 private:
   struct PopupMenuState;
+  void initPopupMenuState(
+    const std::shared_ptr<PopupMenuState>& state,
+    const mdl::PickResult& currentPickResult);
+  RadialMenuSector buildRadialSectorForCategory(
+    const QString& categoryId,
+    const std::shared_ptr<PopupMenuState>& state,
+    const mdl::PickResult& currentPickResult);
   std::vector<RadialMenuSector> buildRadialMenuSectors(
+    const std::shared_ptr<PopupMenuState>& state,
+    const mdl::PickResult& currentPickResult);
+  std::vector<RadialMenuAction> buildRadialMenuQuickAccess(
     const std::shared_ptr<PopupMenuState>& state,
     const mdl::PickResult& currentPickResult);
   virtual void beforePopupMenu();

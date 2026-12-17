@@ -19,11 +19,32 @@
 
 #pragma once
 
+#include <QString>
+
+#include <vector>
+
 class QKeySequence;
 
 namespace tb::ui
 {
+class ActionInfo;
+
+enum class ShortcutCategory
+{
+  All = 0,
+  FileAndGeneral,
+  EditAndSelection,
+  ToolsAndGeometry,
+  TransformAndGrid,
+  MaterialsAndUv,
+  CameraAndView,
+  EntitiesAndTags,
+};
 
 bool isSupportedShortcut(const QKeySequence& keySequence);
+
+std::vector<ShortcutCategory> allShortcutCategories();
+QString shortcutCategoryLabel(ShortcutCategory category);
+ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo);
 
 } // namespace tb::ui

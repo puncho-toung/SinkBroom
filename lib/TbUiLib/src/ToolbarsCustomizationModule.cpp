@@ -1,0 +1,432 @@
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "ui/ToolbarsCustomizationModule.h"
+
+#include <QBoxLayout>
+#include <QCheckBox>
+#include <QGroupBox>
+#include <QIcon>
+#include <QLabel>
+#include <QPushButton>
+#include <QScrollArea>
+#include <QSignalBlocker>
+#include <QStringList>
+#include <QTreeWidget>
+
+#include "base/PreferenceManager.h"
+#include "prefs/Preferences.h"
+#include "ui/ImageUtils.h"
+#include "ui/QPathUtils.h"
+#include "ui/QStyleUtils.h"
+#include "ui/ViewConstants.h"
+
+#include <unordered_map>
+
+namespace tb::ui
+{
+namespace
+{
+
+constexpr int EntryIdRole = Qt::UserRole;
+
+std::vector<QString> catalogIds()
+{
+  const auto catalog = defaultToolSidebarEntryCatalog();
+  auto ids = std::vector<QString>{};
+  ids.reserve(catalog.size());
+  for (const auto& entry : catalog)
+  {
+    ids.push_back(entry.id);
+  }
+  return ids;
+}
+
+std::unordered_map<QString, ToolSidebarEntryMeta> catalogMap()
+{
+  auto map = std::unordered_map<QString, ToolSidebarEntryMeta>{};
+  for (const auto& entry : defaultToolSidebarEntryCatalog())
+  {
+    map.emplace(entry.id, entry);
+  }
+  return map;
+}
+
+} // namespace
+
+ToolbarsCustomizationModule::ToolbarsCustomizationModule(QWidget* parent)
+  : UiCustomizationModule{parent}
+{
+  createGui();
+  updateControls();
+}
+
+QString ToolbarsCustomizationModule::moduleId() const
+{
+  return QStringLiteral("toolbars");
+}
+
+QString ToolbarsCustomizationModule::title() const
+{
+  return tr("Toolbars");
+}
+
+void ToolbarsCustomizationModule::createGui()
+{
+  auto* content = new QWidget{};
+  auto* contentLayout = new QVBoxLayout{content};
+  contentLayout->setContentsMargins(
+    LayoutConstants::WideHMargin,
+    LayoutConstants::WideVMargin,
+    LayoutConstants::WideHMargin,
+    LayoutConstants::WideVMargin);
+  contentLayout->setSpacing(LayoutConstants::WideVMargin);
+
+  // Sidebar lock setting
+  auto* behaviorGroup = new QGroupBox{tr("Left Tool Sidebar"), content};
+  auto* behaviorLayout = new QVBoxLayout{behaviorGroup};
+  m_lockCheckBox = new QCheckBox{
+    tr("Lock left tool sidebar (prevent drag-and-drop)"), behaviorGroup};
+  m_lockCheckBox->setObjectName(QStringLiteral("ToolbarsCustomizationModule_lockCheckBox"));
+  behaviorLayout->addWidget(m_lockCheckBox);
+
+  auto* infoLabel = new QLabel{
+    tr("Arrange left sidebar panels into visual island groups. You can also drag and "
+       "drop icons directly on the sidebar when unlocked."),
+    behaviorGroup};
+  infoLabel->setWordWrap(true);
+  setInfoStyle(infoLabel);
+  behaviorLayout->addWidget(infoLabel);
+  contentLayout->addWidget(behaviorGroup);
+
+  // Island grouping editor
+  auto* islandsGroup = new QGroupBox{tr("Sidebar Islands"), content};
+  auto* islandsLayout = new QHBoxLayout{islandsGroup};
+  islandsLayout->setSpacing(LayoutConstants::MediumHMargin);
+
+  m_islandTree = new QTreeWidget{islandsGroup};
+  m_islandTree->setObjectName(QStringLiteral("ToolbarsCustomizationModule_islandTree"));
+  m_islandTree->setHeaderHidden(true);
+  m_islandTree->setRootIsDecorated(true);
+  m_islandTree->setSelectionMode(QAbstractItemView::SingleSelection);
+  m_islandTree->setMinimumHeight(200);
+
+  auto* btnCol = new QVBoxLayout{};
+  m_moveUpButton = new QPushButton{tr("Move Up"), islandsGroup};
+  m_moveDownButton = new QPushButton{tr("Move Down"), islandsGroup};
+  m_movePrevIslandButton = new QPushButton{tr("Move to Previous Island"), islandsGroup};
+  m_moveNextIslandButton = new QPushButton{tr("Move to Next Island"), islandsGroup};
+  m_splitNewIslandButton = new QPushButton{tr("Split to New Island"), islandsGroup};
+  m_resetIslandsButton = new QPushButton{tr("Reset Default Islands"), islandsGroup};
+
+  btnCol->addWidget(m_moveUpButton);
+  btnCol->addWidget(m_moveDownButton);
+  btnCol->addSpacing(LayoutConstants::MediumVMargin);
+  btnCol->addWidget(m_movePrevIslandButton);
+  btnCol->addWidget(m_moveNextIslandButton);
+  btnCol->addWidget(m_splitNewIslandButton);
+  btnCol->addStretch(1);
+  btnCol->addWidget(m_resetIslandsButton);
+
+  islandsLayout->addWidget(m_islandTree, 1);
+  islandsLayout->addLayout(btnCol);
+  contentLayout->addWidget(islandsGroup, 1);
+
+  auto* scrollArea = new QScrollArea{this};
+  scrollArea->setWidget(content);
+  scrollArea->setWidgetResizable(true);
+  scrollArea->setFrameShape(QFrame::NoFrame);
+  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+
+  auto* rootLayout = new QVBoxLayout{this};
+  rootLayout->setContentsMargins(0, 0, 0, 0);
+  rootLayout->addWidget(scrollArea);
+
+  connect(
+    m_lockCheckBox,
+    &QCheckBox::toggled,
+    this,
+    &ToolbarsCustomizationModule::onLockToggled);
+  connect(
+    m_islandTree,
+    &QTreeWidget::currentItemChanged,
+    this,
+    [this](QTreeWidgetItem*, QTreeWidgetItem*) { updateButtonStates(); });
+  connect(
+    m_moveUpButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onMoveUp);
+  connect(
+    m_moveDownButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onMoveDown);
+  connect(
+    m_movePrevIslandButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onMovePrevIsland);
+  connect(
+    m_moveNextIslandButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onMoveNextIsland);
+  connect(
+    m_splitNewIslandButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onSplitNewIsland);
+  connect(
+    m_resetIslandsButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onResetIslands);
+}
+
+void ToolbarsCustomizationModule::updateControls()
+{
+  if (m_updatingControls)
+  {
+    return;
+  }
+  m_updatingControls = true;
+
+  auto& prefs = PreferenceManager::instance();
+  {
+    const QSignalBlocker blocker{m_lockCheckBox};
+    m_lockCheckBox->setChecked(prefs.getPendingValue(Preferences::ToolSidebarLocked));
+  }
+
+  const auto parsed =
+    parseToolSidebarLayout(prefs.getPendingValue(Preferences::ToolSidebarLayout));
+  m_layout = reconcileToolSidebarLayout(parsed, catalogIds());
+  if (m_layout.islands.empty())
+  {
+    m_layout = defaultToolSidebarLayout();
+  }
+
+  const auto prevSelected = selectedEntry();
+  rebuildIslandTree(prevSelected ? prevSelected->id : QString{});
+
+  m_updatingControls = false;
+}
+
+void ToolbarsCustomizationModule::resetToDefaults()
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.resetToDefault(Preferences::ToolSidebarLocked);
+  prefs.resetToDefault(Preferences::ToolSidebarLayout);
+  updateControls();
+}
+
+void ToolbarsCustomizationModule::rebuildIslandTree(const QString& selectEntryId)
+{
+  const QSignalBlocker blocker{m_islandTree};
+  m_islandTree->clear();
+
+  const auto metaById = catalogMap();
+  QTreeWidgetItem* itemToSelect = nullptr;
+
+  for (size_t i = 0u; i < m_layout.islands.size(); ++i)
+  {
+    auto* islandItem =
+      new QTreeWidgetItem{m_islandTree, QStringList{tr("Island %1").arg(i + 1u)}};
+    islandItem->setFlags(Qt::ItemIsEnabled);
+    auto boldFont = islandItem->font(0);
+    boldFont.setBold(true);
+    islandItem->setFont(0, boldFont);
+
+    for (const auto& entryId : m_layout.islands[i])
+    {
+      QString label = entryId;
+      QIcon icon;
+      if (const auto it = metaById.find(entryId); it != metaById.end())
+      {
+        label = it->second.label;
+        if (!it->second.iconFile.isEmpty())
+        {
+          icon = loadSVGIcon(pathFromQString(it->second.iconFile));
+        }
+      }
+
+      auto* entryItem = new QTreeWidgetItem{islandItem, QStringList{label}};
+      entryItem->setIcon(0, icon);
+      entryItem->setData(0, EntryIdRole, entryId);
+      if (!selectEntryId.isEmpty() && entryId == selectEntryId)
+      {
+        itemToSelect = entryItem;
+      }
+    }
+
+    islandItem->setExpanded(true);
+  }
+
+  if (itemToSelect)
+  {
+    m_islandTree->setCurrentItem(itemToSelect);
+  }
+  updateButtonStates();
+}
+
+std::optional<ToolbarsCustomizationModule::SelectedEntry> ToolbarsCustomizationModule::
+  selectedEntry() const
+{
+  const auto* item = m_islandTree ? m_islandTree->currentItem() : nullptr;
+  if (!item || !item->parent())
+  {
+    return std::nullopt;
+  }
+
+  const QString entryId = item->data(0, EntryIdRole).toString();
+  if (entryId.isEmpty())
+  {
+    return std::nullopt;
+  }
+
+  for (size_t i = 0u; i < m_layout.islands.size(); ++i)
+  {
+    for (size_t j = 0u; j < m_layout.islands[i].size(); ++j)
+    {
+      if (m_layout.islands[i][j] == entryId)
+      {
+        return SelectedEntry{entryId, i, j};
+      }
+    }
+  }
+  return std::nullopt;
+}
+
+void ToolbarsCustomizationModule::updateButtonStates()
+{
+  const auto sel = selectedEntry();
+  if (!sel)
+  {
+    m_moveUpButton->setEnabled(false);
+    m_moveDownButton->setEnabled(false);
+    m_movePrevIslandButton->setEnabled(false);
+    m_moveNextIslandButton->setEnabled(false);
+    m_splitNewIslandButton->setEnabled(false);
+    return;
+  }
+
+  const auto& island = m_layout.islands[sel->islandIndex];
+  m_moveUpButton->setEnabled(sel->entryIndex > 0u);
+  m_moveDownButton->setEnabled(sel->entryIndex + 1u < island.size());
+  m_movePrevIslandButton->setEnabled(sel->islandIndex > 0u);
+  m_moveNextIslandButton->setEnabled(sel->islandIndex + 1u < m_layout.islands.size());
+  m_splitNewIslandButton->setEnabled(island.size() > 1u);
+}
+
+void ToolbarsCustomizationModule::persistLayout()
+{
+  const bool prevUpdating = m_updatingControls;
+  m_updatingControls = true;
+  PreferenceManager::instance().set(
+    Preferences::ToolSidebarLayout, serializeToolSidebarLayout(m_layout));
+  m_updatingControls = prevUpdating;
+}
+
+void ToolbarsCustomizationModule::onLockToggled(const bool locked)
+{
+  if (m_updatingControls)
+  {
+    return;
+  }
+  const bool prevUpdating = m_updatingControls;
+  m_updatingControls = true;
+  PreferenceManager::instance().set(Preferences::ToolSidebarLocked, locked);
+  m_updatingControls = prevUpdating;
+}
+
+void ToolbarsCustomizationModule::onMoveUp()
+{
+  const auto sel = selectedEntry();
+  if (!sel || sel->entryIndex == 0u)
+  {
+    return;
+  }
+  m_layout = moveToolSidebarEntry(
+    std::move(m_layout), sel->id, sel->islandIndex, sel->entryIndex - 1u);
+  persistLayout();
+  rebuildIslandTree(sel->id);
+}
+
+void ToolbarsCustomizationModule::onMoveDown()
+{
+  const auto sel = selectedEntry();
+  if (!sel || sel->entryIndex + 1u >= m_layout.islands[sel->islandIndex].size())
+  {
+    return;
+  }
+  // moveToolSidebarEntry decrements targetIndex by 1 when moving forward in the same island.
+  m_layout = moveToolSidebarEntry(
+    std::move(m_layout), sel->id, sel->islandIndex, sel->entryIndex + 2u);
+  persistLayout();
+  rebuildIslandTree(sel->id);
+}
+
+void ToolbarsCustomizationModule::onMovePrevIsland()
+{
+  const auto sel = selectedEntry();
+  if (!sel || sel->islandIndex == 0u)
+  {
+    return;
+  }
+  const size_t destIsland = sel->islandIndex - 1u;
+  const size_t destIndex = m_layout.islands[destIsland].size();
+  m_layout = moveToolSidebarEntry(std::move(m_layout), sel->id, destIsland, destIndex);
+  persistLayout();
+  rebuildIslandTree(sel->id);
+}
+
+void ToolbarsCustomizationModule::onMoveNextIsland()
+{
+  const auto sel = selectedEntry();
+  if (!sel || sel->islandIndex + 1u >= m_layout.islands.size())
+  {
+    return;
+  }
+  const size_t destIsland = sel->islandIndex + 1u;
+  m_layout = moveToolSidebarEntry(std::move(m_layout), sel->id, destIsland, 0u);
+  persistLayout();
+  rebuildIslandTree(sel->id);
+}
+
+void ToolbarsCustomizationModule::onSplitNewIsland()
+{
+  const auto sel = selectedEntry();
+  if (!sel || m_layout.islands[sel->islandIndex].size() <= 1u)
+  {
+    return;
+  }
+  m_layout =
+    moveToolSidebarEntryToNewIsland(std::move(m_layout), sel->id, sel->islandIndex + 1u);
+  persistLayout();
+  rebuildIslandTree(sel->id);
+}
+
+void ToolbarsCustomizationModule::onResetIslands()
+{
+  m_layout = defaultToolSidebarLayout();
+  persistLayout();
+  rebuildIslandTree();
+}
+
+} // namespace tb::ui
