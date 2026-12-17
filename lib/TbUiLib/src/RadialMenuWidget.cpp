@@ -19,12 +19,14 @@
 
 #include "ui/RadialMenuWidget.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QEventLoop>
 #include <QGuiApplication>
 #include <QHideEvent>
 #include <QKeyEvent>
 #include <QMenu>
+#include <QMetaObject>
 #include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
@@ -89,26 +91,43 @@ RadialMenuWidget::RadialMenuWidget(
 
   m_hoverSubmenuTimer->setSingleShot(true);
   m_hoverSubmenuTimer->setInterval(HoverSubmenuDelayMs);
-  connect(m_hoverSubmenuTimer, &QTimer::timeout, this, [this]() {
-    if (
-      !m_closing && m_hoveredSector >= 0
-      && m_hoveredSector < static_cast<int>(m_sectors.size())
-      && m_sectors[static_cast<size_t>(m_hoveredSector)].enabled
-      && !m_sectors[static_cast<size_t>(m_hoveredSector)].items.empty()
-      && m_activeSubmenuSector != m_hoveredSector)
-    {
-      openSubmenuForSector(m_hoveredSector);
-    }
-  });
+  connect(
+    m_hoverSubmenuTimer,
+    &QTimer::timeout,
+    this,
+    [self = QPointer<RadialMenuWidget>{this}]() {
+      if (!self || self->m_closing || !self->isVisible())
+      {
+        return;
+      }
+      if (
+        self->m_hoveredSector >= 0
+        && self->m_hoveredSector < static_cast<int>(self->m_sectors.size())
+        && self->m_sectors[static_cast<size_t>(self->m_hoveredSector)].enabled
+        && !self->m_sectors[static_cast<size_t>(self->m_hoveredSector)].items.empty()
+        && self->m_activeSubmenuSector != self->m_hoveredSector)
+      {
+        self->openSubmenuForSector(self->m_hoveredSector);
+      }
+    });
 }
 
 RadialMenuWidget::~RadialMenuWidget()
 {
+  m_closing = true;
+  if (m_hoverSubmenuTimer)
+  {
+    m_hoverSubmenuTimer->stop();
+  }
   if (qApp)
   {
     qApp->removeEventFilter(this);
   }
   closeActiveSubmenu();
+  if (m_eventLoop && m_eventLoop->isRunning())
+  {
+    m_eventLoop->quit();
+  }
 }
 
 QPointF RadialMenuWidget::wheelCenter() const
@@ -160,7 +179,7 @@ QPoint RadialMenuWidget::clampedTopLeftForCenter(
 
 void RadialMenuWidget::exec(const QPoint& globalCenter)
 {
-  if (m_sectors.empty())
+  if (m_sectors.empty() || m_eventLoop != nullptr)
   {
     return;
   }
@@ -174,39 +193,61 @@ void RadialMenuWidget::exec(const QPoint& globalCenter)
 
   move(clampedTopLeftForCenter(globalCenter, size(), avail));
   m_closing = false;
+  m_hoveredSector = -1;
+  m_activeSubmenuSector = -1;
   m_pendingCallback = {};
 
   struct AppFilterGuard
   {
-    QObject* filter = nullptr;
+    QPointer<QObject> filter;
     explicit AppFilterGuard(QObject* f)
       : filter{f}
     {
       if (qApp && filter)
       {
-        qApp->installEventFilter(filter);
+        qApp->installEventFilter(filter.data());
       }
     }
     ~AppFilterGuard()
     {
       if (qApp && filter)
       {
-        qApp->removeEventFilter(filter);
+        qApp->removeEventFilter(filter.data());
       }
     }
   };
-  const auto filterGuard = AppFilterGuard{this};
 
-  QEventLoop loop;
-  m_eventLoop = &loop;
-  show();
-  raise();
-  setFocus(Qt::PopupFocusReason);
-  loop.exec();
-  m_eventLoop = nullptr;
+  auto self = QPointer<RadialMenuWidget>{this};
+  auto cb = std::function<void()>{};
 
-  auto cb = std::move(m_pendingCallback);
-  m_pendingCallback = {};
+  {
+    const auto filterGuard = AppFilterGuard{this};
+
+    QEventLoop loop;
+    m_eventLoop = &loop;
+    show();
+    raise();
+    setFocus(Qt::PopupFocusReason);
+    loop.exec();
+
+    if (!self)
+    {
+      return;
+    }
+
+    self->m_eventLoop = nullptr;
+    self->m_closing = true;
+    if (self->m_hoverSubmenuTimer)
+    {
+      self->m_hoverSubmenuTimer->stop();
+    }
+    self->closeActiveSubmenu();
+    self->hide();
+
+    cb = std::move(self->m_pendingCallback);
+    self->m_pendingCallback = {};
+  }
+
   if (cb)
   {
     cb();
@@ -226,6 +267,11 @@ bool RadialMenuWidget::triggerSectorForTesting(const int index)
   }
   sector.callback();
   return true;
+}
+
+void RadialMenuWidget::openSubmenuForTesting(const int sectorIndex)
+{
+  openSubmenuForSector(sectorIndex);
 }
 
 bool RadialMenuWidget::isPointInActiveSubmenuTree(const QPoint& globalPos) const
@@ -250,12 +296,39 @@ bool RadialMenuWidget::isPointInActiveSubmenuTree(const QPoint& globalPos) const
 
 bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
 {
+  if (!watched || !watched->isWidgetType())
+  {
+    return QWidget::eventFilter(watched, event);
+  }
+
   if (m_closing || !m_activeSubmenu)
   {
     return QWidget::eventFilter(watched, event);
   }
 
-  if (event->type() == QEvent::MouseMove)
+  if (event->type() == QEvent::KeyPress)
+  {
+    const auto* keyEv = static_cast<const QKeyEvent*>(event);
+    if (keyEv->key() == Qt::Key_Escape)
+    {
+      m_closing = true;
+      if (m_hoverSubmenuTimer)
+      {
+        m_hoverSubmenuTimer->stop();
+      }
+      QMetaObject::invokeMethod(
+        this,
+        [self = QPointer<RadialMenuWidget>{this}]() {
+          if (self)
+          {
+            self->finishDismiss();
+          }
+        },
+        Qt::QueuedConnection);
+      return true;
+    }
+  }
+  else if (event->type() == QEvent::MouseMove)
   {
     const auto* mouseEv = static_cast<const QMouseEvent*>(event);
     const auto globalPos = mouseEv->globalPosition().toPoint();
@@ -280,7 +353,7 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
           else
           {
             m_hoverSubmenuTimer->stop();
-            closeActiveSubmenu();
+            scheduleCloseActiveSubmenu();
           }
         }
         else
@@ -289,7 +362,7 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
           const auto delta = localPos - wheelCenter();
           if (std::hypot(delta.x(), delta.y()) < InnerRadius)
           {
-            closeActiveSubmenu();
+            scheduleCloseActiveSubmenu();
           }
         }
       }
@@ -312,19 +385,50 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
           {
             m_hoveredSector = idx;
             m_hoverSubmenuTimer->stop();
-            openSubmenuForSector(idx);
             update();
+            const auto expectedGen = m_submenuGeneration;
+            QMetaObject::invokeMethod(
+              this,
+              [self = QPointer<RadialMenuWidget>{this}, idx, expectedGen]() {
+                if (
+                  self && !self->m_closing && self->isVisible()
+                  && self->m_submenuGeneration == expectedGen)
+                {
+                  self->openSubmenuForSector(idx);
+                }
+              },
+              Qt::QueuedConnection);
           }
           else if (sector.callback)
           {
             m_pendingCallback = sector.callback;
-            dismiss();
+            m_closing = true;
+            m_hoverSubmenuTimer->stop();
+            QMetaObject::invokeMethod(
+              this,
+              [self = QPointer<RadialMenuWidget>{this}]() {
+                if (self)
+                {
+                  self->finishDismiss();
+                }
+              },
+              Qt::QueuedConnection);
           }
         }
         return true;
       }
 
-      dismiss();
+      m_closing = true;
+      m_hoverSubmenuTimer->stop();
+      QMetaObject::invokeMethod(
+        this,
+        [self = QPointer<RadialMenuWidget>{this}]() {
+          if (self)
+          {
+            self->finishDismiss();
+          }
+        },
+        Qt::QueuedConnection);
       return true;
     }
   }
@@ -455,6 +559,11 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
 
 void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
 {
+  if (m_closing)
+  {
+    return;
+  }
+
   const int newHover = sectorAt(event->position());
   if (newHover != m_hoveredSector)
   {
@@ -474,12 +583,17 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
       else
       {
         m_hoverSubmenuTimer->stop();
-        closeActiveSubmenu();
+        scheduleCloseActiveSubmenu();
       }
     }
     else
     {
       m_hoverSubmenuTimer->stop();
+      const auto delta = event->position() - wheelCenter();
+      if (std::hypot(delta.x(), delta.y()) < InnerRadius)
+      {
+        scheduleCloseActiveSubmenu();
+      }
     }
   }
   QWidget::mouseMoveEvent(event);
@@ -487,6 +601,11 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
 
 void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
 {
+  if (m_closing)
+  {
+    return;
+  }
+
   if (!rect().contains(event->pos()))
   {
     dismiss();
@@ -525,6 +644,11 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
 
 void RadialMenuWidget::keyPressEvent(QKeyEvent* event)
 {
+  if (m_closing)
+  {
+    return;
+  }
+
   if (event->key() == Qt::Key_Escape)
   {
     dismiss();
@@ -591,16 +715,42 @@ void RadialMenuWidget::populateQMenu(
     if (item.callback)
     {
       auto cb = item.callback;
-      connect(qAct, &QAction::triggered, this, [this, cb = std::move(cb)]() {
-        m_pendingCallback = cb;
-        dismiss();
-      });
+      connect(
+        qAct,
+        &QAction::triggered,
+        this,
+        [self = QPointer<RadialMenuWidget>{this}, cb = std::move(cb)]() {
+          if (!self || self->m_closing)
+          {
+            return;
+          }
+          self->m_pendingCallback = cb;
+          self->m_closing = true;
+          if (self->m_hoverSubmenuTimer)
+          {
+            self->m_hoverSubmenuTimer->stop();
+          }
+          QMetaObject::invokeMethod(
+            self.data(),
+            [self]() {
+              if (self)
+              {
+                self->finishDismiss();
+              }
+            },
+            Qt::QueuedConnection);
+        });
     }
   }
 }
 
 void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
 {
+  if (m_closing || !isVisible())
+  {
+    return;
+  }
+
   if (sectorIndex < 0 || sectorIndex >= static_cast<int>(m_sectors.size()))
   {
     return;
@@ -609,26 +759,42 @@ void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
   closeActiveSubmenu();
 
   const auto& sector = m_sectors[static_cast<size_t>(sectorIndex)];
-  if (sector.items.empty())
+  if (!sector.enabled || sector.items.empty())
   {
     return;
   }
 
   auto* menu = new QMenu{this};
-  menu->setAttribute(Qt::WA_DeleteOnClose, true);
   populateQMenu(*menu, sector.items);
 
+  ++m_submenuGeneration;
   m_activeSubmenu = menu;
   m_activeSubmenuSector = sectorIndex;
 
-  connect(menu, &QMenu::aboutToHide, this, [this, menu]() {
-    if (m_activeSubmenu == menu)
-    {
-      m_activeSubmenu = nullptr;
-      m_activeSubmenuSector = -1;
-      update();
-    }
-  });
+  connect(
+    menu,
+    &QMenu::aboutToHide,
+    this,
+    [self = QPointer<RadialMenuWidget>{this}, menuPtr = QPointer<QMenu>{menu}]() {
+      if (!self)
+      {
+        return;
+      }
+      if (self->m_activeSubmenu == menuPtr)
+      {
+        self->m_activeSubmenu = nullptr;
+        self->m_activeSubmenuSector = -1;
+        if (menuPtr)
+        {
+          menuPtr->disconnect(self.data());
+          menuPtr->deleteLater();
+        }
+        if (!self->m_closing)
+        {
+          self->update();
+        }
+      }
+    });
 
   // Compute anchor beside the sector; if on the left half of the wheel, shift left by menu width
   auto anchor = submenuAnchorGlobalPos(sectorIndex);
@@ -654,29 +820,70 @@ void RadialMenuWidget::openSubmenuForSector(const int sectorIndex)
 
 void RadialMenuWidget::closeActiveSubmenu()
 {
+  ++m_submenuGeneration;
   if (m_activeSubmenu)
   {
-    auto* menu = m_activeSubmenu.data();
+    const auto menu = m_activeSubmenu;
     m_activeSubmenu = nullptr;
     m_activeSubmenuSector = -1;
-    menu->close();
+    menu->disconnect(this);
+    for (auto* childMenu : menu->findChildren<QMenu*>())
+    {
+      childMenu->disconnect(this);
+      childMenu->hide();
+    }
+    for (auto* act : menu->findChildren<QAction*>())
+    {
+      act->disconnect(this);
+    }
+    menu->hide();
+    menu->deleteLater();
+    if (!m_closing)
+    {
+      update();
+    }
   }
 }
 
-void RadialMenuWidget::dismiss()
+void RadialMenuWidget::scheduleCloseActiveSubmenu()
 {
-  if (m_closing)
+  const auto expectedMenu = m_activeSubmenu;
+  const auto expectedGen = m_submenuGeneration;
+  if (!expectedMenu)
   {
     return;
   }
+  QMetaObject::invokeMethod(
+    this,
+    [self = QPointer<RadialMenuWidget>{this}, expectedMenu, expectedGen]() {
+      if (
+        self && !self->m_closing && self->m_submenuGeneration == expectedGen
+        && self->m_activeSubmenu == expectedMenu)
+      {
+        self->closeActiveSubmenu();
+      }
+    },
+    Qt::QueuedConnection);
+}
+
+void RadialMenuWidget::finishDismiss()
+{
   m_closing = true;
-  m_hoverSubmenuTimer->stop();
+  if (m_hoverSubmenuTimer)
+  {
+    m_hoverSubmenuTimer->stop();
+  }
   closeActiveSubmenu();
   hide();
   if (m_eventLoop && m_eventLoop->isRunning())
   {
     m_eventLoop->quit();
   }
+}
+
+void RadialMenuWidget::dismiss()
+{
+  finishDismiss();
 }
 
 } // namespace tb::ui

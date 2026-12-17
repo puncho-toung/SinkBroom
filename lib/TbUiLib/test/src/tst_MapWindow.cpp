@@ -23,10 +23,12 @@
 #include <QComboBox>
 #include <QDataStream>
 #include <QDockWidget>
+#include <QGuiApplication>
 #include <QIODevice>
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QScreen>
 #include <QSettings>
 #include <QStatusBar>
 #include <QTabWidget>
@@ -48,7 +50,9 @@
 #include "gl/TestUtils.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
+#include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
@@ -59,10 +63,13 @@
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/MapFormat.h"
+#include "mdl/Map_Groups.h"
 #include "mdl/Map_Nodes.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/ModelUtils.h"
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/Selection.h"
 #include "mdl/WorldNode.h"
@@ -70,6 +77,7 @@
 #include "ui/ActionContext.h"
 #include "ui/AppController.h"
 #include "ui/AppControllerFixture.h"
+#include "ui/AssembleBrushTool.h"
 #include "ui/CatchConfig.h"
 #include "ui/Console.h"
 #include "ui/DrawShapeTool.h"
@@ -89,10 +97,12 @@
 #include "ui/MapView2D.h"
 #include "ui/MapViewBar.h"
 #include "ui/MapViewBase.h"
+#include "ui/MapViewLayout.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
 #include "ui/MoveObjectsTool.h"
 #include "ui/PrefabPanel.h"
+#include "ui/RadialMenuWidget.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
 #include "ui/SwitchableMapViewContainer.h"
@@ -1844,6 +1854,430 @@ TEST_CASE("MapWindow")
     QApplication::processEvents();
     CHECK(window.minimumSizeHint().width() <= 700);
     CHECK(window.width() <= startingWidth);
+  }
+
+  SECTION("radial menu callbacks do not crash with selected objects, func_detail, patches, groups, or removed nodes")
+  {
+    const auto findSector = [](
+                              const std::vector<RadialMenuSector>& sectors,
+                              const QString& label) -> const RadialMenuSector* {
+      for (const auto& s : sectors)
+      {
+        if (s.label == label)
+        {
+          return &s;
+        }
+      }
+      return nullptr;
+    };
+
+    const auto findAction = [](
+                              const std::vector<RadialMenuAction>& actions,
+                              const QString& label) -> const RadialMenuAction* {
+      for (const auto& a : actions)
+      {
+        if (!a.isSeparator && a.label == label)
+        {
+          return &a;
+        }
+      }
+      return nullptr;
+    };
+
+    auto* view = window.currentMapViewBase();
+    REQUIRE(view != nullptr);
+
+    // 1. Selected brush: Sector 2 Brush/Shape (previously instant UAF crash!),
+    //    Sector 1 Geometry tools, Sector 4 Create, Sector 5 Groups/Layers, Sector 6 Surface
+    {
+      auto& map = window.document().map();
+      auto& toolBox = window.toolBox();
+      const auto builder =
+        mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* brush = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "m") | kdl::value()};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush}}});
+      mdl::selectNodes(map, {brush});
+      QApplication::processEvents();
+
+      const auto sectors = view->buildRadialMenuSectorsForTesting();
+      REQUIRE(sectors.size() == 7u);
+
+      // Sector 2: Brush / Shape callbacks (Freeform, Cuboid, Stairs, Arch)
+      const auto* brushSector = findSector(sectors, QStringLiteral("Brush / Shape"));
+      REQUIRE(brushSector != nullptr);
+
+      const auto* freeformAct =
+        findAction(brushSector->items, QStringLiteral("Freeform Brush"));
+      REQUIRE(freeformAct != nullptr);
+      REQUIRE(freeformAct->callback);
+      freeformAct->callback();
+      CHECK(toolBox.assembleBrushToolActive());
+      CHECK_FALSE(toolBox.assembleBrushTool().shapeKind().has_value());
+
+      const auto* cuboidAct = findAction(brushSector->items, QStringLiteral("Cuboid"));
+      REQUIRE(cuboidAct != nullptr);
+      REQUIRE(cuboidAct->callback);
+      cuboidAct->callback();
+      CHECK(toolBox.assembleBrushToolActive());
+      CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::Cuboid);
+
+      const auto* stairsAct = findAction(brushSector->items, QStringLiteral("Stairs"));
+      REQUIRE(stairsAct != nullptr);
+      REQUIRE(stairsAct->callback);
+      stairsAct->callback();
+      CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::Stairs);
+
+      const auto* archAct = findAction(brushSector->items, QStringLiteral("Arch"));
+      REQUIRE(archAct != nullptr);
+      REQUIRE(archAct->callback);
+      archAct->callback();
+      CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::Arch);
+
+      toolBox.deactivateAllTools();
+
+      // Sector 1: Geometry tools
+      const auto* geomSector = findSector(sectors, QStringLiteral("Geometry"));
+      REQUIRE(geomSector != nullptr);
+      for (const auto& label : {
+             QStringLiteral("Shear"),
+             QStringLiteral("Sweep"),
+             QStringLiteral("Rotate"),
+             QStringLiteral("Vertex"),
+           })
+      {
+        const auto* act = findAction(geomSector->items, label);
+        REQUIRE(act != nullptr);
+        REQUIRE(act->enabled);
+        REQUIRE(act->callback);
+        act->callback();
+        toolBox.deactivateAllTools();
+      }
+
+      // Sector 4: Create / Entities (Make Structural present, Designate Brush Entity safe)
+      const auto* createSector = findSector(sectors, QStringLiteral("Create"));
+      REQUIRE(createSector != nullptr);
+      const auto* structuralAct =
+        findAction(createSector->items, QStringLiteral("Make Structural"));
+      REQUIRE(structuralAct != nullptr);
+      REQUIRE(structuralAct->callback);
+      structuralAct->callback();
+
+      // Sector 5: Groups & Layers (layer callbacks run safely)
+      const auto* groupsSector = findSector(sectors, QStringLiteral("Groups"));
+      REQUIRE(groupsSector != nullptr);
+      const auto* selectLayersAct =
+        findAction(groupsSector->items, QStringLiteral("Select All in Layers"));
+      REQUIRE(selectLayersAct != nullptr);
+      REQUIRE(selectLayersAct->callback);
+      selectLayersAct->callback();
+
+      // Sector 6: Surface (Wrap UV submenu items run safely)
+      const auto* surfaceSector = findSector(sectors, QStringLiteral("Surface"));
+      REQUIRE(surfaceSector != nullptr);
+      if (const auto* wrapUvAct = findAction(surfaceSector->items, QStringLiteral("Wrap UV")))
+      {
+        for (const auto& sub : wrapUvAct->submenu)
+        {
+          if (sub.enabled && sub.callback)
+          {
+            sub.callback();
+          }
+        }
+      }
+    }
+
+    // 2. Brush already inside func_detail: Move to Entity must NOT be spuriously shown
+    {
+      auto& map = window.document().map();
+      mdl::deselectAll(map);
+      const auto builder =
+        mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* funcDetail =
+        new mdl::EntityNode{mdl::Entity{{{"classname", "func_detail"}}}};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {funcDetail}}});
+      auto* detailBrush = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{64, 0, 0}, {96, 32, 32}}, "m") | kdl::value()};
+      mdl::addNodes(map, {{funcDetail, {detailBrush}}});
+      mdl::selectNodes(map, {detailBrush});
+      QApplication::processEvents();
+
+      const auto sectors = view->buildRadialMenuSectorsForTesting();
+      const auto* createSector = findSector(sectors, QStringLiteral("Create"));
+      REQUIRE(createSector != nullptr);
+      const bool hasMoveToEntity = std::ranges::any_of(
+        createSector->items, [](const auto& item) {
+          return !item.isSeparator && item.label.startsWith(QStringLiteral("Move to Entity "));
+        });
+      CHECK_FALSE(hasMoveToEntity);
+
+      // Direct call must also be guarded and not crash
+      view->moveSelectedNodesToEntity();
+      CHECK(detailBrush->parent() == funcDetail);
+
+      // Make Structural should work cleanly
+      const auto* structuralAct =
+        findAction(createSector->items, QStringLiteral("Make Structural"));
+      REQUIRE(structuralAct != nullptr);
+      CHECK(structuralAct->enabled);
+      structuralAct->callback();
+      CHECK(mdl::findContainingEntity(detailBrush) == &map.worldNode());
+    }
+
+    // 3. Two groups selected: Merge Groups and group reparenting guards do not crash
+    {
+      auto& map = window.document().map();
+      mdl::deselectAll(map);
+      const auto builder =
+        mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* b1 = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{128, 0, 0}, {160, 32, 32}}, "m") | kdl::value()};
+      auto* b2 = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{192, 0, 0}, {224, 32, 32}}, "m") | kdl::value()};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {b1, b2}}});
+
+      mdl::selectNodes(map, {b1});
+      auto* g1 = mdl::groupSelectedNodes(map, "Group1");
+      REQUIRE(g1 != nullptr);
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {b2});
+      auto* g2 = mdl::groupSelectedNodes(map, "Group2");
+      REQUIRE(g2 != nullptr);
+
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {g1, g2});
+      QApplication::processEvents();
+
+      const auto sectors = view->buildRadialMenuSectorsForTesting();
+      const auto* groupsSector = findSector(sectors, QStringLiteral("Groups"));
+      REQUIRE(groupsSector != nullptr);
+      const auto* mergeAct =
+        findAction(groupsSector->items, QStringLiteral("Merge Groups"));
+      REQUIRE(mergeAct != nullptr);
+      if (mergeAct->callback)
+      {
+        mergeAct->callback();
+      }
+      // Calling reparent/group helpers when pickResult has no target must return cleanly
+      view->mergeSelectedGroups();
+      view->addSelectedObjectsToGroup();
+      view->removeSelectedObjectsFromGroup();
+    }
+
+    // 4. Nodes removed while menu state is live: nodesValid invalidation prevents UAF
+    {
+      auto& map = window.document().map();
+      mdl::deselectAll(map);
+      const auto builder =
+        mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+      auto* victimBrush = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{256, 0, 0}, {288, 32, 32}}, "m") | kdl::value()};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {victimBrush}}});
+
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(mdl::Hit{
+        mdl::BrushNode::BrushHitType,
+        10.0,
+        vm::vec3d{272, 16, 16},
+        mdl::BrushFaceHandle{victimBrush, 0u}});
+
+      const auto sectors = view->buildRadialMenuSectorsForTesting(&pickResult);
+
+      // Remove the hit brush while menu state & callbacks are still live
+      mdl::removeNodes(map, {victimBrush});
+      QApplication::processEvents();
+
+      // Invoking callbacks must see nodesValid == false and never dereference victimBrush
+      const auto* geomSector = findSector(sectors, QStringLiteral("Geometry"));
+      REQUIRE(geomSector != nullptr);
+      const auto* shearAct = findAction(geomSector->items, QStringLiteral("Shear"));
+      REQUIRE(shearAct != nullptr);
+      REQUIRE(shearAct->callback);
+      shearAct->callback();
+
+      const auto* brushSector = findSector(sectors, QStringLiteral("Brush / Shape"));
+      REQUIRE(brushSector != nullptr);
+      const auto* cuboidAct = findAction(brushSector->items, QStringLiteral("Cuboid"));
+      REQUIRE(cuboidAct != nullptr);
+      REQUIRE(cuboidAct->callback);
+      cuboidAct->callback();
+
+      const auto* groupsSector = findSector(sectors, QStringLiteral("Groups"));
+      REQUIRE(groupsSector != nullptr);
+      const auto* hideLayersAct =
+        findAction(groupsSector->items, QStringLiteral("Hide Layers"));
+      REQUIRE(hideLayersAct != nullptr);
+      REQUIRE(hideLayersAct->callback);
+      hideLayersAct->callback();
+
+      window.toolBox().deactivateAllTools();
+    }
+
+    // 5. Selected patch with PatchHitType: material extraction does not crash
+    {
+      REQUIRE(window.document().create(
+        appController.environmentConfig(),
+        mdl::Doom3BFGGameInfo,
+        mdl::MapFormat::Doom3_Valve,
+        vm::bbox3d{8192.0}));
+      QApplication::processEvents();
+
+      auto* curView = window.currentMapViewBase();
+      REQUIRE(curView != nullptr);
+
+      auto& map = window.document().map();
+      auto cps = std::vector<mdl::BezierPatch::Point>{};
+      for (size_t r = 0u; r < 3u; ++r)
+      {
+        for (size_t c = 0u; c < 3u; ++c)
+        {
+          cps.emplace_back(
+            static_cast<double>(c) * 32.0,
+            static_cast<double>(r) * 32.0,
+            0.0,
+            static_cast<double>(c) * 0.5,
+            static_cast<double>(r) * 0.5);
+        }
+      }
+      auto* patchNode = new mdl::PatchNode{
+        mdl::BezierPatch{3u, 3u, std::move(cps), "textures/test/patch_mat"}};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {patchNode}}});
+      mdl::selectNodes(map, {patchNode});
+      QApplication::processEvents();
+
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(
+        mdl::Hit{mdl::PatchNode::PatchHitType, 10.0, vm::vec3d{16, 16, 0}, patchNode});
+
+      const auto sectors = curView->buildRadialMenuSectorsForTesting(&pickResult);
+      const auto* surfaceSector = findSector(sectors, QStringLiteral("Surface"));
+      REQUIRE(surfaceSector != nullptr);
+
+      const auto* revealAct = findAction(
+        surfaceSector->items,
+        QStringLiteral("Reveal textures/test/patch_mat in Material Browser"));
+      CHECK(revealAct != nullptr);
+
+      const auto* copyAct =
+        findAction(surfaceSector->items, QStringLiteral("Copy Material Name"));
+      REQUIRE(copyAct != nullptr);
+      REQUIRE(copyAct->callback);
+      copyAct->callback();
+
+      const auto* invertAct =
+        findAction(surfaceSector->items, QStringLiteral("Invert Patch Facing"));
+      CHECK(invertAct != nullptr);
+    }
+  }
+
+  SECTION("closing left-side docks never stretches window past screen bottom or clips viewport")
+  {
+    const auto docks = findSidebarDocks(window);
+    auto* mapViewContainer = window.findChild<SwitchableMapViewContainer*>();
+    REQUIRE(mapViewContainer != nullptr);
+
+    const auto* screen =
+      window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    REQUIRE(screen != nullptr);
+    const auto avail = screen->availableGeometry();
+    REQUIRE(avail.isValid());
+
+    const auto runScenario = [&](
+                               const MapViewLayout layout,
+                               const bool bottomDocksOpen,
+                               const QSize targetSize) {
+      mapViewContainer->switchToMapView(layout);
+
+      // Dock MapInspector, EntityInspector, FaceInspector on Qt::LeftDockWidgetArea
+      for (auto* dock : docks.inspectors())
+      {
+        window.removeDockWidget(dock);
+        window.addDockWidget(Qt::LeftDockWidgetArea, dock);
+        dock->show();
+      }
+      window.tabifyDockWidget(docks.map, docks.entity);
+      window.tabifyDockWidget(docks.entity, docks.face);
+      docks.map->raise();
+
+      // Configure bottom docks (Console / Issues)
+      for (auto* dock : docks.infoPanels())
+      {
+        window.removeDockWidget(dock);
+        window.addDockWidget(Qt::BottomDockWidgetArea, dock);
+        if (bottomDocksOpen)
+        {
+          dock->show();
+        }
+        else
+        {
+          dock->hide();
+        }
+      }
+      if (bottomDocksOpen)
+      {
+        window.tabifyDockWidget(docks.console, docks.issues);
+        docks.console->raise();
+      }
+
+      window.move(avail.topLeft());
+      window.resize(targetSize);
+      showWithoutGlViews(window);
+
+      const int startingWidth = window.width();
+      const int startingHeight = window.height();
+
+      // Close all left-side docks
+      for (auto* dock : docks.inspectors())
+      {
+        dock->close();
+      }
+      QApplication::processEvents();
+
+      auto* mapViewBar = window.findChild<MapViewBar*>();
+      REQUIRE(mapViewBar != nullptr);
+
+      CHECK(window.height() <= startingHeight);
+      CHECK(window.width() <= startingWidth);
+      CHECK(window.frameGeometry().bottom() <= avail.bottom());
+      CHECK(window.frameGeometry().right() <= avail.right());
+      CHECK(mapViewContainer->geometry().bottom() <= window.rect().bottom());
+      CHECK(window.minimumSizeHint().height() <= 600);
+      CHECK(window.minimumSizeHint().width() <= 700);
+      CHECK(mapViewBar->minimumSizeHint().height() <= 60);
+
+      // Also close bottom docks if they were open and verify again
+      if (bottomDocksOpen)
+      {
+        for (auto* dock : docks.infoPanels())
+        {
+          dock->close();
+        }
+        QApplication::processEvents();
+
+        CHECK(window.height() <= startingHeight);
+        CHECK(window.width() <= startingWidth);
+        CHECK(window.frameGeometry().bottom() <= avail.bottom());
+        CHECK(window.frameGeometry().right() <= avail.right());
+        CHECK(mapViewContainer->geometry().bottom() <= window.rect().bottom());
+        CHECK(window.minimumSizeHint().height() <= 600);
+        CHECK(window.minimumSizeHint().width() <= 700);
+        CHECK(mapViewBar->minimumSizeHint().height() <= 60);
+      }
+    };
+
+    const auto fit1024x768 =
+      QSize{std::min(1024, avail.width()), std::min(768, std::max(400, avail.height() - 60))};
+    const auto fullAvailHeight =
+      QSize{std::min(1024, avail.width()), std::max(400, avail.height())};
+
+    for (const auto layout : {MapViewLayout::OnePane, MapViewLayout::FourPanes})
+    {
+      for (const bool bottomOpen : {true, false})
+      {
+        runScenario(layout, bottomOpen, fit1024x768);
+        runScenario(layout, bottomOpen, fullAvailHeight);
+      }
+    }
   }
 }
 

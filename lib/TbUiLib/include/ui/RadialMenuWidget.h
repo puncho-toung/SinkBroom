@@ -24,6 +24,7 @@
 #include <QString>
 #include <QWidget>
 
+#include <cstdint>
 #include <functional>
 #include <vector>
 
@@ -81,6 +82,7 @@ private:
   int m_hoveredSector = -1;
   int m_activeSubmenuSector = -1;
   QPointer<QMenu> m_activeSubmenu;
+  uint64_t m_submenuGeneration = 0u;
   QTimer* m_hoverSubmenuTimer = nullptr;
   QEventLoop* m_eventLoop = nullptr;
   std::function<void()> m_pendingCallback;
@@ -93,6 +95,8 @@ public:
 
   const std::vector<RadialMenuSector>& sectors() const { return m_sectors; }
   int hoveredSector() const { return m_hoveredSector; }
+  QMenu* activeSubmenu() const { return m_activeSubmenu.data(); }
+  int activeSubmenuSector() const { return m_activeSubmenuSector; }
 
   /**
    * Returns the sector index at widget-local point `pos`, or -1 if in the center
@@ -114,9 +118,19 @@ public:
   void exec(const QPoint& globalCenter);
 
   /**
+   * Dismisses the radial menu and any open submenu cleanly.
+   */
+  void dismiss();
+
+  /**
    * Triggers a sector programmatically (used for tests and keyboard shortcuts).
    */
   bool triggerSectorForTesting(int index);
+
+  /**
+   * Opens the submenu for the given sector programmatically (used for tests).
+   */
+  void openSubmenuForTesting(int sectorIndex);
 
 protected:
   bool eventFilter(QObject* watched, QEvent* event) override;
@@ -132,8 +146,9 @@ private:
   QPoint submenuAnchorGlobalPos(int sectorIndex) const;
   void openSubmenuForSector(int sectorIndex);
   void closeActiveSubmenu();
+  void scheduleCloseActiveSubmenu();
   void populateQMenu(QMenu& menu, const std::vector<RadialMenuAction>& actions);
-  void dismiss();
+  void finishDismiss();
 };
 
 } // namespace tb::ui

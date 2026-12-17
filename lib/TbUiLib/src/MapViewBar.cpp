@@ -88,22 +88,30 @@ public:
     }
   }
 
+  int currentPageHeight(const bool includeSizeHint) const
+  {
+    const auto* target =
+      (m_toolBook && m_toolBook->currentWidget()) ? m_toolBook->currentWidget() : widget();
+    if (!target)
+    {
+      return 0;
+    }
+    const auto minH = std::max(0, target->minimumSizeHint().height());
+    if (!includeSizeHint)
+    {
+      return minH;
+    }
+    return std::max(minH, target->sizeHint().height());
+  }
+
   QSize minimumSizeHint() const override
   {
-    if (const auto* w = widget())
-    {
-      return QSize{0, w->minimumSizeHint().height()};
-    }
-    return QSize{0, 0};
+    return QSize{0, currentPageHeight(false)};
   }
 
   QSize sizeHint() const override
   {
-    if (const auto* w = widget())
-    {
-      return QSize{0, std::max(w->sizeHint().height(), w->minimumSizeHint().height())};
-    }
-    return QSize{0, 0};
+    return QSize{0, currentPageHeight(true)};
   }
 
   void syncContentSize()
@@ -120,8 +128,7 @@ public:
       currentPage
         ? std::max(currentPage->sizeHint().width(), currentPage->minimumSizeHint().width())
         : std::max(w->sizeHint().width(), w->minimumSizeHint().width());
-    const auto neededHeight =
-      std::max(w->sizeHint().height(), w->minimumSizeHint().height());
+    const auto neededHeight = currentPageHeight(true);
     const auto targetSize = QSize{
       std::max(vp->width(), neededWidth), std::max(vp->height(), neededHeight)};
     if (w->size() != targetSize)

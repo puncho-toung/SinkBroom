@@ -20,6 +20,7 @@
 #include "ui/SwitchableMapViewContainer.h"
 
 #include <QGridLayout>
+#include <QSizePolicy>
 
 #include "base/PreferenceManager.h"
 #include "gl/PerspectiveCamera.h"
@@ -51,7 +52,8 @@ SwitchableMapViewContainer::SwitchableMapViewContainer(
   , m_activationTracker{std::make_unique<MapViewActivationTracker>()}
 {
   setObjectName("SwitchableMapViewContainer");
-  setMinimumWidth(100);
+  setMinimumSize(100, 100);
+  setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
   switchToMapView(static_cast<MapViewLayout>(pref(Preferences::MapViewLayout)));
   connectObservers();
 }

@@ -23,6 +23,7 @@
 #include <QDockWidget>
 #include <QGuiApplication>
 #include <QMainWindow>
+#include <QPointer>
 #include <QScreen>
 
 #include "ui/ImageUtils.h"
@@ -98,11 +99,13 @@ QDockWidget* SidebarManager::registerPanel(std::unique_ptr<SidebarPanel> panel)
   // Qt moves a dock that is tabbed behind another out of the window instead of hiding
   // it, so its panel would still lay itself out and be painted on every change. The
   // panel is hidden while its dock is out of sight (below), and it keeps its size in the
-  // layout while hidden: a tab group is as large as the largest minimum of its tabs, so
-  // otherwise the group could shrink below the minimum of a tab behind and would grow
-  // again when that tab is raised.
+  // layout while its dock stays open behind a tab: a tab group is as large as the
+  // largest minimum of its tabs, so otherwise the group could shrink below the minimum
+  // of a tab behind and would grow again when that tab is raised. When the dock itself
+  // is closed/hidden, stop retaining hidden size so closed docks never inflate the main
+  // window layout.
   auto sizePolicy = panelPtr->sizePolicy();
-  sizePolicy.setRetainSizeWhenHidden(true);
+  sizePolicy.setRetainSizeWhenHidden(!dock->isHidden());
   panelPtr->setSizePolicy(sizePolicy);
 
   // connected after hiding so that registering never reports a panel as shown; a panel
@@ -110,7 +113,22 @@ QDockWidget* SidebarManager::registerPanel(std::unique_ptr<SidebarPanel> panel)
   // context, so the connection goes away with it; a panel is shown before it is told,
   // so that it sees itself visible
   connect(
-    dock, &QDockWidget::visibilityChanged, panelPtr, [panelPtr](const bool visible) {
+    dock,
+    &QDockWidget::visibilityChanged,
+    panelPtr,
+    [dockPtr = QPointer<QDockWidget>{dock}, panelPtr](const bool visible) {
+      auto policy = panelPtr->sizePolicy();
+      const bool retain = visible || (dockPtr && !dockPtr->isHidden());
+      if (policy.retainSizeWhenHidden() != retain)
+      {
+        policy.setRetainSizeWhenHidden(retain);
+        panelPtr->setSizePolicy(policy);
+        panelPtr->updateGeometry();
+        if (dockPtr)
+        {
+          dockPtr->updateGeometry();
+        }
+      }
       if (visible)
       {
         panelPtr->show();

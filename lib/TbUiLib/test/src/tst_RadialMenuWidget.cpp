@@ -17,6 +17,13 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QAction>
+#include <QApplication>
+#include <QKeyEvent>
+#include <QMenu>
+#include <QMouseEvent>
+#include <QTimer>
+
 #include "ui/CatchConfig.h"
 #include "ui/RadialMenuWidget.h"
 
@@ -129,6 +136,282 @@ TEST_CASE("RadialMenuWidget")
     // Out-of-range indices
     CHECK_FALSE(widget.triggerSectorForTesting(-1));
     CHECK_FALSE(widget.triggerSectorForTesting(7));
+  }
+
+  SECTION("triggering 1-level and 2-level nested submenu actions defers dismiss and runs callback cleanly")
+  {
+    int leaf1Count = 0;
+    int leaf2Count = 0;
+    bool visibleDuringLeaf1 = true;
+    bool submenuActiveDuringLeaf1 = true;
+    bool visibleDuringLeaf2 = true;
+    bool submenuActiveDuringLeaf2 = true;
+
+    RadialMenuWidget* menuPtr = nullptr;
+
+    auto makeNestedSectors = [&]() {
+      auto sectors = std::vector<RadialMenuSector>{};
+      for (int i = 0; i < 4; ++i)
+      {
+        auto sector = RadialMenuSector{};
+        sector.label = QString{"Sector %1"}.arg(i);
+        if (i == 2)
+        {
+          auto leaf1 = RadialMenuAction{};
+          leaf1.label = QStringLiteral("Leaf 1");
+          leaf1.callback = [&]() {
+            ++leaf1Count;
+            if (menuPtr)
+            {
+              visibleDuringLeaf1 = menuPtr->isVisible();
+              submenuActiveDuringLeaf1 = menuPtr->activeSubmenu() != nullptr;
+            }
+          };
+          sector.items.push_back(std::move(leaf1));
+
+          auto nestedGroup = RadialMenuAction{};
+          nestedGroup.label = QStringLiteral("Nested Group");
+
+          auto leaf2 = RadialMenuAction{};
+          leaf2.label = QStringLiteral("Nested Leaf 2");
+          leaf2.callback = [&]() {
+            ++leaf2Count;
+            if (menuPtr)
+            {
+              visibleDuringLeaf2 = menuPtr->isVisible();
+              submenuActiveDuringLeaf2 = menuPtr->activeSubmenu() != nullptr;
+            }
+          };
+          nestedGroup.submenu.push_back(std::move(leaf2));
+          sector.items.push_back(std::move(nestedGroup));
+        }
+        sectors.push_back(std::move(sector));
+      }
+      return sectors;
+    };
+
+    auto menu = RadialMenuWidget{makeNestedSectors(), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+    menuPtr = &menu;
+
+    // 1-level submenu action trigger
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      auto* submenu = menu.activeSubmenu();
+      REQUIRE(submenu != nullptr);
+      QAction* leaf1Act = nullptr;
+      for (auto* act : submenu->actions())
+      {
+        if (act->text() == QStringLiteral("Leaf 1"))
+        {
+          leaf1Act = act;
+          break;
+        }
+      }
+      REQUIRE(leaf1Act != nullptr);
+      leaf1Act->trigger();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+
+    CHECK(leaf1Count == 1);
+    CHECK_FALSE(visibleDuringLeaf1);
+    CHECK_FALSE(submenuActiveDuringLeaf1);
+    CHECK(menu.activeSubmenu() == nullptr);
+
+    // 2-level nested submenu action trigger
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      auto* submenu = menu.activeSubmenu();
+      REQUIRE(submenu != nullptr);
+      QMenu* nestedMenu = nullptr;
+      for (auto* act : submenu->actions())
+      {
+        if (act->menu() && act->text() == QStringLiteral("Nested Group"))
+        {
+          nestedMenu = act->menu();
+          break;
+        }
+      }
+      REQUIRE(nestedMenu != nullptr);
+      QAction* leaf2Act = nullptr;
+      for (auto* act : nestedMenu->actions())
+      {
+        if (act->text() == QStringLiteral("Nested Leaf 2"))
+        {
+          leaf2Act = act;
+          break;
+        }
+      }
+      REQUIRE(leaf2Act != nullptr);
+      leaf2Act->trigger();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+
+    CHECK(leaf2Count == 1);
+    CHECK_FALSE(visibleDuringLeaf2);
+    CHECK_FALSE(submenuActiveDuringLeaf2);
+    CHECK(menu.activeSubmenu() == nullptr);
+  }
+
+  SECTION("switching sectors, hovering center disc, Escape, outside click, and repeated exec are safe")
+  {
+    int directFired = 0;
+    int leafFired = 0;
+
+    auto makeSectors = [&]() {
+      auto sectors = std::vector<RadialMenuSector>{};
+      for (int i = 0; i < 4; ++i)
+      {
+        auto sector = RadialMenuSector{};
+        sector.label = QString{"S%1"}.arg(i);
+        if (i == 0)
+        {
+          sector.callback = [&]() { ++directFired; };
+        }
+        else if (i == 2 || i == 3)
+        {
+          auto act = RadialMenuAction{};
+          act.label = QString{"Item %1"}.arg(i);
+          act.callback = [&]() { ++leafFired; };
+          sector.items.push_back(std::move(act));
+        }
+        sectors.push_back(std::move(sector));
+      }
+      return sectors;
+    };
+
+    auto menu = RadialMenuWidget{makeSectors(), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+
+    const auto sectorLocalPos = [&](const int idx) {
+      const auto c = QPointF{menu.width() * 0.5, menu.height() * 0.5};
+      const double midR =
+        (RadialMenuWidget::InnerRadius + RadialMenuWidget::OuterRadius) * 0.5;
+      const double angle = -Pi * 0.5 + static_cast<double>(idx) * (TwoPi / 4.0);
+      return c + QPointF{std::cos(angle) * midR, std::sin(angle) * midR};
+    };
+
+    // Switch sectors and hover center disc while submenu is open
+    bool closedAfterCenterHover = false;
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+      REQUIRE(menu.activeSubmenuSector() == 2);
+
+      // Hover sector 3 while sector 2's submenu is open
+      const auto s3Global = QPointF{menu.mapToGlobal(sectorLocalPos(3).toPoint())};
+      auto moveS3 = QMouseEvent{
+        QEvent::MouseMove,
+        QPointF{0.0, 0.0},
+        s3Global,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &moveS3);
+
+      // Switch submenu to sector 3
+      menu.openSubmenuForTesting(3);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+      REQUIRE(menu.activeSubmenuSector() == 3);
+
+      // Move mouse into center cancel disc -> queued close of active submenu
+      const auto centerGlobal =
+        QPointF{menu.mapToGlobal(QPoint{menu.width() / 2, menu.height() / 2})};
+      auto moveCenter = QMouseEvent{
+        QEvent::MouseMove,
+        QPointF{0.0, 0.0},
+        centerGlobal,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &moveCenter);
+      QApplication::processEvents();
+      closedAfterCenterHover = (menu.activeSubmenu() == nullptr);
+      menu.dismiss();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+    CHECK(closedAfterCenterHover);
+    CHECK(directFired == 0);
+    CHECK(leafFired == 0);
+
+    // Escape while submenu is open dismisses cleanly
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+      auto escEvent = QKeyEvent{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &escEvent);
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+    CHECK(menu.activeSubmenu() == nullptr);
+    CHECK(leafFired == 0);
+
+    // Clicking outside wheel and submenu dismisses cleanly
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      REQUIRE(menu.activeSubmenu() != nullptr);
+      const auto outsideGlobal = QPointF{menu.mapToGlobal(QPoint{-50, -50})};
+      auto pressOutside = QMouseEvent{
+        QEvent::MouseButtonPress,
+        QPointF{-50.0, -50.0},
+        outsideGlobal,
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(menu.activeSubmenu(), &pressOutside);
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+    CHECK(menu.activeSubmenu() == nullptr);
+    CHECK(leafFired == 0);
+
+    // Repeated open -> trigger submenu item -> close cycles
+    for (int iter = 0; iter < 3; ++iter)
+    {
+      QTimer::singleShot(0, &menu, [&]() {
+        menu.openSubmenuForTesting(2);
+        auto* submenu = menu.activeSubmenu();
+        REQUIRE(submenu != nullptr);
+        REQUIRE(!submenu->actions().isEmpty());
+        submenu->actions().first()->trigger();
+      });
+      QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+      menu.exec(QPoint{400, 400});
+      QApplication::processEvents();
+      CHECK(leafFired == iter + 1);
+      CHECK(menu.activeSubmenu() == nullptr);
+    }
+  }
+
+  SECTION("re-entrant exec call returns immediately without blocking")
+  {
+    auto sectors = std::vector<RadialMenuSector>{};
+    auto s0 = RadialMenuSector{};
+    s0.label = QStringLiteral("Direct");
+    sectors.push_back(std::move(s0));
+
+    auto menu = RadialMenuWidget{std::move(sectors), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+
+    bool reentrantReturned = false;
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.exec(QPoint{400, 400});
+      reentrantReturned = true;
+      menu.dismiss();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+
+    CHECK(reentrantReturned);
   }
 }
 

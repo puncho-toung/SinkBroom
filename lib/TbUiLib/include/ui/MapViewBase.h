@@ -25,12 +25,14 @@
 #include "ui/MapDocumentActionCache.h"
 #include "ui/MapView.h"
 #include "ui/PatchCollisionCache.h"
+#include "ui/RadialMenuWidget.h"
 #include "ui/RenderView.h"
 #include "ui/ToolBoxConnector.h"
 
 #include "kd/flat_set.h"
 
 #include <filesystem>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -52,6 +54,7 @@ namespace mdl
 class GroupNode;
 class Map;
 class Node;
+class PickResult;
 class Selection;
 class SmartTag;
 
@@ -115,6 +118,7 @@ private:
    */
   bool m_isCurrent = false;
   bool m_draggingMaterialImages = false;
+  bool m_popupMenuOpen = false;
 
   SignalDelayer* m_updateActionStatesSignalDelayer = nullptr;
 
@@ -427,7 +431,15 @@ private: // implement ToolBoxConnector
 public slots:
   void showPopupMenuLater();
 
+public:
+  std::vector<RadialMenuSector> buildRadialMenuSectorsForTesting(
+    const mdl::PickResult* pickResultOverride = nullptr);
+
 private:
+  struct PopupMenuState;
+  std::vector<RadialMenuSector> buildRadialMenuSectors(
+    const std::shared_ptr<PopupMenuState>& state,
+    const mdl::PickResult& currentPickResult);
   virtual void beforePopupMenu();
 
 protected: // QWidget overrides

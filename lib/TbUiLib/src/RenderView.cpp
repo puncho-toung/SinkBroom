@@ -51,6 +51,8 @@
 
 #include <fmt/format.h>
 
+#include <cmath>
+
 namespace tb::ui
 {
 
@@ -181,12 +183,27 @@ bool RenderView::event(QEvent* event)
     return true;
   }
 
+  if (event->type() == QEvent::Resize)
+  {
+    const auto result = QOpenGLWidget::event(event);
+    if (width() > 0 && height() > 0)
+    {
+      updateViewport(0, 0, width(), height());
+    }
+    return result;
+  }
+
   // Let the base class handle all other events normally
   return QOpenGLWidget::event(event);
 }
 
 void RenderView::paintGL()
 {
+  if (width() > 0 && height() > 0)
+  {
+    updateViewport(0, 0, width(), height());
+  }
+
   render();
 
   // Update stats
@@ -308,9 +325,9 @@ void RenderView::renderFocusIndicator(gl::Gl& gl)
     const auto inner = m_focusColor.to<RgbaF>();
 
     const auto r = devicePixelRatioF();
-    const auto w = float(width() * r);
-    const auto h = float(height() * r);
-    gl.viewport(0, 0, int(w), int(h));
+    const auto w = static_cast<float>(std::lround(width() * r));
+    const auto h = static_cast<float>(std::lround(height() * r));
+    gl.viewport(0, 0, static_cast<int>(w), static_cast<int>(h));
 
     const auto t = 1.0f;
 

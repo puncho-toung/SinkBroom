@@ -26,6 +26,7 @@
 #include <QDataStream>
 #include <QDockWidget>
 #include <QFileDialog>
+#include <QGuiApplication>
 #include <QImage>
 #include <QImageReader>
 #include <QInputDialog>
@@ -36,7 +37,9 @@
 #include <QMimeData>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSaveFile>
+#include <QScreen>
 #include <QSettings>
 #include <QStatusBar>
 #include <QString>
@@ -182,6 +185,7 @@
 #include "kd/overload.h"
 #include "kd/path_utils.h"
 #include "kd/ranges/to.h"
+#include "kd/set_temp.h"
 #include "kd/string_format.h"
 #include "kd/string_utils.h"
 #include "kd/vector_utils.h"
@@ -394,6 +398,7 @@ MapWindow::MapWindow(
   , m_prefabEditor{prefabEditor}
   , m_lastInputTime{std::chrono::system_clock::now()}
   , m_autosaveTimer{new QTimer{this}}
+  , m_dockCloseClampTimer{new QTimer{this}}
   , m_updateTitleSignalDelayer{new SignalDelayer{500ms, this}}
   , m_updateActionStateSignalDelayer{new SignalDelayer{this}}
   , m_updateStatusBarSignalDelayer{new SignalDelayer{500ms, this}}
@@ -411,6 +416,20 @@ MapWindow::MapWindow(
   }
 
   installEventFilter(this);
+
+  m_dockCloseClampTimer->setSingleShot(true);
+  connect(m_dockCloseClampTimer, &QTimer::timeout, this, [this]() {
+    if (m_pendingDockCloseClamp)
+    {
+      clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+      m_pendingDockCloseClamp = false;
+      m_dockCloseSizeCap = {};
+      if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+      {
+        m_lastNormalSize = size();
+      }
+    }
+  });
 
   m_hotspotLibraryController = new HotspotLibraryController{*m_document, this};
 
@@ -441,6 +460,11 @@ MapWindow::MapWindow(
 
   restoreWidgetGeometry(this);
   restoreWindowState();
+  clampToAvailableScreenGeometry();
+  if (!isMaximized() && !isFullScreen() && !isMinimized())
+  {
+    m_lastNormalSize = size();
+  }
 
   setAcceptDrops(true);
 
@@ -450,6 +474,13 @@ MapWindow::MapWindow(
 
 MapWindow::~MapWindow()
 {
+  m_clampingGeometry = true;
+  m_pendingDockCloseClamp = false;
+  if (m_dockCloseClampTimer)
+  {
+    m_dockCloseClampTimer->stop();
+  }
+
   disconnect(qApp, &QApplication::focusChanged, this, &MapWindow::focusChange);
 
   // Stop the autosave timer
@@ -611,6 +642,11 @@ void MapWindow::positionOnScreen(QWidget* reference)
   {
     const auto offset = QApplication::style()->pixelMetric(QStyle::PM_TitleBarHeight);
     move(reference->pos() + QPoint(offset, offset));
+  }
+  clampToAvailableScreenGeometry();
+  if (!isMaximized() && !isFullScreen() && !isMinimized())
+  {
+    m_lastNormalSize = size();
   }
 }
 
@@ -891,7 +927,7 @@ void MapWindow::createGui()
 
   // the map views fill the window between the docks; the console and the issue browser
   // under them are docks too
-  m_mapView->setMinimumWidth(100);
+  m_mapView->setMinimumSize(100, 100);
   setCentralWidget(m_mapView);
 
   // Any dock can be dropped on another to tab them. With grouped dragging, a group's
@@ -921,7 +957,8 @@ void MapWindow::createGui()
     m_mapView->cameraDidChangeNotifier};
   for (auto& panel : createSidebarPanels(sidebarContext))
   {
-    m_sidebarManager->registerPanel(std::move(panel));
+    auto* dock = m_sidebarManager->registerPanel(std::move(panel));
+    connectDockGeometryGuard(dock);
   }
   connect(
     qobject_cast<TerrainPanel*>(m_sidebarManager->panel(TerrainPanel::PanelId)),
@@ -1113,6 +1150,162 @@ void MapWindow::createGui()
       }
       updateActionStateDelayed();
     });
+
+  connectDockGeometryGuard(m_sculptPaintDock);
+  connectDockGeometryGuard(m_geometryToolsDock);
+  connectDockGeometryGuard(m_brushToolDock);
+  connectDockGeometryGuard(m_patchToolDock);
+}
+
+void MapWindow::connectDockGeometryGuard(QDockWidget* dock)
+{
+  if (!dock)
+  {
+    return;
+  }
+  connect(dock, &QDockWidget::visibilityChanged, this, [this](const bool visible) {
+    if (!visible)
+    {
+      onDockHidden();
+    }
+    else if (m_pendingDockCloseClamp)
+    {
+      m_pendingDockCloseClamp = false;
+      m_dockCloseSizeCap = {};
+      if (m_dockCloseClampTimer)
+      {
+        m_dockCloseClampTimer->stop();
+      }
+      if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+      {
+        m_lastNormalSize = size();
+      }
+    }
+  });
+}
+
+void MapWindow::onDockHidden()
+{
+  if (m_clampingGeometry || !isVisible() || isMaximized() || isFullScreen() || isMinimized())
+  {
+    return;
+  }
+
+  const auto currentCap = m_lastNormalSize.isValid() ? m_lastNormalSize : size();
+  if (!m_pendingDockCloseClamp || !m_dockCloseSizeCap.isValid())
+  {
+    m_dockCloseSizeCap = currentCap;
+  }
+  else
+  {
+    m_dockCloseSizeCap = QSize{
+      std::min(m_dockCloseSizeCap.width(), currentCap.width()),
+      std::min(m_dockCloseSizeCap.height(), currentCap.height())};
+  }
+  m_pendingDockCloseClamp = true;
+
+  clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+
+  QTimer::singleShot(0, this, [self = QPointer<MapWindow>{this}]() {
+    if (self && self->m_pendingDockCloseClamp)
+    {
+      self->clampToAvailableScreenGeometry(self->m_dockCloseSizeCap);
+    }
+  });
+
+  if (m_dockCloseClampTimer)
+  {
+    m_dockCloseClampTimer->start(300);
+  }
+}
+
+void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
+{
+  if (m_clampingGeometry || isMaximized() || isFullScreen() || isMinimized())
+  {
+    return;
+  }
+
+  const auto* targetScreen = screen();
+  if (!targetScreen)
+  {
+    targetScreen = QGuiApplication::screenAt(frameGeometry().center());
+  }
+  if (!targetScreen)
+  {
+    targetScreen = QGuiApplication::primaryScreen();
+  }
+  if (!targetScreen)
+  {
+    return;
+  }
+
+  const auto avail = targetScreen->availableGeometry();
+  if (!avail.isValid() || avail.width() <= 0 || avail.height() <= 0)
+  {
+    return;
+  }
+
+  const auto clientGeom = geometry();
+  const auto frameGeom = frameGeometry();
+  const int leftFrame = std::max(0, clientGeom.left() - frameGeom.left());
+  const int topFrame = std::max(0, clientGeom.top() - frameGeom.top());
+  const int rightFrame = std::max(0, frameGeom.right() - clientGeom.right());
+  const int bottomFrame = std::max(0, frameGeom.bottom() - clientGeom.bottom());
+  const int frameExtraW = leftFrame + rightFrame;
+  const int frameExtraH = topFrame + bottomFrame;
+
+  const int maxAvailClientW = std::max(1, avail.width() - frameExtraW);
+  const int maxAvailClientH = std::max(1, avail.height() - frameExtraH);
+
+  int targetW = width();
+  int targetH = height();
+  if (maxSize.isValid())
+  {
+    targetW = std::min(targetW, maxSize.width());
+    targetH = std::min(targetH, maxSize.height());
+  }
+  targetW = std::min(targetW, maxAvailClientW);
+  targetH = std::min(targetH, maxAvailClientH);
+
+  const int newFrameW = targetW + frameExtraW;
+  const int newFrameH = targetH + frameExtraH;
+  int newFrameX = frameGeom.x();
+  int newFrameY = frameGeom.y();
+
+  if (newFrameX + newFrameW - 1 > avail.right())
+  {
+    newFrameX = avail.right() - newFrameW + 1;
+  }
+  if (newFrameY + newFrameH - 1 > avail.bottom())
+  {
+    newFrameY = avail.bottom() - newFrameH + 1;
+  }
+  if (newFrameX < avail.left())
+  {
+    newFrameX = avail.left();
+  }
+  if (newFrameY < avail.top())
+  {
+    newFrameY = avail.top();
+  }
+
+  const bool sizeChanged = (targetW != width() || targetH != height());
+  const bool posChanged = (newFrameX != frameGeom.x() || newFrameY != frameGeom.y());
+  if (!sizeChanged && !posChanged)
+  {
+    return;
+  }
+
+  const auto guard = kdl::set_temp{m_clampingGeometry};
+  if (sizeChanged)
+  {
+    resize(targetW, targetH);
+  }
+  if (posChanged)
+  {
+    move(newFrameX, newFrameY);
+  }
 }
 
 void MapWindow::restoreWindowState()
@@ -5525,6 +5718,47 @@ void MapWindow::dropEvent(QDropEvent* event)
   if (addWadPaths(pathQStrs, m_document->map(), this))
   {
     event->acceptProposedAction();
+  }
+}
+
+bool MapWindow::event(QEvent* event)
+{
+  const auto result = QMainWindow::event(event);
+  if (
+    event && event->type() == QEvent::LayoutRequest && m_pendingDockCloseClamp
+    && !m_clampingGeometry)
+  {
+    clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+  }
+  return result;
+}
+
+void MapWindow::resizeEvent(QResizeEvent* event)
+{
+  QMainWindow::resizeEvent(event);
+
+  if (m_clampingGeometry)
+  {
+    return;
+  }
+
+  if (event && event->spontaneous())
+  {
+    m_pendingDockCloseClamp = false;
+    m_dockCloseSizeCap = {};
+    if (m_dockCloseClampTimer)
+    {
+      m_dockCloseClampTimer->stop();
+    }
+  }
+
+  if (m_pendingDockCloseClamp)
+  {
+    clampToAvailableScreenGeometry(m_dockCloseSizeCap);
+  }
+  else if (!isMaximized() && !isFullScreen() && !isMinimized())
+  {
+    m_lastNormalSize = size();
   }
 }
 

@@ -23,6 +23,7 @@
 #include <QIcon>
 #include <QMainWindow>
 #include <QPointer>
+#include <QSize>
 #include <QString>
 #include <QVariant>
 
@@ -45,12 +46,14 @@
 
 class QAction;
 class QComboBox;
+class QDockWidget;
 class QDropEvent;
 class QImage;
 class QMenuBar;
 class QLabel;
 class QProgressBar;
 class QPushButton;
+class QResizeEvent;
 class QTimer;
 class QToolBar;
 
@@ -176,6 +179,12 @@ private:
    * window, see restoreWindowState.
    */
   bool m_windowStateRestored = false;
+
+  QSize m_lastNormalSize;
+  QSize m_dockCloseSizeCap;
+  bool m_pendingDockCloseClamp = false;
+  bool m_clampingGeometry = false;
+  QTimer* m_dockCloseClampTimer = nullptr;
 
   QComboBox* m_gridChoice = nullptr;
   QLabel* m_statusBarLabel = nullptr;
@@ -360,6 +369,10 @@ private: // gui creation
    * Whether any of the given panels' docks is open.
    */
   bool dockGroupVisible(const std::vector<QString>& panelIds) const;
+
+  void connectDockGeometryGuard(QDockWidget* dock);
+  void onDockHidden();
+  void clampToAvailableScreenGeometry(const QSize& maxSize = {});
 
 private: // notification handlers
   void connectObservers();
@@ -727,6 +740,8 @@ public: // the context menu of the toolbars and the docks
   QMenu* createPopupMenu() override;
 
 protected: // other event handlers
+  bool event(QEvent* event) override;
+  void resizeEvent(QResizeEvent* event) override;
   void changeEvent(QEvent* event) override;
   void closeEvent(QCloseEvent* event) override;
 

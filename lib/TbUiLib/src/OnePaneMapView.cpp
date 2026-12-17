@@ -44,7 +44,11 @@ void OnePaneMapView::createGui(AppController& appController, MapViewToolBox& too
   m_mapView->linkCamera(m_linkHelper);
   addMapView(m_mapView);
 
+  m_mapView->setMinimumSize(100, 100);
+
   auto* layout = new QGridLayout{};
+  layout->setContentsMargins(0, 0, 0, 0);
+  layout->setSpacing(0);
   layout->addWidget(m_mapView, 0, 0, 1, 1);
   setLayout(layout);
 }
