@@ -635,7 +635,9 @@ bool BevelToolController::mouseClick(const InputState& inputState)
 
   if (!hit.isMatch())
   {
-    if (!toggle)
+    if (
+      !toggle
+      && (m_tool.hasSelectedEdges() || m_tool.hasPreview() || m_tool.previewFailed()))
     {
       m_tool.clearSelection();
       return true;

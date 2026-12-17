@@ -504,7 +504,7 @@ void BevelTool::selectEdges(
 void BevelTool::clearSelection()
 {
   m_restorePreviewAfterMaterialChange = false;
-  if (!hasSelectedEdges() && !hasPreview())
+  if (!hasSelectedEdges() && !hasPreview() && !m_previewFailed)
   {
     return;
   }
@@ -1056,7 +1056,7 @@ bool BevelTool::cancel()
     cancelDrag();
     return true;
   }
-  if (hasPreview())
+  if (hasPreview() || m_previewFailed)
   {
     clearPreview();
     refreshViews();

@@ -721,7 +721,8 @@ void GeometryToolsPalette::syncFromTools()
     m_bevelRadiusSpin->setValue(bevel.radius());
     m_bevelSnapCheck->setChecked(bevel.snapToGrid());
     m_bevelApplyBtn->setEnabled(bevel.hasSelectedEdges() && bevel.radius() > 0.0);
-    m_bevelClearBtn->setEnabled(bevel.hasSelectedEdges());
+    m_bevelClearBtn->setEnabled(
+      bevel.hasSelectedEdges() || bevel.hasPreview() || bevel.previewFailed());
     m_bevelAllBtn->setEnabled(bevel.hasUnlockedSelectedBrushes() && bevel.radius() > 0.0);
     const auto& statusMsg = bevel.lastBevelAllSummary().message;
     m_bevelStatusLabel->setText(QString::fromStdString(statusMsg));

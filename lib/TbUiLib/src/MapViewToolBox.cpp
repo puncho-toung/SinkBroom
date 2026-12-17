@@ -1342,8 +1342,7 @@ void MapViewToolBox::updateEditorContext()
 {
   auto& editorContext = m_document.map().editorContext();
   const bool blockSelection =
-    insetToolActive()
-    || curveShapeToolActive()
+    curveShapeToolActive()
     || (assembleBrushToolActive() && !assembleBrushTool().shapeKind().has_value())
     || (assemblePatchToolActive()
         && assemblePatchTool().shapeKind() == PatchShapeKind::Freeform);

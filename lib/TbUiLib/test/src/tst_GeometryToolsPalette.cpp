@@ -456,13 +456,20 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.vertexToolActive());
   }
 
-  SECTION("InsetTool locks selection context, clears volume on exit, and routes tool undo")
+  SECTION("InsetTool allows selection changes, clears volume on exit, and routes tool undo")
   {
     CHECK_FALSE(map.editorContext().blockSelection());
 
     palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
     REQUIRE(toolBox.insetToolActive());
-    CHECK(map.editorContext().blockSelection());
+    CHECK_FALSE(map.editorContext().blockSelection());
+
+    // Selection can be deselected and reselected while InsetTool is active
+    mdl::deselectAll(map);
+    CHECK_FALSE(map.selection().hasNodes());
+    mdl::selectNodes(map, {brushNode});
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushNode});
+    CHECK(toolBox.insetToolActive());
 
     toolBox.insetTool().commitPolyhedronChange(
       mdl::Polyhedron3{}, mdl::Polyhedron3{std::vector<vm::vec3d>{{0, 0, 64}}}, "Add Inset Vertex");
@@ -477,7 +484,7 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(toolBox.insetTool().setVolumeFromBounds(vm::bbox3d{{-16, -16, 0}, {16, 16, 64}}));
     CHECK(toolBox.insetTool().hasVolume());
 
-    // Backing out of InsetTool clears both pseudo-volume and blockSelection
+    // Backing out of InsetTool clears pseudo-volume and leaves selection unblocked
     palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
     CHECK_FALSE(toolBox.insetToolActive());
     CHECK_FALSE(toolBox.insetTool().hasVolume());

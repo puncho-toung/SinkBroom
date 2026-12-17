@@ -81,9 +81,10 @@
 #include "ui/MapDocumentFixture.h"
 #include "ui/PickRequest.h"
 #include "ui/ScaleTool.h"
-#include "ui/ScrollUtils.h"
+#include "ui/SelectionTool.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
+#include "ui/ToolChain.h"
 #include "ui/TwistTool.h"
 #include "ui/TwistToolController.h"
 
@@ -1703,10 +1704,17 @@ TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
   // Nothing mutated in the map yet
   CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
 
-  // Step 3: Volume retains tool attention (empty space / bystander clicks & drags do not restart shape)
+  // Step 3: Volume retains tool attention for drags and on-volume clicks, while off-volume clicks fall through
   CHECK(tc.acceptMouseDrag(makeInput(vm::vec3d{-300, -300, 128})) == nullptr);
   CHECK(tc.acceptMouseDrag(makeInput(vm::vec3d{288, 32, 128})) == nullptr);
-  CHECK(tc.mouseClick(makeInput(vm::vec3d{288, 32, 128})));
+  CHECK_FALSE(tc.mouseClick(makeInput(vm::vec3d{288, 32, 128})));
+  CHECK(tool.volumeBrush()->bounds() == vm::bbox3d{{32, 32, 64}, {96, 96, 128}});
+
+  auto volumeClick = makeInput(vm::vec3d{64, 64, 128});
+  mdl::PickResult volumeClickPick;
+  tc.pick(volumeClick, volumeClickPick);
+  volumeClick.setPickResult(std::move(volumeClickPick));
+  CHECK(tc.mouseClick(volumeClick));
   CHECK(tool.volumeBrush()->bounds() == vm::bbox3d{{32, 32, 64}, {96, 96, 128}});
 
   // Extrude top face of volume upward by +32u (Z = 128 -> 160)
@@ -3431,6 +3439,555 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
     tracker->mouseScroll(makeScrollInput(3.0f));
     CHECK(scrollCalls == 1);
     tracker->cancel();
+  }
+}
+
+TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushA = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* brushB = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, brushB}}});
+
+  const vm::vec3f dir = vm::normalize(vm::vec3f{0.0f, 0.35f, -0.93f});
+  const vm::vec3f right = vm::normalize(vm::cross(dir, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up = vm::cross(right, dir);
+  const gl::PerspectiveCamera cam{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{96.0f, -120.0f, 300.0f},
+    dir,
+    up};
+
+  BevelTool tool{document};
+  REQUIRE(tool.activate());
+
+  ToolChain chain;
+  chain.append(std::make_unique<BevelToolController>(tool));
+  chain.append(std::make_unique<SelectionTool>(document));
+
+  auto makeInput = [&](
+                     const vm::vec3d& worldPt,
+                     const ModifierKeyState mods = ModifierKeys::None) {
+    const auto winPt = cam.project(vm::vec3f{worldPt});
+    const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+    const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+    InputState st{winPt.x(), topDownY};
+    st.setPickRequest(PickRequest{ray, cam});
+    st.mouseDown(MouseButtons::Left);
+    st.setModifierKeys(mods);
+    auto pr = mdl::PickResult::byDistance();
+    mdl::pick(map, ray, pr);
+    chain.pick(st, pr);
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  const vm::vec3d brushACenter{32, 32, 64};
+  const vm::vec3d brushAEdge{64, 32, 64};
+  const vm::vec3d brushBCenter{160, 32, 64};
+  const vm::vec3d emptySpace{-200, -200, 0};
+
+  SECTION("No edge selected: plain clicks deselect/reselect and Ctrl+click adds")
+  {
+    mdl::selectNodes(map, {brushA});
+    REQUIRE(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    REQUIRE_FALSE(tool.hasSelectedEdges());
+
+    // Plain click empty space deselects A while Bevel remains active
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+    CHECK(tool.active());
+
+    // Nothing selected + plain click Brush A selects A (Bevel remains active)
+    CHECK(chain.mouseClick(makeInput(brushACenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK(tool.active());
+
+    // Plain click Brush B selects B
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+
+    // Select A again, then Ctrl+click Brush B adds B
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::CtrlCmd)));
+    CHECK(map.selection().brushes.size() == 2u);
+    CHECK(brushA->selected());
+    CHECK(brushB->selected());
+  }
+
+  SECTION("Edge selected: 2-stage clear then deselect/reselect, and Ctrl+click adds without clearing edge")
+  {
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushAEdge)));
+    REQUIRE(tool.hasSelectedEdges());
+
+    // 1st plain click empty space clears Edge 1 while keeping Brush A selected
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // 2nd plain click empty space deselects Brush A
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+
+    // Same 2-stage flow when clicking Brush B
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushAEdge)));
+    REQUIRE(tool.hasSelectedEdges());
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+
+    // Ctrl+click Brush B while Edge 1 is selected adds Brush B without clearing Edge 1
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushAEdge)));
+    REQUIRE(tool.hasSelectedEdges());
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::CtrlCmd)));
+    CHECK(tool.hasSelectedEdges());
+    CHECK(brushA->selected());
+    CHECK(brushB->selected());
+  }
+
+  SECTION("Stale previewFailed state cleared on 1st off-edge click, 2nd click deselects")
+  {
+    mdl::selectNodes(map, {brushA});
+    const vm::segment3d invalidEdge{{0, 0, 0}, {1, 1, 1}};
+    tool.selectEdge(brushA, invalidEdge, false);
+    tool.updatePreview();
+    REQUIRE(tool.previewFailed());
+    REQUIRE_FALSE(tool.hasPreview());
+    // Toggle off the edge so only stale previewFailed() remains
+    tool.selectEdge(brushA, invalidEdge, true);
+    REQUIRE_FALSE(tool.hasSelectedEdges());
+    REQUIRE(tool.previewFailed());
+
+    // 1st off-edge click clears previewFailed() while keeping Brush A selected
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK_FALSE(tool.previewFailed());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // 2nd off-edge click deselects Brush A
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+
+    // Also verify cancel() clears stale previewFailed()
+    mdl::selectNodes(map, {brushA});
+    tool.selectEdge(brushA, invalidEdge, false);
+    tool.updatePreview();
+    tool.selectEdge(brushA, invalidEdge, true);
+    REQUIRE(tool.previewFailed());
+    CHECK(tool.cancel());
+    CHECK_FALSE(tool.previewFailed());
+  }
+
+  SECTION("Shift+click off edge consumes click without switching to face selection")
+  {
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::Shift)));
+    CHECK_FALSE(map.selection().hasAnyFaces());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    CHECK(chain.mouseDoubleClick(makeInput(brushBCenter, ModifierKeys::Shift)));
+    CHECK_FALSE(map.selection().hasAnyFaces());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+  }
+
+  tool.deactivate();
+}
+
+TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushA = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {128, 128, 128}}, "stone") | kdl::value()};
+  auto* brushB = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{256, 0, 0}, {384, 128, 128}}, "stone") | kdl::value()};
+  auto* groupBrush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{-256, 0, 0}, {-128, 128, 128}}, "stone")
+    | kdl::value()};
+  auto* groupNode = new mdl::GroupNode{mdl::Group{"TestGroup"}};
+  groupNode->addChild(groupBrush);
+
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, brushB, groupNode}}});
+
+  const vm::vec3f dir3D = vm::normalize(vm::vec3f{0.0f, 0.35f, -0.93f});
+  const vm::vec3f right3D = vm::normalize(vm::cross(dir3D, vm::vec3f{0.0f, 0.0f, 1.0f}));
+  const vm::vec3f up3D = vm::cross(right3D, dir3D);
+  const gl::PerspectiveCamera cam3D{
+    90.0f,
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{64.0f, -220.0f, 450.0f},
+    dir3D,
+    up3D};
+
+  const gl::OrthographicCamera cam2D{
+    1.0f,
+    8000.0f,
+    gl::Camera::Viewport{0, 0, 1000, 1000},
+    vm::vec3f{64.0f, 64.0f, 500.0f},
+    vm::vec3f{0.0f, 0.0f, -1.0f},
+    vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+  const vm::vec3d brushACenter{64, 64, 128};
+  const vm::vec3d brushBCenter{320, 64, 128};
+  const vm::vec3d groupCenter{-192, 64, 128};
+  const vm::vec3d emptySpace{64, -220, 0};
+
+  auto runIdleAndNoSelectionChecks = [&](const bool is3D) {
+    InsetTool tool{document};
+    REQUIRE(tool.activate());
+
+    ToolChain chain;
+    if (is3D)
+    {
+      chain.append(std::make_unique<InsetToolController3D>(tool, document));
+    }
+    else
+    {
+      chain.append(std::make_unique<InsetToolController2D>(tool, document));
+    }
+    chain.append(std::make_unique<SelectionTool>(document));
+
+    const gl::Camera& cam = is3D ? static_cast<const gl::Camera&>(cam3D)
+                                 : static_cast<const gl::Camera&>(cam2D);
+    auto makeInput = [&](
+                       const vm::vec3d& worldPt,
+                       const ModifierKeyState mods = ModifierKeys::None) {
+      const auto winPt = cam.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam});
+      st.mouseDown(MouseButtons::Left);
+      st.setModifierKeys(mods);
+      auto pr = is3D
+                  ? mdl::PickResult::byDistance()
+                  : mdl::PickResult::bySize(vm::find_abs_max_component(ray.direction));
+      mdl::pick(map, ray, pr);
+      chain.pick(st, pr);
+      st.setPickResult(std::move(pr));
+      return st;
+    };
+
+    // Idle with Brush A selected
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    REQUIRE(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // Plain drag on empty space or unselected Brush B returns nullptr
+    CHECK(chain.acceptMouseDrag(makeInput(emptySpace)) == nullptr);
+    CHECK(chain.acceptMouseDrag(makeInput(brushBCenter)) == nullptr);
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    // Plain click empty space deselects A
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    // Nothing selected: plain click Brush A selects A, subsequent click draws vertex
+    CHECK(chain.mouseClick(makeInput(brushACenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
+    CHECK(tool.hasDrawingShape());
+    CHECK(tool.polyhedron().vertexCount() == 1u);
+    tool.clearVolume();
+
+    // Plain click unselected Brush B selects B
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    // Ctrl+click Brush A adds A to selection
+    CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::CtrlCmd)));
+    CHECK(brushA->selected());
+    CHECK(brushB->selected());
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    // Unselected brush in front of selected Brush A selects front brush (no click-through!)
+    auto* frontBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{16, 16, 160}, {112, 112, 224}}, "stone")
+      | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {frontBrush}}});
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    REQUIRE(brushA->selected());
+    REQUIRE_FALSE(frontBrush->selected());
+
+    CHECK(chain.acceptMouseDrag(makeInput(vm::vec3d{64, 64, 224})) == nullptr);
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{frontBrush});
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    mdl::removeNodes(map, {frontBrush});
+
+    // In 2D (PickResult::bySize), a larger unselected brush at higher Z still lets smaller
+    // selected brushA win inside brushA's footprint and selects the larger brush outside it
+    if (!is3D)
+    {
+      auto* largerCeiling = new mdl::BrushNode{
+        builder.createCuboid(vm::bbox3d{{-32, -32, 160}, {160, 160, 224}}, "stone")
+        | kdl::value()};
+      mdl::addNodes(map, {{&mdl::parentForNodes(map), {largerCeiling}}});
+      mdl::deselectAll(map);
+      mdl::selectNodes(map, {brushA});
+
+      CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
+      CHECK(tool.hasDrawingShape());
+      CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+      tool.clearVolume();
+
+      CHECK(chain.mouseClick(makeInput(vm::vec3d{144, 144, 224})));
+      CHECK_FALSE(tool.hasDrawingShape());
+      CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{largerCeiling});
+
+      mdl::removeNodes(map, {largerCeiling});
+    }
+
+    tool.deactivate();
+  };
+
+  SECTION("Idle and no-selection flows in 3D")
+  {
+    runIdleAndNoSelectionChecks(true);
+  }
+
+  SECTION("Idle and no-selection flows in 2D")
+  {
+    runIdleAndNoSelectionChecks(false);
+  }
+
+  SECTION("2D drawing shape, Auto-Trim, 3D volume, and closed group double-click")
+  {
+    InsetTool tool{document};
+    REQUIRE(tool.activate());
+
+    ToolChain chain;
+    chain.append(std::make_unique<InsetToolController3D>(tool, document));
+    chain.append(std::make_unique<SelectionTool>(document));
+
+    auto makeInput = [&](
+                       const vm::vec3d& worldPt,
+                       const ModifierKeyState mods = ModifierKeys::None) {
+      const auto winPt = cam3D.project(vm::vec3f{worldPt});
+      const float topDownY = static_cast<float>(cam3D.viewport().height) - winPt.y();
+      const vm::ray3d ray{cam3D.pickRay(winPt.x(), topDownY)};
+      InputState st{winPt.x(), topDownY};
+      st.setPickRequest(PickRequest{ray, cam3D});
+      st.mouseDown(MouseButtons::Left);
+      st.setModifierKeys(mods);
+      auto pr = mdl::PickResult::byDistance();
+      mdl::pick(map, ray, pr);
+      chain.pick(st, pr);
+      st.setPickResult(std::move(pr));
+      return st;
+    };
+
+    // In-progress 2D drawing shape: 1st off-brush click clears sketch, 2nd deselects / reselects
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
+    REQUIRE(tool.hasDrawingShape());
+
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
+    REQUIRE(tool.hasDrawingShape());
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+
+    // Armed Auto-Trim face: 1st plain click empty space clears trim face, 2nd deselects
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::Shift)));
+    REQUIRE(tool.hasTrimFace());
+    CHECK_FALSE(map.selection().hasAnyFaces());
+
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+
+    // Shift+click off brush face clears trim face and does NOT switch to face selection
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::Shift)));
+    REQUIRE(tool.hasTrimFace());
+    CHECK(chain.mouseClick(makeInput(emptySpace, ModifierKeys::Shift)));
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK_FALSE(map.selection().hasAnyFaces());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // Shift+double-click does NOT select all brush faces
+    CHECK(chain.mouseDoubleClick(makeInput(brushACenter, ModifierKeys::Shift)));
+    CHECK_FALSE(map.selection().hasAnyFaces());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // Dragging a rectangle on a selected brush clears an armed Auto-Trim face immediately,
+    // and cancelling the drag restores the prior Auto-Trim face (L1)
+    REQUIRE(tool.hasTrimFace());
+    auto drawTracker = chain.acceptMouseDrag(makeInput(vm::vec3d{32, 32, 128}));
+    REQUIRE(drawTracker != nullptr);
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK(tool.hasDrawingShape());
+    drawTracker->cancel();
+    CHECK(tool.hasTrimFace());
+    tool.clearVolume();
+
+    // H1: Shift+Click Auto-Trim respects closed groups and frontmost occlusion
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    REQUIRE(map.editorContext().currentGroup() == nullptr);
+    CHECK(chain.mouseClick(makeInput(groupCenter, ModifierKeys::Shift)));
+    CHECK_FALSE(tool.hasTrimFace());
+
+    mdl::openGroup(map, *groupNode);
+    CHECK(chain.mouseClick(makeInput(groupCenter, ModifierKeys::Shift)));
+    REQUIRE(tool.hasTrimFace());
+    REQUIRE(tool.canPerformAutoTrim());
+    mdl::closeGroup(map);
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK_FALSE(tool.canPerformAutoTrim());
+    tool.clearVolume();
+
+    auto* occludingPatch = makeFlatPatchNode(vm::vec3d{0, 0, 160}, 128.0, 128.0);
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {occludingPatch}}});
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 160}, ModifierKeys::Shift)));
+    CHECK_FALSE(tool.hasTrimFace());
+
+    // M2: Double-clicking a selected PatchNode is consumed and does not select layer siblings
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {occludingPatch});
+    CHECK(chain.mouseDoubleClick(makeInput(vm::vec3d{64, 64, 160})));
+    CHECK(map.selection().patches == std::vector<mdl::PatchNode*>{occludingPatch});
+    CHECK(map.selection().brushes.empty());
+    mdl::removeNodes(map, {occludingPatch});
+    tool.clearVolume();
+
+    // M3: Adding geometry via Ctrl+Click preserves 2D sketch, while deselecting all clears it
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
+    REQUIRE(tool.hasDrawingShape());
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::CtrlCmd)));
+    CHECK(brushA->selected());
+    CHECK(brushB->selected());
+    CHECK(tool.hasDrawingShape());
+
+    mdl::deselectAll(map);
+    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+    CHECK_FALSE(tool.hasDrawingShape());
+
+    // Double-click on unselected closed group when idle opens group rather than adding face
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    REQUIRE(map.editorContext().currentGroup() == nullptr);
+    CHECK(chain.mouseDoubleClick(makeInput(groupCenter)));
+    CHECK(map.editorContext().currentGroup() == groupNode);
+    CHECK_FALSE(tool.hasDrawingShape());
+    mdl::closeGroup(map);
+    REQUIRE(map.editorContext().currentGroup() == nullptr);
+
+    // Active 3D volume: on-volume click consumes, off-volume clicks deselect/reselect/Ctrl-toggle/open group while preserving volume
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushA});
+    const vm::bbox3d expectedBounds{{32, 32, 64}, {96, 96, 128}};
+    REQUIRE(tool.setVolumeFromBounds(expectedBounds));
+    REQUIRE(tool.hasVolume());
+    // Record a volume edit so canUndo() is true and verify Shift+Click/Alt+Click cannot wipe it (M1)
+    const mdl::Brush prevVol = *tool.volumeBrush();
+    REQUIRE(tool.moveVolume(vm::vec3d{0, 0, 8}));
+    tool.recordVolumeEdit(prevVol, "Nudge Volume");
+    REQUIRE(tool.canUndo());
+    const vm::bbox3d nudgedBounds = tool.volumeBrush()->bounds();
+
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 136}, ModifierKeys::Shift)));
+    CHECK(tool.hasVolume());
+    CHECK(tool.canUndo());
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK(tool.volumeBrush()->bounds() == nudgedBounds);
+
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::Shift)));
+    CHECK(tool.hasVolume());
+    CHECK(tool.canUndo());
+    CHECK_FALSE(tool.hasTrimFace());
+    CHECK(tool.volumeBrush()->bounds() == nudgedBounds);
+
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 136}, ModifierKeys::Alt)));
+    CHECK(tool.hasVolume());
+    CHECK(tool.volumeBrush()->bounds() == nudgedBounds);
+
+    REQUIRE(tool.undo());
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+
+    // Click ON volume consumes click and preserves selection
+    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 128})));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+
+    // Click empty space deselects all while preserving volume bounds
+    CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes.empty());
+    REQUIRE(tool.hasVolume());
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+
+    // Click Brush B selects B while preserving volume bounds
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
+    REQUIRE(tool.hasVolume());
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+
+    // Ctrl+click toggles selection while preserving volume
+    CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::CtrlCmd)));
+    CHECK(map.selection().brushes.empty());
+    REQUIRE(tool.hasVolume());
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+
+    // Double-click on closed group opens it while preserving volume
+    CHECK(chain.mouseDoubleClick(makeInput(groupCenter)));
+    CHECK(map.editorContext().currentGroup() == groupNode);
+    REQUIRE(tool.hasVolume());
+    CHECK(tool.volumeBrush()->bounds() == expectedBounds);
+    mdl::closeGroup(map);
+
+    tool.deactivate();
   }
 }
 

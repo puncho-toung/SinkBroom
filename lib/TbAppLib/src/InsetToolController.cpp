@@ -31,6 +31,8 @@
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/Node.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/Polyhedron3.h"
@@ -77,24 +79,62 @@ vm::plane3d defaultWorkingPlane2D(
   return vm::plane3d{snappedAnchor, normal};
 }
 
-vm::plane3d defaultWorkingPlane3D(const InsetTool& tool, const MapDocument& document)
+const mdl::Hit& frontmostSelectableNodeHit(
+  const InputState& inputState, const mdl::EditorContext& editorContext)
 {
-  const auto& poly = tool.polyhedron();
-  if (poly.polygon() && !poly.faces().empty())
+  using namespace mdl::HitFilters;
+  const mdl::HitFilter isSelectable = [&](const mdl::Hit& hit) {
+    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    {
+      if (!editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+      {
+        return false;
+      }
+    }
+    if (const auto* node = mdl::hitToNode(hit))
+    {
+      return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(node));
+    }
+    return false;
+  };
+  return inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectable);
+}
+
+bool isDrawableSelectedGeometryHit(
+  const mdl::Hit& hit, const mdl::EditorContext& editorContext)
+{
+  if (!hit.isMatch())
   {
-    const auto* face = poly.faces().front();
-    return vm::plane3d{face->origin(), face->normal()};
+    return false;
   }
-  if (!poly.empty())
+
+  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
   {
-    return vm::horizontal_plane(poly.vertices().front()->position());
+    const auto* brushNode = faceHandle->node();
+    return brushNode != nullptr && brushNode->selected() && !brushNode->locked()
+           && editorContext.visible(*brushNode)
+           && mdl::findOutermostClosedGroup(brushNode) == nullptr;
   }
-  const vm::vec3d anchor = document.map().selectionBounds()
-                             ? document.map().selectionBounds()->center()
-                             : vm::vec3d{0, 0, 0};
-  const vm::vec3d snappedAnchor =
-    tool.snapToGrid() ? tool.grid().snap(anchor) : anchor;
-  return vm::horizontal_plane(snappedAnchor);
+
+  if (hit.hasType(mdl::PatchNode::PatchHitType))
+  {
+    const auto* patchNode = hit.target<mdl::PatchNode*>();
+    return patchNode != nullptr && patchNode->selected() && !patchNode->locked()
+           && editorContext.visible(*patchNode)
+           && mdl::findOutermostClosedGroup(patchNode) == nullptr;
+  }
+
+  return false;
+}
+
+bool hitsInsetVolume(const InputState& inputState)
+{
+  using namespace mdl::HitFilters;
+  return inputState.pickResult()
+    .first(type(
+      InsetTool::VolumeVertexHitType | InsetTool::VolumeEdgeHitType
+      | InsetTool::VolumeFaceHitType))
+    .isMatch();
 }
 
 class DrawInsetFaceDelegate : public HandleDragTrackerDelegate
@@ -104,6 +144,7 @@ private:
   vm::plane3d m_plane;
   bool m_pickBrushSurface;
   const mdl::Polyhedron3 m_oldPolyhedron;
+  const std::optional<mdl::BrushFaceHandle> m_oldTrimFace;
 
 public:
   DrawInsetFaceDelegate(
@@ -112,6 +153,7 @@ public:
     , m_plane{plane}
     , m_pickBrushSurface{pickBrushSurface}
     , m_oldPolyhedron{tool.polyhedron()}
+    , m_oldTrimFace{tool.trimFaceHandle()}
   {
   }
 
@@ -121,6 +163,11 @@ public:
     const vm::vec3d& handleOffset) override
   {
     using namespace mdl::HitFilters;
+
+    if (m_tool.hasTrimFace())
+    {
+      m_tool.setTrimFace(std::nullopt);
+    }
 
     m_tool.setDragging(true);
     updatePolyhedron(initialHandlePosition, initialHandlePosition);
@@ -156,6 +203,10 @@ public:
   {
     m_tool.setDragging(false);
     m_tool.updatePolyhedron(m_oldPolyhedron);
+    if (m_oldTrimFace)
+    {
+      m_tool.setTrimFace(m_oldTrimFace);
+    }
   }
 
 private:
@@ -505,22 +556,34 @@ void InsetToolController::pick(const InputState& inputState, mdl::PickResult& pi
 
 bool InsetToolController::mouseClick(const InputState& inputState)
 {
-  if (!inputState.mouseButtonsDown(MouseButtons::Left))
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
   {
     return false;
   }
 
-  // Shift+Left click on a brush face selects/toggles it as the Auto-Trim target
-  if (inputState.checkModifierKeys(
-        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::Yes))
+  // Protect an active 3D volume from Shift+Click, Alt+Click, or plain click piercing through
+  if (
+    m_tool.hasVolume() && hitsInsetVolume(inputState)
+    && !inputState.modifierKeysPressed(ModifierKeys::CtrlCmd))
   {
-    using namespace mdl::HitFilters;
-    const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-    if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+    return true;
+  }
+
+  // Shift+Left click on a brush face selects/toggles it as the Auto-Trim target
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    // Never silently destroy an active 3D subtraction volume on an off-volume Shift+Click
+    if (m_tool.hasVolume())
+    {
+      return true;
+    }
+
+    const auto& editorContext = m_document.map().editorContext();
+    const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+    if (const auto faceHandle = mdl::hitToFaceHandle(frontHit))
     {
       const auto* node = faceHandle->node();
-      const auto& editorContext = m_document.map().editorContext();
-      if (node != nullptr && !node->locked() && editorContext.visible(*node))
+      if (node != nullptr && mdl::findOutermostClosedGroup(node) == nullptr)
       {
         if (m_tool.trimFaceHandle() == faceHandle)
         {
@@ -534,19 +597,23 @@ bool InsetToolController::mouseClick(const InputState& inputState)
         return true;
       }
     }
-    return false;
+
+    if (m_tool.hasTrimFace())
+    {
+      m_tool.setTrimFace(std::nullopt);
+    }
+    // Always consume Shift+click so SelectionTool never switches selection to faces.
+    return true;
   }
 
-  if (!inputState.checkModifierKeys(
-        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
+  if (!inputState.modifierKeysPressed(ModifierKeys::None))
   {
     return false;
   }
 
-  // Once the 3D subtraction volume exists, keep tool attention locked on it
   if (m_tool.hasVolume())
   {
-    return true;
+    return hitsInsetVolume(inputState);
   }
 
   if (const auto pt = pickDrawPoint(inputState))
@@ -563,36 +630,69 @@ bool InsetToolController::mouseClick(const InputState& inputState)
     return true;
   }
 
+  if (m_tool.hasDrawingShape())
+  {
+    m_tool.clearVolume();
+    return true;
+  }
+
+  if (m_tool.hasTrimFace())
+  {
+    m_tool.setTrimFace(std::nullopt);
+    return true;
+  }
+
   return false;
 }
 
 bool InsetToolController::mouseDoubleClick(const InputState& inputState)
 {
+  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  {
+    return false;
+  }
+
   if (
-    !inputState.mouseButtonsDown(MouseButtons::Left)
-    || !inputState.checkModifierKeys(
-      ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
+    m_tool.hasVolume() && hitsInsetVolume(inputState)
+    && !inputState.modifierKeysPressed(ModifierKeys::CtrlCmd))
+  {
+    return true;
+  }
+
+  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  {
+    return mouseClick(inputState);
+  }
+
+  if (!inputState.modifierKeysPressed(ModifierKeys::None))
   {
     return false;
   }
 
   if (m_tool.hasVolume())
   {
-    return true;
+    return hitsInsetVolume(inputState);
   }
 
-  using namespace mdl::HitFilters;
-  const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-  if (const auto faceHandle = mdl::hitToFaceHandle(hit))
+  const auto& editorContext = m_document.map().editorContext();
+  const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+  if (isDrawableSelectedGeometryHit(frontHit, editorContext))
   {
-    const auto& face = faceHandle->face();
-    const auto oldPoly = m_tool.polyhedron();
-    m_tool.commitPolyhedronChange(
-      oldPoly,
-      mdl::Polyhedron3{
-        kdl::views::concat(face.vertexPositions(), oldPoly.vertexPositions())
-        | kdl::ranges::to<std::vector>()},
-      "Add Inset Face");
+    if (const auto faceHandle = mdl::hitToFaceHandle(frontHit))
+    {
+      if (m_tool.hasTrimFace())
+      {
+        m_tool.setTrimFace(std::nullopt);
+      }
+      const auto& face = faceHandle->face();
+      const auto oldPoly = m_tool.polyhedron();
+      m_tool.commitPolyhedronChange(
+        oldPoly,
+        mdl::Polyhedron3{
+          kdl::views::concat(face.vertexPositions(), oldPoly.vertexPositions())
+          | kdl::ranges::to<std::vector>()},
+        "Add Inset Face");
+    }
     return true;
   }
 
@@ -748,6 +848,13 @@ InsetToolController2D::InsetToolController2D(InsetTool& tool, MapDocument& docum
 std::optional<vm::vec3d> InsetToolController2D::pickDrawPoint(
   const InputState& inputState) const
 {
+  const auto& editorContext = m_document.map().editorContext();
+  const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+  if (!isDrawableSelectedGeometryHit(frontHit, editorContext))
+  {
+    return std::nullopt;
+  }
+
   const vm::plane3d plane = defaultWorkingPlane2D(m_tool, m_document, inputState.camera());
   const auto t = vm::intersect_ray_plane(inputState.pickRay(), plane);
   if (!t)
@@ -761,6 +868,13 @@ std::optional<vm::vec3d> InsetToolController2D::pickDrawPoint(
 std::unique_ptr<GestureTracker> InsetToolController2D::acceptDrawFaceDrag(
   const InputState& inputState)
 {
+  const auto& editorContext = m_document.map().editorContext();
+  const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+  if (!isDrawableSelectedGeometryHit(frontHit, editorContext))
+  {
+    return nullptr;
+  }
+
   const vm::plane3d plane = defaultWorkingPlane2D(m_tool, m_document, inputState.camera());
   const auto t = vm::intersect_ray_plane(inputState.pickRay(), plane);
   const vm::vec3d startPt =
@@ -813,31 +927,25 @@ InsetToolController3D::InsetToolController3D(InsetTool& tool, MapDocument& docum
 std::optional<vm::vec3d> InsetToolController3D::pickDrawPoint(
   const InputState& inputState) const
 {
-  using namespace mdl::HitFilters;
+  const auto& editorContext = m_document.map().editorContext();
+  const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+  if (!isDrawableSelectedGeometryHit(frontHit, editorContext))
+  {
+    return std::nullopt;
+  }
 
-  const auto& brushHit =
-    inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-  if (const auto faceHandle = mdl::hitToFaceHandle(brushHit))
+  if (const auto faceHandle = mdl::hitToFaceHandle(frontHit))
   {
     const auto& face = faceHandle->face();
     return m_tool.snapToGrid()
-             ? m_tool.grid().snap(brushHit.hitPoint(), face.boundary())
-             : brushHit.hitPoint();
+             ? m_tool.grid().snap(frontHit.hitPoint(), face.boundary())
+             : frontHit.hitPoint();
   }
 
-  const auto& patchHit =
-    inputState.pickResult().first(type(mdl::PatchNode::PatchHitType));
-  if (patchHit.isMatch())
+  if (frontHit.hasType(mdl::PatchNode::PatchHitType))
   {
-    return m_tool.snapToGrid() ? m_tool.grid().snap(patchHit.hitPoint())
-                               : patchHit.hitPoint();
-  }
-
-  const vm::plane3d plane = defaultWorkingPlane3D(m_tool, m_document);
-  if (const auto t = vm::intersect_ray_plane(inputState.pickRay(), plane))
-  {
-    const vm::vec3d pt = vm::point_at_distance(inputState.pickRay(), *t);
-    return m_tool.snapToGrid() ? m_tool.grid().snap(pt, plane) : pt;
+    return m_tool.snapToGrid() ? m_tool.grid().snap(frontHit.hitPoint())
+                               : frontHit.hitPoint();
   }
 
   return std::nullopt;
@@ -846,26 +954,31 @@ std::optional<vm::vec3d> InsetToolController3D::pickDrawPoint(
 std::unique_ptr<GestureTracker> InsetToolController3D::acceptDrawFaceDrag(
   const InputState& inputState)
 {
-  using namespace mdl::HitFilters;
-
-  const auto& brushHit =
-    inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
-  if (const auto faceHandle = mdl::hitToFaceHandle(brushHit))
+  const auto& editorContext = m_document.map().editorContext();
+  const auto& frontHit = frontmostSelectableNodeHit(inputState, editorContext);
+  if (!isDrawableSelectedGeometryHit(frontHit, editorContext))
   {
-    const vm::vec3d startPt = brushHit.hitPoint();
+    return nullptr;
+  }
+
+  if (const auto faceHandle = mdl::hitToFaceHandle(frontHit))
+  {
+    const vm::vec3d startPt = frontHit.hitPoint();
     const vm::plane3d plane = faceHandle->face().boundary();
     return createHandleDragTracker(
       DrawInsetFaceDelegate{m_tool, plane, true}, inputState, startPt, startPt);
   }
 
-  const vm::plane3d plane = defaultWorkingPlane3D(m_tool, m_document);
-  const auto t = vm::intersect_ray_plane(inputState.pickRay(), plane);
-  const vm::vec3d startPt =
-    t ? vm::point_at_distance(inputState.pickRay(), *t)
-      : inputState.defaultPointUnderMouse();
+  if (frontHit.hasType(mdl::PatchNode::PatchHitType))
+  {
+    const vm::vec3d startPt = frontHit.hitPoint();
+    const vm::vec3d anchor = m_tool.snapToGrid() ? m_tool.grid().snap(startPt) : startPt;
+    const vm::plane3d plane = vm::horizontal_plane(anchor);
+    return createHandleDragTracker(
+      DrawInsetFaceDelegate{m_tool, plane, false}, inputState, startPt, startPt);
+  }
 
-  return createHandleDragTracker(
-    DrawInsetFaceDelegate{m_tool, plane, false}, inputState, startPt, startPt);
+  return nullptr;
 }
 
 std::unique_ptr<GestureTracker> InsetToolController3D::acceptExtrudePolygonDrag(

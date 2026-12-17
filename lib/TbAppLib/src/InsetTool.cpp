@@ -43,6 +43,7 @@
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/Selection.h"
+#include "mdl/SelectionChange.h"
 #include "mdl/Transaction.h"
 #include "mdl/UvCoordSystem.h"
 #include "mdl/WorldNode.h"
@@ -1658,13 +1659,17 @@ bool InsetTool::isTrimFaceValid() const
     return false;
   }
   const auto& editorContext = map.editorContext();
-  return !node->locked() && editorContext.visible(*node);
+  return editorContext.selectable(*node)
+         && editorContext.selectable(*node, m_trimFaceHandle->face())
+         && mdl::findOutermostClosedGroup(node) == nullptr;
 }
 
 void InsetTool::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect(
     this, &InsetTool::documentWasLoaded);
+  m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
+    this, &InsetTool::selectionDidChange);
   m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
     this, &InsetTool::nodesWillBeRemoved);
   m_notifierConnection += m_document.nodesWereRemovedNotifier.connect(
@@ -1675,13 +1680,45 @@ void InsetTool::connectObservers()
     this, &InsetTool::nodeStateDidChange);
   m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
     this, &InsetTool::nodeStateDidChange);
-  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
-    [this]() { nodeStateDidChange({}); });
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect([this]() {
+    if (m_trimFaceHandle)
+    {
+      parametersDidChangeNotifier();
+      volumeDidChangeNotifier();
+      refreshViews();
+    }
+  });
 }
 
 void InsetTool::documentWasLoaded()
 {
   clearVolume();
+}
+
+void InsetTool::selectionDidChange(const mdl::SelectionChange& selectionChange)
+{
+  if (m_dragging || hasVolume() || !hasDrawingShape())
+  {
+    return;
+  }
+
+  const auto& sel = m_document.map().selection();
+  std::unordered_set<const mdl::Node*> newlySelected{
+    selectionChange.selectedNodes.begin(), selectionChange.selectedNodes.end()};
+  const bool hasSurvivingGeometry =
+    std::ranges::any_of(
+      sel.brushes, [&](const auto* b) { return b != nullptr && !newlySelected.contains(b); })
+    || std::ranges::any_of(
+      sel.patches, [&](const auto* p) { return p != nullptr && !newlySelected.contains(p); });
+
+  if (!hasSurvivingGeometry)
+  {
+    *m_polyhedron = mdl::Polyhedron3{};
+    rebuildPreviewNode();
+    clearHistory();
+    volumeDidChangeNotifier();
+    refreshViews();
+  }
 }
 
 void InsetTool::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)

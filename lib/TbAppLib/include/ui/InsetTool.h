@@ -52,6 +52,7 @@ class BrushNode;
 class Grid;
 class Node;
 class PickResult;
+struct SelectionChange;
 } // namespace mdl
 
 namespace render
@@ -206,6 +207,7 @@ private:
   bool isTrimFaceValid() const;
   void connectObservers();
   void documentWasLoaded();
+  void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesWereRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
