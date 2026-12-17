@@ -833,56 +833,82 @@ StairShapeResult makeSpiralStairs(
           return;
         }
 
-        auto maxWallChunk = vm::Cd::pi() / 12.0; // <= 15 degrees
+        // Subdivide uniformly in eccentric anomaly t so every chord on the inner
+        // ellipse shares the exact same secScale and stays tangent outside the ellipse
+        // even on highly eccentric (non-square) stair boxes.
+        const auto polarToEccentric = [&](const double b) {
+          const auto turns = std::round(b / TwoPi);
+          const auto rem = b - turns * TwoPi;
+          auto t = std::atan2(stepHalfX * std::sin(rem), stepHalfY * std::cos(rem));
+          if (t - rem > vm::Cd::pi())
+          {
+            t -= TwoPi;
+          }
+          else if (t - rem < -vm::Cd::pi())
+          {
+            t += TwoPi;
+          }
+          return turns * TwoPi + t;
+        };
+        const auto tLo = polarToEccentric(lo);
+        const auto tHi = polarToEccentric(hi);
+        const auto tSpan = tHi - tLo;
+        if (tSpan <= 1e-6)
+        {
+          return;
+        }
+
+        auto maxTChunk = vm::Cd::pi() / 12.0; // <= 15 degrees in eccentric anomaly
         const auto maxInnerR = std::max(stepHalfX, stepHalfY);
-        if (maxInnerR > 1e-6 && wallT > 1e-6)
+        const auto maxRadialSag =
+          std::min(0.25 * wallT, 0.5 * std::max(0.0, wallT - StairMinFeature));
+        if (maxInnerR > 1e-6 && maxRadialSag > 1e-6)
         {
           while (
-            maxWallChunk > vm::Cd::pi() / 180.0
-            && maxInnerR * (1.0 / std::cos(maxWallChunk * 0.5) - 1.0) > 0.25 * wallT
-            && stepRadius * maxWallChunk > 2.0 * StairMinFeature)
+            maxTChunk > vm::Cd::pi() / 360.0
+            && maxInnerR * (1.0 / std::cos(maxTChunk * 0.5) - 1.0) > maxRadialSag)
           {
-            maxWallChunk *= 0.5;
+            maxTChunk *= 0.5;
           }
         }
 
         const auto numPieces =
-          std::max(size_t{1}, size_t(std::ceil((hi - lo) / maxWallChunk - 1e-9)));
+          std::max(size_t{1}, size_t(std::ceil(tSpan / maxTChunk - 1e-9)));
+        const auto dt = tSpan / double(numPieces);
+        const auto secScale =
+          (dt < vm::Cd::pi() - 1e-6) ? (1.0 / std::cos(dt * 0.5)) : 1.0;
+
         for (size_t k = 0; k < numPieces; ++k)
         {
-          const auto b0 = lo + (hi - lo) * double(k) / double(numPieces);
-          const auto b1 = lo + (hi - lo) * double(k + 1) / double(numPieces);
-          const auto d0 = unit(b0);
-          const auto d1 = unit(b1);
+          const auto t0 = tLo + dt * double(k);
+          const auto t1 = tLo + dt * double(k + 1);
+          const auto b0 =
+            (k == 0) ? lo : std::atan2(stepHalfY * std::sin(t0), stepHalfX * std::cos(t0));
+          const auto b1 = (k + 1 == numPieces)
+                            ? hi
+                            : std::atan2(stepHalfY * std::sin(t1), stepHalfX * std::cos(t1));
 
-          const auto t0 = std::atan2(stepHalfX * d0.y(), stepHalfY * d0.x());
-          const auto t1 = std::atan2(stepHalfX * d1.y(), stepHalfY * d1.x());
-          auto dt = t1 - t0;
-          while (dt <= 0.0)
-          {
-            dt += TwoPi;
-          }
-          while (dt > TwoPi)
-          {
-            dt -= TwoPi;
-          }
-          const auto secScale =
-            (dt < vm::Cd::pi() - 1e-6) ? (1.0 / std::cos(dt * 0.5)) : 1.0;
-
-          const auto rawI0 = stepEllipsePoint(b0);
-          const auto rawI1 = stepEllipsePoint(b1);
+          const auto rawI0 =
+            center + vm::vec2d{stepHalfX * std::cos(t0), stepHalfY * std::sin(t0)};
+          const auto rawI1 =
+            center + vm::vec2d{stepHalfX * std::cos(t1), stepHalfY * std::sin(t1)};
           const auto o0 = outerEllipsePoint(b0);
           const auto o1 = outerEllipsePoint(b1);
 
           const auto clampInner = [&](const vm::vec2d& rawI, const vm::vec2d& outerPt) {
-            const auto scaled = center + (rawI - center) * secScale;
+            const auto rel = rawI - center;
+            const auto rawLen = vm::length(rel);
             const auto outLen = vm::length(outerPt - center);
-            const auto inLen = vm::length(scaled - center);
-            if (inLen >= outLen - StairMinFeature)
+            const auto scaledLen = rawLen * secScale;
+            if (rawLen <= 1e-9)
             {
               return rawI;
             }
-            return scaled;
+            const auto clampedLen =
+              (scaledLen >= outLen - StairMinFeature)
+                ? std::max(rawLen, outLen - StairMinFeature)
+                : scaledLen;
+            return center + rel * (clampedLen / rawLen);
           };
 
           const auto i0 = clampInner(rawI0, o0);
@@ -905,7 +931,6 @@ StairShapeResult makeSpiralStairs(
     else
     {
       // Case 2: Multi-turn spiral -> wrap 360 deg with ground entry doorway and top exit opening
-      const auto sanitizedStepHeight = sanitizeStepHeight(params.stepHeight);
       auto stepAbove0 = numSteps - 1u;
       for (size_t j = 1u; j < numSteps; ++j)
       {
@@ -916,7 +941,13 @@ StairShapeResult makeSpiralStairs(
         }
       }
       const auto entryDoorTop = std::clamp(
-        stairStepTop(bounds, params.stepHeight, stepAbove0) - sanitizedStepHeight,
+        stepAbove0 > 0u
+          ? (params.buildMode == StairBuildMode::Floating
+               ? std::max(
+                   stairStepTop(bounds, params.stepHeight, 0u),
+                   stairStepTop(bounds, params.stepHeight, stepAbove0) - thickness)
+               : stairStepTop(bounds, params.stepHeight, stepAbove0 - 1u))
+          : bounds.min.z(),
         bounds.min.z(),
         bounds.max.z());
       const auto exitFloor =

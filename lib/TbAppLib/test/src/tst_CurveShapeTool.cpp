@@ -1668,7 +1668,7 @@ TEST_CASE("CurveShapeTool")
     }
   }
 
-  SECTION("irregular slightly twisted surface avoids sliver soup and minimizes brush fragmentation")
+  SECTION("irregular slightly twisted surface avoids sliver soup and micro-creased hulls")
   {
     const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
@@ -1677,31 +1677,183 @@ TEST_CASE("CurveShapeTool")
     params.cornerStyle = CurveCornerStyle::Square;
     params.extrudeOrientation = CurveExtrudeOrientation::Orthogonal;
 
-    // Slightly twisted irregular surface + micro-segment that should collapse
+    // 1. Sub-epsilon numerical jitter + micro-segment + collinear jitter midpoint collapse
+    //    into a single clean 6-face hull
+    {
+      const auto pts = std::vector<vm::vec3d>{
+        {0.0, 0.0, 0.0},
+        {0.2, 0.0, 0.0}, // micro-segment (< MinSegmentLen) should collapse
+        {64.0, 0.0, 0.0},
+        {128.0, 0.0, 0.2},
+      };
+      const auto n0 = vm::vec3d{0.0, 0.0, 1.0};
+      const auto n1 = vm::normalize(vm::vec3d{0.0, 1e-5, 1.0});
+      const auto norms = std::vector<vm::vec3d>{n0, n0, n0, n1};
+
+      const auto built =
+        buildSurfaceTrackedCurveBrushes(pts, norms, false, params, 32.0, builder, "stone");
+      CHECK(built.skippedCount == 0u);
+      REQUIRE(built.brushes.size() == 1u);
+      for (const auto& brush : built.brushes)
+      {
+        CHECK(brush.faceCount() == 6u);
+      }
+    }
+
+    // 2. Genuinely twisted surface (> Polyhedron3 plane epsilon) splits cleanly without
+    //    slivers or micro-creased 8-vertex saddle hulls
+    {
+      const auto pts = std::vector<vm::vec3d>{
+        {0.0, 0.0, 0.0},
+        {0.2, 0.0, 0.0},
+        {64.0, 0.0, 0.0},
+        {128.0, 0.0, 0.2},
+      };
+      const auto n0 = vm::vec3d{0.0, 0.0, 1.0};
+      const auto n1 = vm::normalize(vm::vec3d{0.0, 0.002, 1.0});
+      const auto norms = std::vector<vm::vec3d>{n0, n0, n0, n1};
+
+      const auto built =
+        buildSurfaceTrackedCurveBrushes(pts, norms, false, params, 32.0, builder, "stone");
+      CHECK(built.skippedCount == 0u);
+      REQUIRE(!built.brushes.empty());
+      for (const auto& brush : built.brushes)
+      {
+        CHECK(brush.faceCount() >= 4u);
+        CHECK(brush.faceCount() <= 6u);
+        const auto sz = brush.bounds().size();
+        CHECK(sz.x() >= 0.5);
+        CHECK(sz.y() >= 0.5);
+        CHECK(sz.z() >= 0.5);
+      }
+    }
+  }
+
+  SECTION("Esc undo history sanitization after Move, multi-Extrude, and Clear Curve")
+  {
+    REQUIRE(tool.activate());
+    const auto xyPlane = vm::horizontal_plane(vm::vec3d{0.0, 0.0, 0.0});
+
+    // 1. Move Curve Point -> Esc -> Ctrl+Z must not resurrect the cancelled point
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+    auto snapBeforeMove = tool.captureSnapshot();
+    REQUIRE(tool.movePointPreview(1u, {160.0, 32.0, 0.0}, xyPlane));
+    tool.commitSnapshotChange(std::move(snapBeforeMove), "Move Curve Point");
+    REQUIRE(tool.points().size() == 2u);
+
+    REQUIRE(tool.cancelStep()); // cancels point 1
+    REQUIRE(tool.points().size() == 1u);
+    REQUIRE(tool.canUndo());
+    REQUIRE(tool.undo()); // must undo to empty, NOT resurrect point 1
+    CHECK(tool.points().empty());
+    CHECK_FALSE(tool.canUndo());
+
+    // 2. Multi-step Extrude -> Esc -> Ctrl+Z must not resurrect earlier extrusion
+    REQUIRE(tool.addPoint({0.0, 0.0, 0.0}, xyPlane));
+    REQUIRE(tool.addPoint({128.0, 0.0, 0.0}, xyPlane));
+    tool.commitExtrudeHeight(0.0, 16.0);
+    tool.commitExtrudeHeight(16.0, 32.0);
+    REQUIRE(tool.extrudeHeight() == Catch::Approx(32.0));
+
+    REQUIRE(tool.cancelStep()); // drops extrusion to 0
+    CHECK(tool.extrudeHeight() == Catch::Approx(0.0));
+    REQUIRE(tool.canUndo());
+    REQUIRE(tool.undo()); // must undo point 1, NOT resurrect h=16
+    CHECK(tool.points().size() == 1u);
+    CHECK(tool.extrudeHeight() == Catch::Approx(0.0));
+
+    // 3. Clear Curve -> new point -> Esc must preserve "Clear Curve" entry
+    tool.clearCurve();
+    REQUIRE(tool.points().empty());
+    REQUIRE(tool.addPoint({64.0, 64.0, 0.0}, xyPlane));
+    REQUIRE(tool.cancelStep()); // cancels new point
+    CHECK(tool.points().empty());
+    REQUIRE(tool.canUndo());
+    REQUIRE(tool.undoName() != nullptr);
+    CHECK(*tool.undoName() == "Clear Curve");
+    REQUIRE(tool.undo()); // restores prior 1-point curve
+    REQUIRE(tool.points().size() == 1u);
+    CHECK(tool.points().front() == vm::vec3d{0.0, 0.0, 0.0});
+  }
+
+  SECTION("findCoplanarCurvePlane does not classify 3-point multi-face corner curves as coplanar")
+  {
+    // Three seam points lying on three orthogonal faces of a cube define a diagonal triangle
+    // whose normal does not match any face normal; findCoplanarCurvePlane must return nullopt.
+    const auto pts = std::vector<vm::vec3d>{
+      {64.0, 0.0, 64.0},
+      {64.0, 64.0, 0.0},
+      {0.0, 64.0, 64.0},
+    };
+    const auto norms = std::vector<vm::vec3d>{
+      {0.0, 0.0, 1.0},
+      {1.0, 0.0, 0.0},
+      {0.0, 1.0, 0.0},
+    };
+    const auto seams = std::vector<std::optional<vm::vec3d>>{
+      vm::normalize(vm::vec3d{1.0, 0.0, 1.0}),
+      vm::normalize(vm::vec3d{1.0, 1.0, 0.0}),
+      vm::normalize(vm::vec3d{0.0, 1.0, 1.0}),
+    };
+    const auto refPlane = vm::plane3d{pts[0], norms[0]};
+    CHECK_FALSE(findCoplanarCurvePlane(pts, norms, seams, refPlane).has_value());
+  }
+
+  SECTION("clicking an existing interior vertex does not add a duplicate overlapping point")
+  {
+    REQUIRE(tool.activate());
+    auto camXY = gl::OrthographicCamera{
+      1.0f,
+      8000.0f,
+      viewport,
+      vm::vec3f{64.0f, 64.0f, 512.0f},
+      vm::vec3f{0.0f, 0.0f, -1.0f},
+      vm::vec3f{0.0f, 1.0f, 0.0f}};
+
+    const auto click2D = [&](const vm::vec3d& pt) {
+      const auto sp = worldToScreen(camXY, viewport, pt);
+      auto st = makeInputStateAt(camXY, map, sp);
+      st.mouseDown(MouseButtons::Left);
+      const bool handled = controller2D.mouseClick(st);
+      st.mouseUp(MouseButtons::Left);
+      return handled;
+    };
+
+    REQUIRE(click2D({0.0, 0.0, 0.0}));
+    REQUIRE(click2D({64.0, 0.0, 0.0}));
+    REQUIRE(click2D({128.0, 0.0, 0.0}));
+    REQUIRE(tool.points().size() == 3u);
+
+    // Click directly on interior vertex 1 -> handled as no-op, no duplicate appended
+    CHECK(click2D({64.0, 0.0, 0.0}));
+    CHECK(tool.points().size() == 3u);
+  }
+
+  SECTION("valid narrow and thin surface-tracked curve builds brushes without false sliver rejection")
+  {
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto params = CurveShapeParameters{};
+    params.width = 2.0;
+    params.cornerStyle = CurveCornerStyle::Square;
+    params.extrudeOrientation = CurveExtrudeOrientation::Orthogonal;
+
     const auto pts = std::vector<vm::vec3d>{
       {0.0, 0.0, 0.0},
-      {0.2, 0.0, 0.0}, // micro-segment (< MinSegmentLen) should collapse
-      {64.0, 0.0, 0.0},
-      {128.0, 0.0, 0.2},
+      {32.0, 0.0, 0.0},
+      {64.0, 0.0, 4.0},
     };
-    const auto n0 = vm::vec3d{0.0, 0.0, 1.0};
-    const auto n1 = vm::normalize(vm::vec3d{0.0, 0.002, 1.0});
-    const auto norms = std::vector<vm::vec3d>{n0, n0, n0, n1};
+    const auto norms = std::vector<vm::vec3d>{
+      {0.0, 0.0, 1.0},
+      vm::normalize(vm::vec3d{0.0, 0.1, 1.0}),
+      vm::normalize(vm::vec3d{0.0, 0.25, 1.0}),
+    };
 
     const auto built =
-      buildSurfaceTrackedCurveBrushes(pts, norms, false, params, 32.0, builder, "stone");
+      buildSurfaceTrackedCurveBrushes(pts, norms, false, params, 0.5, builder, "stone");
     CHECK(built.skippedCount == 0u);
-    REQUIRE(!built.brushes.empty());
-    // Scaled planarity tolerance keeps mild twist as clean single hulls/prisms, NOT 6-tet soup
-    CHECK(built.brushes.size() <= 4u);
-    for (const auto& brush : built.brushes)
-    {
-      CHECK(brush.faceCount() >= 4u);
-      const auto sz = brush.bounds().size();
-      CHECK(sz.x() >= 0.5);
-      CHECK(sz.y() >= 0.5);
-      CHECK(sz.z() >= 0.5);
-    }
+    CHECK(built.brushes.size() >= 2u);
   }
 }
 

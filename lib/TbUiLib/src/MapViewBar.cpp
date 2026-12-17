@@ -90,18 +90,38 @@ public:
 
   int currentPageHeight(const bool includeSizeHint) const
   {
+    // Use a consistent baseline height across single-row tool pages so switching
+    // between Select/Empty/DrawShape never causes 1-10 px vertical jitter and
+    // OpenGL FBO reallocations, while still never letting an inactive tall page
+    // inflate the bar.
+    constexpr int MaxSingleRowBarHeight = 40;
+    int bestH = 0;
+    if (m_toolBook)
+    {
+      for (int i = 0; i < m_toolBook->count(); ++i)
+      {
+        if (const auto* page = m_toolBook->widget(i))
+        {
+          const int pageMinH = std::max(0, page->minimumSizeHint().height());
+          const int pageH =
+            includeSizeHint ? std::max(pageMinH, page->sizeHint().height()) : pageMinH;
+          if (pageH <= MaxSingleRowBarHeight)
+          {
+            bestH = std::max(bestH, pageH);
+          }
+        }
+      }
+    }
     const auto* target =
       (m_toolBook && m_toolBook->currentWidget()) ? m_toolBook->currentWidget() : widget();
-    if (!target)
+    if (target)
     {
-      return 0;
+      const int curMinH = std::max(0, target->minimumSizeHint().height());
+      const int curH =
+        includeSizeHint ? std::max(curMinH, target->sizeHint().height()) : curMinH;
+      bestH = std::max(bestH, curH);
     }
-    const auto minH = std::max(0, target->minimumSizeHint().height());
-    if (!includeSizeHint)
-    {
-      return minH;
-    }
-    return std::max(minH, target->sizeHint().height());
+    return bestH;
   }
 
   QSize minimumSizeHint() const override

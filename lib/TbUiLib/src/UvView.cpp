@@ -48,6 +48,8 @@
 #include "ui/MapDocument.h"
 #include "ui/SignalDelayer.h"
 #include "ui/UvCameraTool.h"
+
+#include <cmath>
 #include "ui/UvOffsetTool.h"
 #include "ui/UvOriginTool.h"
 #include "ui/UvPatchOffsetTool.h"
@@ -570,10 +572,10 @@ void UvView::setupGL(render::RenderContext& renderContext)
 
   const auto& viewport = renderContext.camera().viewport();
   const auto r = devicePixelRatioF();
-  const auto x = int(viewport.x * r);
-  const auto y = int(viewport.y * r);
-  const auto width = int(viewport.width * r);
-  const auto height = int(viewport.height * r);
+  const auto x = static_cast<int>(std::lround(viewport.x * r));
+  const auto y = static_cast<int>(std::lround(viewport.y * r));
+  const auto width = static_cast<int>(std::lround(viewport.width * r));
+  const auto height = static_cast<int>(std::lround(viewport.height * r));
 
   gl.viewport(x, y, width, height);
 

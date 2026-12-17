@@ -54,10 +54,12 @@
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFaceHandle.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GameConfigFixture.h"
 #include "mdl/Grid.h"
+#include "mdl/GroupNode.h"
 #include "mdl/Hit.h"
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
@@ -78,6 +80,7 @@
 #include "ui/AppController.h"
 #include "ui/AppControllerFixture.h"
 #include "ui/AssembleBrushTool.h"
+#include "ui/BrushToolPalette.h"
 #include "ui/CatchConfig.h"
 #include "ui/Console.h"
 #include "ui/DrawShapeTool.h"
@@ -105,6 +108,7 @@
 #include "ui/RadialMenuWidget.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
+#include "ui/SidebarManager.h"
 #include "ui/SwitchableMapViewContainer.h"
 #include "ui/ToolChain.h"
 #include "ui/ToolController.h"
@@ -2277,6 +2281,190 @@ TEST_CASE("MapWindow")
         runScenario(layout, bottomOpen, fit1024x768);
         runScenario(layout, bottomOpen, fullAvailHeight);
       }
+    }
+  }
+
+  SECTION("radial menu respects blockSelection and uses pickResultOverride for reparenting")
+  {
+    auto* view = window.currentMapViewBase();
+    REQUIRE(view != nullptr);
+    auto& map = window.document().map();
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+    auto* b1 = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {32, 32, 32}}, "m") | kdl::value()};
+    auto* b2 = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{64, 0, 0}, {96, 32, 32}}, "m") | kdl::value()};
+    auto* b3 = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{128, 0, 0}, {160, 32, 32}}, "m") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {b1, b2, b3}}});
+
+    // 1. blockSelection prevents radial auto-select from altering selection
+    mdl::deselectAll(map);
+    map.editorContext().setBlockSelection(true);
+    {
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(mdl::Hit{
+        mdl::BrushNode::BrushHitType,
+        10.0,
+        vm::vec3d{16, 16, 16},
+        mdl::BrushFaceHandle{b1, 0u}});
+      const auto sectors = view->buildRadialMenuSectorsForTesting(&pickResult);
+      const auto findSector = [&](const QString& label) -> const RadialMenuSector* {
+        for (const auto& s : sectors)
+        {
+          if (s.label == label)
+          {
+            return &s;
+          }
+        }
+        return nullptr;
+      };
+      const auto* brushSector = findSector(QStringLiteral("Brush / Shape"));
+      REQUIRE(brushSector != nullptr);
+      for (const auto& item : brushSector->items)
+      {
+        if (item.label == QStringLiteral("Cuboid") && item.callback)
+        {
+          item.callback();
+        }
+      }
+      CHECK(map.selection().nodes.empty());
+      window.toolBox().deactivateAllTools();
+    }
+    map.editorContext().setBlockSelection(false);
+
+    // 2. pickResultOverride drives Merge Groups and Add Objects to Group
+    mdl::selectNodes(map, {b1});
+    auto* g1 = mdl::groupSelectedNodes(map, "Alpha");
+    REQUIRE(g1 != nullptr);
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {b2});
+    auto* g2 = mdl::groupSelectedNodes(map, "Beta");
+    REQUIRE(g2 != nullptr);
+
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {g1, g2});
+    {
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(mdl::Hit{
+        mdl::BrushNode::BrushHitType,
+        10.0,
+        vm::vec3d{16, 16, 16},
+        mdl::BrushFaceHandle{b1, 0u}});
+      const auto sectors = view->buildRadialMenuSectorsForTesting(&pickResult);
+      bool foundMergeIntoAlpha = false;
+      for (const auto& s : sectors)
+      {
+        if (s.label == QStringLiteral("Groups"))
+        {
+          for (const auto& item : s.items)
+          {
+            if (item.label == QStringLiteral("Merge Groups into Alpha") && item.enabled)
+            {
+              foundMergeIntoAlpha = true;
+            }
+          }
+        }
+      }
+      CHECK(foundMergeIntoAlpha);
+    }
+
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {b3});
+    {
+      auto pickResult = mdl::PickResult::byDistance();
+      pickResult.addHit(mdl::Hit{
+        mdl::BrushNode::BrushHitType,
+        10.0,
+        vm::vec3d{16, 16, 16},
+        mdl::BrushFaceHandle{b1, 0u}});
+      const auto sectors = view->buildRadialMenuSectorsForTesting(&pickResult);
+      bool foundAddToAlpha = false;
+      for (const auto& s : sectors)
+      {
+        if (s.label == QStringLiteral("Groups"))
+        {
+          for (const auto& item : s.items)
+          {
+            if (item.label == QStringLiteral("Add Objects to Group Alpha"))
+            {
+              foundAddToAlpha = true;
+            }
+          }
+        }
+      }
+      CHECK(foundAddToAlpha);
+    }
+  }
+
+  SECTION("MapViewBar height invariance, dock tab switches, floating hides, and hidden size policies")
+  {
+    const auto docks = findSidebarDocks(window);
+    const auto* screen =
+      window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    REQUIRE(screen != nullptr);
+    const auto avail = screen->availableGeometry();
+
+    // 1. SidebarManager::syncHiddenSizePolicies clears retainSizeWhenHidden on hidden docks
+    auto* sidebarManager = window.findChild<SidebarManager*>();
+    REQUIRE(sidebarManager != nullptr);
+    docks.map->hide();
+    sidebarManager->syncHiddenSizePolicies();
+    REQUIRE(docks.map->widget() != nullptr);
+    CHECK_FALSE(docks.map->widget()->sizePolicy().retainSizeWhenHidden());
+    docks.map->show();
+    sidebarManager->syncHiddenSizePolicies();
+    CHECK(docks.map->widget()->sizePolicy().retainSizeWhenHidden());
+
+    // 2. MapViewBar height stays invariant across Select / DrawShape / Empty tool switches
+    window.move(avail.topLeft());
+    window.resize(
+      std::min(1024, avail.width()), std::min(768, std::max(400, avail.height() - 60)));
+    showWithoutGlViews(window);
+
+    auto* mapViewBar = window.findChild<MapViewBar*>();
+    REQUIRE(mapViewBar != nullptr);
+    window.toolBox().deactivateAllTools();
+    QApplication::processEvents();
+    const int baseBarHeight = mapViewBar->height();
+
+    if (window.toolBox().canToggleAssembleBrushTool())
+    {
+      window.toolBox().toggleAssembleBrushTool();
+      QApplication::processEvents();
+      CHECK(mapViewBar->height() == baseBarHeight);
+      window.toolBox().deactivateAllTools();
+      QApplication::processEvents();
+      CHECK(mapViewBar->height() == baseBarHeight);
+    }
+    if (window.toolBox().canToggleClipTool())
+    {
+      window.toolBox().toggleClipTool();
+      QApplication::processEvents();
+      CHECK(mapViewBar->height() == baseBarHeight);
+      window.toolBox().deactivateAllTools();
+      QApplication::processEvents();
+      CHECK(mapViewBar->height() == baseBarHeight);
+    }
+
+    // 3. Switching inspector tabs and hiding floating BrushToolDock does not yank or resize MapWindow
+    const QRect geomBefore = window.geometry();
+    docks.entity->raise();
+    QApplication::processEvents();
+    docks.face->raise();
+    QApplication::processEvents();
+    CHECK(window.geometry() == geomBefore);
+
+    if (auto* brushDock = window.findChild<BrushToolDockWidget*>())
+    {
+      brushDock->setFloating(true);
+      brushDock->show();
+      QApplication::processEvents();
+      brushDock->hideFromTool();
+      QApplication::processEvents();
+      CHECK(window.geometry() == geomBefore);
     }
   }
 }

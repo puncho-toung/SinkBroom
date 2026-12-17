@@ -501,6 +501,21 @@ TEST_CASE("InputEventRecorder")
         MouseEvent{MouseEvent::Type::Up, MouseEvent::Button::Left, 12, 8},
       });
   }
+
+  SECTION("orphanMouseReleaseIsIgnored")
+  {
+    // Complete one normal click so m_lastClickX/Y are populated
+    r.recordEvent(makeMouseEvent(QEvent::MouseButtonPress, {2.0f, 5.0f}, Qt::LeftButton));
+    r.recordEvent(
+      makeMouseEvent(QEvent::MouseButtonRelease, {2.0f, 5.0f}, Qt::LeftButton));
+    REQUIRE(!getEvents(r).empty());
+
+    // An orphan release (e.g. after a popup consumed MouseButtonPress) must NOT emit a
+    // phantom Click or Up at stale coordinates.
+    r.recordEvent(
+      makeMouseEvent(QEvent::MouseButtonRelease, {50.0f, 60.0f}, Qt::LeftButton));
+    CHECK(getEvents(r).empty());
+  }
 }
 
 } // namespace tb::ui

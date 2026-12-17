@@ -181,7 +181,12 @@ CurveShapeTool::CurveShapeTool(MapDocument& document)
     }
   });
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
-    [this](const mdl::SelectionChange&) { refreshViews(); });
+    [this](const mdl::SelectionChange&) {
+      if (active())
+      {
+        refreshViews();
+      }
+    });
 }
 
 CurveShapeTool::~CurveShapeTool()
@@ -636,25 +641,62 @@ bool CurveShapeTool::removeLastPoint()
 
 bool CurveShapeTool::cancelStep()
 {
+  const auto sanitizeUndoHistoryAfterCancel =
+    [&](const auto& clampSnapshot) {
+      m_redoStack.clear();
+
+      // Restrict sanitization to the current curve editing segment (after the most recent
+      // "Clear Curve" entry, if any) so an earlier cleared curve can still be restored.
+      size_t segmentStart = 0u;
+      for (size_t i = m_undoStack.size(); i > 0u; --i)
+      {
+        if (m_undoStack[i - 1u].name == "Clear Curve")
+        {
+          segmentStart = i;
+          break;
+        }
+      }
+
+      auto sanitized = std::vector<HistoryEntry>{};
+      sanitized.reserve(m_undoStack.size());
+      for (size_t i = 0u; i < segmentStart; ++i)
+      {
+        sanitized.push_back(std::move(m_undoStack[i]));
+      }
+
+      for (size_t i = segmentStart; i < m_undoStack.size(); ++i)
+      {
+        auto entry = std::move(m_undoStack[i]);
+        clampSnapshot(entry.state);
+        if (
+          sanitized.size() > segmentStart
+          && snapshotsEqual(sanitized.back().state, entry.state))
+        {
+          continue;
+        }
+        sanitized.push_back(std::move(entry));
+      }
+
+      const auto current = currentSnapshot();
+      while (
+        sanitized.size() > segmentStart && snapshotsEqual(sanitized.back().state, current))
+      {
+        sanitized.pop_back();
+      }
+
+      m_undoStack = std::move(sanitized);
+      undoStateDidChangeNotifier();
+    };
+
   if (isExtruded() || hasBrushes())
   {
     m_extrudeHeight = 0.0;
     m_needsExtrudeHint = false;
     m_farClickHint = false;
 
-    bool historyChanged = !m_redoStack.empty();
-    m_redoStack.clear();
-    if (!m_undoStack.empty() && m_undoStack.back().name == "Extrude Curve")
-    {
-      m_undoStack.pop_back();
-      historyChanged = true;
-    }
-
     rebuildPreviewBrushesOnly();
-    if (historyChanged)
-    {
-      undoStateDidChangeNotifier();
-    }
+    sanitizeUndoHistoryAfterCancel(
+      [](StateSnapshot& snapshot) { snapshot.extrudeHeight = 0.0; });
     refreshViews();
     return true;
   }
@@ -662,22 +704,15 @@ bool CurveShapeTool::cancelStep()
   if (m_closed)
   {
     m_closed = false;
+    m_extrudeHeight = 0.0;
     m_needsExtrudeHint = false;
     m_farClickHint = false;
 
-    bool historyChanged = !m_redoStack.empty();
-    m_redoStack.clear();
-    if (!m_undoStack.empty() && m_undoStack.back().name == "Close Curve")
-    {
-      m_undoStack.pop_back();
-      historyChanged = true;
-    }
-
     rebuildGeometryAndPreview();
-    if (historyChanged)
-    {
-      undoStateDidChangeNotifier();
-    }
+    sanitizeUndoHistoryAfterCancel([](StateSnapshot& snapshot) {
+      snapshot.closed = false;
+      snapshot.extrudeHeight = 0.0;
+    });
     refreshViews();
     return true;
   }
@@ -696,7 +731,8 @@ bool CurveShapeTool::cancelStep()
     m_needsExtrudeHint = false;
     m_farClickHint = false;
 
-    if (m_points.empty())
+    const size_t remainingCount = m_points.size();
+    if (remainingCount == 0u)
     {
       m_pointNormals.clear();
       m_pointSeamNormals.clear();
@@ -708,24 +744,32 @@ bool CurveShapeTool::cancelStep()
       m_builtBrushCount = 0u;
       m_skippedBrushCount = 0u;
       clearBrushes();
-      clearHistory();
-      refreshViews();
-      return true;
+    }
+    else
+    {
+      rebuildGeometryAndPreview();
     }
 
-    bool historyChanged = !m_redoStack.empty();
-    m_redoStack.clear();
-    if (!m_undoStack.empty() && m_undoStack.back().name == "Add Curve Point")
-    {
-      m_undoStack.pop_back();
-      historyChanged = true;
-    }
-
-    rebuildGeometryAndPreview();
-    if (historyChanged)
-    {
-      undoStateDidChangeNotifier();
-    }
+    sanitizeUndoHistoryAfterCancel([remainingCount](StateSnapshot& snapshot) {
+      snapshot.closed = false;
+      snapshot.extrudeHeight = 0.0;
+      if (snapshot.points.size() > remainingCount)
+      {
+        snapshot.points.resize(remainingCount);
+      }
+      if (snapshot.pointNormals.size() > snapshot.points.size())
+      {
+        snapshot.pointNormals.resize(snapshot.points.size());
+      }
+      if (snapshot.pointSeamNormals.size() > snapshot.points.size())
+      {
+        snapshot.pointSeamNormals.resize(snapshot.points.size());
+      }
+      if (snapshot.points.empty())
+      {
+        snapshot.plane.reset();
+      }
+    });
     refreshViews();
     return true;
   }
@@ -1064,12 +1108,14 @@ void CurveShapeTool::applySnapshot(const StateSnapshot& snapshot)
   m_points = snapshot.points;
   m_pointNormals = snapshot.pointNormals;
   m_pointSeamNormals = snapshot.pointSeamNormals;
-  if (m_pointSeamNormals.size() < m_points.size())
-  {
-    m_pointSeamNormals.resize(m_points.size(), std::nullopt);
-  }
   m_closed = snapshot.closed;
   m_plane = snapshot.plane;
+  const auto fallbackNormal =
+    m_plane && vm::length(m_plane->normal) > EpsDistance
+      ? vm::normalize(m_plane->normal)
+      : vm::vec3d{0.0, 0.0, 1.0};
+  m_pointNormals.resize(m_points.size(), fallbackNormal);
+  m_pointSeamNormals.resize(m_points.size(), std::nullopt);
   m_extrudeHeight = snapshot.extrudeHeight;
   m_needsExtrudeHint = false;
   m_farClickHint = false;

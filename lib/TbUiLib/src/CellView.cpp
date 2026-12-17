@@ -49,6 +49,8 @@
 
 #include "vm/mat_ext.h"
 
+#include <cmath>
+
 #include <algorithm>
 
 namespace tb::ui
@@ -440,8 +442,8 @@ void CellView::renderContents(gl::Gl& gl)
   }
 
   const auto r = devicePixelRatioF();
-  const auto viewportWidth = int(width() * r);
-  const auto viewportHeight = int(height() * r);
+  const auto viewportWidth = static_cast<int>(std::lround(width() * r));
+  const auto viewportHeight = static_cast<int>(std::lround(height() * r));
   gl.viewport(0, 0, viewportWidth, viewportHeight);
 
   setupGL(gl);

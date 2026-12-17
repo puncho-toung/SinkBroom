@@ -100,6 +100,12 @@ public:
    */
   void redockOffScreenDocks();
 
+  /**
+   * Synchronizes retainSizeWhenHidden and panel visibility for every registered dock
+   * after restoreState() or programmatic hiding before the window is shown.
+   */
+  void syncHiddenSizePolicies();
+
 private:
   QDockWidget* findDock(const QString& panelId) const;
 };

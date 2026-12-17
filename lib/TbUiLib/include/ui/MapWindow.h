@@ -184,6 +184,7 @@ private:
   QSize m_dockCloseSizeCap;
   bool m_pendingDockCloseClamp = false;
   bool m_clampingGeometry = false;
+  bool m_initialShowClampDone = false;
   QTimer* m_dockCloseClampTimer = nullptr;
 
   QComboBox* m_gridChoice = nullptr;
@@ -741,6 +742,7 @@ public: // the context menu of the toolbars and the docks
 
 protected: // other event handlers
   bool event(QEvent* event) override;
+  void showEvent(QShowEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void changeEvent(QEvent* event) override;
   void closeEvent(QCloseEvent* event) override;

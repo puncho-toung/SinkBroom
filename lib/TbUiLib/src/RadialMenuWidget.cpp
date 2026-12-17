@@ -130,6 +130,11 @@ RadialMenuWidget::~RadialMenuWidget()
   }
 }
 
+QMenu* RadialMenuWidget::activeSubmenu() const
+{
+  return m_activeSubmenu.data();
+}
+
 QPointF RadialMenuWidget::wheelCenter() const
 {
   return QPointF{width() * 0.5, height() * 0.5};
@@ -228,7 +233,10 @@ void RadialMenuWidget::exec(const QPoint& globalCenter)
     show();
     raise();
     setFocus(Qt::PopupFocusReason);
-    loop.exec();
+    if (!m_closing && isVisible())
+    {
+      loop.exec();
+    }
 
     if (!self)
     {
@@ -332,10 +340,21 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
   {
     const auto* mouseEv = static_cast<const QMouseEvent*>(event);
     const auto globalPos = mouseEv->globalPosition().toPoint();
-    if (!isPointInActiveSubmenuTree(globalPos))
+    if (isPointInActiveSubmenuTree(globalPos))
+    {
+      // Cursor entered or moved inside the active submenu: cancel any queued close.
+      ++m_submenuGeneration;
+      m_hoverSubmenuTimer->stop();
+    }
+    else
     {
       const auto localPos = QPointF{mapFromGlobal(globalPos)};
       const int idx = sectorAt(localPos);
+      if (idx == m_activeSubmenuSector)
+      {
+        ++m_submenuGeneration;
+        m_hoverSubmenuTimer->stop();
+      }
       if (idx != m_hoveredSector)
       {
         m_hoveredSector = idx;
@@ -371,9 +390,14 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
   else if (event->type() == QEvent::MouseButtonPress)
   {
     const auto* mouseEv = static_cast<const QMouseEvent*>(event);
+    const auto btn = mouseEv->button();
     const auto globalPos = mouseEv->globalPosition().toPoint();
     if (!isPointInActiveSubmenuTree(globalPos))
     {
+      if (btn != Qt::LeftButton && btn != Qt::RightButton)
+      {
+        return true;
+      }
       const auto localPos = QPointF{mapFromGlobal(globalPos)};
       const int idx = sectorAt(localPos);
       if (idx >= 0 && idx < static_cast<int>(m_sectors.size()))
@@ -386,6 +410,11 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
             m_hoveredSector = idx;
             m_hoverSubmenuTimer->stop();
             update();
+            if (idx == m_activeSubmenuSector && m_activeSubmenu && m_activeSubmenu->isVisible())
+            {
+              ++m_submenuGeneration;
+              return true;
+            }
             const auto expectedGen = m_submenuGeneration;
             QMetaObject::invokeMethod(
               this,
@@ -565,6 +594,11 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
   }
 
   const int newHover = sectorAt(event->position());
+  if (newHover == m_activeSubmenuSector && m_activeSubmenu)
+  {
+    ++m_submenuGeneration;
+    m_hoverSubmenuTimer->stop();
+  }
   if (newHover != m_hoveredSector)
   {
     m_hoveredSector = newHover;
@@ -606,6 +640,11 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
     return;
   }
 
+  if (event->button() != Qt::LeftButton && event->button() != Qt::RightButton)
+  {
+    return;
+  }
+
   if (!rect().contains(event->pos()))
   {
     dismiss();
@@ -630,7 +669,14 @@ void RadialMenuWidget::mousePressEvent(QMouseEvent* event)
   {
     m_hoveredSector = idx;
     m_hoverSubmenuTimer->stop();
-    openSubmenuForSector(idx);
+    if (idx == m_activeSubmenuSector && m_activeSubmenu && m_activeSubmenu->isVisible())
+    {
+      ++m_submenuGeneration;
+    }
+    else
+    {
+      openSubmenuForSector(idx);
+    }
     update();
     return;
   }
@@ -858,7 +904,9 @@ void RadialMenuWidget::scheduleCloseActiveSubmenu()
     [self = QPointer<RadialMenuWidget>{this}, expectedMenu, expectedGen]() {
       if (
         self && !self->m_closing && self->m_submenuGeneration == expectedGen
-        && self->m_activeSubmenu == expectedMenu)
+        && self->m_activeSubmenu == expectedMenu
+        && !self->isPointInActiveSubmenuTree(QCursor::pos())
+        && self->m_hoveredSector != self->m_activeSubmenuSector)
       {
         self->closeActiveSubmenu();
       }

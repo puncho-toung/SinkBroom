@@ -1163,25 +1163,34 @@ void MapWindow::connectDockGeometryGuard(QDockWidget* dock)
   {
     return;
   }
-  connect(dock, &QDockWidget::visibilityChanged, this, [this](const bool visible) {
-    if (!visible)
-    {
-      onDockHidden();
-    }
-    else if (m_pendingDockCloseClamp)
-    {
-      m_pendingDockCloseClamp = false;
-      m_dockCloseSizeCap = {};
-      if (m_dockCloseClampTimer)
+  connect(
+    dock,
+    &QDockWidget::visibilityChanged,
+    this,
+    [this, dockPtr = QPointer<QDockWidget>{dock}](const bool visible) {
+      if (!visible)
       {
-        m_dockCloseClampTimer->stop();
+        // Only guard against layout expansion when a docked widget is actually closed
+        // (hidden), not when it is merely tabbed behind another dock or floating.
+        if (dockPtr && dockPtr->isHidden() && !dockPtr->isFloating())
+        {
+          onDockHidden();
+        }
       }
-      if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+      else if (m_pendingDockCloseClamp)
       {
-        m_lastNormalSize = size();
+        m_pendingDockCloseClamp = false;
+        m_dockCloseSizeCap = {};
+        if (m_dockCloseClampTimer)
+        {
+          m_dockCloseClampTimer->stop();
+        }
+        if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+        {
+          m_lastNormalSize = size();
+        }
       }
-    }
-  });
+    });
 }
 
 void MapWindow::onDockHidden()
@@ -1226,10 +1235,10 @@ void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
     return;
   }
 
-  const auto* targetScreen = screen();
+  const auto* targetScreen = QGuiApplication::screenAt(frameGeometry().center());
   if (!targetScreen)
   {
-    targetScreen = QGuiApplication::screenAt(frameGeometry().center());
+    targetScreen = screen();
   }
   if (!targetScreen)
   {
@@ -1249,9 +1258,13 @@ void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
   const auto clientGeom = geometry();
   const auto frameGeom = frameGeometry();
   const int leftFrame = std::max(0, clientGeom.left() - frameGeom.left());
-  const int topFrame = std::max(0, clientGeom.top() - frameGeom.top());
+  int topFrame = std::max(0, clientGeom.top() - frameGeom.top());
   const int rightFrame = std::max(0, frameGeom.right() - clientGeom.right());
   const int bottomFrame = std::max(0, frameGeom.bottom() - clientGeom.bottom());
+  if (!isVisible() && topFrame == 0 && bottomFrame == 0)
+  {
+    topFrame = std::max(0, QApplication::style()->pixelMetric(QStyle::PM_TitleBarHeight));
+  }
   const int frameExtraW = leftFrame + rightFrame;
   const int frameExtraH = topFrame + bottomFrame;
 
@@ -1268,11 +1281,19 @@ void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
   targetW = std::min(targetW, maxAvailClientW);
   targetH = std::min(targetH, maxAvailClientH);
 
+  const bool widthChanged = (targetW != width());
+  const bool heightChanged = (targetH != height());
+  const bool sizeChanged = widthChanged || heightChanged;
+
   const int newFrameW = targetW + frameExtraW;
   const int newFrameH = targetH + frameExtraH;
   int newFrameX = frameGeom.x();
   int newFrameY = frameGeom.y();
 
+  // When clamping after a dock hide (maxSize.isValid()), avoid repositioning axes that
+  // did not grow or overflow the right/bottom edges so Windows Aero Snap / intentional
+  // negative DWM border offsets are preserved.
+  const bool clampLeftTop = !maxSize.isValid();
   if (newFrameX + newFrameW - 1 > avail.right())
   {
     newFrameX = avail.right() - newFrameW + 1;
@@ -1281,16 +1302,15 @@ void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
   {
     newFrameY = avail.bottom() - newFrameH + 1;
   }
-  if (newFrameX < avail.left())
+  if ((clampLeftTop || widthChanged) && newFrameX < avail.left())
   {
     newFrameX = avail.left();
   }
-  if (newFrameY < avail.top())
+  if ((clampLeftTop || heightChanged) && newFrameY < avail.top())
   {
     newFrameY = avail.top();
   }
 
-  const bool sizeChanged = (targetW != width() || targetH != height());
   const bool posChanged = (newFrameX != frameGeom.x() || newFrameY != frameGeom.y());
   if (!sizeChanged && !posChanged)
   {
@@ -1387,6 +1407,7 @@ void MapWindow::restoreWindowState()
   }
 
   m_sidebarManager->redockOffScreenDocks();
+  m_sidebarManager->syncHiddenSizePolicies();
   if (m_sculptPaintDock && (!m_mapView || !m_mapView->toolBox().sculptPaintToolActive()))
   {
     m_sculptPaintDock->hideFromTool();
@@ -5731,6 +5752,27 @@ bool MapWindow::event(QEvent* event)
     clampToAvailableScreenGeometry(m_dockCloseSizeCap);
   }
   return result;
+}
+
+void MapWindow::showEvent(QShowEvent* event)
+{
+  QMainWindow::showEvent(event);
+  if (!m_initialShowClampDone)
+  {
+    m_initialShowClampDone = true;
+    QTimer::singleShot(0, this, [self = QPointer<MapWindow>{this}]() {
+      if (
+        self && self->isVisible() && !self->isMaximized() && !self->isFullScreen()
+        && !self->isMinimized())
+      {
+        self->clampToAvailableScreenGeometry();
+        if (!self->m_pendingDockCloseClamp)
+        {
+          self->m_lastNormalSize = self->size();
+        }
+      }
+    });
+  }
 }
 
 void MapWindow::resizeEvent(QResizeEvent* event)

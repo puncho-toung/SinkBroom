@@ -119,6 +119,7 @@ private:
   bool m_isCurrent = false;
   bool m_draggingMaterialImages = false;
   bool m_popupMenuOpen = false;
+  bool m_popupMenuPending = false;
 
   SignalDelayer* m_updateActionStatesSignalDelayer = nullptr;
 
@@ -260,10 +261,14 @@ public: // misc actions
 public: // reparenting objects
   void addSelectedObjectsToGroup();
   void removeSelectedObjectsFromGroup();
-  mdl::Node* findNewGroupForObjects(const std::vector<mdl::Node*>& nodes) const;
+  mdl::Node* findNewGroupForObjects(
+    const std::vector<mdl::Node*>& nodes,
+    const mdl::PickResult* pickResultOverride = nullptr) const;
 
   void mergeSelectedGroups();
-  mdl::GroupNode* findGroupToMergeGroupsInto(const mdl::Selection& selection) const;
+  mdl::GroupNode* findGroupToMergeGroupsInto(
+    const mdl::Selection& selection,
+    const mdl::PickResult* pickResultOverride = nullptr) const;
 
   /**
    * Checks whether the given node can be reparented under the given new parent.
@@ -275,7 +280,9 @@ public: // reparenting objects
    */
   bool canReparentNode(const mdl::Node* node, const mdl::Node* newParent) const;
 
-  mdl::Node& findNewParentEntityForNodes(const std::vector<mdl::Node*>& nodes) const;
+  mdl::Node& findNewParentEntityForNodes(
+    const std::vector<mdl::Node*>& nodes,
+    const mdl::PickResult* pickResultOverride = nullptr) const;
 
   bool canReparentNodes(
     const std::vector<mdl::Node*>& nodes, const mdl::Node* newParent) const;
@@ -451,7 +458,7 @@ protected: // QWidget overrides
 private:
   QMenu* makeEntityGroupsMenu(mdl::EntityDefinitionType type);
 
-  bool canMergeGroups() const;
+  bool canMergeGroups(const mdl::PickResult* pickResultOverride = nullptr) const;
   bool canMakeSelectionStructural() const;
 };
 

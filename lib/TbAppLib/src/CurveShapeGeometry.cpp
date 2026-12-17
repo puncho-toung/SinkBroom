@@ -1240,6 +1240,9 @@ std::optional<vm::plane3d> findCoplanarCurvePlane(
     const auto cNorm = candidate.normal / cLen;
     const auto unitPlane = vm::plane3d{candidate.distance / cLen, cNorm};
 
+    bool anyNormalPresent = false;
+    bool anyAligned = false;
+
     for (size_t i = 0u; i < points.size(); ++i)
     {
       if (std::abs(unitPlane.point_distance(points[i])) > EpsPoint)
@@ -1247,15 +1250,35 @@ std::optional<vm::plane3d> findCoplanarCurvePlane(
         return false;
       }
 
-      const bool hasSeam = i < pointSeamNormals.size() && pointSeamNormals[i].has_value();
+      const bool hasSeam =
+        i < pointSeamNormals.size() && pointSeamNormals[i].has_value()
+        && vm::length(*pointSeamNormals[i]) > EpsZero;
       if (i < pointNormals.size() && vm::length(pointNormals[i]) > EpsZero)
       {
+        anyNormalPresent = true;
         const auto ptNorm = vm::normalize(pointNormals[i]);
-        if (vm::dot(ptNorm, cNorm) <= 1.0 - EpsPoint && !hasSeam)
+        if (vm::dot(ptNorm, cNorm) > 1.0 - EpsPoint)
+        {
+          anyAligned = true;
+        }
+        else if (!hasSeam)
         {
           return false;
         }
+        else
+        {
+          const auto seamNorm = vm::normalize(*pointSeamNormals[i]);
+          if (vm::dot(seamNorm, cNorm) <= 0.45)
+          {
+            return false;
+          }
+        }
       }
+    }
+
+    if (anyNormalPresent && !anyAligned)
+    {
+      return false;
     }
     return true;
   };
@@ -1306,8 +1329,19 @@ std::optional<vm::plane3d> findCoplanarCurvePlane(
     }
   }
 
-  // 3. If >= 3 points, try plane through first non-collinear triple oriented with avg normal
-  if (points.size() >= 3u)
+  // 3. If >= 3 points and no seam points (Steps 1-2 already tested all face normals),
+  //    try plane through the best-conditioned non-collinear triple oriented with avg normal
+  bool anySeamPresent = false;
+  for (const auto& s : pointSeamNormals)
+  {
+    if (s.has_value() && vm::length(*s) > EpsZero)
+    {
+      anySeamPresent = true;
+      break;
+    }
+  }
+
+  if (points.size() >= 3u && !anySeamPresent)
   {
     auto avgNormal = vm::vec3d::zero();
     for (const auto& n : pointNormals)
@@ -1321,36 +1355,46 @@ std::optional<vm::plane3d> findCoplanarCurvePlane(
                              ? vm::normalize(avgNormal)
                              : unitOrFallback(referencePlane.normal);
 
+    double bestAlt = 1e-2;
+    std::optional<vm::plane3d> bestPlane;
     for (size_t i = 0u; i < points.size(); ++i)
     {
       for (size_t j = i + 1u; j < points.size(); ++j)
       {
         const auto e1 = points[j] - points[i];
-        if (vm::length(e1) <= EpsPoint)
+        const double len1 = vm::length(e1);
+        if (len1 <= EpsPoint)
         {
           continue;
         }
         for (size_t k = j + 1u; k < points.size(); ++k)
         {
           const auto e2 = points[k] - points[i];
+          const double len2 = vm::length(e2);
+          if (len2 <= EpsPoint)
+          {
+            continue;
+          }
           const auto cr = vm::cross(e1, e2);
           const double crLen = vm::length(cr);
-          if (crLen > 1e-4)
+          const double scaledAlt = crLen / std::max(len1, len2);
+          if (scaledAlt > bestAlt)
           {
             auto triN = cr / crLen;
             if (vm::dot(triN, orientRef) < 0.0)
             {
               triN = -triN;
             }
-            const auto candidate = vm::plane3d{points[i], triN};
-            if (isValidCommonPlane(candidate))
-            {
-              return candidate;
-            }
-            return std::nullopt;
+            bestAlt = scaledAlt;
+            bestPlane = vm::plane3d{points[i], triN};
           }
         }
       }
+    }
+
+    if (bestPlane && isValidCommonPlane(*bestPlane))
+    {
+      return *bestPlane;
     }
   }
 
@@ -1511,7 +1555,7 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     return pieces;
   }
 
-  // Collapse consecutive micro-segments while preserving start/end endpoints & loop topology
+  // Collapse consecutive coplanar micro-segments while preserving creases, endpoints & loop topology
   const double minSegmentLen = std::clamp(params.width * 0.05, 0.5, 2.0);
   auto cleanPts = std::vector<vm::vec3d>{};
   auto cleanNorms = std::vector<vm::vec3d>{};
@@ -1525,7 +1569,8 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
   {
     for (size_t i = 1u; i < dedupPts.size(); ++i)
     {
-      if (vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
+      const bool sameFace = vm::dot(cleanNorms.back(), dedupNorms[i]) > 0.999;
+      if (!sameFace || vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
       {
         cleanPts.push_back(dedupPts[i]);
         cleanNorms.push_back(dedupNorms[i]);
@@ -1533,23 +1578,33 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     }
     while (
       cleanPts.size() > 3u
+      && vm::dot(cleanNorms.back(), cleanNorms.front()) > 0.999
       && vm::distance(cleanPts.back(), cleanPts.front()) < minSegmentLen)
     {
       cleanPts.pop_back();
       cleanNorms.pop_back();
+    }
+    if (cleanPts.size() < 3u && dedupPts.size() >= 3u)
+    {
+      cleanPts = dedupPts;
+      cleanNorms = dedupNorms;
     }
   }
   else
   {
     for (size_t i = 1u; i + 1u < dedupPts.size(); ++i)
     {
-      if (vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
+      const bool sameFace = vm::dot(cleanNorms.back(), dedupNorms[i]) > 0.999;
+      if (!sameFace || vm::distance(cleanPts.back(), dedupPts[i]) >= minSegmentLen)
       {
         cleanPts.push_back(dedupPts[i]);
         cleanNorms.push_back(dedupNorms[i]);
       }
     }
-    if (cleanPts.size() >= 2u && vm::distance(cleanPts.back(), dedupPts.back()) < minSegmentLen)
+    if (
+      cleanPts.size() >= 2u
+      && vm::dot(cleanNorms.back(), dedupNorms.back()) > 0.999
+      && vm::distance(cleanPts.back(), dedupPts.back()) < minSegmentLen)
     {
       cleanPts.back() = dedupPts.back();
       cleanNorms.back() = dedupNorms.back();
@@ -1665,14 +1720,12 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
   struct RoundedJoint
   {
     bool active = false;
-    vm::vec3d innerPt;
-    vm::vec3d outerStart;
-    vm::vec3d outerEnd;
     vm::vec3d normal;
-    double theta = 0.0;
-    double turnSign = 1.0;
+    std::vector<vm::vec3d> fanVerts;
   };
   auto roundedJoints = std::vector<RoundedJoint>(m);
+  const size_t faces90 = std::max<size_t>(1u, params.facesPer90);
+  const double minFanArea2 = std::min(0.5, 0.25 * r * r);
 
   // Resolve interior joints (miter/bisect across folds and optionally fan rounded in-plane corners)
   for (size_t k = 0u; k < m; ++k)
@@ -1716,21 +1769,58 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
         const auto outerStart = pIn - (turnSign * r) * inLeft;
         const auto outerEnd = pOut - (turnSign * r) * outLeft;
 
-        inSeg.uEnd = uDesired;
-        outSeg.uStart = uDesired;
-        inSeg.halfEnd = (jointSign * r) * inLeft;
-        outSeg.halfStart = (jointSign * r) * outLeft;
+        // Validate fan polygon BEFORE shortening segments so a degenerate fan never leaves a gap
+        const auto uVec = outerStart - innerPt;
+        const double radius = vm::length(uVec);
+        const auto uDir = radius > EpsPoint ? (uVec / radius) : vm::vec3d::zero();
+        const auto vCross = vm::cross(nk, uDir);
+        const double vLen = vm::length(vCross);
+        if (radius > EpsPoint && vLen > EpsZero)
+        {
+          const auto vDir = (vCross / vLen) * turnSign;
+          const double rawFaces =
+            static_cast<double>(faces90) * (2.0 * theta / vm::Cd::pi());
+          const size_t kCount =
+            std::max<size_t>(1u, static_cast<size_t>(std::floor(rawFaces + 0.5)));
 
-        roundedJoints[k] = RoundedJoint{
-          true,
-          innerPt,
-          outerStart,
-          outerEnd,
-          nk,
-          theta,
-          turnSign,
-        };
-        continue;
+          auto fanVerts = std::vector<vm::vec3d>{};
+          fanVerts.reserve(kCount + 2u);
+          fanVerts.push_back(innerPt);
+          if (turnSign > 0.0)
+          {
+            fanVerts.push_back(outerStart);
+            for (size_t j = 1u; j < kCount; ++j)
+            {
+              const double phi =
+                theta * static_cast<double>(j) / static_cast<double>(kCount);
+              fanVerts.push_back(
+                innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
+            }
+            fanVerts.push_back(outerEnd);
+          }
+          else
+          {
+            fanVerts.push_back(outerEnd);
+            for (size_t j = kCount; j > 1u; --j)
+            {
+              const double phi =
+                theta * static_cast<double>(j - 1u) / static_cast<double>(kCount);
+              fanVerts.push_back(
+                innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
+            }
+            fanVerts.push_back(outerStart);
+          }
+
+          if (vm::length(polygonNewellNormal(fanVerts)) >= minFanArea2)
+          {
+            inSeg.uEnd = uDesired;
+            outSeg.uStart = uDesired;
+            inSeg.halfEnd = (jointSign * r) * inLeft;
+            outSeg.halfStart = (jointSign * r) * outLeft;
+            roundedJoints[k] = RoundedJoint{true, nk, std::move(fanVerts)};
+            continue;
+          }
+        }
       }
     }
 
@@ -1747,6 +1837,41 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
         const auto jointHalf = bisDir * (r / cosHalf);
         inSeg.halfEnd = jointHalf;
         outSeg.halfStart = jointHalf;
+      }
+    }
+  }
+
+  // Keep miter fallback symmetric across shared non-rounded joints so unclamping one
+  // segment does not create an asymmetric seam against its neighbor.
+  for (size_t i = 0u; i < segCount; ++i)
+  {
+    auto& seg = segs[i];
+    if (seg.length <= EpsZero || seg.uStart + seg.uEnd >= seg.length - EpsPoint)
+    {
+      continue;
+    }
+    const auto aPt = seg.a + seg.uStart * seg.t;
+    const auto bPt = seg.b - seg.uEnd * seg.t;
+    const auto quadVerts = std::vector<vm::vec3d>{
+      aPt - seg.halfStart,
+      bPt - seg.halfEnd,
+      bPt + seg.halfEnd,
+      aPt + seg.halfStart,
+    };
+    if (!isValidRibbonQuad(quadVerts))
+    {
+      seg.halfStart = seg.sideStart * r;
+      seg.halfEnd = seg.sideEnd * r;
+      if ((effectiveClosed || i > 0u) && !roundedJoints[i].active)
+      {
+        const size_t prevIdx = (i + segCount - 1u) % segCount;
+        segs[prevIdx].halfEnd = segs[prevIdx].sideEnd * r;
+      }
+      const size_t nextVert = (i + 1u) % m;
+      if ((effectiveClosed || i + 1u < segCount) && !roundedJoints[nextVert].active)
+      {
+        const size_t nextIdx = (i + 1u) % segCount;
+        segs[nextIdx].halfStart = segs[nextIdx].sideStart * r;
       }
     }
   }
@@ -1773,17 +1898,7 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     };
     if (!isValidRibbonQuad(quadVerts))
     {
-      // Miter may have folded or crossed a short segment: clamp back to un-mitered ribbon
-      quadVerts = {
-        aPt - seg.sideStart * r,
-        bPt - seg.sideEnd * r,
-        bPt + seg.sideEnd * r,
-        aPt + seg.sideStart * r,
-      };
-      if (!isValidRibbonQuad(quadVerts))
-      {
-        continue;
-      }
+      continue;
     }
 
     auto piece = CurveSurfacePiece{};
@@ -1797,71 +1912,18 @@ std::vector<CurveSurfacePiece> buildSurfaceTrackedCurveRibbon(
     pieces.push_back(std::move(piece));
   }
 
-  // Emit rounded in-plane corner fans
-  const size_t faces90 = std::max<size_t>(1u, params.facesPer90);
+  // Emit validated rounded in-plane corner fans
   for (size_t k = 0u; k < m; ++k)
   {
-    const auto& joint = roundedJoints[k];
-    if (!joint.active)
-    {
-      continue;
-    }
-
-    const auto uVec = joint.outerStart - joint.innerPt;
-    const double radius = vm::length(uVec);
-    if (radius <= EpsPoint)
-    {
-      continue;
-    }
-    const auto uDir = uVec / radius;
-    const auto vCross = vm::cross(joint.normal, uDir);
-    const double vLen = vm::length(vCross);
-    if (vLen <= EpsZero)
-    {
-      continue;
-    }
-    const auto vDir = (vCross / vLen) * joint.turnSign;
-
-    const double rawFaces =
-      static_cast<double>(faces90) * (2.0 * joint.theta / vm::Cd::pi());
-    const size_t kCount = std::max<size_t>(1u, static_cast<size_t>(std::floor(rawFaces + 0.5)));
-
-    auto fanVerts = std::vector<vm::vec3d>{};
-    fanVerts.reserve(kCount + 2u);
-    fanVerts.push_back(joint.innerPt);
-    if (joint.turnSign > 0.0)
-    {
-      fanVerts.push_back(joint.outerStart);
-      for (size_t j = 1u; j < kCount; ++j)
-      {
-        const double phi =
-          joint.theta * static_cast<double>(j) / static_cast<double>(kCount);
-        fanVerts.push_back(
-          joint.innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
-      }
-      fanVerts.push_back(joint.outerEnd);
-    }
-    else
-    {
-      fanVerts.push_back(joint.outerEnd);
-      for (size_t j = kCount; j > 1u; --j)
-      {
-        const double phi =
-          joint.theta * static_cast<double>(j - 1u) / static_cast<double>(kCount);
-        fanVerts.push_back(
-          joint.innerPt + radius * (std::cos(phi) * uDir + std::sin(phi) * vDir));
-      }
-      fanVerts.push_back(joint.outerStart);
-    }
-
-    if (vm::length(polygonNewellNormal(fanVerts)) < 0.5)
+    auto& joint = roundedJoints[k];
+    if (!joint.active || joint.fanVerts.size() < 3u)
     {
       continue;
     }
 
     auto piece = CurveSurfacePiece{};
-    piece.vertexNormals.assign(fanVerts.size(), joint.normal);
-    piece.baseVertices = std::move(fanVerts);
+    piece.vertexNormals.assign(joint.fanVerts.size(), joint.normal);
+    piece.baseVertices = std::move(joint.fanVerts);
     pieces.push_back(std::move(piece));
   }
 
@@ -1994,8 +2056,13 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
       }
     }
     const double pieceMaxExtent = vm::length(maxExtentPt - minExtentPt);
-    const double planarityTol = std::clamp(1e-3 * pieceMaxExtent, 0.05, 0.5);
-    const double minSliverAlt = std::min(0.5, 0.25 * std::abs(extrudeHeight));
+    const double planarityTol = std::min(
+      {0.02, 0.05 * std::abs(extrudeHeight), std::max(1e-3, 1e-5 * pieceMaxExtent)});
+    const double minPrismTriAlt = std::min(0.25, 0.25 * params.width);
+    const double minSliverAlt = std::min(0.25, 0.25 * std::abs(extrudeHeight));
+    const double minTetEdge = std::min(0.25, 0.5 * std::abs(extrudeHeight));
+    const double minTetVol =
+      std::min(0.125, 0.05 * std::abs(extrudeHeight) * minPrismTriAlt * minPrismTriAlt);
 
     bool canUseSingleHull =
       isPlanarConvexPolygon(piece.baseVertices, planarityTol)
@@ -2047,8 +2114,8 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
         const auto& t2 = topVertices[i2];
 
         if (
-          triangleMinAltitude3D(b0, b1, b2) < 0.5
-          || triangleMinAltitude3D(t0, t1, t2) < 0.5)
+          triangleMinAltitude3D(b0, b1, b2) < minPrismTriAlt
+          || triangleMinAltitude3D(t0, t1, t2) < minPrismTriAlt)
         {
           return false;
         }
@@ -2110,7 +2177,7 @@ CurveSurfaceBrushBuildResult buildSurfaceTrackedCurveBrushes(
             std::min(
               std::min(vm::distance(p0, p3), vm::distance(p1, p2)),
               std::min(vm::distance(p1, p3), vm::distance(p2, p3))));
-          if (vol < 0.125 || minAlt < minSliverAlt || minEdgeLen < 0.25)
+          if (vol < minTetVol || minAlt < minSliverAlt || minEdgeLen < minTetEdge)
           {
             return;
           }

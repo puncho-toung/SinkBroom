@@ -1496,7 +1496,6 @@ void BrushToolPalette::syncFromTool()
   if (m_paramStack)
   {
     m_paramStack->setCurrentIndex(static_cast<int>(slot));
-    updateParamStackPagePolicies(m_paramStack);
   }
 
   const auto& params = m_tool.extensionManager().parameters();
@@ -1752,6 +1751,20 @@ void BrushToolPalette::syncFromTool()
       const char* shapeLabel =
         m_tool.shapeKind() ? BrushShapeSpecs[brushSlot].label : "Cuboid";
       m_applyButton->setText(tr("Apply %1 to Selection").arg(tr(shapeLabel)));
+    }
+  }
+
+  if (m_paramStack)
+  {
+    updateParamStackPagePolicies(m_paramStack);
+    if (auto* dock = qobject_cast<QDockWidget*>(window());
+        dock && dock->isFloating() && dock->isVisible())
+    {
+      const auto hint = dock->sizeHint();
+      if (hint.isValid() && dock->height() > hint.height())
+      {
+        dock->resize(dock->width(), hint.height());
+      }
     }
   }
 }

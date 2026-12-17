@@ -302,6 +302,15 @@ void InputEventRecorder::recordEvent(const QMouseEvent& qEvent)
   }
   else if (type == MouseEvent::Type::Up)
   {
+    if (!m_anyMouseButtonDown && !m_nextMouseUpIsDblClick)
+    {
+      // Ignore orphan releases whose matching press was consumed by another widget
+      // (e.g. dismissing a popup or radial menu on mouse-down) so we never synthesize a
+      // phantom click at stale coordinates.
+      m_nextMouseUpIsRMB = false;
+      return;
+    }
+
     // macOS: apply Ctrl+click = right click
     if (m_nextMouseUpIsRMB)
     {

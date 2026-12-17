@@ -413,6 +413,106 @@ TEST_CASE("RadialMenuWidget")
 
     CHECK(reentrantReturned);
   }
+
+  SECTION("submenu stays open when returning to active sector or clicking it, and middle click is ignored")
+  {
+    int leafFired = 0;
+    auto sectors = std::vector<RadialMenuSector>{};
+    for (int i = 0; i < 4; ++i)
+    {
+      auto sector = RadialMenuSector{};
+      sector.label = QString{"S%1"}.arg(i);
+      if (i == 2)
+      {
+        auto act = RadialMenuAction{};
+        act.label = QStringLiteral("Item 2");
+        act.callback = [&]() { ++leafFired; };
+        sector.items.push_back(std::move(act));
+      }
+      sectors.push_back(std::move(sector));
+    }
+
+    auto menu = RadialMenuWidget{std::move(sectors), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+
+    const auto sectorLocalPos = [&](const int idx) {
+      const auto c = QPointF{menu.width() * 0.5, menu.height() * 0.5};
+      const double midR =
+        (RadialMenuWidget::InnerRadius + RadialMenuWidget::OuterRadius) * 0.5;
+      const double angle = -Pi * 0.5 + static_cast<double>(idx) * (TwoPi / 4.0);
+      return c + QPointF{std::cos(angle) * midR, std::sin(angle) * midR};
+    };
+
+    bool sameSubmenuAfterReenter = false;
+    bool sameSubmenuAfterClick = false;
+    bool stillVisibleAfterMiddleClick = false;
+
+    QTimer::singleShot(0, &menu, [&]() {
+      menu.openSubmenuForTesting(2);
+      auto* originalSubmenu = menu.activeSubmenu();
+      REQUIRE(originalSubmenu != nullptr);
+
+      // Schedule a close by hovering center, then immediately return to sector 2
+      const auto centerGlobal =
+        QPointF{menu.mapToGlobal(QPoint{menu.width() / 2, menu.height() / 2})};
+      auto moveCenter = QMouseEvent{
+        QEvent::MouseMove,
+        QPointF{0.0, 0.0},
+        centerGlobal,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(originalSubmenu, &moveCenter);
+
+      const auto s2Local = sectorLocalPos(2);
+      const auto s2Global = QPointF{menu.mapToGlobal(s2Local.toPoint())};
+      auto moveBackS2 = QMouseEvent{
+        QEvent::MouseMove,
+        QPointF{0.0, 0.0},
+        s2Global,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(originalSubmenu, &moveBackS2);
+      QApplication::processEvents();
+      sameSubmenuAfterReenter = (menu.activeSubmenu() == originalSubmenu);
+
+      // Clicking the already-open sector 2 keeps the same QMenu instance
+      auto clickS2 = QMouseEvent{
+        QEvent::MouseButtonPress,
+        QPointF{0.0, 0.0},
+        s2Global,
+        Qt::LeftButton,
+        Qt::LeftButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(originalSubmenu, &clickS2);
+      QApplication::processEvents();
+      sameSubmenuAfterClick = (menu.activeSubmenu() == originalSubmenu);
+
+      // Middle-button click outside does not dismiss
+      const auto outsideGlobal = QPointF{menu.mapToGlobal(QPoint{-40, -40})};
+      auto midClick = QMouseEvent{
+        QEvent::MouseButtonPress,
+        QPointF{-40.0, -40.0},
+        outsideGlobal,
+        Qt::MiddleButton,
+        Qt::MiddleButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(originalSubmenu, &midClick);
+      QApplication::processEvents();
+      stillVisibleAfterMiddleClick = menu.isVisible() && menu.activeSubmenu() != nullptr;
+
+      menu.dismiss();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    menu.exec(QPoint{400, 400});
+    QApplication::processEvents();
+
+    CHECK(sameSubmenuAfterReenter);
+    CHECK(sameSubmenuAfterClick);
+    CHECK(stillVisibleAfterMiddleClick);
+    CHECK(leafFired == 0);
+  }
 }
 
 } // namespace tb::ui

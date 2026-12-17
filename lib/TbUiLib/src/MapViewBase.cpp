@@ -1343,7 +1343,9 @@ void MapViewBase::moveSelectedNodesToEntity()
     return;
   }
   auto& newParent = findNewParentEntityForNodes(nodes);
-  if (!canReparentNodes(nodes, &newParent))
+  if (
+    dynamic_cast<const mdl::EntityNode*>(&newParent) == nullptr
+    || !canReparentNodes(nodes, &newParent))
   {
     return;
   }
@@ -1994,7 +1996,9 @@ struct MapViewBase::PopupMenuState
       return false;
     }
     auto& curMap = self->m_document.map();
-    if (!curMap.editorContext().selectable(*state->clickedTarget))
+    if (
+      !curMap.editorContext().canChangeSelection()
+      || !curMap.editorContext().selectable(*state->clickedTarget))
     {
       return false;
     }
@@ -2091,11 +2095,12 @@ struct MapViewBase::PopupMenuState
 
 void MapViewBase::doShowPopupMenu()
 {
-  if (m_popupMenuOpen)
+  if (m_popupMenuOpen || m_popupMenuPending)
   {
     return;
   }
 
+  m_popupMenuPending = true;
   // We process input events during paint event processing, but we cannot show a popup
   // menu during paint processing, so we enqueue an event for later.
   QMetaObject::invokeMethod(this, "showPopupMenuLater", Qt::QueuedConnection);
@@ -2135,10 +2140,10 @@ std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectors(
 
   auto& map = m_document.map();
   const auto& nodes = map.selection().nodes;
-  auto& newNodeParent = findNewParentEntityForNodes(nodes);
+  auto& newNodeParent = findNewParentEntityForNodes(nodes, &currentPickResult);
   auto* currentGroup = map.editorContext().currentGroup();
-  auto* newGroup = findNewGroupForObjects(nodes);
-  auto* mergeGroup = findGroupToMergeGroupsInto(map.selection());
+  auto* newGroup = findNewGroupForObjects(nodes, &currentPickResult);
+  auto* mergeGroup = findGroupToMergeGroupsInto(map.selection(), &currentPickResult);
 
   using namespace mdl::HitFilters;
 
@@ -2147,7 +2152,8 @@ std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectors(
   mdl::Node* clickedTarget =
     clickedGroup ? static_cast<mdl::Node*>(clickedGroup) : hitNode;
   const bool clickedSelectable =
-    clickedTarget && map.editorContext().selectable(*clickedTarget);
+    clickedTarget && map.editorContext().canChangeSelection()
+    && map.editorContext().selectable(*clickedTarget);
   const bool clickedIsBrush =
     clickedSelectable && dynamic_cast<mdl::BrushNode*>(clickedTarget) != nullptr;
   const bool clickedIsPatch =
@@ -2707,7 +2713,7 @@ std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectors(
         mergeGroup
           ? tr("Merge Groups into %1").arg(QString::fromStdString(mergeGroup->name()))
           : tr("Merge Groups");
-      mergeItem.enabled = canMergeGroups();
+      mergeItem.enabled = canMergeGroups(&currentPickResult);
       mergeItem.callback = [self, state]() {
         if (self && state && state->nodesValid && self->canMergeGroups())
         {
@@ -3014,6 +3020,7 @@ std::vector<RadialMenuSector> MapViewBase::buildRadialMenuSectors(
 
 void MapViewBase::showPopupMenuLater()
 {
+  m_popupMenuPending = false;
   if (m_popupMenuOpen)
   {
     return;
@@ -3290,11 +3297,13 @@ void MapViewBase::removeSelectedObjectsFromGroup()
   transaction.commit();
 }
 
-mdl::Node* MapViewBase::findNewGroupForObjects(const std::vector<mdl::Node*>& nodes) const
+mdl::Node* MapViewBase::findNewGroupForObjects(
+  const std::vector<mdl::Node*>& nodes, const mdl::PickResult* pickResultOverride) const
 {
   using namespace mdl::HitFilters;
 
-  const auto hits = pickResult().all(type(mdl::nodeHitType()));
+  const auto& activePickResult = pickResultOverride ? *pickResultOverride : pickResult();
+  const auto hits = activePickResult.all(type(mdl::nodeHitType()));
   if (!hits.empty())
   {
     auto* newGroup = mdl::findOutermostClosedGroup(mdl::hitToNode(hits.front()));
@@ -3321,7 +3330,7 @@ void MapViewBase::mergeSelectedGroups()
 }
 
 mdl::GroupNode* MapViewBase::findGroupToMergeGroupsInto(
-  const mdl::Selection& selection) const
+  const mdl::Selection& selection, const mdl::PickResult* pickResultOverride) const
 {
   using namespace mdl::HitFilters;
 
@@ -3330,7 +3339,8 @@ mdl::GroupNode* MapViewBase::findGroupToMergeGroupsInto(
     return nullptr;
   }
 
-  const auto hits = pickResult().all(type(mdl::nodeHitType()));
+  const auto& activePickResult = pickResultOverride ? *pickResultOverride : pickResult();
+  const auto hits = activePickResult.all(type(mdl::nodeHitType()));
   if (!hits.empty())
   {
     if (auto* mergeTarget = findOutermostClosedGroup(mdl::hitToNode(hits.front())))
@@ -3354,13 +3364,14 @@ bool MapViewBase::canReparentNode(const mdl::Node* node, const mdl::Node* newPar
 }
 
 mdl::Node& MapViewBase::findNewParentEntityForNodes(
-  const std::vector<mdl::Node*>& nodes) const
+  const std::vector<mdl::Node*>& nodes, const mdl::PickResult* pickResultOverride) const
 {
   using namespace mdl::HitFilters;
 
   const auto& map = m_document.map();
+  const auto& activePickResult = pickResultOverride ? *pickResultOverride : pickResult();
   const auto& hit =
-    pickResult().first(type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
+    activePickResult.first(type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
   if (auto* hitNode = mdl::hitToNode(hit))
   {
     if (auto* newParent = mdl::findContainingEntity(hitNode);
@@ -3457,10 +3468,10 @@ std::vector<mdl::Node*> MapViewBase::collectReparentableNodes(
          | kdl::ranges::to<std::vector>();
 }
 
-bool MapViewBase::canMergeGroups() const
+bool MapViewBase::canMergeGroups(const mdl::PickResult* pickResultOverride) const
 {
   const auto& map = m_document.map();
-  auto* mergeGroup = findGroupToMergeGroupsInto(map.selection());
+  auto* mergeGroup = findGroupToMergeGroupsInto(map.selection(), pickResultOverride);
   return mergeGroup;
 }
 

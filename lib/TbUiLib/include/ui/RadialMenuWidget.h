@@ -95,7 +95,7 @@ public:
 
   const std::vector<RadialMenuSector>& sectors() const { return m_sectors; }
   int hoveredSector() const { return m_hoveredSector; }
-  QMenu* activeSubmenu() const { return m_activeSubmenu.data(); }
+  QMenu* activeSubmenu() const;
   int activeSubmenuSector() const { return m_activeSubmenuSector; }
 
   /**

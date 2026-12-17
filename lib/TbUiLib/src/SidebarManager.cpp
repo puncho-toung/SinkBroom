@@ -211,6 +211,30 @@ void SidebarManager::redockOffScreenDocks()
   }
 }
 
+void SidebarManager::syncHiddenSizePolicies()
+{
+  for (const auto& entry : m_entries)
+  {
+    if (!entry.dock || !entry.panel)
+    {
+      continue;
+    }
+    const bool retain = !entry.dock->isHidden();
+    auto policy = entry.panel->sizePolicy();
+    if (policy.retainSizeWhenHidden() != retain)
+    {
+      policy.setRetainSizeWhenHidden(retain);
+      entry.panel->setSizePolicy(policy);
+      entry.panel->updateGeometry();
+      entry.dock->updateGeometry();
+    }
+    if (entry.dock->isHidden())
+    {
+      entry.panel->hide();
+    }
+  }
+}
+
 QDockWidget* SidebarManager::findDock(const QString& panelId) const
 {
   const auto it = std::ranges::find_if(

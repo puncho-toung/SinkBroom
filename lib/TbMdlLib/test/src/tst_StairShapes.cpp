@@ -1084,7 +1084,6 @@ TEST_CASE("StairShapes.enclosedAlien")
   for (const auto direction : Directions)
   {
     const auto axis = axisOf(direction);
-    const auto lateral = 1u - axis;
     for (const auto mode :
          {StairBuildMode::HorizontalLayers,
           StairBuildMode::VerticalColumns,
@@ -1271,6 +1270,67 @@ TEST_CASE("StairShapes.enclosedSmallBoundsDegradeGracefully")
       true});
   const auto spiralChecked = checkEnclosedStairs(spiralRes, tinyBox, 16.0, false);
   CHECK(spiralChecked.wallBrushes.empty());
+}
+
+TEST_CASE("StairShapes.enclosedSpiralNonSquareAndNonMultipleHeight")
+{
+  SECTION("non-square 256x64 enclosed spiral has zero 3D overlap and clean seams")
+  {
+    const auto wideBox = vm::bbox3d{{-128, -32, 0}, {128, 32, 128}};
+    for (const auto shape :
+         {SpiralStepShape::CircleWedges, SpiralStepShape::RotatedBlocks})
+    {
+      for (const auto mode :
+           {StairBuildMode::HorizontalLayers,
+            StairBuildMode::VerticalColumns,
+            StairBuildMode::Floating})
+      {
+        const auto res = makeSpiralStairs(
+          wideBox,
+          SpiralStairParams{
+            16.0,
+            StairPlanDirection::PosX,
+            360.0,
+            false,
+            shape,
+            0.0,
+            mode,
+            8.0,
+            true});
+        CHECK(res.dropped == 0u);
+        const auto checked = checkEnclosedStairs(
+          res, wideBox, 16.0, shape == SpiralStepShape::RotatedBlocks);
+        CHECK(!checked.wallBrushes.empty());
+      }
+    }
+  }
+
+  SECTION("multi-turn spiral with non-multiple height keeps exact doorway headroom")
+  {
+    // Height = 196 with stepHeight = 16 -> 13 steps (top step is 4u tall: [192, 196])
+    const auto oddBox = vm::bbox3d{{-64, -64, 0}, {64, 64, 196}};
+    for (const auto mode :
+         {StairBuildMode::HorizontalLayers,
+          StairBuildMode::VerticalColumns,
+          StairBuildMode::Floating})
+    {
+      const auto res = makeSpiralStairs(
+        oddBox,
+        SpiralStairParams{
+          16.0,
+          StairPlanDirection::PosX,
+          540.0,
+          false,
+          SpiralStepShape::CircleWedges,
+          0.0,
+          mode,
+          8.0,
+          true});
+      CHECK(res.dropped == 0u);
+      const auto checked = checkEnclosedStairs(res, oddBox, 16.0, false);
+      CHECK(!checked.wallBrushes.empty());
+    }
+  }
 }
 
 } // namespace tb::mdl
