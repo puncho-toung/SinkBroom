@@ -206,6 +206,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolBoxConnector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebarConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TwoPaneMapView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/UvView.cpp
@@ -431,6 +432,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolBoxConnector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebar.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebarConfig.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TwoPaneMapView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/UvView.h

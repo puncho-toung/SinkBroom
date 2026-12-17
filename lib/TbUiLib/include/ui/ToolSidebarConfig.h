@@ -1,0 +1,111 @@
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+#pragma once
+
+#include <QString>
+
+#include <cstddef>
+#include <string>
+#include <vector>
+
+namespace tb::ui
+{
+
+inline constexpr auto TextureDocSidebarEntryId = "TextureDoc";
+
+struct ToolSidebarEntryMeta
+{
+  QString id;
+  QString label;
+  QString iconFile;
+};
+
+struct ToolSidebarLayoutConfig
+{
+  std::vector<std::vector<QString>> islands;
+
+  bool operator==(const ToolSidebarLayoutConfig&) const = default;
+};
+
+/**
+ * Panel IDs that live on the top toolbar aligned over the viewport rather than in the
+ * left ToolSidebar.
+ */
+std::vector<QString> topToolbarPanelIds();
+
+/**
+ * Returns true if the given panel ID belongs on the top toolbar instead of the left
+ * ToolSidebar.
+ */
+bool isTopToolbarPanelId(const QString& panelId);
+
+/**
+ * Built-in catalog of left ToolSidebar entries (display label and icon metadata) for
+ * both the sidebar and Preferences UI customization.
+ */
+std::vector<ToolSidebarEntryMeta> defaultToolSidebarEntryCatalog();
+
+/**
+ * Default 3-island grouping for the left ToolSidebar:
+ *  - Island 0: Terrain, Prefabs, Entity Palette
+ *  - Island 1: Face Inspector, Hotspot Inspector, TextureDoc...
+ *  - Island 2: Light Editor, AAS
+ */
+ToolSidebarLayoutConfig defaultToolSidebarLayout();
+
+/**
+ * Serializes a ToolSidebarLayoutConfig to compact JSON for Preferences::ToolSidebarLayout.
+ */
+std::string serializeToolSidebarLayout(const ToolSidebarLayoutConfig& config);
+
+/**
+ * Parses compact JSON back into a ToolSidebarLayoutConfig, falling back to
+ * defaultToolSidebarLayout() if the input is empty or invalid.
+ */
+ToolSidebarLayoutConfig parseToolSidebarLayout(const std::string& raw);
+
+/**
+ * Reconciles a saved island layout against the currently registered entry IDs:
+ *  - Drops unknown/stale IDs and duplicates
+ *  - Prunes empty islands
+ *  - Appends newly registered IDs not present in `saved` to the last island
+ *    (or a new island if none exist)
+ */
+ToolSidebarLayoutConfig reconcileToolSidebarLayout(
+  const ToolSidebarLayoutConfig& saved, const std::vector<QString>& registeredIds);
+
+/**
+ * Moves `entryId` into `targetIsland` at `targetIndex`, clamping bounds and pruning any
+ * source island that becomes empty.
+ */
+ToolSidebarLayoutConfig moveToolSidebarEntry(
+  ToolSidebarLayoutConfig config,
+  const QString& entryId,
+  size_t targetIsland,
+  size_t targetIndex);
+
+/**
+ * Moves `entryId` into a brand-new island inserted at `insertIslandIndex`, pruning any
+ * source island that becomes empty.
+ */
+ToolSidebarLayoutConfig moveToolSidebarEntryToNewIsland(
+  ToolSidebarLayoutConfig config, const QString& entryId, size_t insertIslandIndex);
+
+} // namespace tb::ui

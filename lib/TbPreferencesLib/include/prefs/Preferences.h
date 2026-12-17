@@ -359,6 +359,11 @@ inline auto AasOverlayEdgeColor =
 inline auto EdgeFadeSelectedThreshold =
   Preference<int>{"render/Edge fade selected threshold", 4096};
 
+// Modular UI customization (radial menu & toolbars)
+inline auto RadialMenuConfig = Preference<std::string>{"UI/Radial menu config", ""};
+inline auto ToolSidebarLayout = Preference<std::string>{"UI/Tool sidebar layout", ""};
+inline auto ToolSidebarLocked = Preference<bool>{"UI/Tool sidebar locked", false};
+
 std::vector<Preference<Color>*> colorPreferences();
 
 std::vector<Preference<std::vector<KeySequence>>*> keyPreferences();
