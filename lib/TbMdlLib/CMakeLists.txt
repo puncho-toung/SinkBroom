@@ -154,6 +154,11 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_VisportalCurtains.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_World.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_AssetLoading.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_HotspotState.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Loading.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Persistence.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapFileSerializer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapFormat.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapHeader.cpp
