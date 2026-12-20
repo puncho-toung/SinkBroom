@@ -12,6 +12,10 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapes.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapes_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapesBuilders.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapesCurves.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ArchShapesSlicer.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Autosaver.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BasicShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BezierPatch.cpp
