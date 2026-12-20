@@ -131,6 +131,9 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_CopyPaste.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Entities.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Geometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_GeometryCsg.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_GeometryHandles.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_GeometrySafeSnap.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Groups.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_Layers.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Map_NodeLocking.cpp
