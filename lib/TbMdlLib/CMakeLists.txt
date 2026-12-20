@@ -197,6 +197,10 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotAtlasBaker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitter_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitterBrush.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitterPatch.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotFitterPoly2d.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotLibrary.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HotspotSheet.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabLibrary.cpp
