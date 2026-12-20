@@ -3,6 +3,10 @@ add_library(TbMdlLib STATIC)
 target_sources(TbMdlLib
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaEdit.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaEdit_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaEditDelete.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaEditGeometry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/AasAreaEditMerge.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasExportNumbering.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AasOverlay.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/AddRemoveNodesCommand.cpp
