@@ -118,6 +118,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LayerEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LayerListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightEditorPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LightEditorPanel_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LightEditorPanelUi.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightPresetsPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LimitedKeySequenceEdit.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapDocumentActionCache.cpp
