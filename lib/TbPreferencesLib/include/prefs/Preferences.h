@@ -361,6 +361,7 @@ inline auto EdgeFadeSelectedThreshold =
 
 // Modular UI customization (radial menu & toolbars)
 inline auto RadialMenuConfig = Preference<std::string>{"UI/Radial menu config", ""};
+inline auto TopToolbarLayout = Preference<std::string>{"UI/Top toolbar layout", ""};
 inline auto ToolSidebarLayout = Preference<std::string>{"UI/Tool sidebar layout", ""};
 inline auto ToolSidebarLocked = Preference<bool>{"UI/Tool sidebar locked", false};
 

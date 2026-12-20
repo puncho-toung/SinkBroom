@@ -40,8 +40,27 @@ struct ToolSidebarEntryMeta
 struct ToolSidebarLayoutConfig
 {
   std::vector<std::vector<QString>> islands;
+  std::vector<QString> hiddenIds = {};
 
   bool operator==(const ToolSidebarLayoutConfig&) const = default;
+};
+
+struct TopToolbarEntryMeta
+{
+  QString id;
+  QString label;
+  QString iconFile;
+  QString actionPrefPath;
+  bool visibleByDefault = true;
+  int group = 0;
+};
+
+struct TopToolbarLayoutConfig
+{
+  std::vector<QString> order;
+  std::vector<QString> hiddenIds = {};
+
+  bool operator==(const TopToolbarLayoutConfig&) const = default;
 };
 
 /**
@@ -109,6 +128,35 @@ ToolSidebarLayoutConfig moveToolSidebarEntry(
  */
 ToolSidebarLayoutConfig moveToolSidebarEntryToNewIsland(
   ToolSidebarLayoutConfig config, const QString& entryId, size_t insertIslandIndex);
+
+bool isToolSidebarEntryHidden(
+  const ToolSidebarLayoutConfig& config, const QString& entryId);
+
+ToolSidebarLayoutConfig setToolSidebarEntryHidden(
+  ToolSidebarLayoutConfig config, const QString& entryId, bool hidden);
+
+/**
+ * Built-in catalog of customizable Top Tool Toolbar items (tools and core edit actions).
+ */
+std::vector<TopToolbarEntryMeta> defaultTopToolbarCatalog();
+
+TopToolbarLayoutConfig defaultTopToolbarLayout();
+
+std::string serializeTopToolbarLayout(const TopToolbarLayoutConfig& config);
+
+TopToolbarLayoutConfig parseTopToolbarLayout(const std::string& raw);
+
+TopToolbarLayoutConfig reconcileTopToolbarLayout(
+  const TopToolbarLayoutConfig& saved, const std::vector<TopToolbarEntryMeta>& catalog);
+
+bool isTopToolbarEntryHidden(
+  const TopToolbarLayoutConfig& config, const QString& entryId);
+
+TopToolbarLayoutConfig setTopToolbarEntryHidden(
+  TopToolbarLayoutConfig config, const QString& entryId, bool hidden);
+
+TopToolbarLayoutConfig moveTopToolbarEntry(
+  TopToolbarLayoutConfig config, const QString& entryId, size_t targetIndex);
 
 /**
  * Pure calculation for the dynamic top-toolbar spacer width that aligns the viewport

@@ -152,7 +152,7 @@ private:
   void autoDetectConfiguredGameTools();
   void connectObservers();
 
-  void processGlResources();
+  void processGlResources(bool force = false);
 };
 
 } // namespace ui

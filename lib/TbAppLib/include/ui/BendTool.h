@@ -123,6 +123,7 @@ private:
   bool m_dragging = false;
   bool m_pendingVertexDrag = false;
   bool m_applyingKeyboardBend = false;
+  bool m_restorePreviewAfterMaterialChange = false;
 
   std::optional<BendHandleData> m_selectedFaceHandle;
   std::vector<vm::vec3d> m_selectedVertices;
@@ -154,7 +155,16 @@ public:
 
   bool doActivate() override;
   bool doDeactivate() override;
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+  }
 
+  const MapDocument& document() const { return m_document; }
   const mdl::Grid& grid() const;
   bool applies() const;
   bool dragging() const;
@@ -207,6 +217,13 @@ private:
   void documentWasLoaded();
   void documentDidChange();
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
+  void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
+  void nodeStateDidChange(const std::vector<mdl::Node*>& nodes);
+  void editorContextDidChange();
+  void materialCollectionsWillChange();
+  void materialCollectionsDidChange();
+  void gridDidChange();
 };
 
 } // namespace ui

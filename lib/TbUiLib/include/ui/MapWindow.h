@@ -138,6 +138,9 @@ private:
   QTimer* m_autosaveTimer = nullptr;
 
   QPointer<QToolBar> m_toolBar;
+  QPointer<QAction> m_gridChoiceAction;
+  std::vector<QPointer<QAction>> m_customTopToolbarActions;
+  std::vector<QPointer<QAction>> m_customTopToolbarSeparators;
   QPointer<ViewportAlignSpacer> m_topToolbarViewportSpacer;
   QPointer<QAction> m_topToolbarViewportSpacerAction;
   QPointer<QAction> m_topToolbarViewportSeparator;
@@ -189,8 +192,10 @@ private:
 
   QSize m_lastNormalSize;
   QSize m_dockCloseSizeCap;
+  QPointer<QDockWidget> m_dockCloseClampSource;
   bool m_pendingDockCloseClamp = false;
   bool m_clampingGeometry = false;
+  bool m_userSizingWindow = false;
   bool m_initialShowClampDone = false;
   QTimer* m_dockCloseClampTimer = nullptr;
 
@@ -291,6 +296,7 @@ public:
 public: // getters and such
   Logger& logger() const;
   QAction* findAction(const std::filesystem::path& path);
+  const SidebarManager* sidebarManager() const { return m_sidebarManager; }
 
   uint64_t beginProgress(
     const QString& label, bool determinate, std::function<void()> onCancel = {});
@@ -334,6 +340,7 @@ private: // menu bar
 
 private: // tool bar
   void createToolBar();
+  void rebuildTopToolbarCustomActions();
   void createToolSidebar();
   void updateToolBarWidgets();
   void updateDefaultToolAction();
@@ -381,8 +388,10 @@ private: // gui creation
   bool dockGroupVisible(const std::vector<QString>& panelIds) const;
 
   void connectDockGeometryGuard(QDockWidget* dock);
-  void onDockHidden();
+  void onDockHidden(QDockWidget* sourceDock = nullptr);
+  bool windowOverflowsAvailableScreen() const;
   void clampToAvailableScreenGeometry(const QSize& maxSize = {});
+  void flushPendingClipSelectionSwap();
 
 private: // notification handlers
   void connectObservers();
@@ -651,6 +660,8 @@ public:
   void toggleGeometryToolsPalette();
   bool geometryToolsPaletteVisible() const;
 
+  void toggleBrushToolPalette();
+
   /**
    * Hides the Console and Issues docks if either of them is open; otherwise brings back
    * the ones that it hid, or both, with the one that was in front in front again.
@@ -751,6 +762,7 @@ public: // the context menu of the toolbars and the docks
 
 protected: // other event handlers
   bool event(QEvent* event) override;
+  bool nativeEvent(const QByteArray& eventType, void* message, qintptr* result) override;
   void showEvent(QShowEvent* event) override;
   void resizeEvent(QResizeEvent* event) override;
   void changeEvent(QEvent* event) override;
@@ -772,6 +784,9 @@ class DebugPaletteWindow : public QDialog
 public:
   explicit DebugPaletteWindow(QWidget* parent = nullptr);
   ~DebugPaletteWindow() override;
+
+protected:
+  void keyPressEvent(QKeyEvent* event) override;
 };
 
 } // namespace ui

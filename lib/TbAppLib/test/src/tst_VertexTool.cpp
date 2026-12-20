@@ -41,6 +41,7 @@
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
 #include "ui/VertexTool.h"
+#include "ui/VertexToolController.h"
 
 #include "kd/result.h"
 
@@ -645,6 +646,22 @@ TEST_CASE("VertexTool")
         map.redoCommand();
         CHECK(notifications == 0);
         CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() == 1u);
+      }
+      SECTION("Alt+Shift+Click on a vertex handle does not throw std::bad_any_cast")
+      {
+        auto controller = VertexToolController{tool};
+        const auto handle = mdl::VertexHandle{vm::vec3d{16, 16, 16}};
+        const auto hit = mdl::Hit{
+          mdl::VertexHandle::HandleHitType, 10.0, handle.position, handle};
+        auto inputState = InputState{0.0f, 0.0f};
+        inputState.setModifierKeys(ModifierKeys::Alt | ModifierKeys::Shift);
+        inputState.mouseDown(MouseButtons::Left);
+        auto pickResult = mdl::PickResult{};
+        pickResult.addHit(hit);
+        inputState.setPickResult(std::move(pickResult));
+
+        CHECK_NOTHROW(controller.mouseClick(inputState));
+        CHECK(map.nodeHandles().selectedHandleCount<mdl::VertexHandle>() <= 1u);
       }
     }
   }

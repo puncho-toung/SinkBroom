@@ -58,11 +58,13 @@ ActionInfo::ActionInfo(
   const ActionInfoType type,
   std::filesystem::path displayPath,
   const ActionContext::Type actionContext,
-  const Preference<std::vector<KeySequence>>& keyboardShortcutPreference)
+  const Preference<std::vector<KeySequence>>& keyboardShortcutPreference,
+  const std::optional<ShortcutCategory> explicitCategory)
   : m_type{type}
   , m_displayPath{std::move(displayPath)}
   , m_actionContext{actionContext}
   , m_keyboardShortcutPreference{&keyboardShortcutPreference}
+  , m_explicitCategory{explicitCategory}
 {
 }
 
@@ -84,6 +86,11 @@ ActionContext::Type ActionInfo::actionContext() const
 const Preference<std::vector<KeySequence>>& ActionInfo::keyboardShortcutPreference() const
 {
   return *m_keyboardShortcutPreference;
+}
+
+const std::optional<ShortcutCategory>& ActionInfo::explicitCategory() const
+{
+  return m_explicitCategory;
 }
 
 std::strong_ordering ActionInfo::operator<=>(const ActionInfo& other) const

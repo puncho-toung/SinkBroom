@@ -75,6 +75,11 @@ bool Tool::ownsSelection() const
   return false;
 }
 
+ToolInteractionPolicy Tool::interactionPolicy() const
+{
+  return ToolInteractionPolicy{};
+}
+
 bool Tool::doActivate()
 {
   return true;

@@ -26,12 +26,17 @@
 #include "mdl/EditorContext.h"
 #include "mdl/EntityNode.h"
 #include "mdl/GroupNode.h"
+#include "mdl/Hit.h"
+#include "mdl/HitAdapter.h"
+#include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map.h"
 #include "mdl/Map_Selection.h"
+#include "mdl/ModelUtils.h"
 #include "mdl/Node.h"
 #include "mdl/NodeTree.h"
 #include "mdl/PatchNode.h"
+#include "mdl/PickResult.h"
 #include "mdl/Selection.h"
 #include "mdl/Transaction.h"
 #include "mdl/WorldNode.h"
@@ -67,15 +72,11 @@ constexpr size_t EvalBatchSize = 1024u;
 
 std::optional<MarqueeOp> marqueeOpFromModifiers(const ModifierKeyState modifiers)
 {
-  if ((modifiers & ModifierKeys::CtrlCmd) != 0)
-  {
-    return std::nullopt;
-  }
   if (modifiers == ModifierKeys::None)
   {
     return MarqueeOp::Replace;
   }
-  if (modifiers == ModifierKeys::Shift)
+  if (modifiers == ModifierKeys::Shift || modifiers == ModifierKeys::CtrlCmd)
   {
     return MarqueeOp::Add;
   }
@@ -150,6 +151,7 @@ private:
   vm::vec2f m_startPos;
   vm::vec2f m_currentPos;
   MarqueeOp m_op;
+  bool m_lockAdditiveOp = false;
 
   mutable ScreenMarqueeFrustum m_frustum;
   mutable mdl::NodeTree::ClassifiedCursor m_cursor;
@@ -176,20 +178,40 @@ public:
     MarqueeSelectTool& tool,
     MapDocument& document,
     const InputState& inputState,
-    const MarqueeOp op)
+    const MarqueeOp op,
+    const bool lockAdditiveOp = false)
     : m_tool{tool}
     , m_document{document}
     , m_sourceCamera{&inputState.camera()}
     , m_startPos{inputState.mouseX(), inputState.mouseY()}
     , m_currentPos{m_startPos}
     , m_op{op}
+    , m_lockAdditiveOp{lockAdditiveOp}
   {
+    const auto purgeCachedNodes = [this]() {
+      clearB9Highlights();
+      m_nonBrushHighlightNodes.clear();
+      m_cachedHighlightLines.clear();
+      m_liveNodes.clear();
+      m_pendingSet.clear();
+      m_pendingList.clear();
+      m_visitedGroups.clear();
+      m_hasLiveBounds = false;
+      m_hasPendingBounds = false;
+      m_overThreshold = false;
+      m_highlightLinesDirty = false;
+      m_cursor.finished = true;
+      m_dirty = true;
+    };
+
     m_notifierConnection += m_document.nodesWereAddedNotifier.connect(
       [this](const auto&) { m_dirty = true; });
     m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
-      [this](const auto&) { m_dirty = true; });
+      [purgeCachedNodes](const auto&) { purgeCachedNodes(); });
     m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
       [this](const auto&) { m_dirty = true; });
+    m_notifierConnection += m_document.documentWasLoadedNotifier.connect(
+      [purgeCachedNodes]() { purgeCachedNodes(); });
     m_tool.refreshViews();
   }
 
@@ -197,6 +219,10 @@ public:
 
   void modifierKeyChange(const InputState& inputState) override
   {
+    if (m_lockAdditiveOp)
+    {
+      return;
+    }
     if (const auto nextOp = marqueeOpFromModifiers(inputState.modifierKeys());
         nextOp && *nextOp != m_op)
     {
@@ -266,7 +292,7 @@ public:
       if (!toAdd.empty())
       {
         auto transaction = mdl::Transaction{map, "Add to Selection"};
-        if (map.selection().hasBrushFaces())
+        if (map.selection().hasAnyFaces())
         {
           mdl::deselectAll(map);
         }
@@ -647,9 +673,12 @@ private:
 } // namespace
 
 MarqueeSelectToolController::MarqueeSelectToolController(
-  MarqueeSelectTool& tool, MapDocument& document)
+  MarqueeSelectTool& tool,
+  MapDocument& document,
+  ToolInteractionPolicyQuery policyQuery)
   : m_tool{tool}
   , m_document{document}
+  , m_policyQuery{std::move(policyQuery)}
 {
 }
 
@@ -671,12 +700,64 @@ std::unique_ptr<GestureTracker> MarqueeSelectToolController::acceptMouseDrag(
     return nullptr;
   }
 
-  if (inputState.modifierKeysDown(ModifierKeys::CtrlCmd))
+  const auto policy = m_policyQuery
+                        ? m_policyQuery()
+                        : ToolInteractionPolicy{
+                            EmptySpaceClickPolicy::DeselectAll,
+                            EmptySpaceDragPolicy::BrushMarquee,
+                            true,
+                            false};
+
+  const auto& map = m_document.map();
+  const auto& editorContext = map.editorContext();
+
+  const bool ctrlOnly = inputState.modifierKeysPressed(ModifierKeys::CtrlCmd);
+  if (ctrlOnly)
+  {
+    // Ctrl+drag starting on a selectable node belongs to SelectionTool paint-select (or
+    // MoveObjectsTool duplicate); Ctrl+drag starting on empty space starts additive
+    // brush marquee even inside armed manipulation or creation tools.
+    using namespace mdl::HitFilters;
+    const auto isSelectableNode = [&](const mdl::Hit& hit) {
+      if (const auto* node = mdl::hitToNode(hit))
+      {
+        return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(node));
+      }
+      return false;
+    };
+    if (inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectableNode).isMatch())
+    {
+      return nullptr;
+    }
+    if (!editorContext.canChangeSelection() && !policy.blocksPlainViewportSelection)
+    {
+      return nullptr;
+    }
+    const bool lockAdditiveOp =
+      !editorContext.canChangeSelection()
+      || policy.emptyDrag == EmptySpaceDragPolicy::ToolHandled
+      || (policy.emptyClick == EmptySpaceClickPolicy::NoOpKeepArmed
+          && map.selection().hasNodes());
+    return std::make_unique<MarqueeDragTracker>(
+      m_tool, m_document, inputState, MarqueeOp::Add, lockAdditiveOp);
+  }
+
+  if (!editorContext.canChangeSelection())
   {
     return nullptr;
   }
 
-  if (!m_document.map().editorContext().canChangeSelection())
+  if (policy.emptyDrag == EmptySpaceDragPolicy::ToolHandled)
+  {
+    return nullptr;
+  }
+
+  // When a manipulation/component tool is armed and brush(es) are already selected, plain
+  // drag on empty space must NOT marquee-select other brushes (back out with Esc or use
+  // Ctrl+drag on empty space).
+  if (
+    policy.emptyClick == EmptySpaceClickPolicy::NoOpKeepArmed
+    && map.selection().hasNodes())
   {
     return nullptr;
   }

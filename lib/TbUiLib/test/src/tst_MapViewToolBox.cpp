@@ -29,6 +29,7 @@
 #include <QToolButton>
 #include <QWidget>
 
+#include "mdl/AasOverlay.h"
 #include "mdl/ArchShapes.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFaceHandle.h"
@@ -45,6 +46,7 @@
 #include "mdl/NodeHandleManager.h"
 #include "mdl/NodeHandles.h"
 #include "mdl/PickResult.h"
+#include "render/AasOverlayRenderer.h"
 #include "ui/Action.h"
 #include "ui/ActionManager.h"
 #include "ui/ActionMenu.h"
@@ -80,6 +82,7 @@
 #include "ui/SweepTool.h"
 #include "ui/ToolChain.h"
 #include "ui/ToolController.h"
+#include "ui/ToolDescriptor.h"
 #include "ui/VertexTool.h" // IWYU pragma: keep
 
 #include "kd/overload.h"
@@ -235,7 +238,8 @@ TEST_CASE("MapViewToolBox")
       toolBox.toggleTool(lightVolumeTool);
       CHECK(toolBox.moveObjectsTool().active());
       CHECK_FALSE(toolBox.extrudeTool().active());
-      CHECK_FALSE(toolBox.marqueeSelectTool().active());
+      // MarqueeSelectTool stays active for Ctrl+empty-space additive marquee (policy-gated)
+      CHECK(toolBox.marqueeSelectTool().active());
       CHECK_FALSE(toolBox.drawShapeTool().active());
 
       toolBox.toggleTool(lightVolumeTool);
@@ -436,19 +440,19 @@ TEST_CASE("MapViewToolBox")
 
     toolBox.toggleDefaultToolMode();
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
     CHECK(toolBox.drawShapeTool().active());
 
     toolBox.toggleTool(toolBox.rotateTool());
     CHECK(toolBox.rotateToolActive());
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
     CHECK_FALSE(toolBox.drawShapeTool().active());
     CHECK(toolBox.hasActiveModalTool());
 
     REQUIRE(toolBox.deactivateCurrentTool());
     CHECK_FALSE(toolBox.hasActiveModalTool());
     CHECK(toolBox.defaultToolMode() == DefaultToolMode::DrawShape);
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
     CHECK(toolBox.drawShapeTool().active());
 
     // AssembleBrushTool keeps Cuboid available inside Brush Tools
@@ -471,7 +475,7 @@ TEST_CASE("MapViewToolBox")
     auto& map = document.map();
     toolBox.toggleAssemblePatchTool();
     REQUIRE(toolBox.assemblePatchToolActive());
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
     CHECK(map.editorContext().blockSelection());
 
     toolBox.assemblePatchTool().setShapeKind(PatchShapeKind::QuadSphere);
@@ -501,13 +505,13 @@ TEST_CASE("MapViewToolBox")
 
     toolBox.toggleCurveShapeTool();
     REQUIRE(toolBox.curveShapeToolActive());
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
     CHECK_FALSE(toolBox.moveObjectsTool().active());
     CHECK_FALSE(toolBox.extrudeTool().active());
     CHECK(map.editorContext().blockSelection());
 
-    // Shows CurveShapeToolPage (neither empty page at index 0 nor resting Select page)
-    CHECK(toolPageLayout->currentIndex() != 0);
+    // Duplicate CurveShapeToolPage was removed from MapViewBar (A8): shows empty page at index 0
+    CHECK(toolPageLayout->currentIndex() == 0);
     CHECK(toolPageLayout->currentWidget() != selectPage);
 
     // Local undo/redo routing through MapViewToolBox
@@ -666,10 +670,10 @@ TEST_CASE("MapViewToolBox")
       toolBox.toggleSweepTool();
       CHECK_FALSE(toolBox.sweepToolActive());
 
-      // face selection alone does not allow toggling Sweep
+      // Sweep can arm even with only faces selected (standardized A1 arming)
       mdl::deselectAll(map);
       mdl::selectBrushFaces(map, {mdl::BrushFaceHandle{brushNode, 0}});
-      CHECK_FALSE(toolBox.canToggleSweepTool());
+      CHECK(toolBox.canToggleSweepTool());
     }
 
     SECTION("manual hinge pivot survives component commands and tracks direct vertex drag")
@@ -902,22 +906,12 @@ TEST_CASE("MapViewToolBox")
       toolBox.curveShapeTool().parameters().extrudeOrientation
       == CurveExtrudeOrientation::X);
 
-    // CurveShapeToolPage also stays synced on Extrusion orientation
-    auto* curveBarPage = qobject_cast<CurveShapeToolPage*>(toolPageLayout->currentWidget());
-    REQUIRE(curveBarPage != nullptr);
-    auto* barExtrudeCombo =
-      curveBarPage->findChild<QComboBox*>("curveExtrudeOrientationCombo");
-    REQUIRE(barExtrudeCombo != nullptr);
-    CHECK(
-      static_cast<CurveExtrudeOrientation>(barExtrudeCombo->currentData().toInt())
-      == CurveExtrudeOrientation::X);
+    // Duplicate CurveShapeToolPage was removed from MapViewBar (A8) — controls live exclusively in BrushToolPalette
+    CHECK(qobject_cast<CurveShapeToolPage*>(toolPageLayout->currentWidget()) == nullptr);
 
     toolBox.curveShapeTool().cycleExtrudeOrientation(1);
     CHECK(
       static_cast<CurveExtrudeOrientation>(extrudeCombo->currentData().toInt())
-      == CurveExtrudeOrientation::Y);
-    CHECK(
-      static_cast<CurveExtrudeOrientation>(barExtrudeCombo->currentData().toInt())
       == CurveExtrudeOrientation::Y);
 
     // Clear button clears placed points
@@ -956,6 +950,89 @@ TEST_CASE("MapViewToolBox")
         toolbarPaths, std::filesystem::path{"Menu/Edit/Tools/Curve Shape Tool"})
       == toolbarPaths.end());
     CHECK(actionManager.actionsMap().contains("Menu/Edit/Tools/Curve Shape Tool"));
+  }
+
+  SECTION("Mutual exclusion leaves zero hung armings across stacked combos and AAS pick modes")
+  {
+    auto& map = document.map();
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush}}});
+    mdl::selectNodes(map, {brush});
+
+    // Stacked (Rotate, Vertex) -> switching to unrelated tool clears entire stack
+    toolBox.toggleVertexTool();
+    toolBox.toggleRotateTool();
+    REQUIRE(toolBox.vertexToolActive());
+    REQUIRE(toolBox.rotateToolActive());
+
+    toolBox.toggleBevelTool();
+    CHECK(toolBox.bevelToolActive());
+    CHECK_FALSE(toolBox.vertexToolActive());
+    CHECK_FALSE(toolBox.rotateToolActive());
+
+    // Stacked (Scale, Vertex) -> switching to ClipTool clears entire stack
+    toolBox.toggleVertexTool();
+    toolBox.toggleScaleTool();
+    REQUIRE(toolBox.vertexToolActive());
+    REQUIRE(toolBox.scaleToolActive());
+
+    toolBox.toggleClipTool();
+    CHECK(toolBox.clipToolActive());
+    CHECK_FALSE(toolBox.vertexToolActive());
+    CHECK_FALSE(toolBox.scaleToolActive());
+
+    // Without an AAS overlay, enabling AAS pick mode must not leave a hung modal tool
+    document.setAasEdgePickMode(true);
+    CHECK_FALSE(toolBox.aasEdgePickToolActive());
+    CHECK_FALSE(document.aasEdgePickMode());
+
+    // AAS pick mode folded into ToolBox: mutually exclusive with modal tools and cleared by Esc
+    document.setAasOverlayRenderer(
+      std::make_unique<render::AasOverlayRenderer>(std::make_shared<mdl::AasOverlay>()));
+    document.setAasEdgePickMode(true);
+    CHECK(toolBox.aasEdgePickToolActive());
+    CHECK_FALSE(toolBox.clipToolActive());
+
+    document.setAasAreaPickMode(true);
+    CHECK(toolBox.aasAreaPickToolActive());
+    CHECK_FALSE(toolBox.aasEdgePickToolActive());
+    CHECK_FALSE(document.aasEdgePickMode());
+
+    toolBox.toggleAssembleBrushTool();
+    CHECK(toolBox.assembleBrushToolActive());
+    CHECK_FALSE(toolBox.aasAreaPickToolActive());
+    CHECK_FALSE(document.aasAreaPickMode());
+
+    document.setAasEdgePickMode(true);
+    REQUIRE(toolBox.aasEdgePickToolActive());
+    int aasDeactivateCount = 0;
+    auto countConn = NotifierConnection{};
+    countConn += toolBox.toolDeactivatedNotifier.connect(
+      [&](Tool& t) {
+        if (&t != &toolBox.extrudeTool() && &t != &toolBox.moveObjectsTool())
+        {
+          ++aasDeactivateCount;
+        }
+      });
+    REQUIRE(toolBox.deactivateCurrentTool());
+    CHECK(aasDeactivateCount == 1);
+    CHECK_FALSE(toolBox.aasEdgePickToolActive());
+    CHECK_FALSE(document.aasEdgePickMode());
+    CHECK_FALSE(toolBox.hasActiveModalTool());
+    document.setAasOverlayRenderer(nullptr);
+
+    // ToolDescriptor "light_volume_tool" arm activates LightVolumeTool in ToolBox
+    const auto* lightDesc = findToolDescriptor("light_volume_tool");
+    REQUIRE(lightDesc != nullptr);
+    REQUIRE(lightDesc->canActivate(toolBox));
+    lightDesc->arm(toolBox);
+    CHECK(toolBox.lightVolumeToolActive());
+    CHECK(toolBox.lightVolumeTool().mode() == LightVolumeTool::Mode::Draw);
+    lightDesc->toggle(toolBox);
+    CHECK_FALSE(toolBox.lightVolumeToolActive());
   }
 }
 

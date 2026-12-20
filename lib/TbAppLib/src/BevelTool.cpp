@@ -1056,13 +1056,7 @@ bool BevelTool::cancel()
     cancelDrag();
     return true;
   }
-  if (hasPreview() || m_previewFailed)
-  {
-    clearPreview();
-    refreshViews();
-    return true;
-  }
-  if (hasSelectedEdges())
+  if (hasPreview() || m_previewFailed || hasSelectedEdges())
   {
     clearSelection();
     return true;
@@ -1460,6 +1454,12 @@ void BevelTool::connectObservers()
     this, &BevelTool::nodesWillBeRemoved);
   m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
     this, &BevelTool::nodesDidChange);
+  m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
+    this, &BevelTool::nodeStateDidChange);
+  m_notifierConnection += m_document.nodeVisibilityDidChangeNotifier.connect(
+    this, &BevelTool::nodeStateDidChange);
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
+    this, &BevelTool::editorContextDidChange);
   m_notifierConnection += m_document.materialCollectionsWillChangeNotifier.connect(
     this, &BevelTool::materialCollectionsWillChange);
   m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect(
@@ -1522,6 +1522,30 @@ void BevelTool::nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes)
   else
   {
     clearPreview();
+    refreshViews();
+  }
+}
+
+void BevelTool::nodeStateDidChange(const std::vector<mdl::Node*>&)
+{
+  m_patchOuterEdgeCache.clear();
+  m_selectedPatchTree.reset();
+  if (!m_dragging)
+  {
+    clearPreview();
+    pruneInvalidSelections();
+    refreshViews();
+  }
+}
+
+void BevelTool::editorContextDidChange()
+{
+  m_patchOuterEdgeCache.clear();
+  m_selectedPatchTree.reset();
+  if (!m_dragging)
+  {
+    clearPreview();
+    pruneInvalidSelections();
     refreshViews();
   }
 }

@@ -62,6 +62,7 @@ struct RadialMenuSector
   QString label;
   QIcon icon;
   bool enabled = true;
+  bool hasActiveTool = false;
   std::function<void()> callback;
   std::vector<RadialMenuAction> items;
 };

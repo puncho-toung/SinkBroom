@@ -18,6 +18,7 @@
  */
 
 #include "ui/SculptPaintPalette.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QAbstractItemView>
 #include <QAbstractSpinBox>
@@ -71,48 +72,7 @@ constexpr int SizeSliderSteps = 1000;
 constexpr double SliderMinSize = 16.0;
 constexpr double SliderMaxSize = 8192.0;
 
-class SculptSpinBoxFocusFilter : public QObject
-{
-private:
-  QAbstractSpinBox& m_spinBox;
-  std::function<void()> m_returnFocus;
-
-public:
-  SculptSpinBoxFocusFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
-    : QObject{&spinBox}
-    , m_spinBox{spinBox}
-    , m_returnFocus{std::move(returnFocus)}
-  {
-    m_spinBox.setFocusPolicy(Qt::ClickFocus);
-    m_spinBox.installEventFilter(this);
-    if (auto* edit = m_spinBox.findChild<QLineEdit*>())
-    {
-      edit->installEventFilter(this);
-    }
-  }
-
-  bool eventFilter(QObject* watched, QEvent* event) override
-  {
-    if (event->type() == QEvent::KeyPress)
-    {
-      auto* keyEvent = static_cast<QKeyEvent*>(event);
-      if (keyEvent->key() == Qt::Key_Escape)
-      {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-        return true;
-      }
-    }
-    else if (watched == &m_spinBox && event->type() == QEvent::MouseButtonRelease)
-    {
-      QTimer::singleShot(0, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-    }
-    return QObject::eventFilter(watched, event);
-  }
-};
+using SculptSpinBoxFocusFilter = SpinBoxFocusReturnFilter;
 
 class ComboPopupHideFilter : public QObject
 {
@@ -426,10 +386,6 @@ void SculptPaintPalette::createGui()
     qOverload<double>(&QDoubleSpinBox::valueChanged),
     this,
     [this](const double val) { m_tool.setSize(val); });
-  connect(m_sizeSpin, &QDoubleSpinBox::editingFinished, this, [this, queueReturnFocus]() {
-    m_sizeSpin->clearFocus();
-    queueReturnFocus();
-  });
   new SculptSpinBoxFocusFilter{*m_sizeSpin, queueReturnFocus};
 
   auto* sizeRow = new QHBoxLayout{};
@@ -465,11 +421,6 @@ void SculptPaintPalette::createGui()
     qOverload<double>(&QDoubleSpinBox::valueChanged),
     this,
     [this](const double val) { m_tool.setIntensity(val); });
-  connect(
-    m_intensitySpin, &QDoubleSpinBox::editingFinished, this, [this, queueReturnFocus]() {
-      m_intensitySpin->clearFocus();
-      queueReturnFocus();
-    });
   new SculptSpinBoxFocusFilter{*m_intensitySpin, queueReturnFocus};
 
   auto* intensityRow = new QHBoxLayout{};
@@ -557,17 +508,6 @@ void SculptPaintPalette::createGui()
   gridRow->addWidget(m_snapToGridButton, 1);
   gridRow->addWidget(m_snapNowButton);
   form->addRow(tr("Grid"), gridRow);
-
-  const auto addPaletteShortcut = [this](const int key) {
-    auto* shortcut = new QShortcut{QKeySequence{key}, this};
-    shortcut->setContext(Qt::WidgetWithChildrenShortcut);
-    connect(shortcut, &QShortcut::activated, this, [this, key]() {
-      handleShortcutKey(key);
-    });
-  };
-  addPaletteShortcut(Qt::Key_BracketLeft);
-  addPaletteShortcut(Qt::Key_BracketRight);
-  addPaletteShortcut(Qt::Key_O);
 
   brushBox->setLayout(form);
 
@@ -676,11 +616,34 @@ SculptPaintDockWidget::SculptPaintDockWidget(QWidget* parent)
     | QDockWidget::DockWidgetFloatable);
 }
 
+void SculptPaintDockWidget::showManually()
+{
+  m_openedManuallyByUser = true;
+  show();
+  raise();
+}
+
+void SculptPaintDockWidget::showFromTool()
+{
+  if (!isVisible())
+  {
+    m_openedManuallyByUser = false;
+  }
+  show();
+  raise();
+}
+
 void SculptPaintDockWidget::hideFromTool()
 {
   m_suppressCloseSignal = true;
+  m_openedManuallyByUser = false;
   hide();
   m_suppressCloseSignal = false;
+}
+
+bool SculptPaintDockWidget::openedManuallyByUser() const
+{
+  return m_openedManuallyByUser;
 }
 
 void SculptPaintDockWidget::closeEvent(QCloseEvent* event)
@@ -688,23 +651,9 @@ void SculptPaintDockWidget::closeEvent(QCloseEvent* event)
   QDockWidget::closeEvent(event);
   if (!m_suppressCloseSignal)
   {
+    m_openedManuallyByUser = false;
     emit closedByUser();
   }
-}
-
-void SculptPaintDockWidget::keyPressEvent(QKeyEvent* event)
-{
-  if (event && event->modifiers() == Qt::NoModifier && widget() != nullptr)
-  {
-    if (
-      auto* palette = qobject_cast<SculptPaintPalette*>(widget());
-      palette && palette->handleShortcutKey(event->key()))
-    {
-      event->accept();
-      return;
-    }
-  }
-  QDockWidget::keyPressEvent(event);
 }
 
 } // namespace tb::ui

@@ -951,6 +951,50 @@ TEST_CASE("SelectionTool")
     CHECK_FALSE(map.selection().hasNodes());
     CHECK(map.selection().patchFaces.empty());
   }
+
+  SECTION("Empty-space click is a no-op when armed tool requests NoOpKeepArmed")
+  {
+    auto armedPolicy = ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+    auto policyTool = SelectionTool{document, [&]() { return armedPolicy; }};
+
+    const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brushNode = new mdl::BrushNode{
+      builder.createCube(32.0, "stone") | kdl::value()};
+    addNodes(map, {{&parentForNodes(map), {brushNode}}});
+    selectNodes(map, {brushNode});
+    REQUIRE(map.selection().brushes == std::vector<mdl::BrushNode*>{brushNode});
+
+    auto emptyInput = InputState{0.0f, 0.0f};
+    emptyInput.mouseDown(MouseButtons::Left);
+    emptyInput.setPickResult(mdl::PickResult{});
+    CHECK(policyTool.mouseClick(emptyInput));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushNode});
+
+    // Ctrl+drag over a brush starts paint-select even when creation tool sets blocksPlainViewportSelection
+    armedPolicy.blocksPlainViewportSelection = true;
+    map.editorContext().setBlockSelection(true);
+    auto brushInput = InputState{0.0f, 0.0f};
+    brushInput.setModifierKeys(ModifierKeys::CtrlCmd);
+    brushInput.mouseDown(MouseButtons::Left);
+    auto pr = mdl::PickResult::byDistance();
+    pr.addHit(mdl::Hit{
+      mdl::BrushNode::BrushHitType,
+      10.0,
+      brushNode->logicalBounds().center(),
+      mdl::BrushFaceHandle{brushNode, 0u}});
+    brushInput.setPickResult(std::move(pr));
+    auto dragTracker = policyTool.acceptMouseDrag(brushInput);
+    CHECK(dragTracker != nullptr);
+    if (dragTracker)
+    {
+      dragTracker->cancel();
+    }
+    map.editorContext().setBlockSelection(false);
+  }
 }
 
 } // namespace tb::ui

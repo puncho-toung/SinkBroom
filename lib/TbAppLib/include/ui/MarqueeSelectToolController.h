@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include "ui/Tool.h"
 #include "ui/ToolController.h"
 
 #include <memory>
@@ -40,9 +41,13 @@ class MarqueeSelectToolController : public ToolController
 private:
   MarqueeSelectTool& m_tool;
   MapDocument& m_document;
+  ToolInteractionPolicyQuery m_policyQuery;
 
 public:
-  MarqueeSelectToolController(MarqueeSelectTool& tool, MapDocument& document);
+  MarqueeSelectToolController(
+    MarqueeSelectTool& tool,
+    MapDocument& document,
+    ToolInteractionPolicyQuery policyQuery = {});
 
   Tool& tool() override;
   const Tool& tool() const override;

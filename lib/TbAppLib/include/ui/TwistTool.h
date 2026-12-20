@@ -116,6 +116,7 @@ private:
   bool m_centered = true;
   bool m_snapToGrid = false;
   bool m_dragging = false;
+  bool m_restorePreviewAfterMaterialChange = false;
 
   std::vector<std::pair<mdl::BrushNode*, std::vector<std::unique_ptr<mdl::BrushNode>>>>
     m_previewBrushes;
@@ -212,7 +213,13 @@ private:
   void connectObservers();
   void documentWasLoaded();
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
+  void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodeStateDidChange(const std::vector<mdl::Node*>& nodes);
+  void editorContextDidChange();
+  void materialCollectionsWillChange();
+  void materialCollectionsDidChange();
+  void gridDidChange();
 };
 
 } // namespace ui

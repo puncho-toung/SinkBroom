@@ -26,8 +26,11 @@
 #include <utility>
 
 class QCheckBox;
+class QListWidget;
+class QListWidgetItem;
 class QPushButton;
 class QTreeWidget;
+class QTreeWidgetItem;
 
 namespace tb::ui
 {
@@ -37,6 +40,7 @@ class ToolbarsCustomizationModule : public UiCustomizationModule
   Q_OBJECT
 private:
   ToolSidebarLayoutConfig m_layout;
+  TopToolbarLayoutConfig m_topToolbarLayout;
   bool m_locked = false;
   bool m_initialized = false;
   bool m_updatingControls = false;
@@ -50,6 +54,11 @@ private:
   QPushButton* m_splitNewIslandButton = nullptr;
   QPushButton* m_resetIslandsButton = nullptr;
 
+  QListWidget* m_topToolbarList = nullptr;
+  QPushButton* m_topToolbarMoveUpButton = nullptr;
+  QPushButton* m_topToolbarMoveDownButton = nullptr;
+  QPushButton* m_topToolbarResetButton = nullptr;
+
 public:
   explicit ToolbarsCustomizationModule(QWidget* parent = nullptr);
 
@@ -59,6 +68,7 @@ public:
   void resetToDefaults() override;
 
   const ToolSidebarLayoutConfig& layoutConfig() const { return m_layout; }
+  const TopToolbarLayoutConfig& topToolbarLayoutConfig() const { return m_topToolbarLayout; }
   QCheckBox* lockCheckBox() const { return m_lockCheckBox; }
   QTreeWidget* islandTree() const { return m_islandTree; }
   QPushButton* moveUpButton() const { return m_moveUpButton; }
@@ -67,6 +77,10 @@ public:
   QPushButton* moveNextIslandButton() const { return m_moveNextIslandButton; }
   QPushButton* splitNewIslandButton() const { return m_splitNewIslandButton; }
   QPushButton* resetIslandsButton() const { return m_resetIslandsButton; }
+  QListWidget* topToolbarList() const { return m_topToolbarList; }
+  QPushButton* topToolbarMoveUpButton() const { return m_topToolbarMoveUpButton; }
+  QPushButton* topToolbarMoveDownButton() const { return m_topToolbarMoveDownButton; }
+  QPushButton* topToolbarResetButton() const { return m_topToolbarResetButton; }
 
 private:
   struct SelectedEntry
@@ -78,17 +92,27 @@ private:
 
   void createGui();
   void rebuildIslandTree(const QString& selectEntryId = {});
+  void rebuildTopToolbarList(const QString& selectEntryId = {});
   std::optional<SelectedEntry> selectedEntry() const;
+  QString selectedTopToolbarEntryId() const;
   void updateButtonStates();
+  void updateTopToolbarButtonStates();
   void persistLayout();
+  void persistTopToolbarLayout();
 
   void onLockToggled(bool locked);
+  void onIslandItemChanged(QTreeWidgetItem* item, int column);
   void onMoveUp();
   void onMoveDown();
   void onMovePrevIsland();
   void onMoveNextIsland();
   void onSplitNewIsland();
   void onResetIslands();
+
+  void onTopToolbarItemChanged(QListWidgetItem* item);
+  void onTopToolbarMoveUp();
+  void onTopToolbarMoveDown();
+  void onTopToolbarReset();
 };
 
 } // namespace tb::ui

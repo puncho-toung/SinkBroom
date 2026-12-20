@@ -19,7 +19,10 @@
 
 #include "ui/MapViewToolBox.h"
 
+#include <QApplication>
+#include <QCoreApplication>
 #include <QStackedLayout>
+#include <QTimer>
 #include <QWidget>
 
 #include "mdl/EditorContext.h"
@@ -29,19 +32,18 @@
 #include "ui/AssemblePatchTool.h"
 #include "ui/BendTool.h"
 #include "ui/BevelTool.h"
+#include "ui/BooleanTool.h"
 #include "ui/ClipTool.h"
 #include "ui/ControlPointTool.h"
 #include "ui/ControlPointToolPage.h"
 #include "ui/CreateEntityTool.h"
 #include "ui/CreatePrefabTool.h"
 #include "ui/CurveShapeTool.h"
-#include "ui/CurveShapeToolPage.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/DrawShapeToolPage.h"
 #include "ui/EdgeTool.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
-#include "ui/InsetTool.h"
 #include "ui/LightVolumeTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MarqueeSelectTool.h"
@@ -58,7 +60,10 @@
 #include "ui/VertexTool.h"
 
 #include "kd/contracts.h"
+#include "kd/invoke.h"
 
+#include <algorithm>
+#include <functional>
 #include <optional>
 
 namespace tb::ui
@@ -89,6 +94,98 @@ public:
   }
 };
 
+class ModalAasEdgePickTool : public Tool
+{
+private:
+  MapDocument& m_document;
+  bool& m_syncing;
+
+public:
+  ModalAasEdgePickTool(MapDocument& document, bool& syncing)
+    : Tool{false}
+    , m_document{document}
+    , m_syncing{syncing}
+  {
+  }
+
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      false};
+  }
+
+  bool doActivate() override
+  {
+    if (!m_syncing && !m_document.aasEdgePickMode())
+    {
+      m_syncing = true;
+      const auto resetSync = kdl::invoke_later{[&]() { m_syncing = false; }};
+      m_document.setAasEdgePickMode(true);
+    }
+    return m_document.aasEdgePickMode();
+  }
+
+  bool doDeactivate() override
+  {
+    if (!m_syncing && m_document.aasEdgePickMode())
+    {
+      m_syncing = true;
+      const auto resetSync = kdl::invoke_later{[&]() { m_syncing = false; }};
+      m_document.setAasEdgePickMode(false);
+    }
+    return true;
+  }
+};
+
+class ModalAasAreaPickTool : public Tool
+{
+private:
+  MapDocument& m_document;
+  bool& m_syncing;
+
+public:
+  ModalAasAreaPickTool(MapDocument& document, bool& syncing)
+    : Tool{false}
+    , m_document{document}
+    , m_syncing{syncing}
+  {
+  }
+
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      false};
+  }
+
+  bool doActivate() override
+  {
+    if (!m_syncing && !m_document.aasAreaPickMode())
+    {
+      m_syncing = true;
+      const auto resetSync = kdl::invoke_later{[&]() { m_syncing = false; }};
+      m_document.setAasAreaPickMode(true);
+    }
+    return m_document.aasAreaPickMode();
+  }
+
+  bool doDeactivate() override
+  {
+    if (!m_syncing && m_document.aasAreaPickMode())
+    {
+      m_syncing = true;
+      const auto resetSync = kdl::invoke_later{[&]() { m_syncing = false; }};
+      m_document.setAasAreaPickMode(false);
+    }
+    return true;
+  }
+};
+
 MapViewToolBox::MapViewToolBox(MapDocument& document, QStackedLayout* bookCtrl)
   : m_document{document}
 {
@@ -98,9 +195,14 @@ MapViewToolBox::MapViewToolBox(MapDocument& document, QStackedLayout* bookCtrl)
 
 MapViewToolBox::~MapViewToolBox() = default;
 
-ClipTool& MapViewToolBox::clipTool()
+const ClipTool& MapViewToolBox::clipTool() const
 {
   return *m_clipTool;
+}
+
+ClipTool& MapViewToolBox::clipTool()
+{
+  return KDL_CONST_OVERLOAD(clipTool());
 }
 
 const AssembleBrushTool& MapViewToolBox::assembleBrushTool() const
@@ -253,14 +355,34 @@ BendTool& MapViewToolBox::bendTool()
   return KDL_CONST_OVERLOAD(bendTool());
 }
 
-const InsetTool& MapViewToolBox::insetTool() const
+const BooleanTool& MapViewToolBox::booleanSubtractTool() const
 {
-  return *m_insetTool;
+  return *m_booleanSubtractTool;
 }
 
-InsetTool& MapViewToolBox::insetTool()
+BooleanTool& MapViewToolBox::booleanSubtractTool()
 {
-  return KDL_CONST_OVERLOAD(insetTool());
+  return KDL_CONST_OVERLOAD(booleanSubtractTool());
+}
+
+const BooleanTool& MapViewToolBox::booleanUnionTool() const
+{
+  return *m_booleanUnionTool;
+}
+
+BooleanTool& MapViewToolBox::booleanUnionTool()
+{
+  return KDL_CONST_OVERLOAD(booleanUnionTool());
+}
+
+const BooleanTool& MapViewToolBox::booleanIntersectTool() const
+{
+  return *m_booleanIntersectTool;
+}
+
+BooleanTool& MapViewToolBox::booleanIntersectTool()
+{
+  return KDL_CONST_OVERLOAD(booleanIntersectTool());
 }
 
 const ModalExtrudeTool& MapViewToolBox::modalExtrudeTool() const
@@ -389,6 +511,14 @@ void MapViewToolBox::toggleAssembleBrushTool()
   }
 }
 
+void MapViewToolBox::activateAssembleBrushTool()
+{
+  if (canToggleAssembleBrushTool())
+  {
+    activateTool(assembleBrushTool());
+  }
+}
+
 bool MapViewToolBox::assembleBrushToolActive() const
 {
   return m_assembleBrushTool->active();
@@ -473,8 +603,7 @@ void MapViewToolBox::performDrawShape()
 
 bool MapViewToolBox::canToggleClipTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (clipToolActive() || map.selection().hasOnlyGeometryNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleClipTool()
@@ -511,12 +640,24 @@ void MapViewToolBox::removeLastClipPoint()
   m_clipTool->removeLastPoint();
 }
 
+void MapViewToolBox::moveClipVolume(const vm::vec3d& delta)
+{
+  contract_pre(clipToolActive());
+
+  const auto prevBrushes = m_clipTool->volumeBrushes();
+  const auto prevDecomp = m_clipTool->volumeBaseDecomposition();
+  const double prevMin = m_clipTool->volumeDepthMin();
+  const double prevMax = m_clipTool->volumeDepthMax();
+  if (m_clipTool->moveVolume(delta) && !prevBrushes.empty())
+  {
+    m_clipTool->recordVolumeStateEdit(
+      prevBrushes, prevDecomp, prevMin, prevMax, "Move Clip Volume");
+  }
+}
+
 bool MapViewToolBox::canToggleRotateTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging()
-         && (rotateToolActive() || map.selection().hasNodes()
-             || map.selection().hasBrushFaces());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleRotateTool()
@@ -556,8 +697,7 @@ void MapViewToolBox::moveRotationCenter(const vm::vec3d& delta)
 
 bool MapViewToolBox::canToggleSweepTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (sweepToolActive() || map.selection().hasOnlyBrushes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleSweepTool()
@@ -575,8 +715,7 @@ bool MapViewToolBox::sweepToolActive() const
 
 bool MapViewToolBox::canToggleScaleTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (scaleToolActive() || map.selection().hasNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleScaleTool()
@@ -594,8 +733,7 @@ bool MapViewToolBox::scaleToolActive() const
 
 bool MapViewToolBox::canToggleShearTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (shearToolActive() || map.selection().hasNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleShearTool()
@@ -613,8 +751,7 @@ bool MapViewToolBox::shearToolActive() const
 
 bool MapViewToolBox::canToggleBevelTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (bevelToolActive() || map.selection().hasOnlyGeometryNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleBevelTool()
@@ -632,8 +769,7 @@ bool MapViewToolBox::bevelToolActive() const
 
 bool MapViewToolBox::canToggleTwistTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (twistToolActive() || map.selection().hasOnlyGeometryNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleTwistTool()
@@ -658,8 +794,7 @@ void MapViewToolBox::performTwist()
 
 bool MapViewToolBox::canToggleBendTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging() && (bendToolActive() || map.selection().hasOnlyGeometryNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleBendTool()
@@ -682,39 +817,105 @@ void MapViewToolBox::moveBendHandle(const vm::vec3d& delta)
   m_bendTool->moveSelectedHandle(delta);
 }
 
-bool MapViewToolBox::canToggleInsetTool() const
+bool MapViewToolBox::canToggleBooleanSubtractTool() const
 {
   return !dragging();
 }
 
-void MapViewToolBox::toggleInsetTool()
+void MapViewToolBox::toggleBooleanSubtractTool()
 {
-  if (canToggleInsetTool())
+  if (canToggleBooleanSubtractTool())
   {
-    toggleTool(insetTool());
+    toggleTool(booleanSubtractTool());
   }
 }
 
-bool MapViewToolBox::insetToolActive() const
+bool MapViewToolBox::booleanSubtractToolActive() const
 {
-  return m_insetTool->active();
+  return m_booleanSubtractTool && m_booleanSubtractTool->active();
 }
 
-void MapViewToolBox::performInset()
+bool MapViewToolBox::canToggleBooleanUnionTool() const
 {
-  contract_pre(insetToolActive());
-
-  m_insetTool->performInset();
+  return !dragging();
 }
 
-void MapViewToolBox::moveInsetVolume(const vm::vec3d& delta)
+void MapViewToolBox::toggleBooleanUnionTool()
 {
-  contract_pre(insetToolActive());
-
-  const auto prev = m_insetTool->volumeBrush();
-  if (m_insetTool->moveVolume(delta) && prev)
+  if (canToggleBooleanUnionTool())
   {
-    m_insetTool->recordVolumeEdit(*prev, "Move Inset Volume");
+    toggleTool(booleanUnionTool());
+  }
+}
+
+bool MapViewToolBox::booleanUnionToolActive() const
+{
+  return m_booleanUnionTool && m_booleanUnionTool->active();
+}
+
+bool MapViewToolBox::canToggleBooleanIntersectTool() const
+{
+  return !dragging();
+}
+
+void MapViewToolBox::toggleBooleanIntersectTool()
+{
+  if (canToggleBooleanIntersectTool())
+  {
+    toggleTool(booleanIntersectTool());
+  }
+}
+
+bool MapViewToolBox::booleanIntersectToolActive() const
+{
+  return m_booleanIntersectTool && m_booleanIntersectTool->active();
+}
+
+BooleanTool* MapViewToolBox::activeBooleanTool()
+{
+  if (booleanSubtractToolActive())
+  {
+    return m_booleanSubtractTool.get();
+  }
+  if (booleanUnionToolActive())
+  {
+    return m_booleanUnionTool.get();
+  }
+  if (booleanIntersectToolActive())
+  {
+    return m_booleanIntersectTool.get();
+  }
+  return nullptr;
+}
+
+const BooleanTool* MapViewToolBox::activeBooleanTool() const
+{
+  if (booleanSubtractToolActive())
+  {
+    return m_booleanSubtractTool.get();
+  }
+  if (booleanUnionToolActive())
+  {
+    return m_booleanUnionTool.get();
+  }
+  if (booleanIntersectToolActive())
+  {
+    return m_booleanIntersectTool.get();
+  }
+  return nullptr;
+}
+
+bool MapViewToolBox::anyBooleanToolActive() const
+{
+  return booleanSubtractToolActive() || booleanUnionToolActive()
+         || booleanIntersectToolActive();
+}
+
+void MapViewToolBox::performBoolean()
+{
+  if (auto* tool = activeBooleanTool())
+  {
+    tool->applyToSelectionOrOverlapping();
   }
 }
 
@@ -732,9 +933,9 @@ bool MapViewToolBox::canUndoTool() const
   {
     return m_curveShapeTool->canUndo();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->canUndo();
+    return m_clipTool->canUndo();
   }
   return false;
 }
@@ -753,9 +954,9 @@ bool MapViewToolBox::canRedoTool() const
   {
     return m_curveShapeTool->canRedo();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->canRedo();
+    return m_clipTool->canRedo();
   }
   return false;
 }
@@ -774,9 +975,9 @@ const std::string* MapViewToolBox::toolUndoCommandName() const
   {
     return m_curveShapeTool->undoName();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->undoName();
+    return m_clipTool->undoName();
   }
   return nullptr;
 }
@@ -795,9 +996,9 @@ const std::string* MapViewToolBox::toolRedoCommandName() const
   {
     return m_curveShapeTool->redoName();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->redoName();
+    return m_clipTool->redoName();
   }
   return nullptr;
 }
@@ -816,9 +1017,9 @@ bool MapViewToolBox::undoTool()
   {
     return m_curveShapeTool->undo();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->undo();
+    return m_clipTool->undo();
   }
   return false;
 }
@@ -837,9 +1038,9 @@ bool MapViewToolBox::redoTool()
   {
     return m_curveShapeTool->redo();
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    return m_insetTool->redo();
+    return m_clipTool->redo();
   }
   return false;
 }
@@ -858,9 +1059,9 @@ void MapViewToolBox::clearToolRedoHistory()
   {
     m_curveShapeTool->clearRedoHistory();
   }
-  else if (insetToolActive())
+  else if (clipToolActive())
   {
-    m_insetTool->clearRedoHistory();
+    m_clipTool->clearRedoHistory();
   }
 }
 
@@ -885,7 +1086,8 @@ bool MapViewToolBox::modalExtrudeToolActive() const
 bool MapViewToolBox::anyGeometryToolActive() const
 {
   return shearToolActive() || sweepToolActive() || bevelToolActive()
-         || twistToolActive() || bendToolActive() || insetToolActive();
+         || twistToolActive() || bendToolActive() || clipToolActive()
+         || anyBooleanToolActive();
 }
 
 void MapViewToolBox::deactivateGeometryTools()
@@ -910,18 +1112,27 @@ void MapViewToolBox::deactivateGeometryTools()
   {
     toggleTool(bendTool());
   }
-  if (insetToolActive())
+  if (clipToolActive())
   {
-    toggleTool(insetTool());
+    toggleTool(clipTool());
+  }
+  if (booleanSubtractToolActive())
+  {
+    toggleTool(booleanSubtractTool());
+  }
+  if (booleanUnionToolActive())
+  {
+    toggleTool(booleanUnionTool());
+  }
+  if (booleanIntersectToolActive())
+  {
+    toggleTool(booleanIntersectTool());
   }
 }
 
 bool MapViewToolBox::canToggleAnyVertexTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging()
-         && (vertexToolActive() || edgeToolActive() || faceToolActive()
-             || map.selection().hasOnlyBrushes());
+  return !dragging();
 }
 
 bool MapViewToolBox::anyVertexToolActive() const
@@ -975,9 +1186,7 @@ bool MapViewToolBox::faceToolActive() const
 
 bool MapViewToolBox::canToggleSculptPaintTool() const
 {
-  const auto& map = m_document.map();
-  return !dragging()
-         && (sculptPaintToolActive() || map.selection().hasOnlyGeometryNodes());
+  return !dragging();
 }
 
 void MapViewToolBox::toggleSculptPaintTool()
@@ -995,12 +1204,7 @@ bool MapViewToolBox::sculptPaintToolActive() const
 
 bool MapViewToolBox::canToggleControlPointTool() const
 {
-  const auto& map = m_document.map();
-  const auto& sel = map.selection();
-  const bool onlyPatchesSelected =
-    sel.hasOnlyPatches()
-    || (!sel.allPatches().empty() && sel.allBrushes().empty() && sel.entities.empty());
-  return !dragging() && (controlPointToolActive() || onlyPatchesSelected);
+  return !dragging();
 }
 
 void MapViewToolBox::toggleControlPointTool()
@@ -1021,11 +1225,22 @@ bool MapViewToolBox::lightVolumeToolActive() const
   return m_lightVolumeTool->active();
 }
 
+bool MapViewToolBox::aasEdgePickToolActive() const
+{
+  return m_aasEdgePickTool && m_aasEdgePickTool->active();
+}
+
+bool MapViewToolBox::aasAreaPickToolActive() const
+{
+  return m_aasAreaPickTool && m_aasAreaPickTool->active();
+}
+
 bool MapViewToolBox::anyModalToolActive() const
 {
   return rotateToolActive() || sweepToolActive() || scaleToolActive() || shearToolActive()
          || bevelToolActive() || twistToolActive() || bendToolActive()
-         || insetToolActive() || modalExtrudeToolActive() || anyNodeHandleToolActive();
+         || anyBooleanToolActive() || modalExtrudeToolActive()
+         || anyNodeHandleToolActive();
 }
 
 void MapViewToolBox::moveNodeHandles(const vm::vec3d& delta)
@@ -1058,10 +1273,23 @@ bool MapViewToolBox::cancel(ToolChain& chain)
     return true;
   }
 
-  if (rotateToolActive() && anyVertexToolActive())
+  if (anyVertexToolActive())
   {
-    toggleTool(rotateTool());
-    return true;
+    if (rotateToolActive())
+    {
+      deactivateTool(rotateTool());
+      return true;
+    }
+    if (scaleToolActive())
+    {
+      deactivateTool(scaleTool());
+      return true;
+    }
+    if (shearToolActive())
+    {
+      deactivateTool(shearTool());
+      return true;
+    }
   }
 
   return ToolBox::cancel(chain);
@@ -1069,13 +1297,43 @@ bool MapViewToolBox::cancel(ToolChain& chain)
 
 bool MapViewToolBox::deactivateCurrentTool()
 {
-  if (rotateToolActive() && anyVertexToolActive())
+  if (anyVertexToolActive())
   {
-    toggleTool(rotateTool());
-    return true;
+    if (rotateToolActive())
+    {
+      deactivateTool(rotateTool());
+      return true;
+    }
+    if (scaleToolActive())
+    {
+      deactivateTool(scaleTool());
+      return true;
+    }
+    if (shearToolActive())
+    {
+      deactivateTool(shearTool());
+      return true;
+    }
   }
 
   return ToolBox::deactivateCurrentTool();
+}
+
+ToolInteractionPolicy MapViewToolBox::activeInteractionPolicy() const
+{
+  if (hasActiveModalTool())
+  {
+    return ToolBox::activeInteractionPolicy();
+  }
+  if (m_defaultToolMode == DefaultToolMode::DrawShape && m_drawShapeTool)
+  {
+    return m_drawShapeTool->interactionPolicy();
+  }
+  return ToolInteractionPolicy{
+    EmptySpaceClickPolicy::DeselectAll,
+    EmptySpaceDragPolicy::BrushMarquee,
+    true,
+    false};
 }
 
 bool MapViewToolBox::nudgeLightVolumeElement(const vm::vec3d& delta)
@@ -1088,6 +1346,14 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_bookCtrl = bookCtrl;
 
   m_clipTool = std::make_unique<ClipTool>(m_document);
+  m_clipTool->setDeferredCallbackScheduler(
+    [](const int delayMs, std::function<void()> cb) {
+      if (auto* app = QCoreApplication::instance())
+      {
+        const int effectiveMs = std::max(delayMs, QApplication::doubleClickInterval());
+        QTimer::singleShot(effectiveMs, app, [fn = std::move(cb)]() { fn(); });
+      }
+    });
   m_assembleBrushTool = std::make_unique<AssembleBrushTool>(m_document);
   m_assemblePatchTool = std::make_unique<AssemblePatchTool>(m_document);
   m_curveShapeTool = std::make_unique<CurveShapeTool>(m_document);
@@ -1099,12 +1365,23 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_rotateTool = std::make_unique<RotateTool>(m_document);
   m_sweepTool = std::make_unique<SweepTool>(m_document);
   m_scaleTool = std::make_unique<ScaleTool>(m_document);
+  m_scaleTool->setRequireProximityForBackSidePick(true);
   m_shearTool = std::make_unique<ShearTool>(m_document);
+  m_shearTool->setRequireProximityForBackSidePick(true);
   m_bevelTool = std::make_unique<BevelTool>(m_document);
   m_twistTool = std::make_unique<TwistTool>(m_document);
   m_bendTool = std::make_unique<BendTool>(m_document);
-  m_insetTool = std::make_unique<InsetTool>(m_document);
+  m_booleanSubtractTool =
+    std::make_unique<BooleanTool>(m_document, mdl::BrushBooleanOp::Subtract);
+  m_booleanUnionTool =
+    std::make_unique<BooleanTool>(m_document, mdl::BrushBooleanOp::Union);
+  m_booleanIntersectTool =
+    std::make_unique<BooleanTool>(m_document, mdl::BrushBooleanOp::Intersect);
   m_modalExtrudeTool = std::make_unique<ModalExtrudeTool>(*m_extrudeTool);
+  m_aasEdgePickTool =
+    std::make_unique<ModalAasEdgePickTool>(m_document, m_syncingAasPickMode);
+  m_aasAreaPickTool =
+    std::make_unique<ModalAasAreaPickTool>(m_document, m_syncingAasPickMode);
   m_vertexTool = std::make_unique<VertexTool>(m_document);
   m_edgeTool = std::make_unique<EdgeTool>(m_document);
   m_faceTool = std::make_unique<FaceTool>(m_document);
@@ -1113,7 +1390,7 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   m_lightVolumeTool = std::make_unique<LightVolumeTool>(m_document);
   m_marqueeSelectTool = std::make_unique<MarqueeSelectTool>(m_document);
 
-  // the light volume tool is in both groups: the first lacks the vertex tool
+  // the light volume tool and AAS pick tools are in both groups: the first lacks the vertex tool
   addExclusiveToolGroup(
     assembleBrushTool(),
     assemblePatchTool(),
@@ -1125,12 +1402,16 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     bevelTool(),
     twistTool(),
     bendTool(),
-    insetTool(),
+    booleanSubtractTool(),
+    booleanUnionTool(),
+    booleanIntersectTool(),
     modalExtrudeTool(),
     controlPointTool(),
     sculptPaintTool(),
     clipTool(),
-    lightVolumeTool());
+    lightVolumeTool(),
+    *m_aasEdgePickTool,
+    *m_aasAreaPickTool);
 
   addExclusiveToolGroup(
     assembleBrushTool(),
@@ -1140,7 +1421,9 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     bevelTool(),
     twistTool(),
     bendTool(),
-    insetTool(),
+    booleanSubtractTool(),
+    booleanUnionTool(),
+    booleanIntersectTool(),
     modalExtrudeTool(),
     vertexTool(),
     edgeTool(),
@@ -1148,7 +1431,9 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
     sculptPaintTool(),
     controlPointTool(),
     clipTool(),
-    lightVolumeTool());
+    lightVolumeTool(),
+    *m_aasEdgePickTool,
+    *m_aasAreaPickTool);
 
   addExclusiveToolGroup(scaleTool(), shearTool(), edgeTool(), faceTool());
 
@@ -1168,7 +1453,12 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   suppressWhileActive(bevelTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(twistTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(bendTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
-  suppressWhileActive(insetTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    booleanSubtractTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    booleanUnionTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    booleanIntersectTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(modalExtrudeTool(), moveObjectsTool(), lightVolumeHandles);
   suppressWhileActive(
     sculptPaintTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
@@ -1179,6 +1469,10 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   suppressWhileActive(
     controlPointTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   suppressWhileActive(clipTool(), moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    *m_aasEdgePickTool, moveObjectsTool(), extrudeTool(), lightVolumeHandles);
+  suppressWhileActive(
+    *m_aasAreaPickTool, moveObjectsTool(), extrudeTool(), lightVolumeHandles);
   // the move tool and the handles stay: a drag that starts on the light's own box moves
   // the light
   suppressWhileActive(lightVolumeTool(), extrudeTool());
@@ -1191,8 +1485,12 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
   addTool(bevelTool());
   addTool(twistTool());
   addTool(bendTool());
-  addTool(insetTool());
+  addTool(booleanSubtractTool());
+  addTool(booleanUnionTool());
+  addTool(booleanIntersectTool());
   addTool(modalExtrudeTool());
+  addTool(*m_aasEdgePickTool);
+  addTool(*m_aasAreaPickTool);
   addTool(extrudeTool());
   addTool(assembleBrushTool());
   addTool(assemblePatchTool());
@@ -1213,9 +1511,6 @@ void MapViewToolBox::createTools(QStackedLayout* bookCtrl)
 
   m_emptyToolPage = new QWidget{parent};
   bookCtrl->addWidget(m_emptyToolPage);
-
-  m_curveShapeToolPage = new CurveShapeToolPage{curveShapeTool(), parent};
-  bookCtrl->addWidget(m_curveShapeToolPage);
 
   m_rotateToolPage = new RotateToolPage{m_document, rotateTool(), parent};
   bookCtrl->addWidget(m_rotateToolPage);
@@ -1252,6 +1547,40 @@ void MapViewToolBox::connectObservers()
   m_notifierConnection += lightVolumeTool().modeDidChangeNotifier.connect(
     this, &MapViewToolBox::lightVolumeToolModeDidChange);
   m_notifierConnection +=
+    m_document.aasEdgePickModeDidChangeNotifier.connect([this](const bool on) {
+      if (m_syncingAasPickMode)
+      {
+        return;
+      }
+      m_syncingAasPickMode = true;
+      const auto resetSync = kdl::invoke_later{[this]() { m_syncingAasPickMode = false; }};
+      if (on)
+      {
+        activateTool(*m_aasEdgePickTool);
+      }
+      else if (m_aasEdgePickTool->active())
+      {
+        deactivateTool(*m_aasEdgePickTool);
+      }
+    });
+  m_notifierConnection +=
+    m_document.aasAreaPickModeDidChangeNotifier.connect([this](const bool on) {
+      if (m_syncingAasPickMode)
+      {
+        return;
+      }
+      m_syncingAasPickMode = true;
+      const auto resetSync = kdl::invoke_later{[this]() { m_syncingAasPickMode = false; }};
+      if (on)
+      {
+        activateTool(*m_aasAreaPickTool);
+      }
+      else if (m_aasAreaPickTool->active())
+      {
+        deactivateTool(*m_aasAreaPickTool);
+      }
+    });
+  m_notifierConnection +=
     assembleBrushTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
   m_notifierConnection +=
     assemblePatchTool().modeDidChangeNotifier.connect([this]() { updateEditorContext(); });
@@ -1274,21 +1603,17 @@ void MapViewToolBox::connectObservers()
 
 void MapViewToolBox::updateDefaultTools()
 {
-  const bool modalSuppressed = hasActiveModalTool();
+  const bool modalSuppressed = hasActiveModalTool() || activatingTool() != nullptr;
   const bool wantSelect = !modalSuppressed && m_defaultToolMode == DefaultToolMode::Select;
   const bool wantDrawShape =
     !modalSuppressed && m_defaultToolMode == DefaultToolMode::DrawShape;
 
-  if (m_marqueeSelectTool)
+  // Keep MarqueeSelectTool active so empty-space and Ctrl+empty-space brush marquee
+  // selection works consistently across resting and armed tool states (gated by
+  // ToolInteractionPolicy in MarqueeSelectToolController).
+  if (m_marqueeSelectTool && !m_marqueeSelectTool->active())
   {
-    if (wantSelect && !m_marqueeSelectTool->active())
-    {
-      m_marqueeSelectTool->activate();
-    }
-    else if (!wantSelect && m_marqueeSelectTool->active())
-    {
-      m_marqueeSelectTool->deactivate();
-    }
+    m_marqueeSelectTool->activate();
   }
   if (m_drawShapeTool)
   {
@@ -1363,7 +1688,8 @@ void MapViewToolBox::selectionDidChange(const mdl::SelectionChange&)
 void MapViewToolBox::lightVolumeToolModeDidChange()
 {
   // the light volume tool is active only to draw (D56): when a drawn volume ends or Esc
-  // leaves draw mode, it turns off, once the drag that ended has gone
+  // leaves draw mode, it turns off once the drag has gone (queued so a synchronous
+  // Handles -> Draw re-entry keeps it active).
   if (
     lightVolumeTool().active()
     && lightVolumeTool().mode() == LightVolumeTool::Mode::Handles)
@@ -1374,7 +1700,7 @@ void MapViewToolBox::lightVolumeToolModeDidChange()
         auto& tool = lightVolumeTool();
         if (tool.active() && tool.mode() == LightVolumeTool::Mode::Handles && !dragging())
         {
-          toggleTool(tool);
+          deactivateTool(tool);
         }
       },
       Qt::QueuedConnection);
@@ -1395,16 +1721,13 @@ void MapViewToolBox::updateToolPage()
   {
     m_bookCtrl->setCurrentWidget(m_controlPointToolPage);
   }
-  else if (curveShapeToolActive())
-  {
-    m_bookCtrl->setCurrentWidget(m_curveShapeToolPage);
-  }
   else if (
-    assembleBrushToolActive() || assemblePatchToolActive() || shearToolActive()
-    || sweepToolActive() || bevelToolActive() || twistToolActive() || bendToolActive()
-    || insetToolActive() || modalExtrudeToolActive() || sculptPaintToolActive()
-    || vertexToolActive() || edgeToolActive() || faceToolActive() || clipToolActive()
-    || lightVolumeToolActive())
+    assembleBrushToolActive() || assemblePatchToolActive() || curveShapeToolActive()
+    || shearToolActive() || sweepToolActive() || bevelToolActive() || twistToolActive()
+    || bendToolActive() || anyBooleanToolActive() || modalExtrudeToolActive()
+    || sculptPaintToolActive() || vertexToolActive() || edgeToolActive()
+    || faceToolActive() || clipToolActive() || lightVolumeToolActive()
+    || aasEdgePickToolActive() || aasAreaPickToolActive())
   {
     m_bookCtrl->setCurrentWidget(m_emptyToolPage);
   }

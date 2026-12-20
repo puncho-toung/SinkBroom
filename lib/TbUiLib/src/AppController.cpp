@@ -19,6 +19,7 @@
 
 #include "ui/AppController.h"
 
+#include <QCoreApplication>
 #include <QDesktopServices>
 #include <QFileDialog>
 #include <QGuiApplication>
@@ -228,7 +229,16 @@ Result<std::unique_ptr<AppController>> AppController::create()
 
 AppController::~AppController()
 {
-  processGlResources();
+  if (m_reloadRecentDocumentsTimer)
+  {
+    m_reloadRecentDocumentsTimer->stop();
+  }
+  if (m_processResourcesTimer)
+  {
+    m_processResourcesTimer->stop();
+  }
+  QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+  processGlResources(true);
   // the documents are gone; a later AppController (tests) installs it again
   uninstallGamePatchGridProvider();
 }
@@ -479,7 +489,7 @@ void AppController::connectObservers()
     m_recentDocuments,
     &RecentDocuments::reload);
   connect(
-    m_processResourcesTimer, &QTimer::timeout, this, &AppController::processGlResources);
+    m_processResourcesTimer, &QTimer::timeout, this, [this]() { processGlResources(false); });
 
   m_notifierConnection +=
     PreferenceManager::instance().preferenceDidChangeNotifier.connect(
@@ -529,7 +539,7 @@ void AppController::connectObservers()
       });
 }
 
-void AppController::processGlResources()
+void AppController::processGlResources(const bool force)
 {
   using namespace std::chrono_literals;
 
@@ -551,9 +561,9 @@ void AppController::processGlResources()
   }
 
   // Never stall active mouse/camera drags with offscreen WGL context switches unless
-  // pending GPU frees exceed a safety threshold.
+  // forced (shutdown) or pending GPU frees exceed a safety threshold.
   if (
-    QGuiApplication::mouseButtons() != Qt::NoButton
+    !force && QGuiApplication::mouseButtons() != Qt::NoButton
     && vboManager.pendingDestroyCount() <= 256u)
   {
     return;
@@ -597,7 +607,10 @@ void AppController::processGlResources()
 
   if (needsResourceWork)
   {
-    resourceManager.process(taskRunner, processContext, 20ms);
+    resourceManager.process(
+      taskRunner,
+      processContext,
+      force ? std::nullopt : std::optional<std::chrono::milliseconds>{20ms});
   }
   vboManager.destroyPendingVbos(gl);
   fontManager.destroyPendingFonts(gl);

@@ -22,6 +22,7 @@
 #include <QKeySequence>
 
 #include "ui/ActionInfo.h"
+#include "ui/ToolDescriptor.h"
 
 #include "kd/string_format.h"
 
@@ -134,6 +135,18 @@ QString shortcutCategoryLabel(const ShortcutCategory category)
 
 ShortcutCategory classifyShortcutCategory(const ActionInfo& actionInfo)
 {
+  if (const auto explicitCategory = actionInfo.explicitCategory())
+  {
+    return *explicitCategory;
+  }
+
+  if (
+    const auto* desc =
+      findToolDescriptorByActionPath(actionInfo.keyboardShortcutPreference().path.generic_string()))
+  {
+    return desc->shortcutCategory;
+  }
+
   switch (actionInfo.type())
   {
   case ActionInfoType::Tag:

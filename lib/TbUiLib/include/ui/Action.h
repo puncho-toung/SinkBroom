@@ -23,6 +23,7 @@
 #include "base/Macros.h"
 #include "base/Preference.h"
 #include "ui/ActionContext.h"
+#include "ui/KeyboardShortcutUtils.h"
 
 #include <filesystem>
 #include <functional>
@@ -62,6 +63,7 @@ private:
 
   std::optional<std::filesystem::path> m_iconPath;
   std::optional<std::string> m_statusTip;
+  std::optional<ShortcutCategory> m_shortcutCategory;
 
   bool m_isMenuAction = false;
 
@@ -108,6 +110,9 @@ public:
   const std::optional<std::filesystem::path>& iconPath() const;
 
   const std::optional<std::string>& statusTip() const;
+
+  const std::optional<ShortcutCategory>& shortcutCategory() const;
+  void setShortcutCategory(std::optional<ShortcutCategory> category);
 
   bool isMenuAction() const;
   void setIsMenuAction(bool isMenuAction);

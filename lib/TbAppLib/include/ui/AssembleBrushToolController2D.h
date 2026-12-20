@@ -33,6 +33,7 @@ class AssembleBrushToolController2D : public ToolController
 private:
   AssembleBrushTool& m_tool;
   ScrollNotchAccumulator m_scrollAccumulator;
+  bool m_shiftHoverExtrudeEdge = false;
 
 public:
   explicit AssembleBrushToolController2D(AssembleBrushTool& tool);

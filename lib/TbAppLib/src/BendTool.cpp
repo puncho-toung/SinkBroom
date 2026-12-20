@@ -50,6 +50,7 @@
 #include "ui/MapDocument.h"
 
 #include "kd/flat_map.h"
+#include "kd/invoke.h"
 #include "kd/result.h"
 #include "kd/set_temp.h"
 
@@ -249,11 +250,6 @@ BendTool::~BendTool()
 
 bool BendTool::doActivate()
 {
-  if (!applies())
-  {
-    return false;
-  }
-
   connectObservers();
   m_dragging = false;
   m_pendingVertexDrag = false;
@@ -1098,7 +1094,8 @@ void BendTool::updateBend(const vm::vec3d& currentHandlePosition)
 
 bool BendTool::commitBend()
 {
-  m_dragging = false;
+  const auto resetDrag = kdl::invoke_later{[this]() { m_dragging = false; }};
+  m_dragging = true;
   m_pendingVertexDrag = false;
   m_keyboardSession.reset();
   if (!hasPreview())
@@ -1226,6 +1223,14 @@ bool BendTool::commitBend()
     {
       v = mdl::evaluateCantileverBendPoint(*committedSpec, v);
     }
+  }
+  else if (ok && topologyChanged)
+  {
+    m_selectedFaceHandle.reset();
+    m_selectedVertices.clear();
+    m_keyboardSession.reset();
+    m_activeSpec = std::nullopt;
+    clearPreview();
   }
 
   refreshViews();
@@ -1504,6 +1509,22 @@ void BendTool::connectObservers()
     this, &BendTool::documentDidChange);
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     this, &BendTool::selectionDidChange);
+  m_notifierConnection += m_document.nodesDidChangeNotifier.connect(
+    this, &BendTool::nodesDidChange);
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    this, &BendTool::nodesWillBeRemoved);
+  m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
+    this, &BendTool::nodeStateDidChange);
+  m_notifierConnection += m_document.nodeVisibilityDidChangeNotifier.connect(
+    this, &BendTool::nodeStateDidChange);
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
+    this, &BendTool::editorContextDidChange);
+  m_notifierConnection += m_document.materialCollectionsWillChangeNotifier.connect(
+    this, &BendTool::materialCollectionsWillChange);
+  m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect(
+    this, &BendTool::materialCollectionsDidChange);
+  m_notifierConnection +=
+    m_document.gridDidChangeNotifier.connect(this, &BendTool::gridDidChange);
 }
 
 void BendTool::documentWasLoaded()
@@ -1511,6 +1532,7 @@ void BendTool::documentWasLoaded()
   m_selectedFaceHandle.reset();
   m_selectedVertices.clear();
   m_keyboardSession.reset();
+  m_restorePreviewAfterMaterialChange = false;
   cancelBend();
 }
 
@@ -1531,6 +1553,87 @@ void BendTool::selectionDidChange(const mdl::SelectionChange&)
     m_keyboardSession.reset();
     m_activeSpec = std::nullopt;
     clearPreview();
+    refreshViews();
+  }
+}
+
+void BendTool::nodesDidChange(const std::vector<mdl::Node*>&)
+{
+  if (!m_applyingKeyboardBend && !m_dragging)
+  {
+    m_selectedFaceHandle.reset();
+    m_selectedVertices.clear();
+    m_keyboardSession.reset();
+    m_activeSpec = std::nullopt;
+    clearPreview();
+    refreshViews();
+  }
+}
+
+void BendTool::nodesWillBeRemoved(const std::vector<mdl::Node*>&)
+{
+  if (m_applyingKeyboardBend || m_dragging)
+  {
+    return;
+  }
+  m_selectedFaceHandle.reset();
+  m_selectedVertices.clear();
+  m_keyboardSession.reset();
+  cancelBend();
+}
+
+void BendTool::nodeStateDidChange(const std::vector<mdl::Node*>&)
+{
+  if (!m_applyingKeyboardBend && !m_dragging)
+  {
+    m_keyboardSession.reset();
+    if (hasPreview())
+    {
+      clearPreview();
+      m_activeSpec = std::nullopt;
+    }
+    refreshViews();
+  }
+}
+
+void BendTool::editorContextDidChange()
+{
+  if (!m_applyingKeyboardBend && !m_dragging)
+  {
+    m_keyboardSession.reset();
+    if (hasPreview())
+    {
+      clearPreview();
+      m_activeSpec = std::nullopt;
+    }
+    refreshViews();
+  }
+}
+
+void BendTool::materialCollectionsWillChange()
+{
+  m_restorePreviewAfterMaterialChange = hasPreview();
+  clearPreview();
+}
+
+void BendTool::materialCollectionsDidChange()
+{
+  if (m_restorePreviewAfterMaterialChange)
+  {
+    m_restorePreviewAfterMaterialChange = false;
+    if (m_activeSpec)
+    {
+      updatePreview();
+    }
+  }
+  refreshViews();
+}
+
+void BendTool::gridDidChange()
+{
+  if (m_snapToGrid && hasPreview() && m_activeSpec)
+  {
+    updatePreview();
     refreshViews();
   }
 }

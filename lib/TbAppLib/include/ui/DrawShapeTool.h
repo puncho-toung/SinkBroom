@@ -62,6 +62,14 @@ public:
   void logPendingExtensionWarning();
 
   std::optional<std::string> groupNameForCreatedBrushes() const;
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      false};
+  }
 
 private:
   DrawShapeToolExtensionManager m_extensionManager;

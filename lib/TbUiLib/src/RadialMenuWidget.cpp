@@ -66,9 +66,21 @@ const QString SubmenuStyleSheet = QStringLiteral(
   "  padding: 4px 2px;"
   "}"
   "QMenu::item {"
-  "  padding: 5px 22px 5px 12px;"
+  "  padding: 5px 24px 5px 28px;"
   "  border-radius: 4px;"
   "  margin: 1px 3px;"
+  "}"
+  "QMenu::icon {"
+  "  padding-left: 6px;"
+  "}"
+  "QMenu::indicator {"
+  "  width: 14px;"
+  "  height: 14px;"
+  "  margin-left: 4px;"
+  "}"
+  "QMenu::item:checked {"
+  "  background-color: rgba(62, 130, 246, 58);"
+  "  color: #ffffff;"
   "}"
   "QMenu::item:selected {"
   "  background-color: rgba(62, 130, 246, 210);"
@@ -592,6 +604,10 @@ bool RadialMenuWidget::eventFilter(QObject* watched, QEvent* event)
     {
       m_pointerMovedSinceShow = true;
     }
+    if (m_openedShifted && !m_pointerMovedSinceShow)
+    {
+      return QWidget::eventFilter(watched, event);
+    }
     if (isPointInActiveSubmenuTree(globalPos))
     {
       // Cursor entered or moved inside the active submenu: cancel any queued close.
@@ -889,15 +905,40 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       {
         fillColor = QColor{56, 124, 236, 236};
       }
+      else if (sector.hasActiveTool)
+      {
+        fillColor = QColor{38, 56, 84, 232};
+      }
       else
       {
         fillColor = QColor{30, 34, 42, 224};
       }
 
       painter.setBrush(fillColor);
-      painter.setPen(
-        QPen{QColor{96, 108, 126, isHovered ? 235 : 155}, isHovered ? 1.5 : 1.0});
+      painter.setPen(QPen{
+        sector.hasActiveTool && !isHovered
+          ? QColor{96, 158, 248, 225}
+          : QColor{96, 108, 126, isHovered ? 235 : 155},
+        (isHovered || sector.hasActiveTool) ? 1.5 : 1.0});
       painter.drawPath(path);
+
+      if (sector.hasActiveTool && sector.enabled)
+      {
+        const double accentR = InnerRadius + 4.5;
+        const auto accentRect = QRectF{
+          center.x() - accentR, center.y() - accentR, accentR * 2.0, accentR * 2.0};
+        QPainterPath accentArc;
+        const double padDeg = std::min(4.0, std::abs(sweepQtDeg) * 0.12);
+        accentArc.arcMoveTo(accentRect, startQtDeg - padDeg);
+        accentArc.arcTo(accentRect, startQtDeg - padDeg, sweepQtDeg + 2.0 * padDeg);
+        painter.setBrush(Qt::NoBrush);
+        painter.setPen(QPen{
+          isHovered ? QColor{255, 255, 255, 235} : QColor{96, 168, 255, 235},
+          2.5,
+          Qt::SolidLine,
+          Qt::RoundCap});
+        painter.drawPath(accentArc);
+      }
 
       // Label + icon positioned along the sector's midpoint radius, clipped to the wedge
       const double midRadius = (InnerRadius + OuterRadius) * 0.52;
@@ -1097,6 +1138,11 @@ void RadialMenuWidget::mouseMoveEvent(QMouseEvent* event)
   if (!m_pointerMovedSinceShow && (globalPos - m_openGlobalPos).manhattanLength() >= 3)
   {
     m_pointerMovedSinceShow = true;
+  }
+  if (m_openedShifted && !m_pointerMovedSinceShow)
+  {
+    QWidget::mouseMoveEvent(event);
+    return;
   }
 
   const auto pos = event->position();

@@ -392,6 +392,26 @@ void SweepTool::setSteps(const int steps)
   }
 }
 
+int SweepTool::elbowSegments() const
+{
+  return m_elbowSegments;
+}
+
+void SweepTool::setElbowSegments(const int segments)
+{
+  const int clamped = std::clamp(segments, MinElbowSegments, MaxElbowSegments);
+  if (m_elbowSegments != clamped)
+  {
+    m_elbowSegments = clamped;
+    if (m_dragging)
+    {
+      updatePreview();
+    }
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
 double SweepTool::arcTurnAngle() const
 {
   return m_arcTurnAngle;
@@ -635,11 +655,14 @@ std::string SweepTool::dragStatusText() const
 
 std::string SweepTool::dragParamsText() const
 {
+  const std::string elbowText =
+    m_elbowSegments <= 1 ? "Straight" : fmt::format("{}", m_elbowSegments);
   return fmt::format(
-    "Arc: {} deg  Pitch: {} deg  Steps: {}{}",
+    "Arc: {} deg  Pitch: {} deg  Steps: {}  Elbow: {}{}",
     static_cast<int>(std::lround(m_arcTurnAngle)),
     static_cast<int>(std::lround(m_pitchAngle)),
     m_steps,
+    elbowText,
     m_snapToGrid ? " [Grid]" : "");
 }
 
@@ -1206,6 +1229,7 @@ SweepTool::PreviewKey SweepTool::currentPreviewKey() const
     m_dragRollNotches,
     m_dragRollAngle,
     m_steps,
+    m_elbowSegments,
     effectiveArcTurnAngle,
     m_pitchAngle,
     m_snapToGrid,
@@ -1221,6 +1245,7 @@ bool SweepTool::previewKeysEqual(const PreviewKey& lhs, const PreviewKey& rhs)
     lhs.multiDrag != rhs.multiDrag || std::abs(lhs.across - rhs.across) > 1e-9
     || std::abs(lhs.lift - rhs.lift) > 1e-9 || lhs.rollNotches != rhs.rollNotches
     || std::abs(lhs.rollAngle - rhs.rollAngle) > 1e-9 || lhs.steps != rhs.steps
+    || lhs.elbowSegments != rhs.elbowSegments
     || std::abs(lhs.arcTurnAngle - rhs.arcTurnAngle) > 1e-9
     || std::abs(lhs.pitchAngle - rhs.pitchAngle) > 1e-9
     || lhs.snapToGrid != rhs.snapToGrid || std::abs(lhs.gridSize - rhs.gridSize) > 1e-9
@@ -1437,6 +1462,7 @@ void SweepTool::updatePreview()
         m_arcTurnAngle,
         m_pitchAngle,
         target.straightOnly,
+        m_elbowSegments,
       };
 
       auto sweepRes = mdl::sweepFaceEdges(*inputs[i], params);
@@ -1495,6 +1521,8 @@ void SweepTool::updatePreview()
     m_dragRollAngle,
     m_arcTurnAngle,
     m_pitchAngle,
+    false,
+    m_elbowSegments,
   };
 
   auto sweepRes = mdl::sweepFaceEdges(*input, params);

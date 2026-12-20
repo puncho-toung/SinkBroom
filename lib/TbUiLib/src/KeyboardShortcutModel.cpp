@@ -322,7 +322,8 @@ void KeyboardShortcutModel::initializeMenuActions()
         ActionInfoType::Menu,
         currentPath / kdl::parse_utf8_path(actionItem.action.label()),
         actionItem.action.actionContext(),
-        actionItem.action.preference());
+        actionItem.action.preference(),
+        actionItem.action.shortcutCategory());
     },
     [&](const auto& thisLambda, const Menu& menu) {
       currentPath = currentPath / menu.name;
@@ -338,7 +339,8 @@ void KeyboardShortcutModel::initializeViewActions()
       ActionInfoType::View,
       "Map View" / kdl::parse_utf8_path(action.label()),
       action.actionContext(),
-      action.preference());
+      action.preference(),
+      action.shortcutCategory());
   });
 }
 

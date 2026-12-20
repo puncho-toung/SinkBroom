@@ -208,6 +208,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TitledPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolBoxConnector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolDescriptor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolSidebarConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ToolbarsCustomizationModule.cpp
@@ -424,6 +425,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SmartPropertyEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SmartPropertyEditorManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SmartWadEditor.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SpinBoxFocusReturnFilter.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SpinControl.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Splitter.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/StandardShortcut.h
@@ -438,6 +440,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TitledPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolBox.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolBoxConnector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolDescriptor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebar.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolSidebarConfig.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ToolbarsCustomizationModule.h

@@ -53,7 +53,11 @@ TEST_CASE("ToolSidebarConfig")
       });
 
     CHECK(isTopToolbarPanelId(QStringLiteral("MapInspector")));
+#ifdef TB_ENABLE_LIT_PREVIEW
     CHECK(isTopToolbarPanelId(QStringLiteral("LitPreview")));
+#else
+    CHECK_FALSE(isTopToolbarPanelId(QStringLiteral("LitPreview")));
+#endif
     CHECK(isTopToolbarPanelId(QStringLiteral("Issues")));
     CHECK(isTopToolbarPanelId(QStringLiteral("Console")));
     CHECK_FALSE(isTopToolbarPanelId(QStringLiteral("Terrain")));
@@ -205,6 +209,50 @@ TEST_CASE("ToolSidebarConfig")
     // Zero width or empty left content -> 0
     CHECK(computeTopToolbarViewportSpacerWidth(400, 0, 250, false, 160, 4, 4) == 0);
     CHECK(computeTopToolbarViewportSpacerWidth(400, 1200, 0, false, 160, 4, 4) == 0);
+  }
+
+  SECTION("ToolSidebarLayoutConfig hiddenIds round-trip and reconciliation")
+  {
+    auto layout = defaultToolSidebarLayout();
+    CHECK_FALSE(isToolSidebarEntryHidden(layout, QStringLiteral("AAS")));
+    layout = setToolSidebarEntryHidden(std::move(layout), QStringLiteral("AAS"), true);
+    CHECK(isToolSidebarEntryHidden(layout, QStringLiteral("AAS")));
+
+    const auto json = serializeToolSidebarLayout(layout);
+    const auto parsed = parseToolSidebarLayout(json);
+    CHECK(parsed == layout);
+    CHECK(isToolSidebarEntryHidden(parsed, QStringLiteral("AAS")));
+
+    // Reconcile drops unknown hidden IDs
+    auto withStale = setToolSidebarEntryHidden(parsed, QStringLiteral("NonExistent"), true);
+    const auto reconciled = reconcileToolSidebarLayout(
+      withStale, {QStringLiteral("Terrain"), QStringLiteral("AAS")});
+    CHECK(isToolSidebarEntryHidden(reconciled, QStringLiteral("AAS")));
+    CHECK_FALSE(isToolSidebarEntryHidden(reconciled, QStringLiteral("NonExistent")));
+  }
+
+  SECTION("TopToolbarLayoutConfig defaults, serialization, reorder, and hide")
+  {
+    const auto def = defaultTopToolbarLayout();
+    CHECK_FALSE(def.order.empty());
+    CHECK_FALSE(isTopToolbarEntryHidden(def, QStringLiteral("default_tool")));
+    CHECK_FALSE(isTopToolbarEntryHidden(def, QStringLiteral("brush_tool")));
+    CHECK(isTopToolbarEntryHidden(def, QStringLiteral("sweep_tool")));
+
+    auto custom = setTopToolbarEntryHidden(def, QStringLiteral("sweep_tool"), false);
+    custom = moveTopToolbarEntry(std::move(custom), QStringLiteral("sweep_tool"), 1u);
+    CHECK(custom.order[1] == QStringLiteral("sweep_tool"));
+    CHECK_FALSE(isTopToolbarEntryHidden(custom, QStringLiteral("sweep_tool")));
+
+    const auto json = serializeTopToolbarLayout(custom);
+    CHECK(parseTopToolbarLayout(json) == custom);
+    CHECK(parseTopToolbarLayout("") == def);
+    CHECK(parseTopToolbarLayout("{bad") == def);
+
+    // Toggling a default-hidden entry ON then OFF preserves canonical equality with defaults
+    auto roundTrip = setTopToolbarEntryHidden(def, QStringLiteral("sweep_tool"), false);
+    roundTrip = setTopToolbarEntryHidden(std::move(roundTrip), QStringLiteral("sweep_tool"), true);
+    CHECK(roundTrip == def);
   }
 }
 

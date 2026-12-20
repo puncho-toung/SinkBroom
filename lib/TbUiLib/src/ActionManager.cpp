@@ -38,11 +38,12 @@
 #include "ui/AasPanel.h"
 #include "ui/ActionExecutionContext.h"
 #include "ui/AppController.h" // IWYU pragma: keep
+#include "ui/BooleanTool.h"
+#include "ui/ClipTool.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/EntityInspector.h"
 #include "ui/FaceInspector.h"
 #include "ui/GeometryToolsPalette.h"
-#include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapInspector.h"
 #include "ui/MapView.h"
@@ -244,12 +245,42 @@ void ActionManager::createViewActions()
   });
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Perform clip"},
-    "Perform Clip",
+    "Perform Clip / Inset",
     ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::ClipTool,
     KeySequence{"Return"},
     [](auto& context) { context.mapView().performClip(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().toolBox().clipToolActive();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Remove last clip point"},
+    "Remove Last Clip Point",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::ClipTool,
+#if defined(Q_OS_MACOS)
+    KeySequence{},
+#else
+    KeySequence{"Backspace"},
+#endif
+    [](auto& context) { context.mapView().removeLastClipPoint(); },
+    [](const auto& context) {
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().canRemoveLastPoint();
+    },
+  });
+  addAction(Action{
+    std::filesystem::path{"Controls/Map view/Perform boolean"},
+    "Perform Boolean",
+    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::BooleanTool,
+    KeySequence{"Return"},
+    [](auto& context) { context.mapView().performBoolean(); },
+    [](const auto& context) {
+      if (!context.hasDocument())
+      {
+        return false;
+      }
+      const auto* tool = context.mapWindow().toolBox().activeBooleanTool();
+      return tool != nullptr && tool->canApplyToSelection();
     },
   });
   addAction(Action{
@@ -260,18 +291,6 @@ void ActionManager::createViewActions()
     [](auto& context) { context.mapView().performTwist(); },
     [](const auto& context) {
       return context.hasDocument() && context.mapWindow().toolBox().twistToolActive();
-    },
-  });
-  addAction(Action{
-    std::filesystem::path{"Controls/Map view/Perform inset"},
-    "Perform Inset/Subtract",
-    ActionContext::AnyView | ActionContext::AnyOrNoSelection | ActionContext::InsetTool,
-    KeySequence{"Return"},
-    [](auto& context) { context.mapView().performInset(); },
-    [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && (context.mapWindow().toolBox().insetTool().canPerformInset()
-                 || context.mapWindow().toolBox().insetTool().canPerformAutoTrim());
     },
   });
   addAction(Action{
@@ -310,8 +329,8 @@ void ActionManager::createViewActions()
     "Move Forward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Up"},
     [](auto& context) { context.mapView().move(vm::direction::forward); },
@@ -322,8 +341,8 @@ void ActionManager::createViewActions()
     "Move Backward",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Down"},
     [](auto& context) { context.mapView().move(vm::direction::backward); },
@@ -334,8 +353,8 @@ void ActionManager::createViewActions()
     "Move Left",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Left"},
     [](auto& context) { context.mapView().move(vm::direction::left); },
@@ -346,8 +365,8 @@ void ActionManager::createViewActions()
     "Move Right",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"Right"},
     [](auto& context) { context.mapView().move(vm::direction::right); },
@@ -358,8 +377,8 @@ void ActionManager::createViewActions()
     "Move Up",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"PgUp"},
     [](auto& context) { context.mapView().move(vm::direction::up); },
@@ -370,85 +389,88 @@ void ActionManager::createViewActions()
     "Move Down",
     ActionContext::AnyView | ActionContext::NodeSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::AnyNodeHandleTool
-      | ActionContext::RotateTool | ActionContext::BendTool
-      | ActionContext::InsetTool | ActionContext::SculptPaintTool
+      | ActionContext::RotateTool | ActionContext::BendTool | ActionContext::ClipTool
+      | ActionContext::BooleanTool | ActionContext::SculptPaintTool
       | ActionContext::ModalExtrudeTool | ActionContext::NoTool,
     KeySequence{"PgDown"},
     [](auto& context) { context.mapView().move(vm::direction::down); },
     [](const auto& context) { return context.hasDocument(); },
   });
 
-  // Inset volume nudging when no map objects are selected
+  // Clip subtraction volume nudging (when ClipTool has an active 3D volume)
+  constexpr auto ClipVolumeMoveContext =
+    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::FaceSelection
+    | ActionContext::ClipTool;
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume up; Move inset volume forward"},
-    "Move Inset Volume Forward",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume up; Move clip volume forward"},
+    "Move Clip Volume Forward",
+    ClipVolumeMoveContext,
     KeySequence{"Up"},
     [](auto& context) { context.mapView().move(vm::direction::forward); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume down; Move inset volume backward"},
-    "Move Inset Volume Backward",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume down; Move clip volume backward"},
+    "Move Clip Volume Backward",
+    ClipVolumeMoveContext,
     KeySequence{"Down"},
     [](auto& context) { context.mapView().move(vm::direction::backward); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume left"},
-    "Move Inset Volume Left",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume left"},
+    "Move Clip Volume Left",
+    ClipVolumeMoveContext,
     KeySequence{"Left"},
     [](auto& context) { context.mapView().move(vm::direction::left); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume right"},
-    "Move Inset Volume Right",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume right"},
+    "Move Clip Volume Right",
+    ClipVolumeMoveContext,
     KeySequence{"Right"},
     [](auto& context) { context.mapView().move(vm::direction::right); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume backward; Move inset volume up"},
-    "Move Inset Volume Up",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume backward; Move clip volume up"},
+    "Move Clip Volume Up",
+    ClipVolumeMoveContext,
     KeySequence{"PgUp"},
     [](auto& context) { context.mapView().move(vm::direction::up); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
   addAction(Action{
-    std::filesystem::path{"Controls/Map view/Move inset volume forward; Move inset volume down"},
-    "Move Inset Volume Down",
-    ActionContext::AnyView | ActionContext::NoSelection | ActionContext::InsetTool,
+    std::filesystem::path{"Controls/Map view/Move clip volume forward; Move clip volume down"},
+    "Move Clip Volume Down",
+    ClipVolumeMoveContext,
     KeySequence{"PgDown"},
     [](auto& context) { context.mapView().move(vm::direction::down); },
     [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive()
-             && context.mapWindow().toolBox().insetTool().hasVolume()
-             && !context.mapWindow().toolBox().insetTool().dragging();
+      return context.hasDocument() && context.mapWindow().toolBox().clipToolActive()
+             && context.mapWindow().toolBox().clipTool().hasVolume()
+             && !context.mapWindow().toolBox().clipTool().dragging();
     },
   });
 
@@ -524,6 +546,7 @@ void ActionManager::createViewActions()
     "Roll Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Up"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::roll, true); },
@@ -534,6 +557,7 @@ void ActionManager::createViewActions()
     "Roll Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Down"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::roll, false); },
@@ -544,6 +568,7 @@ void ActionManager::createViewActions()
     "Yaw Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Left"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::yaw, true); },
@@ -554,6 +579,7 @@ void ActionManager::createViewActions()
     "Yaw Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+Right"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::yaw, false); },
@@ -564,6 +590,7 @@ void ActionManager::createViewActions()
     "Pitch Clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgUp"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::pitch, true); },
@@ -574,6 +601,7 @@ void ActionManager::createViewActions()
     "Pitch Counter-clockwise",
     ActionContext::AnyView | ActionContext::NodeSelection | ActionContext::FaceSelection
       | ActionContext::SelectionOwnedByTool | ActionContext::RotateTool
+      | ActionContext::ClipTool | ActionContext::BooleanTool
       | ActionContext::SculptPaintTool | ActionContext::NoTool,
     KeySequence{"Alt+PgDown"},
     [](auto& context) { context.mapView().rotate(vm::rotation_axis::pitch, false); },
@@ -584,7 +612,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Move textures up"},
     "Move Textures Up",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"Up"},
     [](auto& context) {
       context.mapView().moveUv(vm::direction::up, MapViewBase::UvActionMode::Normal);
@@ -614,7 +643,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Move textures down"},
     "Move Textures Down",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"Down"},
     [](auto& context) {
       context.mapView().moveUv(vm::direction::down, MapViewBase::UvActionMode::Normal);
@@ -644,7 +674,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Move textures left"},
     "Move Textures Left",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"Left"},
     [](auto& context) {
       context.mapView().moveUv(vm::direction::left, MapViewBase::UvActionMode::Normal);
@@ -674,7 +705,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Move textures right"},
     "Move Textures Right",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"Right"},
     [](auto& context) {
       context.mapView().moveUv(vm::direction::right, MapViewBase::UvActionMode::Normal);
@@ -704,7 +736,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Rotate textures clockwise"},
     "Rotate Textures Clockwise",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"PgUp"},
     [](auto& context) {
       context.mapView().rotateUv(true, MapViewBase::UvActionMode::Normal);
@@ -734,7 +767,8 @@ void ActionManager::createViewActions()
   addAction(Action{
     std::filesystem::path{"Controls/Map view/Rotate textures counter-clockwise"},
     "Rotate Textures Counter-clockwise",
-    ActionContext::View3D | ActionContext::FaceSelection | ActionContext::AnyOrNoTool,
+    ActionContext::View3D | ActionContext::FaceSelection
+      | (ActionContext::AnyOrNoTool & ~ActionContext::ClipTool),
     KeySequence{"PgDown"},
     [](auto& context) {
       context.mapView().rotateUv(false, MapViewBase::UvActionMode::Normal);
@@ -1222,7 +1256,7 @@ void ActionManager::createEditMenu()
       standardShortcut(StandardShortcut::Cut),
       [](auto& context) { context.mapWindow().cutSelection(); },
       [](const auto& context) {
-        return context.hasDocument() && context.mapWindow().canCopySelection();
+        return context.hasDocument() && context.mapWindow().canCutSelection();
       },
     }),
     MenuEntryType::Cut);
@@ -1764,7 +1798,7 @@ void ActionManager::createToolsMenu()
     "Brush Tool",
     ActionContext::Any,
     KeySequence{"B"},
-    [](auto& context) { context.mapWindow().toolBox().toggleAssembleBrushTool(); },
+    [](auto& context) { context.mapWindow().toggleBrushToolPalette(); },
     [](const auto& context) {
       return context.hasDocument()
              && context.mapWindow().toolBox().canToggleAssembleBrushTool();
@@ -1810,7 +1844,7 @@ void ActionManager::createToolsMenu()
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Clip Tool",
-    "Clip Tool",
+    "Clip / Inset Tool",
     ActionContext::Any,
     KeySequence{"C"},
     [](auto& context) { context.mapWindow().toolBox().toggleClipTool(); },
@@ -1821,6 +1855,54 @@ void ActionManager::createToolsMenu()
       return context.hasDocument() && context.mapWindow().toolBox().clipToolActive();
     },
     std::filesystem::path{"ClipTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Boolean Subtract Tool",
+    "Boolean Subtract Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleBooleanSubtractTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleBooleanSubtractTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().booleanSubtractToolActive();
+    },
+    std::filesystem::path{"BooleanSubtractTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Boolean Union Tool",
+    "Boolean Union Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleBooleanUnionTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleBooleanUnionTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().booleanUnionToolActive();
+    },
+    std::filesystem::path{"BooleanUnionTool.svg"},
+  }));
+  toolsMenu.addItem(addAction(Action{
+    "Menu/Edit/Tools/Boolean Intersect Tool",
+    "Boolean Intersect Tool",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().toolBox().toggleBooleanIntersectTool(); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().canToggleBooleanIntersectTool();
+    },
+    [](const auto& context) {
+      return context.hasDocument()
+             && context.mapWindow().toolBox().booleanIntersectToolActive();
+    },
+    std::filesystem::path{"BooleanIntersectTool.svg"},
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Rotate Tool",
@@ -1966,20 +2048,6 @@ void ActionManager::createToolsMenu()
       return context.hasDocument() && context.mapWindow().toolBox().bendToolActive();
     },
     std::filesystem::path{"BendTool.svg"},
-  }));
-  toolsMenu.addItem(addAction(Action{
-    "Menu/Edit/Tools/Inset Tool",
-    "Inset/Subtract Tool",
-    ActionContext::Any,
-    KeySequence{},
-    [](auto& context) { context.mapWindow().toolBox().toggleInsetTool(); },
-    [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().canToggleInsetTool();
-    },
-    [](const auto& context) {
-      return context.hasDocument() && context.mapWindow().toolBox().insetToolActive();
-    },
-    std::filesystem::path{"InsetTool.svg"},
   }));
   toolsMenu.addItem(addAction(Action{
     "Menu/Edit/Tools/Modal Face Extrude",

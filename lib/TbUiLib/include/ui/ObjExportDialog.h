@@ -48,6 +48,9 @@ public:
 
   void updateExportPath();
 
+protected:
+  void keyPressEvent(QKeyEvent* event) override;
+
 private:
   void createGui();
 };

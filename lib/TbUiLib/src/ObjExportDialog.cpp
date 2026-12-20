@@ -22,6 +22,7 @@
 
 #include <QDialogButtonBox>
 #include <QFileDialog>
+#include <QKeyEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
@@ -159,6 +160,16 @@ void ObjExportDialog::updateExportPath()
   const auto& originalPath = map.path();
   const auto objPath = kdl::path_replace_extension(originalPath, ".obj");
   m_exportPathEdit->setText(pathAsQString(objPath));
+}
+
+void ObjExportDialog::keyPressEvent(QKeyEvent* event)
+{
+  if (event && (event->key() == Qt::Key_Escape || event->matches(QKeySequence::Cancel)))
+  {
+    event->accept();
+    return;
+  }
+  QDialog::keyPressEvent(event);
 }
 
 } // namespace tb::ui

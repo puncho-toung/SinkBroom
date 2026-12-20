@@ -45,9 +45,11 @@ class SelectionTool : public ToolController, public Tool
 {
 private:
   MapDocument& m_document;
+  ToolInteractionPolicyQuery m_policyQuery;
 
 public:
-  explicit SelectionTool(MapDocument& document);
+  explicit SelectionTool(
+    MapDocument& document, ToolInteractionPolicyQuery policyQuery = {});
 
   Tool& tool() override;
   const Tool& tool() const override;

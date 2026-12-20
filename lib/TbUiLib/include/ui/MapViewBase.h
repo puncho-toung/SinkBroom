@@ -205,7 +205,7 @@ public: // move, rotate, flip actions
   void moveNodeHandles(vm::direction direction);
   void moveRotationCenter(vm::direction direction);
   void moveBendHandle(vm::direction direction);
-  void moveInsetVolume(vm::direction direction);
+  void moveClipVolume(vm::direction direction);
   void moveObjects(vm::direction direction);
   virtual vm::vec3d moveDirection(vm::direction direction) const = 0;
 
@@ -250,9 +250,10 @@ public: // tool mode actions
 
   void toggleClipSide();
   void performClip();
+  void removeLastClipPoint();
+  void performBoolean();
 
   void performTwist();
-  void performInset();
 
 public: // misc actions
   void resetCameraZoom();

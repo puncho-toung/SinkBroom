@@ -50,17 +50,19 @@
 #include "ui/AssembleBrushTool.h"
 #include "ui/AssemblePatchTool.h"
 #include "ui/BevelTool.h"
+#include "ui/BooleanTool.h"
 #include "ui/BrushToolPalette.h"
 #include "ui/CatchConfig.h"
+#include "ui/ClipTool.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/GeometryToolsPalette.h"
-#include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/PatchToolPalette.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
+#include "ui/ToolDescriptor.h"
 #include "ui/TwistTool.h"
 
 #include "kd/result.h"
@@ -115,8 +117,8 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.shearToolActive());
     CHECK(palette.currentPageIndex() == 1);
 
-    // Sweep requires only brushes selected (no patches)
-    CHECK_FALSE(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
+    // Sweep can arm with any/no selection (standardized A1 arming)
+    CHECK(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushNode});
     CHECK(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
@@ -137,13 +139,21 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.bendToolActive());
     CHECK(palette.currentPageIndex() == 5);
 
-    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
-    CHECK(toolBox.insetToolActive());
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    CHECK(toolBox.clipToolActive());
     CHECK(palette.currentPageIndex() == 6);
 
     // Toggling off restores page 0
-    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
     CHECK_FALSE(toolBox.anyGeometryToolActive());
+    CHECK(palette.currentPageIndex() == 0);
+
+    // Programmatic toggleClipTool() also opens page 6
+    toolBox.toggleClipTool();
+    CHECK(toolBox.clipToolActive());
+    CHECK(palette.currentPageIndex() == 6);
+    toolBox.toggleClipTool();
+    CHECK_FALSE(toolBox.clipToolActive());
     CHECK(palette.currentPageIndex() == 0);
   }
 
@@ -201,36 +211,40 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(modalExtrudeAction->preference().defaultValue
           == std::vector<KeySequence>{KeySequence{"Shift+Space"}});
 
-    // ActionManager includes NoSelection | InsetTool arrow nudge actions
+    // ActionManager includes AnyOrNoSelection | ClipTool arrow nudge actions
     const auto itNudge = actionManager.actionsMap().find(
-      "Controls/Map view/Move inset volume up; Move inset volume forward");
+      "Controls/Map view/Move clip volume up; Move clip volume forward");
     REQUIRE(itNudge != actionManager.actionsMap().end());
-    CHECK((itNudge->second.actionContext() & ActionContext::InsetTool) != 0);
+    CHECK((itNudge->second.actionContext() & ActionContext::ClipTool) != 0);
     CHECK((itNudge->second.actionContext() & ActionContext::NoSelection) != 0);
 
     // G shortcut lives on Geometry Tools (matching B parity), not Shear Tool
     const auto itGeom = actionManager.actionsMap().find("Menu/Edit/Tools/Geometry Tools");
     const auto itShear = actionManager.actionsMap().find("Menu/Edit/Tools/Shear Tool");
-    const auto itInset = actionManager.actionsMap().find("Menu/Edit/Tools/Inset Tool");
-    const auto itPerformInset =
-      actionManager.actionsMap().find("Controls/Map view/Perform inset");
+    const auto itClip = actionManager.actionsMap().find("Menu/Edit/Tools/Clip Tool");
+    const auto itPerformClip =
+      actionManager.actionsMap().find("Controls/Map view/Perform clip");
     REQUIRE(itGeom != actionManager.actionsMap().end());
     REQUIRE(itShear != actionManager.actionsMap().end());
-    REQUIRE(itInset != actionManager.actionsMap().end());
-    REQUIRE(itPerformInset != actionManager.actionsMap().end());
+    REQUIRE(itClip != actionManager.actionsMap().end());
+    REQUIRE(itPerformClip != actionManager.actionsMap().end());
     CHECK(
       itGeom->second.preference().defaultValue
       == std::vector<KeySequence>{KeySequence{"G"}});
     CHECK(
       itShear->second.preference().defaultValue
       == std::vector<KeySequence>{KeySequence{}});
-    CHECK(itInset->second.label() == "Inset/Subtract Tool");
-    CHECK(itPerformInset->second.label() == "Perform Inset/Subtract");
+    CHECK(
+      itClip->second.preference().defaultValue
+      == std::vector<KeySequence>{KeySequence{"C"}});
+    CHECK(itPerformClip->second.label() == "Perform Clip / Inset");
+    CHECK(hasPath("Menu/Edit/Tools/Clip Tool"));
     CHECK_FALSE(
       palette.toolButton(GeometryToolsPalette::ToolSlot::Shear)->toolTip().contains("(G)"));
     CHECK(
-      palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->text()
-      == "Inset/Subtract");
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->text()
+      == "Clip / Inset");
+    CHECK(toolBox.clipTool().hasDeferredCallbackScheduler());
   }
 
   SECTION("ToolBox::activatingTool tracks incoming tool during geometry tool switches and resets on deactivation")
@@ -267,56 +281,82 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.activatingTool() == nullptr);
   }
 
-  SECTION("Inset/Subtract Auto-Trim UI controls sync with InsetTool and trigger Auto-Trim")
+  SECTION("Clip / Inset side selector, apply/clear buttons, and Auto-Trim controls sync with ClipTool")
   {
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushNode});
-    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
-    REQUIRE(toolBox.insetToolActive());
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    REQUIRE(toolBox.clipToolActive());
     CHECK(palette.currentPageIndex() == 6);
 
+    auto* frontBtn = palette.findChild<QToolButton*>("clipSideFrontBtn");
+    auto* bothBtn = palette.findChild<QToolButton*>("clipSideBothBtn");
+    auto* backBtn = palette.findChild<QToolButton*>("clipSideBackBtn");
+    auto* applyBtn = palette.findChild<QPushButton*>("clipApplyButton");
+    auto* clearBtn = palette.findChild<QPushButton*>("clipClearButton");
     auto* autoTrimBtn = palette.findChild<QPushButton*>("autoTrimButton");
     auto* presetCombo = palette.findChild<QComboBox*>("trimWidthPresetCombo");
     auto* widthSpin = palette.findChild<QDoubleSpinBox*>("trimWidthSpin");
     auto* fullDepthCheck = palette.findChild<QCheckBox*>("trimFullDepthCheck");
     auto* depthSpin = palette.findChild<QDoubleSpinBox*>("trimDepthSpin");
+    REQUIRE(frontBtn != nullptr);
+    REQUIRE(bothBtn != nullptr);
+    REQUIRE(backBtn != nullptr);
+    REQUIRE(applyBtn != nullptr);
+    REQUIRE(clearBtn != nullptr);
     REQUIRE(autoTrimBtn != nullptr);
     REQUIRE(presetCombo != nullptr);
     REQUIRE(widthSpin != nullptr);
     REQUIRE(fullDepthCheck != nullptr);
     REQUIRE(depthSpin != nullptr);
 
+    // Clip side selector syncs bidirectionally
+    CHECK(frontBtn->isChecked());
+    CHECK_FALSE(bothBtn->isChecked());
+    CHECK_FALSE(backBtn->isChecked());
+    bothBtn->click();
+    CHECK(toolBox.clipTool().clipSide() == ClipTool::ClipSide::Both);
+    CHECK(bothBtn->isChecked());
+    toolBox.clipTool().setClipSide(ClipTool::ClipSide::Back);
+    CHECK(backBtn->isChecked());
+    frontBtn->click();
+    CHECK(toolBox.clipTool().clipSide() == ClipTool::ClipSide::Front);
+
+    CHECK_FALSE(applyBtn->isEnabled());
+    CHECK_FALSE(clearBtn->isEnabled());
     CHECK_FALSE(autoTrimBtn->isEnabled());
     CHECK(presetCombo->currentText() == "16");
     CHECK(widthSpin->value() == 16.0);
     CHECK(fullDepthCheck->isChecked());
     CHECK_FALSE(depthSpin->isEnabled());
 
-    // Preset dropdown syncs to InsetTool & spinbox
+    // Preset dropdown syncs to ClipTool & spinbox
     presetCombo->setCurrentText("8");
-    CHECK(toolBox.insetTool().trimWidth() == 8.0);
+    CHECK(toolBox.clipTool().trimWidth() == 8.0);
     CHECK(widthSpin->value() == 8.0);
 
-    // Custom value via InsetTool switches dropdown to Custom
-    toolBox.insetTool().setTrimWidth(10.0);
+    // Custom value via ClipTool switches dropdown to Custom
+    toolBox.clipTool().setTrimWidth(10.0);
     CHECK(widthSpin->value() == 10.0);
     CHECK(presetCombo->currentText() == "Custom");
 
     // Full depth toggle enables/disables depth spinbox
     fullDepthCheck->setChecked(false);
-    CHECK_FALSE(toolBox.insetTool().trimFullDepth());
+    CHECK_FALSE(toolBox.clipTool().trimFullDepth());
     CHECK(depthSpin->isEnabled());
     depthSpin->setValue(24.0);
-    CHECK(toolBox.insetTool().trimDepth() == 24.0);
+    CHECK(toolBox.clipTool().trimDepth() == 24.0);
 
-    // Setting a valid trim face enables Auto-Trim; collapsing width disables it
+    // Setting a valid trim face enables Auto-Trim & Clip/Subtract Apply; collapsing width disables Auto-Trim
     const auto topIdx = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
     REQUIRE(topIdx.has_value());
-    toolBox.insetTool().setTrimFace(mdl::BrushFaceHandle{brushNode, *topIdx});
+    toolBox.clipTool().setTrimFace(mdl::BrushFaceHandle{brushNode, *topIdx});
     CHECK(autoTrimBtn->isEnabled());
+    CHECK(applyBtn->isEnabled());
+    CHECK(clearBtn->isEnabled());
 
     // Brush is 64x64: trim width 32 collapses inner polygon
-    toolBox.insetTool().setTrimWidth(32.0);
+    toolBox.clipTool().setTrimWidth(32.0);
     CHECK_FALSE(autoTrimBtn->isEnabled());
 
     // Restore valid width 8 and click Auto-Trim button
@@ -324,7 +364,7 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     REQUIRE(autoTrimBtn->isEnabled());
     autoTrimBtn->click();
 
-    CHECK_FALSE(toolBox.insetTool().hasTrimFace());
+    CHECK_FALSE(toolBox.clipTool().hasTrimFace());
     CHECK_FALSE(autoTrimBtn->isEnabled());
     CHECK(map.selection().brushes.size() == 4u);
   }
@@ -406,9 +446,16 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     const auto sweepSpins = sweepPage->findChildren<QSpinBox*>();
     const auto sweepChecks = sweepPage->findChildren<QCheckBox*>();
     const auto sweepButtons = sweepPage->findChildren<QPushButton*>();
-    REQUIRE(sweepSpins.size() == 1);
+    // Steps + Elbow (Ctrl+Scroll inner-radius elbow segments)
+    REQUIRE(sweepSpins.size() == 2);
     REQUIRE(sweepChecks.size() == 1);
     CHECK(sweepButtons.isEmpty());
+
+    auto* sweepElbowSpin = sweepPage->findChild<QSpinBox*>("sweepElbowSpin");
+    REQUIRE(sweepElbowSpin != nullptr);
+    CHECK(sweepElbowSpin->minimum() == SweepTool::MinElbowSegments);
+    CHECK(sweepElbowSpin->maximum() == SweepTool::MaxElbowSegments);
+    CHECK(sweepElbowSpin->value() == SweepTool::DefaultElbowSegments);
 
     auto* sweepArcTurnSpin =
       sweepPage->findChild<QDoubleSpinBox*>("sweepArcTurnAngleSpin");
@@ -456,39 +503,38 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     CHECK(toolBox.vertexToolActive());
   }
 
-  SECTION("InsetTool allows selection changes, clears volume on exit, and routes tool undo")
+  SECTION("ClipTool allows selection changes, clears volume on exit, and routes tool undo")
   {
     CHECK_FALSE(map.editorContext().blockSelection());
 
-    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
-    REQUIRE(toolBox.insetToolActive());
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    REQUIRE(toolBox.clipToolActive());
     CHECK_FALSE(map.editorContext().blockSelection());
 
-    // Selection can be deselected and reselected while InsetTool is active
+    // Selection can be deselected and reselected while ClipTool is active
     mdl::deselectAll(map);
     CHECK_FALSE(map.selection().hasNodes());
     mdl::selectNodes(map, {brushNode});
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushNode});
-    CHECK(toolBox.insetToolActive());
+    CHECK(toolBox.clipToolActive());
 
-    toolBox.insetTool().commitPolyhedronChange(
-      mdl::Polyhedron3{}, mdl::Polyhedron3{std::vector<vm::vec3d>{{0, 0, 64}}}, "Add Inset Vertex");
-    CHECK(toolBox.insetTool().hasDrawingShape());
+    toolBox.clipTool().addPoint(vm::vec3d{0, 0, 64}, {{0, 0, 1}});
+    CHECK(toolBox.clipTool().hasPoints());
     CHECK(toolBox.canUndoTool());
     REQUIRE(toolBox.undoTool());
-    CHECK_FALSE(toolBox.insetTool().hasDrawingShape());
+    CHECK_FALSE(toolBox.clipTool().hasPoints());
     CHECK(toolBox.canRedoTool());
     REQUIRE(toolBox.redoTool());
-    CHECK(toolBox.insetTool().hasDrawingShape());
+    CHECK(toolBox.clipTool().hasPoints());
 
-    REQUIRE(toolBox.insetTool().setVolumeFromBounds(vm::bbox3d{{-16, -16, 0}, {16, 16, 64}}));
-    CHECK(toolBox.insetTool().hasVolume());
+    REQUIRE(toolBox.clipTool().setVolumeFromBounds(vm::bbox3d{{-16, -16, 0}, {16, 16, 64}}));
+    CHECK(toolBox.clipTool().hasVolume());
 
-    // Backing out of InsetTool clears pseudo-volume and leaves selection unblocked
-    palette.toolButton(GeometryToolsPalette::ToolSlot::Inset)->click();
-    CHECK_FALSE(toolBox.insetToolActive());
-    CHECK_FALSE(toolBox.insetTool().hasVolume());
-    CHECK_FALSE(toolBox.insetTool().hasDrawingShape());
+    // Backing out of ClipTool clears pseudo-volume and leaves selection unblocked
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    CHECK_FALSE(toolBox.clipToolActive());
+    CHECK_FALSE(toolBox.clipTool().hasVolume());
+    CHECK_FALSE(toolBox.clipTool().hasPoints());
     CHECK_FALSE(map.editorContext().blockSelection());
 
     // AssembleBrushTool tool undo routes through MapViewToolBox as well
@@ -512,11 +558,15 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     toolBox.toggleAssembleBrushTool();
     REQUIRE(toolBox.assembleBrushToolActive());
     BrushToolPalette brushPalette{document, toolBox.assembleBrushTool()};
-    REQUIRE(brushPalette.applyButton()->isEnabled());
+    // Freeform mode hides and disables Apply
+    CHECK_FALSE(brushPalette.applyButton()->isEnabled());
+    CHECK(brushPalette.applyButton()->isHidden());
 
     brushPalette.shapeButton(DrawShapeToolExtensionKind::QuadSphere)->click();
     CHECK(toolBox.assembleBrushTool().shapeKind() == DrawShapeToolExtensionKind::QuadSphere);
     CHECK(brushPalette.currentPageIndex() == 8);
+    REQUIRE(brushPalette.applyButton()->isEnabled());
+    CHECK_FALSE(brushPalette.applyButton()->isHidden());
 
     brushPalette.applyButton()->click();
     REQUIRE(map.selection().brushes.size() == 1u);
@@ -596,6 +646,173 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     QApplication::processEvents();
     CHECK(dockedPalette->currentPageIndex() == 4);
     dock.hideFromTool();
+  }
+
+  SECTION("Boolean Subtract, Union, and Intersect slots, mutual exclusivity, controls, and actions")
+  {
+    auto* overlapBrush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, -32, 0}, {64, 32, 64}}, "brick") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {overlapBrush}}});
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushNode});
+
+    // Switch through Clip -> Subtract -> Union -> Intersect -> Clip with strict mutual exclusivity
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    CHECK(toolBox.clipToolActive());
+    CHECK_FALSE(toolBox.anyBooleanToolActive());
+    CHECK(palette.currentPageIndex() == 6);
+
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Subtract)->click();
+    CHECK(toolBox.booleanSubtractToolActive());
+    CHECK_FALSE(toolBox.clipToolActive());
+    CHECK_FALSE(toolBox.booleanUnionToolActive());
+    CHECK_FALSE(toolBox.booleanIntersectToolActive());
+    CHECK(toolBox.activeBooleanTool() == &toolBox.booleanSubtractTool());
+    CHECK(toolBox.anyGeometryToolActive());
+    CHECK(toolBox.anyModalToolActive());
+    CHECK(palette.currentPageIndex() == 7);
+
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Union)->click();
+    CHECK(toolBox.booleanUnionToolActive());
+    CHECK_FALSE(toolBox.booleanSubtractToolActive());
+    CHECK_FALSE(toolBox.booleanIntersectToolActive());
+    CHECK(toolBox.activeBooleanTool() == &toolBox.booleanUnionTool());
+    CHECK(palette.currentPageIndex() == 8);
+
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Intersect)->click();
+    CHECK(toolBox.booleanIntersectToolActive());
+    CHECK_FALSE(toolBox.booleanUnionToolActive());
+    CHECK_FALSE(toolBox.booleanSubtractToolActive());
+    CHECK(toolBox.activeBooleanTool() == &toolBox.booleanIntersectTool());
+    CHECK(palette.currentPageIndex() == 9);
+
+    // Switching back to Clip or toggling off leaves zero hung armings
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+    CHECK(toolBox.clipToolActive());
+    CHECK_FALSE(toolBox.anyBooleanToolActive());
+    CHECK(toolBox.activeBooleanTool() == nullptr);
+
+    toolBox.deactivateGeometryTools();
+    CHECK_FALSE(toolBox.anyGeometryToolActive());
+    CHECK(palette.currentPageIndex() == 0);
+
+    // Check checkboxes and Apply buttons sync bidirectionally with BooleanTool
+    auto* subKeepCheck = palette.findChild<QCheckBox*>("booleanSubtractKeepSourceCheck");
+    auto* subApplyBtn = palette.findChild<QPushButton*>("booleanSubtractApplyBtn");
+    auto* unionHullCheck = palette.findChild<QCheckBox*>("booleanUnionConvexHullCheck");
+    auto* unionApplyBtn = palette.findChild<QPushButton*>("booleanUnionApplyBtn");
+    auto* interKeepCheck = palette.findChild<QCheckBox*>("booleanIntersectKeepSourceCheck");
+    auto* interApplyBtn = palette.findChild<QPushButton*>("booleanIntersectApplyBtn");
+    REQUIRE(subKeepCheck != nullptr);
+    REQUIRE(subApplyBtn != nullptr);
+    REQUIRE(unionHullCheck != nullptr);
+    REQUIRE(unionApplyBtn != nullptr);
+    REQUIRE(interKeepCheck != nullptr);
+    REQUIRE(interApplyBtn != nullptr);
+
+    // With 1 brush selected: Subtract Apply is enabled; Union & Intersect Apply need 2+
+    CHECK(subApplyBtn->isEnabled());
+    CHECK_FALSE(unionApplyBtn->isEnabled());
+    CHECK_FALSE(interApplyBtn->isEnabled());
+
+    CHECK_FALSE(subKeepCheck->isChecked());
+    subKeepCheck->setChecked(true);
+    CHECK(toolBox.booleanSubtractTool().keepSource());
+    toolBox.booleanSubtractTool().setKeepSource(false);
+    CHECK_FALSE(subKeepCheck->isChecked());
+
+    CHECK_FALSE(unionHullCheck->isChecked());
+    unionHullCheck->setChecked(true);
+    CHECK(toolBox.booleanUnionTool().convexHullUnion());
+    toolBox.booleanUnionTool().setConvexHullUnion(false);
+    CHECK_FALSE(unionHullCheck->isChecked());
+
+    CHECK_FALSE(interKeepCheck->isChecked());
+    interKeepCheck->setChecked(true);
+    CHECK(toolBox.booleanIntersectTool().keepSource());
+    toolBox.booleanIntersectTool().setKeepSource(false);
+    CHECK_FALSE(interKeepCheck->isChecked());
+
+    // Selecting 2nd overlapping brush enables Union & Intersect Apply buttons
+    mdl::selectNodes(map, {overlapBrush});
+    CHECK(unionApplyBtn->isEnabled());
+    CHECK(interApplyBtn->isEnabled());
+
+    // Clicking Union Apply button executes true boolean union on the 2 overlapping brushes
+    palette.toolButton(GeometryToolsPalette::ToolSlot::Union)->click();
+    REQUIRE(toolBox.booleanUnionToolActive());
+    unionApplyBtn->click();
+    CHECK(map.selection().brushes.size() == 1u);
+
+    // Verify ActionManager & ToolDescriptor registrations
+    ActionManager actionManager;
+    const auto itSub = actionManager.actionsMap().find("Menu/Edit/Tools/Boolean Subtract Tool");
+    const auto itUnion = actionManager.actionsMap().find("Menu/Edit/Tools/Boolean Union Tool");
+    const auto itInter = actionManager.actionsMap().find("Menu/Edit/Tools/Boolean Intersect Tool");
+    const auto itPerform = actionManager.actionsMap().find("Controls/Map view/Perform boolean");
+    REQUIRE(itSub != actionManager.actionsMap().end());
+    REQUIRE(itUnion != actionManager.actionsMap().end());
+    REQUIRE(itInter != actionManager.actionsMap().end());
+    REQUIRE(itPerform != actionManager.actionsMap().end());
+    CHECK((itPerform->second.actionContext() & ActionContext::BooleanTool) != 0);
+    CHECK(
+      itPerform->second.preference().defaultValue
+      == std::vector<KeySequence>{KeySequence{"Return"}});
+
+    const auto* subDesc = findToolDescriptor("boolean_subtract");
+    const auto* unionDesc = findToolDescriptor("boolean_union");
+    const auto* interDesc = findToolDescriptor("boolean_intersect");
+    REQUIRE(subDesc != nullptr);
+    REQUIRE(unionDesc != nullptr);
+    REQUIRE(interDesc != nullptr);
+    CHECK(subDesc->showInRadialQuickAccess);
+    CHECK(subDesc->topToolbarEligible);
+    CHECK(unionDesc->showInRadialQuickAccess);
+    CHECK(unionDesc->topToolbarEligible);
+    CHECK(interDesc->showInRadialQuickAccess);
+    CHECK(interDesc->topToolbarEligible);
+  }
+
+  SECTION("BrushToolPalette preserves Curve page on Esc and disables Apply on Freeform or VertexTool")
+  {
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {brushNode});
+
+    BrushToolPalette brushPalette{document, toolBox};
+
+    // Freeform mode disables Apply
+    toolBox.toggleAssembleBrushTool();
+    REQUIRE(toolBox.assembleBrushToolActive());
+    REQUIRE_FALSE(toolBox.assembleBrushTool().shapeKind().has_value());
+    CHECK_FALSE(brushPalette.applyButton()->isEnabled());
+    CHECK(brushPalette.applyButton()->isHidden());
+
+    // Selecting Cylinder enables Apply, then VertexTool disables it
+    brushPalette.shapeButton(DrawShapeToolExtensionKind::Cylinder)->click();
+    REQUIRE(brushPalette.applyButton()->isEnabled());
+    toolBox.toggleVertexTool();
+    REQUIRE(toolBox.vertexToolActive());
+    CHECK_FALSE(brushPalette.applyButton()->isEnabled());
+    toolBox.toggleVertexTool();
+    REQUIRE_FALSE(toolBox.vertexToolActive());
+
+    // Switching to Curve shows the Curve page (slot 9), and disarming preserves the Curve page with all buttons unchecked
+    brushPalette.curveButton()->click();
+    REQUIRE(toolBox.curveShapeToolActive());
+    CHECK(brushPalette.currentPageIndex() == 9);
+    CHECK(brushPalette.curveButton()->isChecked());
+    CHECK_FALSE(brushPalette.applyButton()->isEnabled());
+
+    toolBox.toggleCurveShapeTool();
+    REQUIRE_FALSE(toolBox.curveShapeToolActive());
+    REQUIRE_FALSE(toolBox.assembleBrushToolActive());
+    CHECK(brushPalette.currentPageIndex() == 9);
+    CHECK_FALSE(brushPalette.curveButton()->isChecked());
+    CHECK_FALSE(brushPalette.shapeButton(std::nullopt)->isChecked());
+    for (const auto kind : DrawShapeToolExtensionKinds)
+    {
+      CHECK_FALSE(brushPalette.shapeButton(kind)->isChecked());
+    }
   }
 }
 

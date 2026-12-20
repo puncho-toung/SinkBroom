@@ -941,6 +941,66 @@ TEST_CASE("RadialMenuConfig")
       dedupWedges.wedgeCategoryIds.begin(), dedupWedges.wedgeCategoryIds.end()};
     CHECK(uniqueSet.size() == 3u);
   }
+
+  SECTION("shifted edge-clamped popup suppresses hover until the pointer moves")
+  {
+    auto sectors = std::vector<RadialMenuSector>{};
+    for (int i = 0; i < 4; ++i)
+    {
+      auto s = RadialMenuSector{};
+      s.label = QString{"S%1"}.arg(i);
+      s.callback = []() {};
+      sectors.push_back(std::move(s));
+    }
+
+    auto menu = RadialMenuWidget{std::move(sectors), nullptr};
+    menu.setAttribute(Qt::WA_DontShowOnScreen, true);
+
+    int hoverOnOpen = 99;
+    int hoverAfterSamePos = 99;
+    int hoverAfterMove = -1;
+
+    QTimer::singleShot(0, &menu, [&]() {
+      hoverOnOpen = menu.hoveredSector();
+
+      // Synthetic mouse move at the open cursor position (0, 0) must still not select a wedge
+      const auto sameLocal = QPointF{menu.mapFromGlobal(QPoint{0, 0})};
+      auto sameMove = QMouseEvent{
+        QEvent::MouseMove,
+        sameLocal,
+        QPointF{0.0, 0.0},
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(&menu, &sameMove);
+      hoverAfterSamePos = menu.hoveredSector();
+
+      // Real movement onto sector 0 activates hover
+      const auto c = menu.wheelCenter();
+      const double midR =
+        (RadialMenuWidget::InnerRadius + RadialMenuWidget::OuterRadius) * 0.5;
+      const auto targetLocal = c + QPointF{0.0, -midR};
+      const auto targetGlobal = QPointF{menu.mapToGlobal(targetLocal.toPoint())};
+      auto realMove = QMouseEvent{
+        QEvent::MouseMove,
+        targetLocal,
+        targetGlobal,
+        Qt::NoButton,
+        Qt::NoButton,
+        Qt::NoModifier};
+      QApplication::sendEvent(&menu, &realMove);
+      hoverAfterMove = menu.hoveredSector();
+      menu.dismiss();
+    });
+    QTimer::singleShot(2000, &menu, &RadialMenuWidget::dismiss);
+    // Open at top-left screen edge (0, 0) so the popup must shift away from the cursor
+    menu.exec(QPoint{0, 0});
+    QApplication::processEvents();
+
+    CHECK(hoverOnOpen == -1);
+    CHECK(hoverAfterSamePos == -1);
+    CHECK(hoverAfterMove >= 0);
+  }
 }
 
 } // namespace tb::ui

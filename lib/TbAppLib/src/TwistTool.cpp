@@ -50,6 +50,7 @@
 #include "ui/MapDocument.h"
 
 #include "kd/flat_map.h"
+#include "kd/invoke.h"
 #include "kd/result.h"
 
 #include "vm/bbox.h"
@@ -126,11 +127,6 @@ TwistTool::~TwistTool()
 
 bool TwistTool::doActivate()
 {
-  if (!applies())
-  {
-    return false;
-  }
-
   connectObservers();
   m_angle = 0.0;
   m_dragging = false;
@@ -138,7 +134,10 @@ bool TwistTool::doActivate()
   clearPreview();
   resetPivot();
   refreshAnchors();
-  selectDefaultCardinalAnchor(m_axisIdx);
+  if (applies())
+  {
+    selectDefaultCardinalAnchor(m_axisIdx);
+  }
   m_anchorExplicitlySelected = false;
   return true;
 }
@@ -465,7 +464,8 @@ void TwistTool::applyTwistDrag(const size_t axisIdx, const double angleRadians)
 
 bool TwistTool::commitTwist()
 {
-  m_dragging = false;
+  const auto resetDrag = kdl::invoke_later{[this]() { m_dragging = false; }};
+  m_dragging = true;
   if (std::abs(m_angle) <= 1e-6)
   {
     clearPreview();
@@ -545,34 +545,43 @@ bool TwistTool::commitTwist()
   if (ok && topologyChanged && !nodesToRemove.empty())
   {
     kdl::flat_map<mdl::Node*, std::vector<mdl::Node*>> nodesToAdd;
+    size_t expectedAdded = 0u;
     for (auto& [parent, slabVec] : pendingSlabsByParent)
     {
       auto& dest = nodesToAdd[parent];
       for (auto& slabPtr : slabVec)
       {
         dest.push_back(slabPtr.release());
+        ++expectedAdded;
       }
     }
 
     mdl::deselectAll(map);
     const auto added = mdl::addNodes(map, nodesToAdd);
-    mdl::removeNodes(map, nodesToRemove);
-    for (auto* node : added)
+    if (added.size() != expectedAdded)
     {
-      nodesToSelect.push_back(node);
+      ok = false;
     }
-    std::erase_if(nodesToSelect, [&](mdl::Node* n) {
-      return std::ranges::find(nodesToRemove, n) != nodesToRemove.end();
-    });
-    if (!nodesToSelect.empty())
+    else
     {
-      mdl::selectNodes(map, nodesToSelect);
+      mdl::removeNodes(map, nodesToRemove);
+      for (auto* node : added)
+      {
+        nodesToSelect.push_back(node);
+      }
+      std::erase_if(nodesToSelect, [&](mdl::Node* n) {
+        return std::ranges::find(nodesToRemove, n) != nodesToRemove.end();
+      });
+      if (!nodesToSelect.empty())
+      {
+        mdl::selectNodes(map, nodesToSelect);
+      }
     }
   }
 
   if (ok)
   {
-    transaction.commit();
+    ok = transaction.commit();
   }
   else
   {
@@ -581,6 +590,7 @@ bool TwistTool::commitTwist()
 
   m_angle = 0.0;
   m_selectedAnchor = std::nullopt;
+  m_anchorExplicitlySelected = false;
   resetPivot();
   refreshAnchors();
   parametersDidChangeNotifier();
@@ -602,6 +612,7 @@ void TwistTool::reset()
   m_dragging = false;
   m_angle = 0.0;
   m_selectedAnchor = std::nullopt;
+  m_anchorExplicitlySelected = false;
   clearPreview();
   resetPivot();
   refreshAnchors();
@@ -611,12 +622,12 @@ void TwistTool::reset()
 
 bool TwistTool::cancel()
 {
-  if (m_dragging || std::abs(m_angle) > 1e-6)
+  if (m_dragging || std::abs(m_angle) > 1e-6 || hasPreview())
   {
     cancelTwistDrag();
     return true;
   }
-  if (m_selectedAnchor)
+  if (m_anchorExplicitlySelected && m_selectedAnchor)
   {
     clearSelectedAnchor();
     return true;
@@ -1108,12 +1119,27 @@ void TwistTool::connectObservers()
     this, &TwistTool::documentWasLoaded);
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     this, &TwistTool::selectionDidChange);
+  m_notifierConnection += m_document.nodesWillBeRemovedNotifier.connect(
+    this, &TwistTool::nodesWillBeRemoved);
   m_notifierConnection +=
     m_document.nodesDidChangeNotifier.connect(this, &TwistTool::nodesDidChange);
+  m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(
+    this, &TwistTool::nodeStateDidChange);
+  m_notifierConnection += m_document.nodeVisibilityDidChangeNotifier.connect(
+    this, &TwistTool::nodeStateDidChange);
+  m_notifierConnection += m_document.editorContextDidChangeNotifier.connect(
+    this, &TwistTool::editorContextDidChange);
+  m_notifierConnection += m_document.materialCollectionsWillChangeNotifier.connect(
+    this, &TwistTool::materialCollectionsWillChange);
+  m_notifierConnection += m_document.materialCollectionsDidChangeNotifier.connect(
+    this, &TwistTool::materialCollectionsDidChange);
+  m_notifierConnection +=
+    m_document.gridDidChangeNotifier.connect(this, &TwistTool::gridDidChange);
 }
 
 void TwistTool::documentWasLoaded()
 {
+  m_restorePreviewAfterMaterialChange = false;
   reset();
 }
 
@@ -1123,6 +1149,20 @@ void TwistTool::selectionDidChange(const mdl::SelectionChange&)
   {
     m_angle = 0.0;
     m_selectedAnchor = std::nullopt;
+    m_anchorExplicitlySelected = false;
+    clearPreview();
+    resetPivot();
+    refreshAnchors();
+    parametersDidChangeNotifier();
+    refreshViews();
+  }
+}
+
+void TwistTool::nodesWillBeRemoved(const std::vector<mdl::Node*>&)
+{
+  if (!m_dragging)
+  {
+    m_angle = 0.0;
     clearPreview();
     resetPivot();
     refreshAnchors();
@@ -1133,10 +1173,76 @@ void TwistTool::selectionDidChange(const mdl::SelectionChange&)
 
 void TwistTool::nodesDidChange(const std::vector<mdl::Node*>&)
 {
-  if (!m_dragging && !hasPreview())
+  if (!m_dragging)
   {
+    if (hasPreview())
+    {
+      m_angle = 0.0;
+      clearPreview();
+      parametersDidChangeNotifier();
+    }
     resetPivot();
     refreshAnchors();
+    refreshViews();
+  }
+}
+
+void TwistTool::nodeStateDidChange(const std::vector<mdl::Node*>&)
+{
+  if (!m_dragging)
+  {
+    if (hasPreview())
+    {
+      m_angle = 0.0;
+      clearPreview();
+      parametersDidChangeNotifier();
+    }
+    resetPivot();
+    refreshAnchors();
+    refreshViews();
+  }
+}
+
+void TwistTool::editorContextDidChange()
+{
+  if (!m_dragging)
+  {
+    if (hasPreview())
+    {
+      m_angle = 0.0;
+      clearPreview();
+      parametersDidChangeNotifier();
+    }
+    resetPivot();
+    refreshAnchors();
+    refreshViews();
+  }
+}
+
+void TwistTool::materialCollectionsWillChange()
+{
+  m_restorePreviewAfterMaterialChange = hasPreview();
+  clearPreview();
+}
+
+void TwistTool::materialCollectionsDidChange()
+{
+  if (m_restorePreviewAfterMaterialChange)
+  {
+    m_restorePreviewAfterMaterialChange = false;
+    if (std::abs(m_angle) > 1e-6)
+    {
+      updatePreview();
+    }
+  }
+  refreshViews();
+}
+
+void TwistTool::gridDidChange()
+{
+  if (m_snapToGrid && hasPreview() && std::abs(m_angle) > 1e-6)
+  {
+    updatePreview();
     refreshViews();
   }
 }

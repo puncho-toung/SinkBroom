@@ -103,11 +103,15 @@ class PatchToolDockWidget : public QDockWidget
   Q_OBJECT
 private:
   bool m_suppressCloseSignal = false;
+  bool m_openedManuallyByUser = false;
 
 public:
   explicit PatchToolDockWidget(QWidget* parent = nullptr);
 
+  void showManually();
+  void showFromTool();
   void hideFromTool();
+  bool openedManuallyByUser() const;
 
 signals:
   void closedByUser();

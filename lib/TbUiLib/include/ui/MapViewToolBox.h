@@ -44,15 +44,17 @@ class AssembleBrushTool;
 class AssemblePatchTool;
 class BendTool;
 class BevelTool;
+class BooleanTool;
 class CreateEntityTool;
 class CreatePrefabTool;
 class CurveShapeTool;
 class DrawShapeTool;
 class MapDocument;
+class ModalAasAreaPickTool;
+class ModalAasEdgePickTool;
 class ModalExtrudeTool;
 class MoveObjectsTool;
 class ExtrudeTool;
-class InsetTool;
 class RotateTool;
 class SweepTool;
 class ScaleTool;
@@ -94,8 +96,12 @@ private:
   std::unique_ptr<BevelTool> m_bevelTool;
   std::unique_ptr<TwistTool> m_twistTool;
   std::unique_ptr<BendTool> m_bendTool;
-  std::unique_ptr<InsetTool> m_insetTool;
+  std::unique_ptr<BooleanTool> m_booleanSubtractTool;
+  std::unique_ptr<BooleanTool> m_booleanUnionTool;
+  std::unique_ptr<BooleanTool> m_booleanIntersectTool;
   std::unique_ptr<ModalExtrudeTool> m_modalExtrudeTool;
+  std::unique_ptr<ModalAasEdgePickTool> m_aasEdgePickTool;
+  std::unique_ptr<ModalAasAreaPickTool> m_aasAreaPickTool;
   std::unique_ptr<VertexTool> m_vertexTool;
   std::unique_ptr<EdgeTool> m_edgeTool;
   std::unique_ptr<FaceTool> m_faceTool;
@@ -105,7 +111,6 @@ private:
   std::unique_ptr<MarqueeSelectTool> m_marqueeSelectTool;
 
   QWidget* m_emptyToolPage = nullptr;
-  QWidget* m_curveShapeToolPage = nullptr;
   QWidget* m_rotateToolPage = nullptr;
   QWidget* m_scaleToolPage = nullptr;
   QWidget* m_controlPointToolPage = nullptr;
@@ -113,6 +118,7 @@ private:
   QWidget* m_drawShapeToolPage = nullptr;
 
   DefaultToolMode m_defaultToolMode = DefaultToolMode::Select;
+  bool m_syncingAasPickMode = false;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -171,8 +177,14 @@ public: // tools
   const BendTool& bendTool() const;
   BendTool& bendTool();
 
-  const InsetTool& insetTool() const;
-  InsetTool& insetTool();
+  const BooleanTool& booleanSubtractTool() const;
+  BooleanTool& booleanSubtractTool();
+
+  const BooleanTool& booleanUnionTool() const;
+  BooleanTool& booleanUnionTool();
+
+  const BooleanTool& booleanIntersectTool() const;
+  BooleanTool& booleanIntersectTool();
 
   const ModalExtrudeTool& modalExtrudeTool() const;
   ModalExtrudeTool& modalExtrudeTool();
@@ -205,6 +217,7 @@ public: // tools
 
   bool canToggleAssembleBrushTool() const;
   void toggleAssembleBrushTool();
+  void activateAssembleBrushTool();
   bool assembleBrushToolActive() const;
   void performAssembleBrush();
 
@@ -225,6 +238,7 @@ public: // tools
   void toggleClipSide();
   void performClip();
   void removeLastClipPoint();
+  void moveClipVolume(const vm::vec3d& delta);
 
   bool canToggleRotateTool() const;
   void toggleRotateTool();
@@ -259,11 +273,22 @@ public: // tools
   bool bendToolActive() const;
   void moveBendHandle(const vm::vec3d& delta);
 
-  bool canToggleInsetTool() const;
-  void toggleInsetTool();
-  bool insetToolActive() const;
-  void performInset();
-  void moveInsetVolume(const vm::vec3d& delta);
+  bool canToggleBooleanSubtractTool() const;
+  void toggleBooleanSubtractTool();
+  bool booleanSubtractToolActive() const;
+
+  bool canToggleBooleanUnionTool() const;
+  void toggleBooleanUnionTool();
+  bool booleanUnionToolActive() const;
+
+  bool canToggleBooleanIntersectTool() const;
+  void toggleBooleanIntersectTool();
+  bool booleanIntersectToolActive() const;
+
+  BooleanTool* activeBooleanTool();
+  const BooleanTool* activeBooleanTool() const;
+  bool anyBooleanToolActive() const;
+  void performBoolean();
 
   bool canUndoTool() const;
   bool canRedoTool() const;
@@ -306,6 +331,8 @@ public: // tools
    * for its draw mode. Its handles and surfaces work without it (D56).
    */
   bool lightVolumeToolActive() const;
+  bool aasEdgePickToolActive() const;
+  bool aasAreaPickToolActive() const;
 
   /**
    * Whether a tool is active that blocks the actions which edit the selection as a
@@ -323,6 +350,7 @@ public: // tools
    */
   bool cancel(ToolChain& chain) override;
   bool deactivateCurrentTool() override;
+  ToolInteractionPolicy activeInteractionPolicy() const override;
 
   bool nudgeLightVolumeElement(const vm::vec3d& delta);
 

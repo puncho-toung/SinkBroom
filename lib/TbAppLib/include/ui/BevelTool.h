@@ -158,7 +158,16 @@ public:
 
   bool doActivate() override;
   bool doDeactivate() override;
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+  }
 
+  const MapDocument& document() const { return m_document; }
   const mdl::Grid& grid() const;
   double gridStep() const;
   bool applies() const;
@@ -234,6 +243,8 @@ private:
   void selectionDidChange(const mdl::SelectionChange& selectionChange);
   void nodesWillBeRemoved(const std::vector<mdl::Node*>& nodes);
   void nodesDidChange(const std::vector<mdl::Node*>& nodes);
+  void nodeStateDidChange(const std::vector<mdl::Node*>& nodes);
+  void editorContextDidChange();
   void materialCollectionsWillChange();
   void materialCollectionsDidChange();
   void gridDidChange();

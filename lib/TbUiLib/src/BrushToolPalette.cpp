@@ -18,6 +18,7 @@
  */
 
 #include "ui/BrushToolPalette.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -49,6 +50,7 @@
 #include "mdl/Selection.h"
 #include "prefs/Preferences.h"
 #include "ui/AssembleBrushTool.h"
+#include "ui/ClipTool.h"
 #include "ui/CurveShapeTool.h"
 #include "ui/DrawShapeToolExtensionManager.h"
 #include "ui/DrawShapeToolParameters.h"
@@ -281,54 +283,6 @@ int addLabeledRow(
   return form.rowCount() - 1;
 }
 
-class SpinBoxFocusReturnFilter : public QObject
-{
-private:
-  QAbstractSpinBox& m_spinBox;
-  std::function<void()> m_returnFocus;
-
-public:
-  SpinBoxFocusReturnFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
-    : QObject{&spinBox}
-    , m_spinBox{spinBox}
-    , m_returnFocus{std::move(returnFocus)}
-  {
-    m_spinBox.setFocusPolicy(Qt::ClickFocus);
-    m_spinBox.installEventFilter(this);
-    if (auto* edit = m_spinBox.findChild<QLineEdit*>())
-    {
-      edit->installEventFilter(this);
-    }
-    QObject::connect(
-      &m_spinBox, &QAbstractSpinBox::editingFinished, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-  }
-
-  bool eventFilter(QObject* watched, QEvent* event) override
-  {
-    if (event->type() == QEvent::KeyPress)
-    {
-      auto* keyEvent = static_cast<QKeyEvent*>(event);
-      if (keyEvent->key() == Qt::Key_Escape)
-      {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-        return true;
-      }
-    }
-    else if (watched == &m_spinBox && event->type() == QEvent::MouseButtonRelease)
-    {
-      QTimer::singleShot(0, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-    }
-    return QObject::eventFilter(watched, event);
-  }
-};
-
 } // namespace
 
 BrushToolPalette::BrushToolPalette(
@@ -408,6 +362,7 @@ void BrushToolPalette::createGui()
     btn->setFocusPolicy(Qt::NoFocus);
 
     connect(btn, &QToolButton::clicked, this, [this, kind = spec.kind]() {
+      m_showingCurveSlot = false;
       m_tool.setShapeKind(kind);
       if (m_toolBox && !m_toolBox->assembleBrushToolActive() && !m_toolBox->dragging())
       {
@@ -438,6 +393,7 @@ void BrushToolPalette::createGui()
     curveBtn->setEnabled(m_curveTool != nullptr);
 
     connect(curveBtn, &QToolButton::clicked, this, [this]() {
+      m_showingCurveSlot = true;
       if (m_toolBox && !m_toolBox->curveShapeToolActive())
       {
         m_toolBox->toggleCurveShapeTool();
@@ -1427,7 +1383,10 @@ void BrushToolPalette::createGui()
   m_applyButton = new QPushButton{tr("Apply to Selection"), this};
   m_applyButton->setFocusPolicy(Qt::NoFocus);
   connect(m_applyButton, &QPushButton::clicked, this, [this]() {
-    m_tool.applyShapeToSelection();
+    if (canApplyShapeToSelection())
+    {
+      m_tool.applyShapeToSelection();
+    }
     emit requestMapViewFocus();
   });
 
@@ -1463,6 +1422,14 @@ void BrushToolPalette::connectObservers()
       m_toolBox->toolActivatedNotifier.connect([this](Tool&) { syncFromTool(); });
     m_notifierConnection +=
       m_toolBox->toolDeactivatedNotifier.connect([this](Tool&) { syncFromTool(); });
+    m_notifierConnection +=
+      m_toolBox->clipTool().parametersDidChangeNotifier.connect([this]() {
+        syncFromTool();
+      });
+    m_notifierConnection +=
+      m_toolBox->clipTool().volumeDidChangeNotifier.connect([this]() {
+        syncFromTool();
+      });
   }
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     [this](const mdl::SelectionChange&) { syncFromTool(); });
@@ -1479,17 +1446,53 @@ void BrushToolPalette::preferenceDidChange(const std::filesystem::path& path)
   }
 }
 
+bool BrushToolPalette::canApplyShapeToSelection() const
+{
+  if (!m_tool.shapeKind().has_value())
+  {
+    return false;
+  }
+  if (!m_document.map().selection().hasNodes())
+  {
+    return false;
+  }
+  if (m_toolBox)
+  {
+    if (
+      m_toolBox->curveShapeToolActive() || m_toolBox->dragging()
+      || m_toolBox->anyNodeHandleToolActive()
+      || (m_toolBox->clipToolActive() && m_toolBox->clipTool().hasActiveSubOperation()))
+    {
+      return false;
+    }
+  }
+  return true;
+}
+
 void BrushToolPalette::syncFromTool()
 {
   const bool curveActive = m_toolBox && m_toolBox->curveShapeToolActive();
+  const bool brushActive = m_toolBox ? m_toolBox->assembleBrushToolActive() : true;
+  if (curveActive)
+  {
+    m_showingCurveSlot = true;
+  }
+  else if (brushActive && m_toolBox)
+  {
+    m_showingCurveSlot = false;
+  }
   const size_t brushSlot = slotForKind(m_tool.shapeKind());
-  const size_t slot = curveActive ? CurveSlotIndex : brushSlot;
+  const size_t slot =
+    (curveActive || (!brushActive && m_showingCurveSlot)) ? CurveSlotIndex : brushSlot;
   for (size_t i = 0u; i < m_shapeButtons.size(); ++i)
   {
     if (m_shapeButtons[i])
     {
       const QSignalBlocker blocker{m_shapeButtons[i]};
-      m_shapeButtons[i]->setChecked(i == slot);
+      const bool checked =
+        (curveActive && i == CurveSlotIndex)
+        || (brushActive && !curveActive && i == brushSlot);
+      m_shapeButtons[i]->setChecked(checked);
     }
   }
 
@@ -1738,7 +1741,7 @@ void BrushToolPalette::syncFromTool()
 
   if (m_applyButton)
   {
-    if (curveActive)
+    if (slot == CurveSlotIndex || !m_tool.shapeKind().has_value())
     {
       m_applyButton->setVisible(false);
       m_applyButton->setEnabled(false);
@@ -1746,10 +1749,8 @@ void BrushToolPalette::syncFromTool()
     else
     {
       m_applyButton->setVisible(true);
-      const bool hasNodes = m_document.map().selection().hasNodes();
-      m_applyButton->setEnabled(hasNodes);
-      const char* shapeLabel =
-        m_tool.shapeKind() ? BrushShapeSpecs[brushSlot].label : "Cuboid";
+      m_applyButton->setEnabled(canApplyShapeToSelection());
+      const char* shapeLabel = BrushShapeSpecs[brushSlot].label;
       m_applyButton->setText(tr("Apply %1 to Selection").arg(tr(shapeLabel)));
     }
   }
@@ -1779,11 +1780,34 @@ BrushToolDockWidget::BrushToolDockWidget(QWidget* parent)
     | QDockWidget::DockWidgetFloatable);
 }
 
+void BrushToolDockWidget::showManually()
+{
+  m_openedManuallyByUser = true;
+  show();
+  raise();
+}
+
+void BrushToolDockWidget::showFromTool()
+{
+  if (!isVisible())
+  {
+    m_openedManuallyByUser = false;
+  }
+  show();
+  raise();
+}
+
 void BrushToolDockWidget::hideFromTool()
 {
   m_suppressCloseSignal = true;
+  m_openedManuallyByUser = false;
   hide();
   m_suppressCloseSignal = false;
+}
+
+bool BrushToolDockWidget::openedManuallyByUser() const
+{
+  return m_openedManuallyByUser;
 }
 
 void BrushToolDockWidget::closeEvent(QCloseEvent* event)
@@ -1791,6 +1815,7 @@ void BrushToolDockWidget::closeEvent(QCloseEvent* event)
   QDockWidget::closeEvent(event);
   if (!m_suppressCloseSignal)
   {
+    m_openedManuallyByUser = false;
     emit closedByUser();
   }
 }

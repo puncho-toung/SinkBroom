@@ -18,6 +18,7 @@
  */
 
 #include "ui/DrawShapeToolPage.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QCheckBox>
 #include <QHBoxLayout>
@@ -111,6 +112,7 @@ void DrawShapeToolPage::createGui()
   layout->addStretch(2);
 
   setLayout(layout);
+  installSpinBoxFocusReturnFilters(*this);
 }
 
 void DrawShapeToolPage::currentExtensionDidChange(const size_t index)

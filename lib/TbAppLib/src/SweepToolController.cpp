@@ -26,8 +26,13 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushNode.h"
 #include "mdl/EdgeSweep.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Hit.h"
+#include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/Map.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/Node.h"
 #include "mdl/PickResult.h"
 #include "prefs/Preferences.h"
 #include "render/RenderBatch.h"
@@ -35,6 +40,8 @@
 #include "ui/CursorOverlay.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
+#include "ui/MapDocument.h"
+#include "ui/ScrollUtils.h"
 #include "ui/SweepTool.h"
 
 #include "vm/bbox.h"
@@ -114,49 +121,18 @@ double facePlaneMinDenomForNormal(
 }
 
 bool handleSweepMouseScroll(
-  SweepTool& tool, const InputState& inputState, float& scrollAccumulator)
+  SweepTool& tool, const InputState& inputState, ScrollNotchAccumulator& scrollAccumulator)
 {
   if (!tool.dragging())
   {
     return false;
   }
 
+  const bool ctrlDown = inputState.modifierKeysDown(ModifierKeys::CtrlCmd);
   const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
   const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
 
-  float rawScroll = inputState.scrollY();
-  if (rawScroll == 0.0f && (altDown || shiftDown))
-  {
-    rawScroll = inputState.scrollX();
-  }
-  if (rawScroll == 0.0f)
-  {
-    return false;
-  }
-
-  const float linesPerNotch = std::max(1.0f, inputState.scrollLinesPerStep());
-  const float notches = rawScroll / linesPerNotch;
-  if (
-    (scrollAccumulator > 0.0f && notches < 0.0f)
-    || (scrollAccumulator < 0.0f && notches > 0.0f))
-  {
-    scrollAccumulator = 0.0f;
-  }
-  scrollAccumulator += notches;
-
-  constexpr float Eps = 1e-4f;
-  int notchDelta = 0;
-  if (scrollAccumulator >= 1.0f - Eps)
-  {
-    notchDelta = static_cast<int>(std::floor(scrollAccumulator + Eps));
-    scrollAccumulator -= static_cast<float>(notchDelta);
-  }
-  else if (scrollAccumulator <= -1.0f + Eps)
-  {
-    notchDelta = -static_cast<int>(std::floor(-scrollAccumulator + Eps));
-    scrollAccumulator -= static_cast<float>(notchDelta);
-  }
-
+  const int notchDelta = scrollAccumulator.consume(inputState);
   if (notchDelta == 0)
   {
     return false;
@@ -169,18 +145,23 @@ bool handleSweepMouseScroll(
     return base + static_cast<double>(delta) * step;
   };
 
-  if (altDown && !shiftDown)
+  if (ctrlDown && !altDown && !shiftDown)
+  {
+    tool.setElbowSegments(tool.elbowSegments() + notchDelta);
+    return false;
+  }
+  if (altDown && !shiftDown && !ctrlDown)
   {
     tool.setArcTurnAngle(
       stepOnLattice(tool.arcTurnAngle(), notchDelta, SweepTool::ArcTurnScrollStep));
     return true;
   }
-  if (shiftDown && !altDown)
+  if (shiftDown && !altDown && !ctrlDown)
   {
     tool.setPitchAngle(
       stepOnLattice(tool.pitchAngle(), notchDelta, SweepTool::PitchScrollStep));
   }
-  else if (!altDown && !shiftDown)
+  else if (!ctrlDown && !altDown && !shiftDown)
   {
     tool.setSteps(tool.steps() + notchDelta);
   }
@@ -414,9 +395,7 @@ private:
 
   double m_across = 0.0;
   double m_lift = 0.0;
-  int m_rollNotches = 0;
-  double m_rollAngle = 0.0;
-  float m_scrollAccumulator = 0.0f;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
   bool m_altHeld = false;
   bool m_inAltLift = false;
@@ -480,7 +459,7 @@ public:
     }
 
     measureCursor(inputState);
-    m_tool.updateDrag(m_across, m_lift, m_rollNotches, m_rollAngle);
+    m_tool.updateDrag(m_across, m_lift, 0, 0.0);
     return true;
   }
 
@@ -793,9 +772,7 @@ private:
   MeasureMode m_measureMode = MeasureMode::CrossSection;
   std::vector<SweepBrushTarget> m_targets;
 
-  int m_rollNotches = 0;
-  double m_rollAngle = 0.0;
-  float m_scrollAccumulator = 0.0f;
+  ScrollNotchAccumulator m_scrollAccumulator;
 
   bool m_altHeld = false;
   bool m_inAltLift = false;
@@ -856,7 +833,7 @@ public:
     }
 
     measureCursor(inputState);
-    m_tool.updateMultiDrag(m_targets, m_rollNotches, m_rollAngle);
+    m_tool.updateMultiDrag(m_targets, 0, 0.0);
     return true;
   }
 
@@ -1273,12 +1250,45 @@ bool SweepToolController::mouseClick(const InputState& inputState)
   const auto& hit = inputState.pickResult().first(type(SweepTool::BrushEdgeHitType));
   if (!hit.isMatch())
   {
-    if (!toggle && m_tool.hasSelectedEdges())
+    if (toggle)
     {
-      m_tool.clearSelection();
-      return true;
+      return false;
     }
-    return false;
+    const auto& editorContext = m_tool.document().map().editorContext();
+    const mdl::HitFilter isSelectableNode = [&](const mdl::Hit& h) {
+      if (const auto faceHandle = mdl::hitToFaceHandle(h);
+          faceHandle && !editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+      {
+        return false;
+      }
+      if (const auto* n = mdl::hitToNode(h))
+      {
+        return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(n));
+      }
+      return false;
+    };
+    if (const auto& nodeHit =
+          inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectableNode);
+        nodeHit.isMatch())
+    {
+      const auto* node = mdl::hitToNode(nodeHit);
+      const auto* target = node ? mdl::findOutermostClosedGroupOrNode(node) : nullptr;
+      if (target && !target->selected())
+      {
+        if (m_tool.hasSelectedEdges())
+        {
+          m_tool.clearSelection();
+        }
+        return false;
+      }
+      if (m_tool.hasSelectedEdges())
+      {
+        m_tool.clearSelection();
+        return true;
+      }
+      return false;
+    }
+    return true;
   }
 
   const auto& edge = hit.target<SweepBrushEdge>();

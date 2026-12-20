@@ -45,10 +45,12 @@
 
 #include "ui/BendTool.h"
 #include "ui/BevelTool.h"
+#include "ui/BooleanTool.h"
+#include "ui/ClipTool.h"
 #include "ui/ImageUtils.h"
-#include "ui/InsetTool.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 #include "ui/SweepTool.h"
 #include "ui/TwistTool.h"
 #include "ui/ViewConstants.h"
@@ -70,7 +72,7 @@ struct GeometryToolSpec
   const char* tooltip;
 };
 
-constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
+constexpr std::array<GeometryToolSpec, 9> ToolSpecs{{
   {GeometryToolsPalette::ToolSlot::Shear, "Shear", "ShearTool.svg", "Shear selected objects and patches"},
   {GeometryToolsPalette::ToolSlot::Sweep,
    "Sweep",
@@ -89,62 +91,28 @@ constexpr std::array<GeometryToolSpec, 6> ToolSpecs{{
    "Click and hold any corner vertex or face center, then drag to twist around its "
    "orthogonal axis"},
   {GeometryToolsPalette::ToolSlot::Bend, "Bend", "BendTool.svg", "Click/box-select vertex or face handles, then use Arrow keys / PgUp / PgDn or drag to bend"},
-  {GeometryToolsPalette::ToolSlot::Inset,
-   "Inset/Subtract",
-   "InsetTool.svg",
-   "Draw and sculpt a subtraction volume (Enter subtracts), or Shift+Click a brush face for Auto-Trim"},
+  {GeometryToolsPalette::ToolSlot::Clip,
+   "Clip / Inset",
+   "ClipTool.svg",
+   "Place 1-3 points (or double-click an intersecting brush face) to clip; Shift+Click a "
+   "face for Auto-Trim Inset (double-click an intersecting face for depth); add 4+ points "
+   "or close the loop for polygon subtraction (Shift+Drag extrudes a 3D volume)"},
+  {GeometryToolsPalette::ToolSlot::Subtract,
+   "Subtract",
+   "BooleanSubtractTool.svg",
+   "Select cutter brush(es), then click an overlapping brush to carve it or press Enter to "
+   "carve all overlapping brushes"},
+  {GeometryToolsPalette::ToolSlot::Union,
+   "Union",
+   "BooleanUnionTool.svg",
+   "Select brush(es) and click an overlapping brush or press Enter to weld into a true "
+   "non-overlapping boolean union (or convex hull)"},
+  {GeometryToolsPalette::ToolSlot::Intersect,
+   "Intersect",
+   "BooleanIntersectTool.svg",
+   "Select brush(es) and click an overlapping brush or press Enter to keep only the shared "
+   "overlapping volume"},
 }};
-
-class SpinBoxFocusReturnFilter : public QObject
-{
-private:
-  QAbstractSpinBox& m_spinBox;
-  std::function<void()> m_returnFocus;
-
-public:
-  SpinBoxFocusReturnFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
-    : QObject{&spinBox}
-    , m_spinBox{spinBox}
-    , m_returnFocus{std::move(returnFocus)}
-  {
-    m_spinBox.setFocusPolicy(Qt::ClickFocus);
-    m_spinBox.installEventFilter(this);
-    if (auto* edit = m_spinBox.findChild<QLineEdit*>())
-    {
-      edit->installEventFilter(this);
-    }
-    QObject::connect(
-      &m_spinBox, &QAbstractSpinBox::editingFinished, &m_spinBox, [this]() {
-        if (m_spinBox.hasFocus())
-        {
-          m_spinBox.clearFocus();
-          m_returnFocus();
-        }
-      });
-  }
-
-  bool eventFilter(QObject* watched, QEvent* event) override
-  {
-    if (event->type() == QEvent::KeyPress)
-    {
-      auto* keyEvent = static_cast<QKeyEvent*>(event);
-      if (keyEvent->key() == Qt::Key_Escape)
-      {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-        return true;
-      }
-    }
-    else if (watched == &m_spinBox && event->type() == QEvent::MouseButtonRelease)
-    {
-      QTimer::singleShot(0, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-    }
-    return QObject::eventFilter(watched, event);
-  }
-};
 
 enum StackPage
 {
@@ -154,7 +122,10 @@ enum StackPage
   PageBevel = 3,
   PageTwist = 4,
   PageBend = 5,
-  PageInset = 6
+  PageClip = 6,
+  PageBooleanSubtract = 7,
+  PageBooleanUnion = 8,
+  PageBooleanIntersect = 9
 };
 
 } // namespace
@@ -224,8 +195,8 @@ void GeometryToolsPalette::createGui()
   auto* emptyPage = new QWidget{m_paramStack};
   auto* emptyLayout = new QVBoxLayout{emptyPage};
   auto* emptyLabel = new QLabel{
-    tr("Select Shear, Sweep, Bevel, Twist, Bend, or Inset above to edit brushes or "
-       "patches."),
+    tr("Select Shear, Sweep, Bevel, Twist, Bend, Clip / Inset, or a Boolean tool above "
+       "to edit brushes or patches."),
     emptyPage};
   emptyLabel->setWordWrap(true);
   emptyLayout->addWidget(emptyLabel);
@@ -250,6 +221,10 @@ void GeometryToolsPalette::createGui()
   const auto degree = QString{QChar{0x00B0}};
   m_sweepStepsSpin = new QSpinBox{sweepPage};
   m_sweepStepsSpin->setRange(SweepTool::MinSteps, SweepTool::MaxSteps);
+  m_sweepElbowSpin = new QSpinBox{sweepPage};
+  m_sweepElbowSpin->setObjectName("sweepElbowSpin");
+  m_sweepElbowSpin->setRange(SweepTool::MinElbowSegments, SweepTool::MaxElbowSegments);
+  m_sweepElbowSpin->setSpecialValueText(tr("1 (Straight)"));
   m_sweepArcTurnAngleSpin = new QDoubleSpinBox{sweepPage};
   m_sweepArcTurnAngleSpin->setObjectName("sweepArcTurnAngleSpin");
   m_sweepArcTurnAngleSpin->setRange(
@@ -267,14 +242,15 @@ void GeometryToolsPalette::createGui()
   m_sweepSnapCheck->setFocusPolicy(Qt::NoFocus);
   auto* sweepHint = new QLabel{
     tr("Select edges of one face, then drag across the face: on a 3- or 4-edged face 1 "
-       "edge bends that edge strip (pull up past radius to add a vertical riser; drag "
-       "past the far edge to extrude along the exit tangent) and 2 fold; 3+ edges, or "
-       "any edges of a 5+-edged face, raise dome panels (Alt: lift; Wheel: steps; "
-       "Shift+Wheel: pitch angle \u00B115\u00B0; Alt+Wheel: arc turn angle "
-       "\u00B115\u00B0; Esc: cancel)."),
+       "edge bends that edge strip (pull up past radius to add a vertical riser or curved "
+       "elbow; drag past the far edge to extrude along the exit tangent) and 2 fold; 3+ "
+       "edges, or any edges of a 5+-edged face, raise dome panels (Alt: lift; Wheel: "
+       "steps; Ctrl+Wheel: elbow segments; Shift+Wheel: pitch angle \u00B115\u00B0; "
+       "Alt+Wheel: arc turn angle \u00B115\u00B0; Esc: cancel)."),
     sweepPage};
   sweepHint->setWordWrap(true);
   sweepForm->addRow(tr("Steps"), m_sweepStepsSpin);
+  sweepForm->addRow(tr("Elbow"), m_sweepElbowSpin);
   sweepForm->addRow(tr("Arc Turn Angle"), m_sweepArcTurnAngleSpin);
   sweepForm->addRow(tr("Pitch Angle"), m_sweepPitchAngleSpin);
   sweepForm->addRow(m_sweepSnapCheck);
@@ -287,6 +263,11 @@ void GeometryToolsPalette::createGui()
     this,
     [this](const int val) { m_toolBox.sweepTool().setSteps(val); });
   connect(
+    m_sweepElbowSpin,
+    QOverload<int>::of(&QSpinBox::valueChanged),
+    this,
+    [this](const int val) { m_toolBox.sweepTool().setElbowSegments(val); });
+  connect(
     m_sweepArcTurnAngleSpin,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
     this,
@@ -297,6 +278,7 @@ void GeometryToolsPalette::createGui()
     this,
     [this](const double val) { m_toolBox.sweepTool().setPitchAngle(val); });
   new SpinBoxFocusReturnFilter{*m_sweepStepsSpin, [this]() { emit requestMapViewFocus(); }};
+  new SpinBoxFocusReturnFilter{*m_sweepElbowSpin, [this]() { emit requestMapViewFocus(); }};
   new SpinBoxFocusReturnFilter{
     *m_sweepArcTurnAngleSpin, [this]() { emit requestMapViewFocus(); }};
   new SpinBoxFocusReturnFilter{
@@ -486,27 +468,65 @@ void GeometryToolsPalette::createGui()
     emit requestMapViewFocus();
   });
 
-  // Page 6: Inset/Subtract
-  auto* insetPage = new QGroupBox{tr("Inset/Subtract"), m_paramStack};
-  auto* insetForm = new QFormLayout{insetPage};
-  m_insetSnapCheck = new QCheckBox{tr("Snap to Grid"), insetPage};
-  m_insetSnapCheck->setFocusPolicy(Qt::NoFocus);
-  m_insetVolumeLabel = new QLabel{tr("No active volume"), insetPage};
-  m_insetSubtractBtn = new QPushButton{tr("Subtract (Enter)"), insetPage};
-  m_insetSubtractBtn->setFocusPolicy(Qt::NoFocus);
-  m_insetClearBtn = new QPushButton{tr("Clear (Esc)"), insetPage};
-  m_insetClearBtn->setFocusPolicy(Qt::NoFocus);
-  auto* insetBtnRow = new QHBoxLayout{};
-  insetBtnRow->addWidget(m_insetSubtractBtn);
-  insetBtnRow->addWidget(m_insetClearBtn);
+  // Page 6: Clip / Inset
+  auto* clipPage = new QGroupBox{tr("Clip / Inset"), m_paramStack};
+  auto* clipForm = new QFormLayout{clipPage};
 
-  m_trimWidthPresetCombo = new QComboBox{insetPage};
+  auto* sideRow = new QHBoxLayout{};
+  struct ClipSideSpec
+  {
+    ClipTool::ClipSide side;
+    const char* label;
+    const char* objectName;
+  };
+  constexpr std::array<ClipSideSpec, 3> SideSpecs{{
+    {ClipTool::ClipSide::Front, "Front", "clipSideFrontBtn"},
+    {ClipTool::ClipSide::Both, "Both", "clipSideBothBtn"},
+    {ClipTool::ClipSide::Back, "Back", "clipSideBackBtn"},
+  }};
+  for (size_t i = 0u; i < SideSpecs.size(); ++i)
+  {
+    auto* sideBtn = new QToolButton{clipPage};
+    sideBtn->setText(tr(SideSpecs[i].label));
+    sideBtn->setObjectName(SideSpecs[i].objectName);
+    sideBtn->setCheckable(true);
+    sideBtn->setFocusPolicy(Qt::NoFocus);
+    sideBtn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+    connect(sideBtn, &QToolButton::clicked, this, [this, side = SideSpecs[i].side]() {
+      m_toolBox.clipTool().setClipSide(side);
+      emit requestMapViewFocus();
+    });
+    m_clipSideButtons[i] = sideBtn;
+    sideRow->addWidget(sideBtn);
+  }
+
+  m_clipStatusLabel = new QLabel{tr("Click brush to place clip/polygon points"), clipPage};
+  m_clipStatusLabel->setObjectName("clipStatusLabel");
+  m_clipStatusLabel->setWordWrap(true);
+
+  m_clipApplyBtn = new QPushButton{tr("Clip / Inset (Enter)"), clipPage};
+  m_clipApplyBtn->setObjectName("clipApplyButton");
+  m_clipApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_clipClearBtn = new QPushButton{tr("Clear (Esc)"), clipPage};
+  m_clipClearBtn->setObjectName("clipClearButton");
+  m_clipClearBtn->setFocusPolicy(Qt::NoFocus);
+  auto* clipBtnRow = new QHBoxLayout{};
+  clipBtnRow->addWidget(m_clipApplyBtn);
+  clipBtnRow->addWidget(m_clipClearBtn);
+
+  m_clipSnapCheck = new QCheckBox{tr("Snap to Grid"), clipPage};
+  m_clipSnapCheck->setFocusPolicy(Qt::NoFocus);
+
+  auto* trimGroup = new QGroupBox{tr("Auto-Trim (Shift+Click Face)"), clipPage};
+  auto* trimForm = new QFormLayout{trimGroup};
+
+  m_trimWidthPresetCombo = new QComboBox{trimGroup};
   m_trimWidthPresetCombo->setObjectName("trimWidthPresetCombo");
   m_trimWidthPresetCombo->setFocusPolicy(Qt::NoFocus);
   m_trimWidthPresetCombo->addItems({"4", "8", "12", "16", "24", "32", "64", "Custom"});
   m_trimWidthPresetCombo->setCurrentText("16");
 
-  m_trimWidthSpin = new QDoubleSpinBox{insetPage};
+  m_trimWidthSpin = new QDoubleSpinBox{trimGroup};
   m_trimWidthSpin->setObjectName("trimWidthSpin");
   m_trimWidthSpin->setRange(1.0, 1024.0);
   m_trimWidthSpin->setDecimals(0);
@@ -517,12 +537,12 @@ void GeometryToolsPalette::createGui()
   trimWidthRow->addWidget(m_trimWidthPresetCombo);
   trimWidthRow->addWidget(m_trimWidthSpin);
 
-  m_trimFullDepthCheck = new QCheckBox{tr("Full Depth"), insetPage};
+  m_trimFullDepthCheck = new QCheckBox{tr("Full Depth"), trimGroup};
   m_trimFullDepthCheck->setObjectName("trimFullDepthCheck");
   m_trimFullDepthCheck->setFocusPolicy(Qt::NoFocus);
   m_trimFullDepthCheck->setChecked(true);
 
-  m_trimDepthSpin = new QDoubleSpinBox{insetPage};
+  m_trimDepthSpin = new QDoubleSpinBox{trimGroup};
   m_trimDepthSpin->setObjectName("trimDepthSpin");
   m_trimDepthSpin->setRange(1.0, 1024.0);
   m_trimDepthSpin->setDecimals(0);
@@ -530,37 +550,41 @@ void GeometryToolsPalette::createGui()
   m_trimDepthSpin->setValue(16.0);
   m_trimDepthSpin->setEnabled(false);
 
-  m_autoTrimBtn = new QPushButton{tr("Auto-Trim"), insetPage};
+  m_autoTrimBtn = new QPushButton{tr("Auto-Trim"), trimGroup};
   m_autoTrimBtn->setObjectName("autoTrimButton");
   m_autoTrimBtn->setFocusPolicy(Qt::NoFocus);
   m_autoTrimBtn->setEnabled(false);
 
-  auto* insetHint = new QLabel{
-    tr("Click/drag to draw a 2D shape (Ctrl+Z undoes vertices), Shift+Drag to extrude "
-       "volume, then drag faces, edges, or vertices (Alt+Drag moves volume). Shift+Click "
-       "any brush face to set an Auto-Trim target, then click Auto-Trim or press Enter."),
-    insetPage};
-  insetHint->setWordWrap(true);
-  insetForm->addRow(tr("Volume"), m_insetVolumeLabel);
-  insetForm->addRow(m_insetSnapCheck);
-  insetForm->addRow(insetBtnRow);
-  insetForm->addRow(tr("Trim Width"), trimWidthRow);
-  insetForm->addRow(m_trimFullDepthCheck);
-  insetForm->addRow(tr("Depth"), m_trimDepthSpin);
-  insetForm->addRow(m_autoTrimBtn);
-  insetForm->addRow(insetHint);
-  m_paramStack->addWidget(insetPage);
+  trimForm->addRow(tr("Trim Width"), trimWidthRow);
+  trimForm->addRow(m_trimFullDepthCheck);
+  trimForm->addRow(tr("Depth"), m_trimDepthSpin);
+  trimForm->addRow(m_autoTrimBtn);
 
-  connect(m_insetSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
-    m_toolBox.insetTool().setSnapToGrid(checked);
+  auto* clipHint = new QLabel{
+    tr("2-3 points clip (Ctrl+Enter cycles side). Click point #1 or add 4+ points for a "
+       "concave subtraction polygon: Enter cuts through, Shift+Drag extrudes a 3D volume "
+       "(Alt+Drag or Arrow keys move volume). Shift+Click any brush face for Auto-Trim."),
+    clipPage};
+  clipHint->setWordWrap(true);
+
+  clipForm->addRow(tr("Clip Side"), sideRow);
+  clipForm->addRow(tr("Status"), m_clipStatusLabel);
+  clipForm->addRow(clipBtnRow);
+  clipForm->addRow(m_clipSnapCheck);
+  clipForm->addRow(trimGroup);
+  clipForm->addRow(clipHint);
+  m_paramStack->addWidget(clipPage);
+
+  connect(m_clipSnapCheck, &QCheckBox::toggled, this, [this](const bool checked) {
+    m_toolBox.clipTool().setSnapToGrid(checked);
     emit requestMapViewFocus();
   });
-  connect(m_insetSubtractBtn, &QPushButton::clicked, this, [this]() {
-    m_toolBox.insetTool().performInset();
+  connect(m_clipApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.clipTool().performClip();
     emit requestMapViewFocus();
   });
-  connect(m_insetClearBtn, &QPushButton::clicked, this, [this]() {
-    m_toolBox.insetTool().clearVolume();
+  connect(m_clipClearBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.clipTool().reset();
     emit requestMapViewFocus();
   });
   connect(
@@ -572,7 +596,7 @@ void GeometryToolsPalette::createGui()
         4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0};
       if (idx >= 0 && static_cast<size_t>(idx) < PresetWidths.size())
       {
-        m_toolBox.insetTool().setTrimWidth(PresetWidths[static_cast<size_t>(idx)]);
+        m_toolBox.clipTool().setTrimWidth(PresetWidths[static_cast<size_t>(idx)]);
         emit requestMapViewFocus();
       }
     });
@@ -580,20 +604,132 @@ void GeometryToolsPalette::createGui()
     m_trimWidthSpin,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
     this,
-    [this](const double val) { m_toolBox.insetTool().setTrimWidth(val); });
+    [this](const double val) { m_toolBox.clipTool().setTrimWidth(val); });
   new SpinBoxFocusReturnFilter{*m_trimWidthSpin, [this]() { emit requestMapViewFocus(); }};
   connect(m_trimFullDepthCheck, &QCheckBox::toggled, this, [this](const bool checked) {
-    m_toolBox.insetTool().setTrimFullDepth(checked);
+    m_toolBox.clipTool().setTrimFullDepth(checked);
     emit requestMapViewFocus();
   });
   connect(
     m_trimDepthSpin,
     QOverload<double>::of(&QDoubleSpinBox::valueChanged),
     this,
-    [this](const double val) { m_toolBox.insetTool().setTrimDepth(val); });
+    [this](const double val) { m_toolBox.clipTool().setTrimDepth(val); });
   new SpinBoxFocusReturnFilter{*m_trimDepthSpin, [this]() { emit requestMapViewFocus(); }};
   connect(m_autoTrimBtn, &QPushButton::clicked, this, [this]() {
-    m_toolBox.insetTool().performAutoTrim();
+    m_toolBox.clipTool().performAutoTrim();
+    emit requestMapViewFocus();
+  });
+
+  // Page 7: Boolean Subtract
+  auto* subtractPage = new QGroupBox{tr("Boolean Subtract"), m_paramStack};
+  auto* subtractLayout = new QVBoxLayout{subtractPage};
+  auto* subtractHint = new QLabel{
+    tr("Select brush A, then click an overlapping brush B \u2014 or press Enter to carve "
+       "all overlapping brushes."),
+    subtractPage};
+  subtractHint->setWordWrap(true);
+  m_booleanSubtractKeepSourceCheck = new QCheckBox{tr("Keep Source Brush"), subtractPage};
+  m_booleanSubtractKeepSourceCheck->setObjectName("booleanSubtractKeepSourceCheck");
+  m_booleanSubtractKeepSourceCheck->setFocusPolicy(Qt::NoFocus);
+  m_booleanSubtractApplyBtn = new QPushButton{tr("Apply (Enter)"), subtractPage};
+  m_booleanSubtractApplyBtn->setObjectName("booleanSubtractApplyBtn");
+  m_booleanSubtractApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_booleanSubtractStatusLabel = new QLabel{subtractPage};
+  m_booleanSubtractStatusLabel->setObjectName("booleanSubtractStatusLabel");
+  m_booleanSubtractStatusLabel->setWordWrap(true);
+  subtractLayout->addWidget(subtractHint);
+  subtractLayout->addWidget(m_booleanSubtractKeepSourceCheck);
+  subtractLayout->addWidget(m_booleanSubtractApplyBtn);
+  subtractLayout->addWidget(m_booleanSubtractStatusLabel);
+  subtractLayout->addStretch(1);
+  m_paramStack->addWidget(subtractPage);
+
+  connect(
+    m_booleanSubtractKeepSourceCheck,
+    &QCheckBox::toggled,
+    this,
+    [this](const bool checked) {
+      m_toolBox.booleanSubtractTool().setKeepSource(checked);
+      emit requestMapViewFocus();
+    });
+  connect(m_booleanSubtractApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.booleanSubtractTool().applyToSelectionOrOverlapping();
+    emit requestMapViewFocus();
+  });
+
+  // Page 8: Boolean Union
+  auto* unionPage = new QGroupBox{tr("Boolean Union"), m_paramStack};
+  auto* unionLayout = new QVBoxLayout{unionPage};
+  auto* unionHint = new QLabel{
+    tr("Select brush A, then click an overlapping brush B \u2014 or press Enter with 2+ "
+       "selected brushes."),
+    unionPage};
+  unionHint->setWordWrap(true);
+  m_booleanUnionConvexHullCheck = new QCheckBox{tr("Convex Hull Merge"), unionPage};
+  m_booleanUnionConvexHullCheck->setObjectName("booleanUnionConvexHullCheck");
+  m_booleanUnionConvexHullCheck->setFocusPolicy(Qt::NoFocus);
+  m_booleanUnionApplyBtn = new QPushButton{tr("Apply (Enter)"), unionPage};
+  m_booleanUnionApplyBtn->setObjectName("booleanUnionApplyBtn");
+  m_booleanUnionApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_booleanUnionStatusLabel = new QLabel{unionPage};
+  m_booleanUnionStatusLabel->setObjectName("booleanUnionStatusLabel");
+  m_booleanUnionStatusLabel->setWordWrap(true);
+  unionLayout->addWidget(unionHint);
+  unionLayout->addWidget(m_booleanUnionConvexHullCheck);
+  unionLayout->addWidget(m_booleanUnionApplyBtn);
+  unionLayout->addWidget(m_booleanUnionStatusLabel);
+  unionLayout->addStretch(1);
+  m_paramStack->addWidget(unionPage);
+
+  connect(
+    m_booleanUnionConvexHullCheck,
+    &QCheckBox::toggled,
+    this,
+    [this](const bool checked) {
+      m_toolBox.booleanUnionTool().setConvexHullUnion(checked);
+      emit requestMapViewFocus();
+    });
+  connect(m_booleanUnionApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.booleanUnionTool().applyToSelectionOrOverlapping();
+    emit requestMapViewFocus();
+  });
+
+  // Page 9: Boolean Intersect
+  auto* intersectPage = new QGroupBox{tr("Boolean Intersect"), m_paramStack};
+  auto* intersectLayout = new QVBoxLayout{intersectPage};
+  auto* intersectHint = new QLabel{
+    tr("Select brush A, then click an overlapping brush B \u2014 or press Enter with 2+ "
+       "selected brushes."),
+    intersectPage};
+  intersectHint->setWordWrap(true);
+  m_booleanIntersectKeepSourceCheck =
+    new QCheckBox{tr("Keep Source Brush"), intersectPage};
+  m_booleanIntersectKeepSourceCheck->setObjectName("booleanIntersectKeepSourceCheck");
+  m_booleanIntersectKeepSourceCheck->setFocusPolicy(Qt::NoFocus);
+  m_booleanIntersectApplyBtn = new QPushButton{tr("Apply (Enter)"), intersectPage};
+  m_booleanIntersectApplyBtn->setObjectName("booleanIntersectApplyBtn");
+  m_booleanIntersectApplyBtn->setFocusPolicy(Qt::NoFocus);
+  m_booleanIntersectStatusLabel = new QLabel{intersectPage};
+  m_booleanIntersectStatusLabel->setObjectName("booleanIntersectStatusLabel");
+  m_booleanIntersectStatusLabel->setWordWrap(true);
+  intersectLayout->addWidget(intersectHint);
+  intersectLayout->addWidget(m_booleanIntersectKeepSourceCheck);
+  intersectLayout->addWidget(m_booleanIntersectApplyBtn);
+  intersectLayout->addWidget(m_booleanIntersectStatusLabel);
+  intersectLayout->addStretch(1);
+  m_paramStack->addWidget(intersectPage);
+
+  connect(
+    m_booleanIntersectKeepSourceCheck,
+    &QCheckBox::toggled,
+    this,
+    [this](const bool checked) {
+      m_toolBox.booleanIntersectTool().setKeepSource(checked);
+      emit requestMapViewFocus();
+    });
+  connect(m_booleanIntersectApplyBtn, &QPushButton::clicked, this, [this]() {
+    m_toolBox.booleanIntersectTool().applyToSelectionOrOverlapping();
     emit requestMapViewFocus();
   });
 
@@ -625,10 +761,18 @@ void GeometryToolsPalette::connectObservers()
     [this]() { requestSyncFromTools(); });
   m_notifierConnection += m_toolBox.bendTool().parametersDidChangeNotifier.connect(
     [this]() { requestSyncFromTools(); });
-  m_notifierConnection += m_toolBox.insetTool().parametersDidChangeNotifier.connect(
+  m_notifierConnection += m_toolBox.clipTool().parametersDidChangeNotifier.connect(
     [this]() { requestSyncFromTools(); });
-  m_notifierConnection += m_toolBox.insetTool().volumeDidChangeNotifier.connect(
+  m_notifierConnection += m_toolBox.clipTool().volumeDidChangeNotifier.connect(
     [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.booleanSubtractTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.booleanUnionTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_toolBox.booleanIntersectTool().parametersDidChangeNotifier.connect(
+    [this]() { requestSyncFromTools(); });
+  m_notifierConnection += m_document.nodeVisibilityDidChangeNotifier.connect(
+    [this](const std::vector<mdl::Node*>&) { requestSyncFromTools(); });
 }
 
 void GeometryToolsPalette::showEvent(QShowEvent* event)
@@ -671,7 +815,19 @@ void GeometryToolsPalette::syncFromTools()
   updateBtn(
     m_toolButtons[4], m_toolBox.canToggleBendTool(), m_toolBox.bendToolActive());
   updateBtn(
-    m_toolButtons[5], m_toolBox.canToggleInsetTool(), m_toolBox.insetToolActive());
+    m_toolButtons[5], m_toolBox.canToggleClipTool(), m_toolBox.clipToolActive());
+  updateBtn(
+    m_toolButtons[6],
+    m_toolBox.canToggleBooleanSubtractTool(),
+    m_toolBox.booleanSubtractToolActive());
+  updateBtn(
+    m_toolButtons[7],
+    m_toolBox.canToggleBooleanUnionTool(),
+    m_toolBox.booleanUnionToolActive());
+  updateBtn(
+    m_toolButtons[8],
+    m_toolBox.canToggleBooleanIntersectTool(),
+    m_toolBox.booleanIntersectToolActive());
 
   int page = PageEmpty;
   if (m_toolBox.shearToolActive())
@@ -694,19 +850,33 @@ void GeometryToolsPalette::syncFromTools()
   {
     page = PageBend;
   }
-  else if (m_toolBox.insetToolActive())
+  else if (m_toolBox.clipToolActive())
   {
-    page = PageInset;
+    page = PageClip;
+  }
+  else if (m_toolBox.booleanSubtractToolActive())
+  {
+    page = PageBooleanSubtract;
+  }
+  else if (m_toolBox.booleanUnionToolActive())
+  {
+    page = PageBooleanUnion;
+  }
+  else if (m_toolBox.booleanIntersectToolActive())
+  {
+    page = PageBooleanIntersect;
   }
   m_paramStack->setCurrentIndex(page);
 
   {
     const QSignalBlocker b1{m_sweepStepsSpin};
+    const QSignalBlocker b1e{m_sweepElbowSpin};
     const QSignalBlocker b2{m_sweepArcTurnAngleSpin};
     const QSignalBlocker b3{m_sweepPitchAngleSpin};
     const QSignalBlocker b4{m_sweepSnapCheck};
     const auto& sweep = m_toolBox.sweepTool();
     m_sweepStepsSpin->setValue(sweep.steps());
+    m_sweepElbowSpin->setValue(sweep.elbowSegments());
     m_sweepArcTurnAngleSpin->setValue(sweep.arcTurnAngle());
     m_sweepPitchAngleSpin->setValue(sweep.pitchAngle());
     m_sweepSnapCheck->setChecked(sweep.snapToGrid());
@@ -755,44 +925,103 @@ void GeometryToolsPalette::syncFromTools()
   }
 
   {
-    const QSignalBlocker b1{m_insetSnapCheck};
+    const QSignalBlocker b1{m_clipSnapCheck};
     const QSignalBlocker b2{m_trimWidthPresetCombo};
     const QSignalBlocker b3{m_trimWidthSpin};
     const QSignalBlocker b4{m_trimFullDepthCheck};
     const QSignalBlocker b5{m_trimDepthSpin};
-    const auto& inset = m_toolBox.insetTool();
-    m_insetSnapCheck->setChecked(inset.snapToGrid());
-    if (inset.hasVolume() && inset.volumeBrush())
+    const auto& clip = m_toolBox.clipTool();
+
+    const std::array<ClipTool::ClipSide, 3> sides{
+      ClipTool::ClipSide::Front, ClipTool::ClipSide::Both, ClipTool::ClipSide::Back};
+    for (size_t i = 0u; i < 3u; ++i)
     {
-      const auto sz = inset.volumeBrush()->bounds().size();
-      m_insetVolumeLabel->setText(QString::number(sz.x(), 'f', 0) + " x "
-                                  + QString::number(sz.y(), 'f', 0) + " x "
-                                  + QString::number(sz.z(), 'f', 0) + " u");
-      m_insetSubtractBtn->setEnabled(true);
-      m_insetClearBtn->setEnabled(true);
+      const QSignalBlocker sb{m_clipSideButtons[i]};
+      m_clipSideButtons[i]->setChecked(clip.clipSide() == sides[i]);
     }
-    else if (inset.hasDrawingShape())
+
+    m_clipSnapCheck->setChecked(clip.snapToGrid());
+
+    if (clip.hasVolume() && clip.volumeBounds())
     {
-      m_insetVolumeLabel->setText(
-        tr("Drawing shape (%1 vertices) \u2014 Shift+Drag to extrude")
-          .arg(static_cast<int>(inset.polyhedron().vertexCount())));
-      m_insetSubtractBtn->setEnabled(false);
-      m_insetClearBtn->setEnabled(true);
+      const auto sz = clip.volumeBounds()->size();
+      if (clip.volumeBrushes().size() > 1u)
+      {
+        m_clipStatusLabel->setText(
+          tr("3D Volume (%1 parts): %2 x %3 x %4 u")
+            .arg(static_cast<int>(clip.volumeBrushes().size()))
+            .arg(QString::number(sz.x(), 'f', 0))
+            .arg(QString::number(sz.y(), 'f', 0))
+            .arg(QString::number(sz.z(), 'f', 0)));
+      }
+      else
+      {
+        m_clipStatusLabel->setText(
+          tr("3D Volume: %1 x %2 x %3 u")
+            .arg(QString::number(sz.x(), 'f', 0))
+            .arg(QString::number(sz.y(), 'f', 0))
+            .arg(QString::number(sz.z(), 'f', 0)));
+      }
     }
-    else if (inset.hasTrimFace())
+    else if (clip.hasPolygon())
     {
-      m_insetVolumeLabel->setText(tr("Auto-Trim face selected"));
-      m_insetSubtractBtn->setEnabled(false);
-      m_insetClearBtn->setEnabled(true);
+      if (!clip.polygonError().empty())
+      {
+        m_clipStatusLabel->setText(
+          tr("Polygon (%1 pts) \u2014 %2")
+            .arg(static_cast<int>(clip.pointCount()))
+            .arg(QString::fromStdString(clip.polygonError())));
+      }
+      else if (clip.polygonDecomposition())
+      {
+        const auto parts = clip.polygonDecomposition()->convexParts2D.size();
+        m_clipStatusLabel->setText(
+          parts > 1u
+            ? tr("Polygon (%1 pts, %2 convex parts) \u2014 Enter to cut or Shift+Drag")
+                .arg(static_cast<int>(clip.pointCount()))
+                .arg(static_cast<int>(parts))
+            : tr("Polygon (%1 pts, convex) \u2014 Enter to cut or Shift+Drag")
+                .arg(static_cast<int>(clip.pointCount())));
+      }
+      else
+      {
+        m_clipStatusLabel->setText(
+          tr("Polygon (%1 pts)").arg(static_cast<int>(clip.pointCount())));
+      }
+    }
+    else if (clip.hasTrimFace())
+    {
+      m_clipStatusLabel->setText(tr("Auto-Trim face selected"));
+    }
+    else if (clip.canClip())
+    {
+      m_clipStatusLabel->setText(
+        clip.hasPoints()
+          ? tr("Clip plane (%1 pts) \u2014 Enter to clip or add 4th pt / click #1 for polygon")
+              .arg(static_cast<int>(clip.pointCount()))
+          : tr("Face clip plane \u2014 Enter to clip"));
+    }
+    else if (clip.hasPoints())
+    {
+      m_clipStatusLabel->setText(
+        tr("Clip points (%1/3)").arg(static_cast<int>(clip.pointCount())));
     }
     else
     {
-      m_insetVolumeLabel->setText(tr("No active volume"));
-      m_insetSubtractBtn->setEnabled(false);
-      m_insetClearBtn->setEnabled(false);
+      m_clipStatusLabel->setText(
+        tr("Idle \u2014 Click brush for clip/polygon points, Shift+Click face for Auto-Trim"));
     }
 
-    const double trimW = inset.trimWidth();
+    const bool canApply =
+      clip.canClip() || clip.canPerformPolygonSubtract() || clip.canPerformSubtract()
+      || clip.canPerformAutoTrim();
+    const bool hasActiveState =
+      clip.hasPoints() || clip.hasPolygon() || clip.hasVolume() || clip.hasTrimFace()
+      || clip.canClip();
+    m_clipApplyBtn->setEnabled(canApply);
+    m_clipClearBtn->setEnabled(hasActiveState);
+
+    const double trimW = clip.trimWidth();
     m_trimWidthSpin->setValue(trimW);
     static constexpr std::array<double, 7> PresetWidths{
       4.0, 8.0, 12.0, 16.0, 24.0, 32.0, 64.0};
@@ -807,10 +1036,55 @@ void GeometryToolsPalette::syncFromTools()
     }
     m_trimWidthPresetCombo->setCurrentIndex(matchedIdx);
 
-    m_trimFullDepthCheck->setChecked(inset.trimFullDepth());
-    m_trimDepthSpin->setValue(inset.trimDepth());
-    m_trimDepthSpin->setEnabled(!inset.trimFullDepth());
-    m_autoTrimBtn->setEnabled(inset.canPerformAutoTrim());
+    m_trimFullDepthCheck->setChecked(clip.trimFullDepth());
+    m_trimDepthSpin->setValue(clip.trimDepth());
+    m_trimDepthSpin->setEnabled(!clip.trimFullDepth());
+    m_autoTrimBtn->setEnabled(clip.canPerformAutoTrim());
+  }
+
+  const auto formatBooleanStatus = [](const BooleanTool& tool, const size_t minForEnter) {
+    if (!tool.statusMessage().empty())
+    {
+      return QString::fromStdString(tool.statusMessage());
+    }
+    const size_t count = tool.selectedBrushCount();
+    if (count == 0u)
+    {
+      return tr("0 brushes selected");
+    }
+    if (count < minForEnter)
+    {
+      return tr("%1 brush selected \u2014 click an overlapping brush or select %2+ for Enter")
+        .arg(static_cast<int>(count))
+        .arg(static_cast<int>(minForEnter));
+    }
+    return tr("%1 brush%2 selected \u2014 click overlapping brush or press Enter")
+      .arg(static_cast<int>(count))
+      .arg(count == 1u ? "" : "es");
+  };
+
+  {
+    const QSignalBlocker b{m_booleanSubtractKeepSourceCheck};
+    const auto& sub = m_toolBox.booleanSubtractTool();
+    m_booleanSubtractKeepSourceCheck->setChecked(sub.keepSource());
+    m_booleanSubtractApplyBtn->setEnabled(sub.canApplyToSelection());
+    m_booleanSubtractStatusLabel->setText(formatBooleanStatus(sub, 1u));
+  }
+
+  {
+    const QSignalBlocker b{m_booleanUnionConvexHullCheck};
+    const auto& uni = m_toolBox.booleanUnionTool();
+    m_booleanUnionConvexHullCheck->setChecked(uni.convexHullUnion());
+    m_booleanUnionApplyBtn->setEnabled(uni.canApplyToSelection());
+    m_booleanUnionStatusLabel->setText(formatBooleanStatus(uni, 2u));
+  }
+
+  {
+    const QSignalBlocker b{m_booleanIntersectKeepSourceCheck};
+    const auto& inter = m_toolBox.booleanIntersectTool();
+    m_booleanIntersectKeepSourceCheck->setChecked(inter.keepSource());
+    m_booleanIntersectApplyBtn->setEnabled(inter.canApplyToSelection());
+    m_booleanIntersectStatusLabel->setText(formatBooleanStatus(inter, 2u));
   }
 }
 
@@ -833,8 +1107,17 @@ void GeometryToolsPalette::toggleToolSlot(const ToolSlot slot)
   case ToolSlot::Bend:
     m_toolBox.toggleBendTool();
     break;
-  case ToolSlot::Inset:
-    m_toolBox.toggleInsetTool();
+  case ToolSlot::Clip:
+    m_toolBox.toggleClipTool();
+    break;
+  case ToolSlot::Subtract:
+    m_toolBox.toggleBooleanSubtractTool();
+    break;
+  case ToolSlot::Union:
+    m_toolBox.toggleBooleanUnionTool();
+    break;
+  case ToolSlot::Intersect:
+    m_toolBox.toggleBooleanIntersectTool();
     break;
   }
 }
@@ -849,11 +1132,34 @@ GeometryToolsDockWidget::GeometryToolsDockWidget(QWidget* parent)
     | QDockWidget::DockWidgetFloatable);
 }
 
+void GeometryToolsDockWidget::showManually()
+{
+  m_openedManuallyByUser = true;
+  show();
+  raise();
+}
+
+void GeometryToolsDockWidget::showFromTool()
+{
+  if (!isVisible())
+  {
+    m_openedManuallyByUser = false;
+  }
+  show();
+  raise();
+}
+
 void GeometryToolsDockWidget::hideFromTool()
 {
   m_suppressCloseSignal = true;
+  m_openedManuallyByUser = false;
   hide();
   m_suppressCloseSignal = false;
+}
+
+bool GeometryToolsDockWidget::openedManuallyByUser() const
+{
+  return m_openedManuallyByUser;
 }
 
 void GeometryToolsDockWidget::closeEvent(QCloseEvent* event)
@@ -861,6 +1167,7 @@ void GeometryToolsDockWidget::closeEvent(QCloseEvent* event)
   QDockWidget::closeEvent(event);
   if (!m_suppressCloseSignal)
   {
+    m_openedManuallyByUser = false;
     emit closedByUser();
   }
 }

@@ -764,7 +764,7 @@ bool LightVolumeToolController::selectSurface(
     else
     {
       auto transaction = mdl::Transaction{map, "Select Object"};
-      if (map.selection().hasBrushFaces())
+      if (map.selection().hasAnyFaces())
       {
         mdl::deselectAll(map);
       }

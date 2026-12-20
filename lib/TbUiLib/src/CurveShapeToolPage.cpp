@@ -18,6 +18,7 @@
  */
 
 #include "ui/CurveShapeToolPage.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -48,70 +49,6 @@ namespace tb::ui
 {
 namespace
 {
-
-class SpinBoxFocusReturnFilter : public QObject
-{
-private:
-  QPointer<QAbstractSpinBox> m_spinBox;
-  std::function<void()> m_returnFocus;
-
-public:
-  SpinBoxFocusReturnFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
-    : QObject{&spinBox}
-    , m_spinBox{&spinBox}
-    , m_returnFocus{std::move(returnFocus)}
-  {
-    spinBox.setFocusPolicy(Qt::ClickFocus);
-    spinBox.installEventFilter(this);
-    if (auto* edit = spinBox.findChild<QLineEdit*>())
-    {
-      edit->installEventFilter(this);
-    }
-    QObject::connect(
-      &spinBox, &QAbstractSpinBox::editingFinished, this, [this]() {
-        if (m_spinBox && m_spinBox->hasFocus())
-        {
-          m_spinBox->clearFocus();
-          m_returnFocus();
-        }
-      });
-  }
-
-  bool eventFilter(QObject* watched, QEvent* event) override
-  {
-    if (!m_spinBox)
-    {
-      return QObject::eventFilter(watched, event);
-    }
-
-    if (event->type() == QEvent::KeyPress)
-    {
-      auto* keyEvent = static_cast<QKeyEvent*>(event);
-      if (keyEvent->key() == Qt::Key_Escape)
-      {
-        m_spinBox->clearFocus();
-        m_returnFocus();
-        return true;
-      }
-    }
-    else if (watched == m_spinBox && event->type() == QEvent::MouseButtonRelease)
-    {
-      auto spinPtr = m_spinBox;
-      auto selfPtr = QPointer<SpinBoxFocusReturnFilter>{this};
-      QTimer::singleShot(0, this, [spinPtr, selfPtr]() {
-        if (spinPtr)
-        {
-          spinPtr->clearFocus();
-        }
-        if (selfPtr)
-        {
-          selfPtr->m_returnFocus();
-        }
-      });
-    }
-    return QObject::eventFilter(watched, event);
-  }
-};
 
 } // namespace
 

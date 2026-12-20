@@ -25,6 +25,7 @@
 #include "mdl/Map.h"
 #include "mdl/Polyhedron3.h"
 #include "prefs/Preferences.h"
+#include "render/RenderContext.h"
 #include "render/RenderService.h"
 #include "ui/AssembleBrushTool.h"
 #include "ui/HandleDragTracker.h"
@@ -459,6 +460,11 @@ void AssembleBrushToolController2D::modifierKeyChange(const InputState& inputSta
   {
     m_tool.updateShapeVolumeExtrusion(inputState, false);
   }
+  else if (!m_tool.shapeKind().has_value() && m_tool.polyhedron().polygon())
+  {
+    m_shiftHoverExtrudeEdge = false;
+    m_tool.refreshViews();
+  }
 }
 
 void AssembleBrushToolController2D::mouseDown(const InputState& inputState)
@@ -477,6 +483,40 @@ void AssembleBrushToolController2D::mouseMove(const InputState& inputState)
   {
     m_tool.updateShapeVolumeExtrusion(inputState, false);
   }
+  else if (!m_tool.shapeKind().has_value() && m_tool.polyhedron().polygon())
+  {
+    bool nextHover = false;
+    const auto& polyhedron = m_tool.polyhedron();
+    if (
+      !polyhedron.faces().empty() && inputState.modifierKeysDown(ModifierKeys::Shift))
+    {
+      const vm::vec3d normal = polyhedron.faces().front()->normal();
+      const bool edgeOn =
+        std::abs(vm::dot(normal, vm::vec3d{inputState.camera().direction()})) < 0.05;
+      if (edgeOn)
+      {
+        const double handleRadius =
+          static_cast<double>(pref(Preferences::HandleRadius));
+        for (const auto* edge : polyhedron.edges())
+        {
+          if (inputState.camera().pickLineSegmentHandle(
+                inputState.pickRay(),
+                vm::segment3d{
+                  edge->firstVertex()->position(), edge->secondVertex()->position()},
+                handleRadius * 1.5))
+          {
+            nextHover = true;
+            break;
+          }
+        }
+      }
+    }
+    if (nextHover != m_shiftHoverExtrudeEdge)
+    {
+      m_shiftHoverExtrudeEdge = nextHover;
+      m_tool.refreshViews();
+    }
+  }
 }
 
 bool AssembleBrushToolController2D::mouseClick(const InputState& inputState)
@@ -487,7 +527,7 @@ bool AssembleBrushToolController2D::mouseClick(const InputState& inputState)
   }
 
   if (
-    m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
+    m_tool.shapeKind().has_value() || !inputState.mouseButtonsPressed(MouseButtons::Left)
     || !inputState.checkModifierKeys(
       ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
@@ -629,7 +669,7 @@ std::unique_ptr<GestureTracker> AssembleBrushToolController2D::acceptMouseDrag(
 }
 
 void AssembleBrushToolController2D::render(
-  const InputState&,
+  const InputState& inputState,
   render::RenderContext& renderContext,
   render::RenderBatch& renderBatch)
 {
@@ -657,6 +697,44 @@ void AssembleBrushToolController2D::render(
     for (const auto* vertex : polyhedron.vertices())
     {
       renderService.renderHandle(vm::vec3f{vertex->position()});
+    }
+
+    if (polyhedron.polygon() && !polyhedron.faces().empty())
+    {
+      const auto* face = polyhedron.faces().front();
+      const vm::vec3d normal = face->normal();
+      const bool edgeOn =
+        std::abs(vm::dot(normal, vm::vec3d{renderContext.camera().direction()})) < 0.05;
+      if (edgeOn && inputState.modifierKeysDown(ModifierKeys::Shift))
+      {
+        const double handleRadius = static_cast<double>(pref(Preferences::HandleRadius));
+        for (const auto* edge : polyhedron.edges())
+        {
+          if (inputState.camera().pickLineSegmentHandle(
+                inputState.pickRay(),
+                vm::segment3d{
+                  edge->firstVertex()->position(), edge->secondVertex()->position()},
+                handleRadius * 1.5))
+          {
+            renderService.setForegroundColor(pref(Preferences::SelectedHandleColor));
+            renderService.setLineWidth(3.5f);
+            for (const auto* hlEdge : polyhedron.edges())
+            {
+              renderService.renderLine(
+                vm::vec3f{hlEdge->firstVertex()->position()},
+                vm::vec3f{hlEdge->secondVertex()->position()});
+            }
+            break;
+          }
+        }
+      }
+
+      renderService.setForegroundColor(pref(Preferences::InfoOverlayTextColor));
+      renderService.setBackgroundColor(pref(Preferences::InfoOverlayBackgroundColor));
+      renderService.renderHeadsUp(
+        edgeOn
+          ? "Freeform Brush: Shift+Drag polygon edge to extrude, Enter = Create, Esc = Clear"
+          : "Freeform Brush: Switch to side 2D view or 3D view and Shift+Drag to extrude, Esc = Clear");
     }
   }
 }

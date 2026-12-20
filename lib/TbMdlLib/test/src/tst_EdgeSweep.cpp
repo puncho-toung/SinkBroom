@@ -2468,4 +2468,98 @@ TEST_CASE("EdgeSweep")
   }
 }
 
+TEST_CASE("EdgeSweep.InnerRadiusElbowSegments")
+{
+  const auto pipeFace = makeRectFace(64.0, 64.0, 64.0);
+  const auto input = EdgeSweepInput{pipeFace, vm::vec3d{0, 0, 1}, {0u}, 0u};
+
+  SECTION("elbowSegments == 1 preserves straight vertical riser")
+  {
+    auto params = EdgeSweepParams{};
+    params.across = 64.0;
+    params.lift = 128.0; // R = 64, vertExt = 64
+    params.steps = 4;
+    params.gridSize = 8.0;
+    params.elbowSegments = 1;
+
+    const auto res = sweepFaceEdges(input, params);
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK_THAT(value.innerRadius, Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK(value.brushes.size() == 2u);
+  }
+
+  SECTION("elbowSegments >= 2 replaces straight riser with grid-snapped inner-radius elbow")
+  {
+    auto params = EdgeSweepParams{};
+    params.across = 64.0;
+    params.lift = 128.0; // R = 64, rInner = 64
+    params.steps = 4;
+    params.gridSize = 8.0;
+    params.elbowSegments = 4;
+
+    const auto res = sweepFaceEdges(input, params);
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.kind == EdgeSweepKind::Bend);
+    CHECK_THAT(value.riser, Catch::Matchers::WithinAbs(0.0, 1e-6));
+    CHECK_THAT(value.innerRadius, Catch::Matchers::WithinAbs(64.0, 1e-6));
+    CHECK_THAT(value.height, Catch::Matchers::WithinAbs(128.0, 1e-6));
+    CHECK(value.brushes.size() == 4u);
+    CHECK(value.dropped == 0u);
+
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    REQUIRE(brushes.size() == 4u);
+    for (const auto& b : brushes)
+    {
+      for (const auto& p : b.vertexPositions())
+      {
+        CHECK(std::abs(p.x() - std::round(p.x() / 8.0) * 8.0) <= 1e-5);
+        CHECK(std::abs(p.y() - std::round(p.y() / 8.0) * 8.0) <= 1e-5);
+        CHECK(std::abs(p.z() - std::round(p.z() / 8.0) * 8.0) <= 1e-5);
+      }
+    }
+  }
+
+  SECTION("steps > elbowSegments refines outer curve without dropping elbow slices")
+  {
+    auto params = EdgeSweepParams{};
+    params.across = 64.0;
+    params.lift = 128.0;
+    params.steps = 8;
+    params.gridSize = 8.0;
+    params.elbowSegments = 2;
+
+    const auto res = sweepFaceEdges(input, params);
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.brushes.size() == 2u);
+    CHECK(value.dropped == 0u);
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    REQUIRE(brushes.size() == 2u);
+    // Outer refinement adds extra faces beyond a 6-face hexahedron
+    CHECK((brushes[0].faceCount() > 6u || brushes[1].faceCount() > 6u));
+  }
+
+  SECTION("exit straight run starts past inner-radius elbow exit")
+  {
+    auto params = EdgeSweepParams{};
+    params.across = 160.0; // exit sits at R + rInner = 128 -> 32u straight exit run
+    params.lift = 128.0;
+    params.steps = 4;
+    params.gridSize = 8.0;
+    params.elbowSegments = 4;
+
+    const auto res = sweepFaceEdges(input, params);
+    REQUIRE(res.is_success());
+    const auto& value = res.value();
+    CHECK(value.brushes.size() == 5u); // 4 elbow slices + 1 exit straight run
+    CHECK_THAT(value.straight, Catch::Matchers::WithinAbs(32.0, 1e-6));
+    const auto brushes = checkBrushesCleanAndDisjoint(value);
+    REQUIRE(brushes.size() == 5u);
+  }
+}
+
 } // namespace tb::mdl

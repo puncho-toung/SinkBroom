@@ -2414,14 +2414,13 @@ bool QuickCompileDialog::launchEngine(const mdl::QuickCompileLaunchCommand& comm
 
 void QuickCompileDialog::keyPressEvent(QKeyEvent* event)
 {
+  // Modeless window: Esc does not close windows; use Close button or window X.
   if (event->key() == Qt::Key_Escape)
   {
-    close();
+    event->accept();
+    return;
   }
-  else
-  {
-    QDialog::keyPressEvent(event);
-  }
+  QDialog::keyPressEvent(event);
 }
 
 void QuickCompileDialog::closeEvent(QCloseEvent* event)

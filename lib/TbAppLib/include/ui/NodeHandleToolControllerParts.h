@@ -21,11 +21,20 @@
 
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
+#include "mdl/HitAdapter.h"
+#include "mdl/HitFilter.h"
 #include "mdl/HitType.h"
+#include "mdl/Map.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/Node.h"
 #include "prefs/Preferences.h"
 #include "render/RenderContext.h"
 #include "ui/HandleDragTracker.h"
 #include "ui/Lasso.h"
+#include "ui/MapDocument.h"
 #include "ui/MoveHandleDragTracker.h"
 #include "ui/ToolController.h"
 
@@ -84,7 +93,10 @@ public:
 
   void end(const InputState& inputState, const DragState&) override
   {
-    m_tool.select(*m_lasso, inputState.modifierKeysDown(ModifierKeys::CtrlCmd));
+    m_tool.select(
+      *m_lasso,
+      inputState.modifierKeysDown(ModifierKeys::Shift)
+        || inputState.modifierKeysDown(ModifierKeys::CtrlCmd));
   }
 
   void cancel(const DragState&) override {}
@@ -147,19 +159,61 @@ private:
       return false;
     }
 
+    const bool ctrlMod = inputState.modifierKeysPressed(ModifierKeys::CtrlCmd);
     if (const auto hits = firstHits(inputState.pickResult()); !hits.empty())
     {
-      return m_tool.select(hits, inputState.modifierKeysPressed(ModifierKeys::CtrlCmd));
+      return m_tool.select(hits, ctrlMod);
     }
-    return m_tool.deselectAll();
+
+    if (ctrlMod)
+    {
+      // Let SelectionTool add/toggle the Ctrl+clicked brush without wiping handles.
+      return false;
+    }
+
+    using namespace mdl::HitFilters;
+    const auto& editorContext = m_tool.document().map().editorContext();
+    const mdl::HitFilter isSelectableNode = [&](const mdl::Hit& h) {
+      if (const auto faceHandle = mdl::hitToFaceHandle(h);
+          faceHandle && !editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+      {
+        return false;
+      }
+      if (const auto* n = mdl::hitToNode(h))
+      {
+        return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(n));
+      }
+      return false;
+    };
+    if (const auto& nodeHit =
+          inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectableNode);
+        nodeHit.isMatch())
+    {
+      const auto* node = mdl::hitToNode(nodeHit);
+      const auto* target = node ? mdl::findOutermostClosedGroupOrNode(node) : nullptr;
+      if (target && !target->selected())
+      {
+        m_tool.deselectAll();
+        return false;
+      }
+      return m_tool.deselectAll();
+    }
+
+    // Empty-space click while armed is a strict no-op.
+    return true;
   }
 
   std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState& inputState) override
   {
     if (
       !inputState.mouseButtonsPressed(MouseButtons::Left)
-      || !inputState.checkModifierKeys(
-        ModifierKeyPressed::DontCare, ModifierKeyPressed::No, ModifierKeyPressed::No))
+      || (!inputState.modifierKeysPressed(ModifierKeys::None)
+          && !inputState.modifierKeysPressed(ModifierKeys::Shift)))
+    {
+      return nullptr;
+    }
+
+    if (m_tool.selectedNodes().empty())
     {
       return nullptr;
     }

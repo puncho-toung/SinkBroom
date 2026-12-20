@@ -34,6 +34,9 @@ private:
 public:
   explicit AboutDialog(AppController& appController);
 
+protected:
+  void keyPressEvent(QKeyEvent* event) override;
+
 private:
   void createGui();
 };

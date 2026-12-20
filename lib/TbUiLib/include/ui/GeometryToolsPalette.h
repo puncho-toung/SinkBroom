@@ -43,8 +43,9 @@ class MapDocument;
 class MapViewToolBox;
 
 /**
- * Floating/dockable palette housing advanced geometry & patch deformation tools:
- * Shear, Sweep, Bevel, Twist, Bend, and Inset.
+ * Floating/dockable palette housing advanced geometry, patch deformation, and boolean
+ * tools: Shear, Sweep, Bevel, Twist, Bend, Clip / Subtract, Subtract, Union, and
+ * Intersect.
  */
 class GeometryToolsPalette : public QWidget
 {
@@ -57,18 +58,22 @@ public:
     Bevel = 2,
     Twist = 3,
     Bend = 4,
-    Inset = 5
+    Clip = 5,
+    Subtract = 6,
+    Union = 7,
+    Intersect = 8
   };
 
 private:
   MapDocument& m_document;
   MapViewToolBox& m_toolBox;
 
-  std::array<QToolButton*, 6> m_toolButtons{};
+  std::array<QToolButton*, 9> m_toolButtons{};
   QStackedWidget* m_paramStack = nullptr;
 
   // Sweep controls
   QSpinBox* m_sweepStepsSpin = nullptr;
+  QSpinBox* m_sweepElbowSpin = nullptr;
   QDoubleSpinBox* m_sweepArcTurnAngleSpin = nullptr;
   QDoubleSpinBox* m_sweepPitchAngleSpin = nullptr;
   QCheckBox* m_sweepSnapCheck = nullptr;
@@ -95,16 +100,32 @@ private:
   QSpinBox* m_bendSlicesSpin = nullptr;
   QCheckBox* m_bendSnapCheck = nullptr;
 
-  // Inset controls
-  QCheckBox* m_insetSnapCheck = nullptr;
-  QLabel* m_insetVolumeLabel = nullptr;
-  QPushButton* m_insetSubtractBtn = nullptr;
-  QPushButton* m_insetClearBtn = nullptr;
+  // Clip / Subtract controls
+  std::array<QToolButton*, 3> m_clipSideButtons{};
+  QLabel* m_clipStatusLabel = nullptr;
+  QPushButton* m_clipApplyBtn = nullptr;
+  QPushButton* m_clipClearBtn = nullptr;
+  QCheckBox* m_clipSnapCheck = nullptr;
   QComboBox* m_trimWidthPresetCombo = nullptr;
   QDoubleSpinBox* m_trimWidthSpin = nullptr;
   QCheckBox* m_trimFullDepthCheck = nullptr;
   QDoubleSpinBox* m_trimDepthSpin = nullptr;
   QPushButton* m_autoTrimBtn = nullptr;
+
+  // Boolean Subtract controls
+  QCheckBox* m_booleanSubtractKeepSourceCheck = nullptr;
+  QPushButton* m_booleanSubtractApplyBtn = nullptr;
+  QLabel* m_booleanSubtractStatusLabel = nullptr;
+
+  // Boolean Union controls
+  QCheckBox* m_booleanUnionConvexHullCheck = nullptr;
+  QPushButton* m_booleanUnionApplyBtn = nullptr;
+  QLabel* m_booleanUnionStatusLabel = nullptr;
+
+  // Boolean Intersect controls
+  QCheckBox* m_booleanIntersectKeepSourceCheck = nullptr;
+  QPushButton* m_booleanIntersectApplyBtn = nullptr;
+  QLabel* m_booleanIntersectStatusLabel = nullptr;
 
   bool m_syncPending = false;
   NotifierConnection m_notifierConnection;
@@ -135,11 +156,15 @@ class GeometryToolsDockWidget : public QDockWidget
   Q_OBJECT
 private:
   bool m_suppressCloseSignal = false;
+  bool m_openedManuallyByUser = false;
 
 public:
   explicit GeometryToolsDockWidget(QWidget* parent = nullptr);
 
+  void showManually();
+  void showFromTool();
   void hideFromTool();
+  bool openedManuallyByUser() const;
 
 signals:
   void closedByUser();

@@ -802,7 +802,12 @@ bool cancelCurveTool(CurveShapeTool& tool, const bool isActive)
     return false;
   }
 
-  return tool.cancelStep();
+  if (!tool.points().empty() || tool.isExtruded() || tool.hasBrushes())
+  {
+    tool.clearCurve();
+    return true;
+  }
+  return false;
 }
 
 void renderCurveTool(
@@ -1082,7 +1087,7 @@ void CurveShapeToolController2D::mouseMove(const InputState& inputState)
 {
   std::optional<vm::vec3d> nextHover;
   bool nextHoverStart = false;
-  if (!m_tool.closed())
+  if (!m_tool.closed() && !m_tool.isExtruded())
   {
     if (const auto resolved = resolvePoint2D(m_tool, inputState))
     {
@@ -1134,7 +1139,7 @@ bool CurveShapeToolController2D::mouseClick(const InputState& inputState)
     return false;
   }
 
-  if (m_tool.closed())
+  if (m_tool.closed() || m_tool.isExtruded())
   {
     return false;
   }
@@ -1218,7 +1223,7 @@ bool CurveShapeToolController2D::cancel()
 {
   if (cancelCurveTool(m_tool, toolActive()))
   {
-    syncHoverStateFromTool();
+    resetHoverState();
     return true;
   }
   return false;
@@ -1329,7 +1334,7 @@ void CurveShapeToolController3D::mouseMove(const InputState& inputState)
   std::optional<vm::vec3d> nextHoverNormal;
   bool nextHoverOnBrush = false;
   bool nextHoverStart = false;
-  if (!m_tool.closed())
+  if (!m_tool.closed() && !m_tool.isExtruded())
   {
     if (const auto res = resolvePoint3D(m_tool, inputState); res.resolved)
     {
@@ -1386,7 +1391,7 @@ bool CurveShapeToolController3D::mouseClick(const InputState& inputState)
     return false;
   }
 
-  if (m_tool.closed())
+  if (m_tool.closed() || m_tool.isExtruded())
   {
     return false;
   }
@@ -1480,7 +1485,7 @@ bool CurveShapeToolController3D::cancel()
 {
   if (cancelCurveTool(m_tool, toolActive()))
   {
-    syncHoverStateFromTool();
+    resetHoverState();
     return true;
   }
   return false;

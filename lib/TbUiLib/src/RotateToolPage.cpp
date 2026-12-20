@@ -36,6 +36,7 @@
 #include "ui/MapDocument.h"
 #include "ui/QVecUtils.h"
 #include "ui/RotateTool.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 #include "ui/SpinControl.h"
 #include "ui/ViewConstants.h"
 
@@ -136,6 +137,7 @@ void RotateToolPage::createGui()
   m_angle = new SpinControl{this};
   m_angle->setRange(-360.0, 360.0);
   m_angle->setValue(vm::to_degrees(m_tool.angle()));
+  new SpinBoxFocusReturnFilter{*m_angle, {}};
 
   m_axis = new QComboBox{};
   m_axis->addItem("X");

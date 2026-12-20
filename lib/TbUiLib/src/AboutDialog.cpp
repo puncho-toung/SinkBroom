@@ -20,6 +20,7 @@
 #include "ui/AboutDialog.h"
 
 #include <QHBoxLayout>
+#include <QKeyEvent>
 #include <QLabel>
 
 #include "ui/AppInfoPanel.h"
@@ -114,6 +115,16 @@ Font Awesome 5 Free (Icons)<br />)");
   layout->addWidget(creditsText);
   layout->addSpacing(50);
   setLayout(layout);
+}
+
+void AboutDialog::keyPressEvent(QKeyEvent* event)
+{
+  if (event && (event->key() == Qt::Key_Escape || event->matches(QKeySequence::Cancel)))
+  {
+    event->accept();
+    return;
+  }
+  QDialog::keyPressEvent(event);
 }
 
 } // namespace tb::ui

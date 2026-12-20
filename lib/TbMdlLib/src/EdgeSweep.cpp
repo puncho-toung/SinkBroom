@@ -744,8 +744,11 @@ Result<EdgeSweepResult> buildBend(
     vertExt = 0.0;
   }
 
+  const int elbowSegs = std::clamp(params.elbowSegments, 1, 16);
+  const bool useInnerRadiusElbow = (elbowSegs >= 2) && (vertExt >= MinFrameExtent);
+
   bool riserBuilt = false;
-  if (vertExt >= MinFrameExtent)
+  if (!useInnerRadiusElbow && vertExt >= MinFrameExtent)
   {
     std::vector<vm::vec3d> riserPts;
     riserPts.reserve(stripFace.size() * 2u);
@@ -769,11 +772,14 @@ Result<EdgeSweepResult> buildBend(
     }
   }
 
+  const double rInner = useInnerRadiusElbow ? vertExt : 0.0;
+  const double riserOffset = useInnerRadiusElbow ? 0.0 : vertExt;
+
   std::vector<vm::vec3d> basePoly;
   basePoly.reserve(stripFace.size());
   for (const auto& p : stripFace)
   {
-    basePoly.push_back(p + nP * vertExt);
+    basePoly.push_back(p + nP * riserOffset);
   }
 
   const double angleOffset = resolveRollOffset(params, steps);
@@ -798,7 +804,7 @@ Result<EdgeSweepResult> buildBend(
     for (const auto& p : stripFace)
     {
       const double u = vm::dot(p - v.s0, v.a);
-      const double rho = std::max(0.0, R - u);
+      const double rho = std::max(0.0, R - u) + rInner;
       const double pe = vm::dot(p - v.s0, v.e);
       vertexRhos.push_back(rho);
       vertexEs.push_back(pe);
@@ -816,11 +822,13 @@ Result<EdgeSweepResult> buildBend(
     }
 
     const double rhoSpan = rhoMax - rhoMin;
+    const double pivotAcross = R + rInner;
     const vm::vec3d refOrigin =
-      v.s0 + v.e * (0.5 * (eMin + eMax)) + nP * vertExt;
+      v.s0 + v.e * (0.5 * (eMin + eMax)) + nP * riserOffset;
     const bool preferPerPointSnap = (params.gridSize <= 0.0) || (distinctRhos.size() <= 2u);
+    const bool isRectStrip = canUseSingleBendBrush(stripFace, v.s0, v.e, v.a, R);
     const bool singleBrush =
-      (theta <= Quarter + 1e-6) && canUseSingleBendBrush(stripFace, v.s0, v.e, v.a, R);
+      !useInnerRadiusElbow && (theta <= Quarter + 1e-6) && isRectStrip;
 
     const auto buildPlanarStationPts = [&](const vm::vec2d& aEnd, const vm::vec2d& bEnd) {
       std::vector<vm::vec3d> pts;
@@ -908,11 +916,11 @@ Result<EdgeSweepResult> buildBend(
       }
 
       // Snap the outer swept extreme row and place every other vertex on the plane
-      // through the pinned hinge row and the snapped outer row.
+      // through the pinned hinge row (or snapped inner elbow row) and the snapped outer row.
       const vm::vec3d qMin =
-        refOrigin + v.a * (R - rhoMin * cosPhi) + nP * (rhoMin * sinPhi);
+        refOrigin + v.a * (pivotAcross - rhoMin * cosPhi) + nP * (rhoMin * sinPhi);
       const vm::vec3d qMax =
-        refOrigin + v.a * (R - rhoMax * cosPhi) + nP * (rhoMax * sinPhi);
+        refOrigin + v.a * (pivotAcross - rhoMax * cosPhi) + nP * (rhoMax * sinPhi);
       const vm::vec3d sMin =
         rhoMin <= PivotEps ? qMin : snapPoint(qMin, params.gridSize);
       const vm::vec3d sMax = snapPoint(qMax, params.gridSize);
@@ -935,17 +943,32 @@ Result<EdgeSweepResult> buildBend(
     };
 
     const int nSlices =
-      std::max(1, static_cast<int>(std::lround(static_cast<double>(steps) * theta / Quarter)));
+      useInnerRadiusElbow
+        ? std::max(
+            2,
+            static_cast<int>(
+              std::lround(static_cast<double>(elbowSegs) * theta / Quarter)))
+        : std::max(
+            1,
+            static_cast<int>(
+              std::lround(static_cast<double>(steps) * theta / Quarter)));
+    const int nOuterSlices =
+      useInnerRadiusElbow
+        ? std::max(
+            nSlices,
+            static_cast<int>(
+              std::lround(static_cast<double>(steps) * theta / Quarter)))
+        : nSlices;
     std::vector<BendStation> stations;
     std::vector<double> stationPhis;
     stations.reserve(static_cast<size_t>(nSlices) + 1u);
     stationPhis.reserve(static_cast<size_t>(nSlices) + 1u);
 
-    // Station 0 sits at the top of the riser (or directly on the face when vertExt == 0).
+    // Station 0 sits at the top of the riser (or directly on the face when riserOffset == 0).
     stations.push_back(BendStation{
       basePoly,
-      vm::vec2d{R - rhoMin + vertExt * sinAlpha, vertExt * cosAlpha},
-      vm::vec2d{R - rhoMax + vertExt * sinAlpha, vertExt * cosAlpha},
+      vm::vec2d{pivotAcross - rhoMin + riserOffset * sinAlpha, riserOffset * cosAlpha},
+      vm::vec2d{pivotAcross - rhoMax + riserOffset * sinAlpha, riserOffset * cosAlpha},
       vm::vec2d{0.0, 1.0},
     });
     stationPhis.push_back(0.0);
@@ -1093,20 +1116,90 @@ Result<EdgeSweepResult> buildBend(
           slicePts.insert(
             slicePts.end(), stations[j - 1u].pts.begin(), stations[j - 1u].pts.end());
           slicePts.insert(slicePts.end(), stations[j].pts.begin(), stations[j].pts.end());
-          const size_t beforeSlice = result.brushes.size();
-          addCandidateBrush(slicePts, v.e, v.a, v.normal, result);
-          if (result.brushes.size() > beforeSlice)
+
+          bool builtWithOuter = false;
+          if (useInnerRadiusElbow && isRectStrip && nOuterSlices > nSlices)
           {
-            curveBuilt = true;
-            lastBuiltStationIdx = j;
-            builtTheta = stationPhis[j];
+            const double phi0 = stationPhis[j - 1u];
+            const double phi1 = stationPhis[j];
+            const vm::vec2d O0 = stations[j - 1u].bEnd;
+            const vm::vec2d O1 = stations[j].bEnd;
+            const vm::vec2d chord = O1 - O0;
+            const double chordLen = vm::length(chord);
+            if (chordLen >= MinFrameExtent)
+            {
+              const vm::vec2d outNormal = vm::vec2d{-chord.y(), chord.x()} / chordLen;
+              std::vector<vm::vec3d> slicePtsWithOuter = slicePts;
+              bool addedAnyOuter = false;
+              for (int k = 1; k < nOuterSlices; ++k)
+              {
+                const double phiK =
+                  theta * static_cast<double>(k) / static_cast<double>(nOuterSlices);
+                if (phiK <= phi0 + 1e-6 || phiK >= phi1 - 1e-6)
+                {
+                  continue;
+                }
+                const vm::vec3d qOuter =
+                  refOrigin + v.a * (pivotAcross - rhoMax * std::cos(phiK))
+                  + nP * (rhoMax * std::sin(phiK));
+                const vm::vec3d sOuter = snapPoint(qOuter, params.gridSize);
+                const vm::vec2d an{
+                  vm::dot(sOuter - v.s0, v.a), vm::dot(sOuter - v.s0, v.normal)};
+
+                if (
+                  vm::dot(an - stations[j - 1u].aEnd, stations[j - 1u].fwdNormal)
+                    > MinFrameExtent
+                  && vm::dot(an - stations[j].aEnd, stations[j].fwdNormal) < -MinFrameExtent
+                  && vm::dot(an - O0, outNormal) > MinFrameExtent)
+                {
+                  slicePtsWithOuter.push_back(
+                    v.s0 + v.e * eMin + v.a * an.x() + v.normal * an.y());
+                  slicePtsWithOuter.push_back(
+                    v.s0 + v.e * eMax + v.a * an.x() + v.normal * an.y());
+                  addedAnyOuter = true;
+                }
+              }
+
+              if (addedAnyOuter)
+              {
+                const size_t beforeOuter = result.brushes.size();
+                const size_t droppedBeforeOuter = result.dropped;
+                addCandidateBrush(slicePtsWithOuter, v.e, v.a, v.normal, result);
+                if (result.brushes.size() > beforeOuter)
+                {
+                  builtWithOuter = true;
+                  curveBuilt = true;
+                  lastBuiltStationIdx = j;
+                  builtTheta = stationPhis[j];
+                }
+                else
+                {
+                  result.dropped = droppedBeforeOuter;
+                }
+              }
+            }
+          }
+
+          if (!builtWithOuter)
+          {
+            const size_t beforeSlice = result.brushes.size();
+            addCandidateBrush(slicePts, v.e, v.a, v.normal, result);
+            if (result.brushes.size() > beforeSlice)
+            {
+              curveBuilt = true;
+              lastBuiltStationIdx = j;
+              builtTheta = stationPhis[j];
+            }
           }
         }
       }
     }
 
     // Exit-tangent / horizontal straight run past the far edge as a separate prism brush.
-    const double horizExt = std::max(0.0, across - w);
+    const double exitStart =
+      useInnerRadiusElbow && curveBuilt ? std::max(w, stations[lastBuiltStationIdx].aEnd.x())
+                                        : w;
+    const double horizExt = std::max(0.0, across - exitStart);
     const bool finalStationMatchesTheta =
       curveBuilt && lastBuiltStationIdx == stations.size() - 1u && builtTheta > 1e-6
       && std::abs(builtTheta - theta) <= 1e-6;
@@ -1254,7 +1347,7 @@ Result<EdgeSweepResult> buildBend(
   result.angle = curveBuilt ? builtTheta : 0.0;
   result.radius = !result.brushes.empty() ? R : 0.0;
   result.riser = riserBuilt ? vertExt : 0.0;
-  result.innerRadius = result.riser;
+  result.innerRadius = useInnerRadiusElbow ? (curveBuilt ? rInner : 0.0) : result.riser;
   result.height = computeBuiltHeight(result.brushes, v.s0, v.normal);
 
   return result;

@@ -163,9 +163,9 @@ std::string actionContextName(const ActionContext::Type actionContext)
     {
       actionContexts.emplace_back("bend tool");
     }
-    if (actionContext & ActionContext::InsetTool)
+    if (actionContext & ActionContext::BooleanTool)
     {
-      actionContexts.emplace_back("inset tool");
+      actionContexts.emplace_back("boolean tool");
     }
     if (actionContext & ActionContext::ModalExtrudeTool)
     {

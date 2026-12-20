@@ -19,6 +19,8 @@
 
 #include "ui/MapWindow.h"
 
+#include <QAbstractItemView>
+#include <QAbstractSpinBox>
 #include <QApplication>
 #include <QChildEvent>
 #include <QClipboard>
@@ -33,9 +35,11 @@
 #include <QKeyEvent>
 #include <QLabel>
 #include <QLayout>
+#include <QLineEdit>
 #include <QMenu>
 #include <QMessageBox>
 #include <QMimeData>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QResizeEvent>
@@ -48,6 +52,7 @@
 #include <QTabBar>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTextEdit>
 #include <QTimer>
 #include <QToolBar>
 #include <QVBoxLayout>
@@ -107,12 +112,15 @@
 #include "ui/AppController.h"
 #include "ui/AssembleBrushTool.h"
 #include "ui/AssemblePatchTool.h"
+#include "ui/BooleanTool.h"
 #include "ui/BrushToolPalette.h"
 #include "ui/ChoosePathTypeDialog.h"
 #include "ui/ClipTool.h"
 #include "ui/ColorButton.h"
 #include "ui/CompilationDialog.h"
 #include "ui/Console.h"
+#include "ui/ControlPointTool.h"
+#include "ui/ExtrudeTool.h"
 #include "ui/CrashReporter.h"
 #include "ui/CreatePrefabTool.h"
 #include "ui/CurveShapeTool.h"
@@ -131,7 +139,6 @@
 #include "ui/TextureDocStartDialog.h"
 #include "ui/TextureDocWindow.h"
 #include "ui/ImageUtils.h"
-#include "ui/InsetTool.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
 #include "ui/TwistTool.h"
@@ -214,6 +221,15 @@
 #include <variant>
 #include <vector>
 
+#ifdef Q_OS_WIN
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#endif
 
 namespace tb::ui
 {
@@ -259,7 +275,9 @@ bool isGeometryTool(const MapViewToolBox& tb, const Tool* tool)
   return tool != nullptr
          && (tool == &tb.shearTool() || tool == &tb.sweepTool()
              || tool == &tb.bevelTool() || tool == &tb.twistTool()
-             || tool == &tb.bendTool() || tool == &tb.insetTool());
+             || tool == &tb.bendTool() || tool == &tb.clipTool()
+             || tool == &tb.booleanSubtractTool() || tool == &tb.booleanUnionTool()
+             || tool == &tb.booleanIntersectTool());
 }
 
 bool isBrushDockTool(const MapViewToolBox& tb, const Tool* tool)
@@ -461,7 +479,10 @@ MapWindow::MapWindow(
       clampToAvailableScreenGeometry(m_dockCloseSizeCap);
       m_pendingDockCloseClamp = false;
       m_dockCloseSizeCap = {};
-      if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+      m_dockCloseClampSource.clear();
+      if (
+        isVisible() && !isMaximized() && !isFullScreen() && !isMinimized()
+        && !windowOverflowsAvailableScreen())
       {
         m_lastNormalSize = size();
       }
@@ -1078,6 +1099,17 @@ void MapWindow::createGui()
     &SculptPaintDockWidget::closedByUser,
     this,
     [this]() {
+      if (m_mapView && m_mapView->toolBox().dragging())
+      {
+        if (auto* view = currentMapViewBase())
+        {
+          view->cancel();
+        }
+        else if (auto* firstView = m_mapView->firstMapViewBase())
+        {
+          firstView->cancel();
+        }
+      }
       if (m_mapView && m_mapView->toolBox().sculptPaintToolActive())
       {
         m_mapView->toolBox().toggleSculptPaintTool();
@@ -1111,6 +1143,17 @@ void MapWindow::createGui()
     &GeometryToolsDockWidget::closedByUser,
     this,
     [this]() {
+      if (m_mapView && m_mapView->toolBox().dragging())
+      {
+        if (auto* view = currentMapViewBase())
+        {
+          view->cancel();
+        }
+        else if (auto* firstView = m_mapView->firstMapViewBase())
+        {
+          firstView->cancel();
+        }
+      }
       if (m_mapView && m_mapView->toolBox().anyGeometryToolActive())
       {
         m_mapView->toolBox().deactivateGeometryTools();
@@ -1147,6 +1190,17 @@ void MapWindow::createGui()
     [this]() {
       if (m_mapView)
       {
+        if (m_mapView->toolBox().dragging())
+        {
+          if (auto* view = currentMapViewBase())
+          {
+            view->cancel();
+          }
+          else if (auto* firstView = m_mapView->firstMapViewBase())
+          {
+            firstView->cancel();
+          }
+        }
         if (m_mapView->toolBox().assembleBrushToolActive())
         {
           m_mapView->toolBox().toggleAssembleBrushTool();
@@ -1183,6 +1237,17 @@ void MapWindow::createGui()
     &PatchToolDockWidget::closedByUser,
     this,
     [this]() {
+      if (m_mapView && m_mapView->toolBox().dragging())
+      {
+        if (auto* view = currentMapViewBase())
+        {
+          view->cancel();
+        }
+        else if (auto* firstView = m_mapView->firstMapViewBase())
+        {
+          firstView->cancel();
+        }
+      }
       if (m_mapView && m_mapView->toolBox().assemblePatchToolActive())
       {
         m_mapView->toolBox().toggleAssemblePatchTool();
@@ -1217,18 +1282,23 @@ void MapWindow::connectDockGeometryGuard(QDockWidget* dock)
         // (hidden), not when it is merely tabbed behind another dock or floating.
         if (dockPtr && dockPtr->isHidden() && !dockPtr->isFloating())
         {
-          onDockHidden();
+          onDockHidden(dockPtr.data());
         }
       }
-      else if (m_pendingDockCloseClamp)
+      else if (
+        m_pendingDockCloseClamp
+        && (!m_dockCloseClampSource || dockPtr == m_dockCloseClampSource))
       {
         m_pendingDockCloseClamp = false;
         m_dockCloseSizeCap = {};
+        m_dockCloseClampSource.clear();
         if (m_dockCloseClampTimer)
         {
           m_dockCloseClampTimer->stop();
         }
-        if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+        if (
+          isVisible() && !isMaximized() && !isFullScreen() && !isMinimized()
+          && !windowOverflowsAvailableScreen())
         {
           m_lastNormalSize = size();
         }
@@ -1242,11 +1312,24 @@ void MapWindow::connectDockGeometryGuard(QDockWidget* dock)
     [this](const Qt::DockWidgetArea) { scheduleTopToolbarViewportAlignment(); });
 }
 
-void MapWindow::onDockHidden()
+void MapWindow::onDockHidden(QDockWidget* sourceDock)
 {
+  // Synchronously clear the top-toolbar left-dock spacer (including when maximized) so
+  // m_toolBar->sizeHint() never retains a stale spacer width during dock hide.
+  if (m_topToolbarViewportSpacer)
+  {
+    m_topToolbarViewportSpacer->setSpacerWidth(0);
+  }
+  scheduleTopToolbarViewportAlignment();
+
   if (m_clampingGeometry || !isVisible() || isMaximized() || isFullScreen() || isMinimized())
   {
     return;
+  }
+
+  if (sourceDock)
+  {
+    m_dockCloseClampSource = sourceDock;
   }
 
   const auto currentCap = m_lastNormalSize.isValid() ? m_lastNormalSize : size();
@@ -1270,11 +1353,44 @@ void MapWindow::onDockHidden()
       self->clampToAvailableScreenGeometry(self->m_dockCloseSizeCap);
     }
   });
+  QTimer::singleShot(150, this, [self = QPointer<MapWindow>{this}]() {
+    if (self && self->m_pendingDockCloseClamp)
+    {
+      self->clampToAvailableScreenGeometry(self->m_dockCloseSizeCap);
+    }
+  });
 
   if (m_dockCloseClampTimer)
   {
-    m_dockCloseClampTimer->start(300);
+    m_dockCloseClampTimer->start(500);
   }
+}
+
+bool MapWindow::windowOverflowsAvailableScreen() const
+{
+  const auto* targetScreen = QGuiApplication::screenAt(frameGeometry().center());
+  if (!targetScreen)
+  {
+    targetScreen = screen();
+  }
+  if (!targetScreen)
+  {
+    targetScreen = QGuiApplication::primaryScreen();
+  }
+  if (!targetScreen)
+  {
+    return false;
+  }
+
+  const auto avail = targetScreen->availableGeometry();
+  if (!avail.isValid() || avail.width() <= 0 || avail.height() <= 0)
+  {
+    return false;
+  }
+
+  const auto frameGeom = frameGeometry();
+  return frameGeom.width() > avail.width() || frameGeom.height() > avail.height()
+         || frameGeom.right() > avail.right() || frameGeom.bottom() > avail.bottom();
 }
 
 void MapWindow::clampToAvailableScreenGeometry(const QSize& maxSize)
@@ -1547,6 +1663,18 @@ void MapWindow::createToolBar()
       tbAction.execute(context);
     });
 
+  // Track initial populated items so rebuildTopToolbarCustomActions() can swap them cleanly
+  m_customTopToolbarActions.clear();
+  m_customTopToolbarSeparators.clear();
+  for (auto* act : m_toolBar->actions())
+  {
+    m_customTopToolbarActions.emplace_back(act);
+    if (act && act->isSeparator())
+    {
+      m_customTopToolbarSeparators.emplace_back(act);
+    }
+  }
+
   m_selectToolIcon = loadSVGIcon("SelectTool.svg");
   m_drawShapeToolIcon = loadSVGIcon("NoTool.svg");
   m_defaultToolAction = findAction("Controls/Map view/Deactivate current tool");
@@ -1561,7 +1689,7 @@ void MapWindow::createToolBar()
     m_gridChoice->addItem(gridSizeStr, QVariant(i));
   }
 
-  m_toolBar->addWidget(m_gridChoice);
+  m_gridChoiceAction = m_toolBar->addWidget(m_gridChoice);
   m_toolBar->addSeparator();
   if (auto* compileAndLaunchAction = findAction("Menu/Run/Compile and Launch"))
   {
@@ -1587,7 +1715,88 @@ void MapWindow::createToolBar()
       }
     }
   }
+  rebuildTopToolbarCustomActions();
   refreshShortcutPrefPaths();
+}
+
+void MapWindow::rebuildTopToolbarCustomActions()
+{
+  if (!m_toolBar || !m_gridChoiceAction)
+  {
+    return;
+  }
+
+  for (auto& act : m_customTopToolbarActions)
+  {
+    if (act)
+    {
+      m_toolBar->removeAction(act.data());
+    }
+  }
+  for (auto& sep : m_customTopToolbarSeparators)
+  {
+    if (sep)
+    {
+      delete sep.data();
+    }
+  }
+  m_customTopToolbarActions.clear();
+  m_customTopToolbarSeparators.clear();
+
+  const auto catalog = defaultTopToolbarCatalog();
+  std::unordered_map<QString, TopToolbarEntryMeta> metaById;
+  metaById.reserve(catalog.size());
+  for (const auto& entry : catalog)
+  {
+    metaById.emplace(entry.id, entry);
+  }
+
+  const auto layout = parseTopToolbarLayout(pref(Preferences::TopToolbarLayout));
+
+  std::optional<int> lastGroup;
+  bool insertedAny = false;
+  for (const auto& id : layout.order)
+  {
+    if (isTopToolbarEntryHidden(layout, id))
+    {
+      continue;
+    }
+    const auto it = metaById.find(id);
+    if (it == metaById.end())
+    {
+      continue;
+    }
+    const auto& meta = it->second;
+    auto* qAct = findAction(pathFromQString(meta.actionPrefPath));
+    if (!qAct)
+    {
+      continue;
+    }
+    if (qAct->icon().isNull() && !meta.iconFile.isEmpty())
+    {
+      qAct->setIcon(loadSVGIcon(pathFromQString(meta.iconFile)));
+    }
+    if (lastGroup && *lastGroup != meta.group)
+    {
+      auto* sep = m_toolBar->insertSeparator(m_gridChoiceAction);
+      m_customTopToolbarActions.emplace_back(sep);
+      m_customTopToolbarSeparators.emplace_back(sep);
+    }
+    m_toolBar->insertAction(m_gridChoiceAction, qAct);
+    m_customTopToolbarActions.emplace_back(qAct);
+    lastGroup = meta.group;
+    insertedAny = true;
+  }
+
+  if (insertedAny)
+  {
+    auto* trailingSep = m_toolBar->insertSeparator(m_gridChoiceAction);
+    m_customTopToolbarActions.emplace_back(trailingSep);
+    m_customTopToolbarSeparators.emplace_back(trailingSep);
+  }
+
+  updateDefaultToolAction();
+  scheduleTopToolbarViewportAlignment();
 }
 
 void MapWindow::createToolSidebar()
@@ -1653,8 +1862,8 @@ void MapWindow::updateDefaultToolAction()
   const bool isSelect = mode == DefaultToolMode::Select;
   m_defaultToolAction->setIcon(isSelect ? m_selectToolIcon : m_drawShapeToolIcon);
   m_defaultToolAction->setToolTip(
-    isSelect ? tr("Select Tool (Esc switches to Draw Shape; turns off other tools)")
-             : tr("Draw Shape Mode (Esc switches to Select Tool; turns off other tools)"));
+    isSelect ? tr("Select Tool (Esc backs out of tools and selections)")
+             : tr("Draw Shape Mode (Esc returns to Select Tool)"));
 }
 
 void MapWindow::updateTopToolbarViewportAlignment()
@@ -2524,8 +2733,13 @@ void MapWindow::connectObservers()
     m_mapView->toolBox().curveShapeTool().undoStateDidChangeNotifier.connect(
       [this]() { updateUndoRedoActions(); });
   m_notifierConnection +=
-    m_mapView->toolBox().insetTool().undoStateDidChangeNotifier.connect(
-      [this]() { updateUndoRedoActions(); });
+    m_mapView->toolBox().clipTool().undoStateDidChangeNotifier.connect([this]() {
+      updateUndoRedoActions();
+      updateActionStateDelayed();
+    });
+  m_notifierConnection +=
+    m_mapView->toolBox().clipTool().volumeDidChangeNotifier.connect(
+      [this]() { updateActionStateDelayed(); });
 }
 
 void MapWindow::bindMapSaveCallback()
@@ -2648,6 +2862,11 @@ void MapWindow::preferenceDidChange(const std::filesystem::path& path)
       static_cast<MapViewLayout>(pref(Preferences::MapViewLayout)));
   }
 
+  if (path == Preferences::TopToolbarLayout.path)
+  {
+    rebuildTopToolbarCustomActions();
+  }
+
   if (path == Preferences::ShowLightVolumes.path)
   {
     // the View > Light Volumes actions are not exclusive; only this corrects their
@@ -2683,8 +2902,7 @@ void MapWindow::toolActivated(Tool& tool)
         mapToGlobal(QPoint{std::max(16, width() - m_sculptPaintDock->sizeHint().width() - 32), 72});
       m_sculptPaintDock->move(topLeft);
     }
-    m_sculptPaintDock->show();
-    m_sculptPaintDock->raise();
+    m_sculptPaintDock->showFromTool();
     if (isVisible())
     {
       activateWindow();
@@ -2700,23 +2918,25 @@ void MapWindow::toolActivated(Tool& tool)
         std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
       m_geometryToolsDock->move(topLeft);
     }
-    m_geometryToolsDock->show();
-    m_geometryToolsDock->raise();
+    m_geometryToolsDock->showFromTool();
     if (isVisible())
     {
       activateWindow();
     }
     m_mapView->activateAndFocus();
   }
-  else if (m_geometryToolsDock && m_geometryToolsDock->isVisible())
+  else if (
+    m_geometryToolsDock && m_geometryToolsDock->isVisible()
+    && !m_geometryToolsDock->openedManuallyByUser())
   {
     auto& tb = m_mapView->toolBox();
     const bool isNonGeometryModalTool =
       &tool == &tb.assembleBrushTool() || &tool == &tb.assemblePatchTool()
       || &tool == &tb.curveShapeTool() || &tool == &tb.sculptPaintTool()
-      || &tool == &tb.clipTool() || &tool == &tb.rotateTool()
+      || &tool == &tb.rotateTool()
       || &tool == &tb.scaleTool() || &tool == &tb.vertexTool()
       || &tool == &tb.edgeTool() || &tool == &tb.faceTool()
+      || &tool == &tb.controlPointTool() || tb.modalExtrudeToolActive()
       || &tool == &tb.lightVolumeTool();
     if (isNonGeometryModalTool)
     {
@@ -2732,13 +2952,24 @@ void MapWindow::toolActivated(Tool& tool)
         mapToGlobal(QPoint{std::max(16, width() - m_brushToolDock->sizeHint().width() - 32), 72});
       m_brushToolDock->move(topLeft);
     }
-    m_brushToolDock->show();
-    m_brushToolDock->raise();
+    m_brushToolDock->showManually();
     if (isVisible())
     {
       activateWindow();
     }
     m_mapView->activateAndFocus();
+  }
+  else if (
+    m_brushToolDock && m_brushToolDock->isFloating() && m_brushToolDock->isVisible())
+  {
+    auto& tb = m_mapView->toolBox();
+    const bool isCompetingFloatingDockTool =
+      &tool == &tb.sculptPaintTool() || &tool == &tb.assemblePatchTool()
+      || isGeometryTool(tb, &tool);
+    if (isCompetingFloatingDockTool)
+    {
+      m_brushToolDock->hideFromTool();
+    }
   }
   if (m_patchToolDock && &tool == &m_mapView->toolBox().assemblePatchTool())
   {
@@ -2749,8 +2980,7 @@ void MapWindow::toolActivated(Tool& tool)
         mapToGlobal(QPoint{std::max(16, width() - m_patchToolDock->sizeHint().width() - 32), 72});
       m_patchToolDock->move(topLeft);
     }
-    m_patchToolDock->show();
-    m_patchToolDock->raise();
+    m_patchToolDock->showFromTool();
     if (isVisible())
     {
       activateWindow();
@@ -2763,25 +2993,22 @@ void MapWindow::toolActivated(Tool& tool)
 
 void MapWindow::toolDeactivated(Tool& tool)
 {
-  if (m_sculptPaintDock && &tool == &m_mapView->toolBox().sculptPaintTool())
+  if (
+    m_sculptPaintDock && &tool == &m_mapView->toolBox().sculptPaintTool()
+    && !m_sculptPaintDock->openedManuallyByUser())
   {
     m_sculptPaintDock->hideFromTool();
   }
   if (
     m_geometryToolsDock && isGeometryTool(m_mapView->toolBox(), &tool)
-    && !isGeometryTool(m_mapView->toolBox(), m_mapView->toolBox().activatingTool()))
+    && !isGeometryTool(m_mapView->toolBox(), m_mapView->toolBox().activatingTool())
+    && !m_geometryToolsDock->openedManuallyByUser())
   {
     m_geometryToolsDock->hideFromTool();
   }
   if (
-    m_brushToolDock && isBrushDockTool(m_mapView->toolBox(), &tool)
-    && !isBrushDockTool(m_mapView->toolBox(), m_mapView->toolBox().activatingTool())
-    && !m_mapView->toolBox().assembleBrushToolActive()
-    && !m_mapView->toolBox().curveShapeToolActive())
-  {
-    m_brushToolDock->hideFromTool();
-  }
-  if (m_patchToolDock && &tool == &m_mapView->toolBox().assemblePatchTool())
+    m_patchToolDock && &tool == &m_mapView->toolBox().assemblePatchTool()
+    && !m_patchToolDock->openedManuallyByUser())
   {
     m_patchToolDock->hideFromTool();
   }
@@ -3510,11 +3737,33 @@ void MapWindow::clearRepeatableCommands()
 
 bool MapWindow::hasRepeatableCommands() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   return m_document->map().canRepeatCommands();
+}
+
+void MapWindow::flushPendingClipSelectionSwap()
+{
+  if (
+    m_mapView && !m_mapView->toolBox().dragging() && m_mapView->toolBox().clipToolActive()
+    && m_mapView->toolBox().clipTool().hasPendingSelectionSwap())
+  {
+    m_mapView->toolBox().clipTool().flushPendingSelectionSwap();
+  }
 }
 
 void MapWindow::cutSelection()
 {
+  if (
+    m_mapView && widgetOrChildHasFocus(m_mapView)
+    && !(m_mapView->toolBox().clipToolActive()
+         && m_mapView->toolBox().clipTool().hasActiveSubOperation()))
+  {
+    flushPendingClipSelectionSwap();
+  }
   if (canCutSelection())
   {
     auto& map = m_document->map();
@@ -3548,7 +3797,11 @@ void MapWindow::copyToClipboard()
 
 bool MapWindow::canCutSelection() const
 {
-  if (m_mapView && m_mapView->toolBox().dragging())
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging()
+        || (m_mapView->toolBox().clipToolActive()
+            && m_mapView->toolBox().clipTool().hasActiveSubOperation())))
   {
     return false;
   }
@@ -3556,7 +3809,7 @@ bool MapWindow::canCutSelection() const
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return widgetOrChildHasFocus(m_mapView) && selection.hasNodes()
-         && !m_mapView->toolBox().anyModalToolActive();
+         && !m_mapView->toolBox().anyNodeHandleToolActive();
 }
 
 bool MapWindow::canCopySelection() const
@@ -3869,6 +4122,7 @@ bool MapWindow::canPaste() const
 
 void MapWindow::duplicateSelection()
 {
+  flushPendingClipSelectionSwap();
   if (canDuplicateSelection())
   {
     const auto isLarge = m_document->map().selection().allBrushes().size() > 4096u;
@@ -3896,9 +4150,28 @@ void MapWindow::deleteSelection()
 
     if (toolBox.clipToolActive())
     {
-      toolBox.clipTool().removeLastPoint();
+      if (toolBox.clipTool().canRemoveLastPoint())
+      {
+        toolBox.clipTool().removeLastPoint();
+        if (!toolBox.clipTool().canRemoveLastPoint())
+        {
+          m_dropAutoRepeatKeys = true;
+        }
+        return;
+      }
+      if (toolBox.clipTool().hasActiveSubOperation())
+      {
+        toolBox.clipTool().reset();
+        m_dropAutoRepeatKeys = true;
+        return;
+      }
+      if (toolBox.clipTool().hasPendingSelectionSwap())
+      {
+        toolBox.clipTool().flushPendingSelectionSwap();
+      }
     }
-    else if (toolBox.vertexToolActive())
+
+    if (toolBox.vertexToolActive())
     {
       toolBox.vertexTool().removeSelection();
     }
@@ -3910,7 +4183,7 @@ void MapWindow::deleteSelection()
     {
       toolBox.faceTool().removeSelection();
     }
-    else if (!toolBox.anyModalToolActive())
+    else if (!toolBox.dragging() && !toolBox.anyNodeHandleToolActive())
     {
       auto& map = m_document->map();
       const auto isLarge = map.selection().allBrushes().size() > 4096u;
@@ -3930,7 +4203,8 @@ bool MapWindow::canDeleteSelection() const
 
   if (toolBox.clipToolActive())
   {
-    return toolBox.clipTool().canRemoveLastPoint();
+    return toolBox.clipTool().hasActiveSubOperation()
+           || toolBox.clipTool().hasPendingSelectionSwap() || canCutSelection();
   }
   if (toolBox.vertexToolActive())
   {
@@ -4139,12 +4413,12 @@ bool MapWindow::canChangeSelection() const
 
 bool MapWindow::canSelectInverse() const
 {
-  auto& map = m_document->map();
-  return map.editorContext().canChangeSelection();
+  return canChangeSelection();
 }
 
 void MapWindow::groupSelectedObjects()
 {
+  flushPendingClipSelectionSwap();
   if (canGroupSelectedObjects())
   {
     const auto name = queryGroupName(this, "Unnamed");
@@ -4158,11 +4432,13 @@ void MapWindow::groupSelectedObjects()
 bool MapWindow::canGroupSelectedObjects() const
 {
   auto& map = m_document->map();
-  return map.selection().hasNodes() && !m_mapView->toolBox().anyModalToolActive();
+  return map.selection().hasNodes() && !m_mapView->toolBox().dragging()
+         && !m_mapView->toolBox().anyNodeHandleToolActive();
 }
 
 void MapWindow::ungroupSelectedObjects()
 {
+  flushPendingClipSelectionSwap();
   if (canUngroupSelectedObjects())
   {
     ungroupSelectedNodes(m_document->map());
@@ -4172,7 +4448,8 @@ void MapWindow::ungroupSelectedObjects()
 bool MapWindow::canUngroupSelectedObjects() const
 {
   auto& map = m_document->map();
-  return map.selection().hasGroups() && !m_mapView->toolBox().anyModalToolActive();
+  return map.selection().hasGroups() && !m_mapView->toolBox().dragging()
+         && !m_mapView->toolBox().anyNodeHandleToolActive();
 }
 
 void MapWindow::renameSelectedGroups()
@@ -4205,6 +4482,7 @@ void MapWindow::replaceMaterial()
 
 void MapWindow::moveSelectedObjects()
 {
+  flushPendingClipSelectionSwap();
   auto ok = false;
   const auto str = QInputDialog::getText(
     this,
@@ -4234,7 +4512,8 @@ void MapWindow::moveSelectedObjects()
 bool MapWindow::canMoveSelectedObjects() const
 {
   auto& map = m_document->map();
-  return map.selection().hasNodes() && !m_mapView->toolBox().anyModalToolActive();
+  return map.selection().hasNodes() && !m_mapView->toolBox().dragging()
+         && !m_mapView->toolBox().anyNodeHandleToolActive();
 }
 
 void MapWindow::csgConvexMerge()
@@ -4310,7 +4589,9 @@ void MapWindow::csgSubtract()
 
 bool MapWindow::canDoCsgSubtract() const
 {
-  if (m_mapView && m_mapView->toolBox().dragging())
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
   {
     return false;
   }
@@ -4332,7 +4613,9 @@ void MapWindow::csgHollow()
 
 bool MapWindow::canDoCsgHollow() const
 {
-  if (m_mapView && m_mapView->toolBox().dragging())
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
   {
     return false;
   }
@@ -4354,7 +4637,9 @@ void MapWindow::csgIntersect()
 
 bool MapWindow::canDoCsgIntersect() const
 {
-  if (m_mapView && m_mapView->toolBox().dragging())
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
   {
     return false;
   }
@@ -4384,6 +4669,11 @@ void MapWindow::snapVerticesToGrid()
 
 bool MapWindow::canSnapVertices() const
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return !selection.allBrushes().empty() || !selection.allPatches().empty();
@@ -4551,6 +4841,13 @@ void MapWindow::chunkSelectionToGrid()
 
 bool MapWindow::canChunkSelectionToGrid() const
 {
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   return !map.selection().brushes.empty();
 }
@@ -4566,6 +4863,13 @@ void MapWindow::convertSelectionToPatches()
 
 bool MapWindow::canConvertSelectionToPatches() const
 {
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   const auto& selection = map.selection();
   return mdl::hasPatchSupport(map.worldNode().mapFormat())
@@ -4583,6 +4887,13 @@ void MapWindow::convertAndMergeBrushesToPatches()
 
 bool MapWindow::canConvertAndMergeBrushesToPatches() const
 {
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   return mdl::hasPatchSupport(map.worldNode().mapFormat())
          && !map.selection().allBrushes().empty();
@@ -4887,6 +5198,13 @@ void MapWindow::isolateSelection()
 
 bool MapWindow::canIsolateSelection() const
 {
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   return map.selection().hasNodes();
 }
@@ -4901,12 +5219,24 @@ void MapWindow::hideSelection()
 
 bool MapWindow::canHideSelection() const
 {
+  if (
+    m_mapView
+    && (m_mapView->toolBox().dragging() || m_mapView->toolBox().anyNodeHandleToolActive()))
+  {
+    return false;
+  }
+
   const auto& map = m_document->map();
   return map.selection().hasNodes();
 }
 
 void MapWindow::showAll()
 {
+  if (m_mapView && m_mapView->toolBox().dragging())
+  {
+    return;
+  }
+
   showAllNodes(m_document->map());
 }
 
@@ -5068,17 +5398,16 @@ void MapWindow::toggleGeometryToolsPalette()
         std::max(16, width() - m_geometryToolsDock->sizeHint().width() - 32), 72});
       m_geometryToolsDock->move(topLeft);
     }
-    m_geometryToolsDock->show();
-    m_geometryToolsDock->raise();
+    m_geometryToolsDock->showManually();
     if (m_mapView && !m_mapView->toolBox().anyGeometryToolActive())
     {
       if (m_mapView->toolBox().canToggleShearTool())
       {
         m_mapView->toolBox().toggleShearTool();
       }
-      else if (m_mapView->toolBox().canToggleInsetTool())
+      else if (m_mapView->toolBox().canToggleClipTool())
       {
-        m_mapView->toolBox().toggleInsetTool();
+        m_mapView->toolBox().toggleClipTool();
       }
     }
   }
@@ -5093,6 +5422,64 @@ void MapWindow::toggleGeometryToolsPalette()
 bool MapWindow::geometryToolsPaletteVisible() const
 {
   return m_geometryToolsDock && m_geometryToolsDock->isVisible();
+}
+
+void MapWindow::toggleBrushToolPalette()
+{
+  if (!m_brushToolDock)
+  {
+    return;
+  }
+
+  const bool brushOrCurveActive =
+    m_mapView
+    && (m_mapView->toolBox().assembleBrushToolActive()
+        || m_mapView->toolBox().curveShapeToolActive());
+
+  if (m_brushToolDock->isVisible() && brushOrCurveActive)
+  {
+    if (m_mapView->toolBox().dragging())
+    {
+      if (auto* view = currentMapViewBase())
+      {
+        view->cancel();
+      }
+      else if (auto* firstView = m_mapView->firstMapViewBase())
+      {
+        firstView->cancel();
+      }
+    }
+    m_brushToolDock->hideFromTool();
+    if (m_mapView->toolBox().assembleBrushToolActive())
+    {
+      m_mapView->toolBox().toggleAssembleBrushTool();
+    }
+    else if (m_mapView->toolBox().curveShapeToolActive())
+    {
+      m_mapView->toolBox().toggleCurveShapeTool();
+    }
+  }
+  else
+  {
+    if (m_brushToolDock->isFloating() && !m_brushDockPositioned)
+    {
+      m_brushDockPositioned = true;
+      const auto topLeft = mapToGlobal(QPoint{
+        std::max(16, width() - m_brushToolDock->sizeHint().width() - 32), 72});
+      m_brushToolDock->move(topLeft);
+    }
+    m_brushToolDock->showManually();
+    if (m_mapView && !brushOrCurveActive)
+    {
+      m_mapView->toolBox().activateAssembleBrushTool();
+    }
+  }
+  if (m_mapView && isVisible())
+  {
+    activateWindow();
+    m_mapView->activateAndFocus();
+  }
+  updateActionStateDelayed();
 }
 
 void MapWindow::toggleInfoPanels()
@@ -5947,13 +6334,52 @@ bool MapWindow::event(QEvent* event)
   const auto result = QMainWindow::event(event);
   if (event && event->type() == QEvent::LayoutRequest)
   {
-    if (m_pendingDockCloseClamp && !m_clampingGeometry)
+    if (
+      !m_clampingGeometry && !m_userSizingWindow && !isMaximized() && !isFullScreen()
+      && !isMinimized() && m_pendingDockCloseClamp)
     {
       clampToAvailableScreenGeometry(m_dockCloseSizeCap);
     }
     scheduleTopToolbarViewportAlignment();
   }
   return result;
+}
+
+bool MapWindow::nativeEvent(
+  const QByteArray& eventType, void* message, qintptr* result)
+{
+#ifdef Q_OS_WIN
+  if (
+    message != nullptr
+    && (eventType == "windows_generic_MSG" || eventType == "windows_dispatcher_MSG"))
+  {
+    const auto* msg = static_cast<const MSG*>(message);
+    if (msg->message == WM_ENTERSIZEMOVE)
+    {
+      m_userSizingWindow = true;
+      m_pendingDockCloseClamp = false;
+      m_dockCloseSizeCap = {};
+      m_dockCloseClampSource.clear();
+      if (m_dockCloseClampTimer)
+      {
+        m_dockCloseClampTimer->stop();
+      }
+    }
+    else if (msg->message == WM_EXITSIZEMOVE)
+    {
+      m_userSizingWindow = false;
+      if (isVisible() && !isMaximized() && !isFullScreen() && !isMinimized())
+      {
+        m_lastNormalSize = size();
+      }
+    }
+  }
+#else
+  Q_UNUSED(eventType);
+  Q_UNUSED(message);
+  Q_UNUSED(result);
+#endif
+  return QMainWindow::nativeEvent(eventType, message, result);
 }
 
 void MapWindow::showEvent(QShowEvent* event)
@@ -5993,21 +6419,34 @@ void MapWindow::resizeEvent(QResizeEvent* event)
     return;
   }
 
-  if (event && event->spontaneous())
+#ifdef Q_OS_WIN
+  const bool userDraggingResize = m_userSizingWindow;
+#else
+  const bool userDraggingResize =
+    event && event->spontaneous() && QGuiApplication::mouseButtons() != Qt::NoButton;
+#endif
+
+  if (userDraggingResize)
   {
     m_pendingDockCloseClamp = false;
     m_dockCloseSizeCap = {};
+    m_dockCloseClampSource.clear();
     if (m_dockCloseClampTimer)
     {
       m_dockCloseClampTimer->stop();
     }
   }
 
-  if (m_pendingDockCloseClamp)
+  if (
+    !userDraggingResize && !isMaximized() && !isFullScreen() && !isMinimized()
+    && m_pendingDockCloseClamp)
   {
     clampToAvailableScreenGeometry(m_dockCloseSizeCap);
   }
-  else if (!isMaximized() && !isFullScreen() && !isMinimized())
+
+  if (
+    !m_pendingDockCloseClamp && !isMaximized() && !isFullScreen() && !isMinimized()
+    && (userDraggingResize || !windowOverflowsAvailableScreen()))
   {
     m_lastNormalSize = size();
   }
@@ -6105,6 +6544,74 @@ bool MapWindow::eventFilter(QObject* target, QEvent* event)
       }
       m_dropAutoRepeatKeys = false;
     }
+
+    // Window-wide progressive Esc routing: never close widgets/docks/modeless windows;
+    // progressively back out of tool operations / de-arm tools from anywhere in MapWindow.
+    if (
+      keyEvent->key() == Qt::Key_Escape && keyEvent->modifiers() == Qt::NoModifier
+      && QApplication::activePopupWidget() == nullptr
+      && QApplication::activeModalWidget() == nullptr)
+    {
+      auto* targetWidget = qobject_cast<QWidget*>(target);
+      auto* targetWindow = targetWidget ? targetWidget->window() : nullptr;
+      const bool inMapWindowOrDock =
+        targetWindow == this || qobject_cast<QDockWidget*>(targetWindow) != nullptr;
+      if (!inMapWindowOrDock)
+      {
+        return QMainWindow::eventFilter(target, event);
+      }
+
+      // Let inline item-view cell editors (e.g. EntityPropertyTable) cancel their own edit.
+      bool inItemViewEditor = false;
+      for (auto* w = targetWidget; w != nullptr; w = w->parentWidget())
+      {
+        if (auto* view = qobject_cast<QAbstractItemView*>(w))
+        {
+          if (targetWidget != view && targetWidget != view->viewport())
+          {
+            inItemViewEditor = true;
+          }
+          break;
+        }
+      }
+
+      if (!inItemViewEditor && targetWidget != nullptr)
+      {
+        const bool isMapView = qobject_cast<MapViewBase*>(targetWidget) != nullptr;
+        if (!isMapView)
+        {
+          const bool isTextOrSpin =
+            qobject_cast<QLineEdit*>(targetWidget) != nullptr
+            || qobject_cast<QAbstractSpinBox*>(targetWidget) != nullptr
+            || qobject_cast<QPlainTextEdit*>(targetWidget) != nullptr
+            || qobject_cast<QTextEdit*>(targetWidget) != nullptr;
+          if (isTextOrSpin)
+          {
+            targetWidget->clearFocus();
+            if (inMapWindowOrDock && m_mapView)
+            {
+              m_mapView->activateAndFocus();
+            }
+            keyEvent->accept();
+            return true;
+          }
+
+          if (auto* mapView = currentMapViewBase())
+          {
+            mapView->cancel();
+          }
+          else if (m_mapView)
+          {
+            if (auto* firstView = m_mapView->firstMapViewBase())
+            {
+              firstView->cancel();
+            }
+          }
+          keyEvent->accept();
+          return true;
+        }
+      }
+    }
   }
   else if (
     event->type() == QEvent::MouseButtonPress
@@ -6119,6 +6626,16 @@ bool MapWindow::eventFilter(QObject* target, QEvent* event)
     && (event->type() == QEvent::Move || event->type() == QEvent::Resize))
   {
     scheduleTopToolbarViewportAlignment();
+  }
+  else if (event->type() == QEvent::Hide)
+  {
+    if (
+      auto* dock = qobject_cast<QDockWidget*>(target);
+      dock && dock->parentWidget() == this && dock->isHidden() && !dock->isFloating()
+      && isVisible() && !isMinimized() && !m_clampingGeometry)
+    {
+      onDockHidden(dock);
+    }
   }
   else if (event->type() == QEvent::ChildAdded)
   {
@@ -6222,5 +6739,15 @@ DebugPaletteWindow::DebugPaletteWindow(QWidget* parent)
 }
 
 DebugPaletteWindow::~DebugPaletteWindow() = default;
+
+void DebugPaletteWindow::keyPressEvent(QKeyEvent* event)
+{
+  if (event && (event->key() == Qt::Key_Escape || event->matches(QKeySequence::Cancel)))
+  {
+    event->accept();
+    return;
+  }
+  QDialog::keyPressEvent(event);
+}
 
 } // namespace tb::ui

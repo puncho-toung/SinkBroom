@@ -123,7 +123,18 @@ protected:
 public:
   ~NodeHandleToolBase() override = default;
 
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+  }
+
 public:
+  const MapDocument& document() const { return m_document; }
+
   const mdl::Grid& grid() const { return m_document.map().grid(); }
 
   const std::vector<mdl::Node*>& selectedNodes() const

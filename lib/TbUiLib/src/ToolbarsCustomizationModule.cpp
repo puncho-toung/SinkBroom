@@ -24,6 +24,7 @@
 #include <QGroupBox>
 #include <QIcon>
 #include <QLabel>
+#include <QListWidget>
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
@@ -80,6 +81,16 @@ std::unordered_map<QString, ToolSidebarEntryMeta> catalogMap()
 {
   auto map = std::unordered_map<QString, ToolSidebarEntryMeta>{};
   for (const auto& entry : defaultToolSidebarEntryCatalog())
+  {
+    map.emplace(entry.id, entry);
+  }
+  return map;
+}
+
+std::unordered_map<QString, TopToolbarEntryMeta> topToolbarCatalogMap()
+{
+  auto map = std::unordered_map<QString, TopToolbarEntryMeta>{};
+  for (const auto& entry : defaultTopToolbarCatalog())
   {
     map.emplace(entry.id, entry);
   }
@@ -166,6 +177,39 @@ void ToolbarsCustomizationModule::createGui()
   islandsLayout->addLayout(btnCol);
   contentLayout->addWidget(islandsGroup, 1);
 
+  // Top Tool Toolbar editor
+  auto* topBarGroup = new QGroupBox{tr("Top Tool Toolbar"), content};
+  auto* topBarOuter = new QVBoxLayout{topBarGroup};
+  auto* topBarInfo = new QLabel{
+    tr("Check tools and actions to display on the top toolbar and use Move Up / Move Down "
+       "to reorder them. Grid, Compile & Launch, and viewport panel buttons remain anchored."),
+    topBarGroup};
+  topBarInfo->setWordWrap(true);
+  setInfoStyle(topBarInfo);
+  topBarOuter->addWidget(topBarInfo);
+
+  auto* topBarRow = new QHBoxLayout{};
+  topBarRow->setSpacing(LayoutConstants::MediumHMargin);
+  m_topToolbarList = new QListWidget{topBarGroup};
+  m_topToolbarList->setObjectName(
+    QStringLiteral("ToolbarsCustomizationModule_topToolbarList"));
+  m_topToolbarList->setSelectionMode(QAbstractItemView::SingleSelection);
+  m_topToolbarList->setMinimumHeight(200);
+
+  auto* topBarBtnCol = new QVBoxLayout{};
+  m_topToolbarMoveUpButton = new QPushButton{tr("Move Up"), topBarGroup};
+  m_topToolbarMoveDownButton = new QPushButton{tr("Move Down"), topBarGroup};
+  m_topToolbarResetButton = new QPushButton{tr("Reset Default Toolbar"), topBarGroup};
+  topBarBtnCol->addWidget(m_topToolbarMoveUpButton);
+  topBarBtnCol->addWidget(m_topToolbarMoveDownButton);
+  topBarBtnCol->addStretch(1);
+  topBarBtnCol->addWidget(m_topToolbarResetButton);
+
+  topBarRow->addWidget(m_topToolbarList, 1);
+  topBarRow->addLayout(topBarBtnCol);
+  topBarOuter->addLayout(topBarRow, 1);
+  contentLayout->addWidget(topBarGroup, 1);
+
   auto* scrollArea = new QScrollArea{this};
   scrollArea->setWidget(content);
   scrollArea->setWidgetResizable(true);
@@ -186,6 +230,11 @@ void ToolbarsCustomizationModule::createGui()
     &QTreeWidget::currentItemChanged,
     this,
     [this](QTreeWidgetItem*, QTreeWidgetItem*) { updateButtonStates(); });
+  connect(
+    m_islandTree,
+    &QTreeWidget::itemChanged,
+    this,
+    &ToolbarsCustomizationModule::onIslandItemChanged);
   connect(
     m_moveUpButton,
     &QPushButton::clicked,
@@ -216,6 +265,32 @@ void ToolbarsCustomizationModule::createGui()
     &QPushButton::clicked,
     this,
     &ToolbarsCustomizationModule::onResetIslands);
+
+  connect(
+    m_topToolbarList,
+    &QListWidget::currentRowChanged,
+    this,
+    [this](int) { updateTopToolbarButtonStates(); });
+  connect(
+    m_topToolbarList,
+    &QListWidget::itemChanged,
+    this,
+    &ToolbarsCustomizationModule::onTopToolbarItemChanged);
+  connect(
+    m_topToolbarMoveUpButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onTopToolbarMoveUp);
+  connect(
+    m_topToolbarMoveDownButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onTopToolbarMoveDown);
+  connect(
+    m_topToolbarResetButton,
+    &QPushButton::clicked,
+    this,
+    &ToolbarsCustomizationModule::onTopToolbarReset);
 }
 
 void ToolbarsCustomizationModule::updateControls()
@@ -234,8 +309,12 @@ void ToolbarsCustomizationModule::updateControls()
   {
     nextLayout = defaultToolSidebarLayout();
   }
+  const auto nextTopToolbarLayout =
+    parseTopToolbarLayout(prefs.getPendingValue(Preferences::TopToolbarLayout));
 
-  if (m_initialized && nextLayout == m_layout && pendingLocked == m_locked)
+  if (
+    m_initialized && nextLayout == m_layout && nextTopToolbarLayout == m_topToolbarLayout
+    && pendingLocked == m_locked)
   {
     return;
   }
@@ -243,6 +322,7 @@ void ToolbarsCustomizationModule::updateControls()
   m_updatingControls = true;
   m_locked = pendingLocked;
   m_layout = std::move(nextLayout);
+  m_topToolbarLayout = nextTopToolbarLayout;
   m_initialized = true;
 
   {
@@ -252,6 +332,7 @@ void ToolbarsCustomizationModule::updateControls()
 
   const auto prevSelected = selectedEntry();
   rebuildIslandTree(prevSelected ? prevSelected->id : QString{});
+  rebuildTopToolbarList(selectedTopToolbarEntryId());
 
   m_updatingControls = false;
 }
@@ -263,6 +344,7 @@ void ToolbarsCustomizationModule::resetToDefaults()
   auto& prefs = PreferenceManager::instance();
   prefs.resetToDefault(Preferences::ToolSidebarLocked);
   prefs.resetToDefault(Preferences::ToolSidebarLayout);
+  prefs.resetToDefault(Preferences::TopToolbarLayout);
   m_updatingControls = false;
   updateControls();
 }
@@ -298,6 +380,10 @@ void ToolbarsCustomizationModule::rebuildIslandTree(const QString& selectEntryId
       }
 
       auto* entryItem = new QTreeWidgetItem{islandItem, QStringList{label}};
+      entryItem->setFlags(
+        Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+      entryItem->setCheckState(
+        0, isToolSidebarEntryHidden(m_layout, entryId) ? Qt::Unchecked : Qt::Checked);
       entryItem->setIcon(0, icon);
       entryItem->setData(0, EntryIdRole, entryId);
       if (!selectEntryId.isEmpty() && entryId == selectEntryId)
@@ -467,6 +553,151 @@ void ToolbarsCustomizationModule::onResetIslands()
   m_layout = defaultToolSidebarLayout();
   persistLayout();
   rebuildIslandTree();
+}
+
+void ToolbarsCustomizationModule::onIslandItemChanged(
+  QTreeWidgetItem* item, const int column)
+{
+  if (m_updatingControls || !item || !item->parent() || column != 0)
+  {
+    return;
+  }
+  const QString entryId = item->data(0, EntryIdRole).toString();
+  if (entryId.isEmpty())
+  {
+    return;
+  }
+  const bool hidden = (item->checkState(0) != Qt::Checked);
+  m_layout = setToolSidebarEntryHidden(std::move(m_layout), entryId, hidden);
+  persistLayout();
+}
+
+void ToolbarsCustomizationModule::rebuildTopToolbarList(const QString& selectEntryId)
+{
+  if (!m_topToolbarList)
+  {
+    return;
+  }
+  const QSignalBlocker blocker{m_topToolbarList};
+  m_topToolbarList->clear();
+
+  const auto metaById = topToolbarCatalogMap();
+  int selectRow = -1;
+
+  for (size_t i = 0u; i < m_topToolbarLayout.order.size(); ++i)
+  {
+    const auto& entryId = m_topToolbarLayout.order[i];
+    QString label = entryId;
+    QIcon icon;
+    if (const auto it = metaById.find(entryId); it != metaById.end())
+    {
+      label = it->second.label;
+      if (!it->second.iconFile.isEmpty())
+      {
+        icon = loadSVGIcon(pathFromQString(it->second.iconFile));
+      }
+    }
+    auto* item = new QListWidgetItem{icon, label, m_topToolbarList};
+    item->setFlags(Qt::ItemIsEnabled | Qt::ItemIsSelectable | Qt::ItemIsUserCheckable);
+    item->setCheckState(
+      isTopToolbarEntryHidden(m_topToolbarLayout, entryId) ? Qt::Unchecked : Qt::Checked);
+    item->setData(EntryIdRole, entryId);
+    if (!selectEntryId.isEmpty() && entryId == selectEntryId)
+    {
+      selectRow = static_cast<int>(i);
+    }
+  }
+
+  if (selectRow >= 0)
+  {
+    m_topToolbarList->setCurrentRow(selectRow);
+  }
+  updateTopToolbarButtonStates();
+}
+
+QString ToolbarsCustomizationModule::selectedTopToolbarEntryId() const
+{
+  const auto* item = m_topToolbarList ? m_topToolbarList->currentItem() : nullptr;
+  return item ? item->data(EntryIdRole).toString() : QString{};
+}
+
+void ToolbarsCustomizationModule::updateTopToolbarButtonStates()
+{
+  const int row = m_topToolbarList ? m_topToolbarList->currentRow() : -1;
+  const int count = m_topToolbarList ? m_topToolbarList->count() : 0;
+  m_topToolbarMoveUpButton->setEnabled(row > 0);
+  m_topToolbarMoveDownButton->setEnabled(row >= 0 && row + 1 < count);
+}
+
+void ToolbarsCustomizationModule::persistTopToolbarLayout()
+{
+  auto& prefs = PreferenceManager::instance();
+  const auto& committedRaw = prefs.get(Preferences::TopToolbarLayout);
+  const auto committedParsed = parseTopToolbarLayout(committedRaw);
+  const auto valueToStore =
+    (m_topToolbarLayout == committedParsed)
+      ? committedRaw
+      : (m_topToolbarLayout == defaultTopToolbarLayout()
+           ? std::string{}
+           : serializeTopToolbarLayout(m_topToolbarLayout));
+
+  const bool prevUpdating = m_updatingControls;
+  m_updatingControls = true;
+  prefs.set(Preferences::TopToolbarLayout, valueToStore);
+  m_updatingControls = prevUpdating;
+}
+
+void ToolbarsCustomizationModule::onTopToolbarItemChanged(QListWidgetItem* item)
+{
+  if (m_updatingControls || !item)
+  {
+    return;
+  }
+  const QString entryId = item->data(EntryIdRole).toString();
+  if (entryId.isEmpty())
+  {
+    return;
+  }
+  const bool hidden = (item->checkState() != Qt::Checked);
+  m_topToolbarLayout =
+    setTopToolbarEntryHidden(std::move(m_topToolbarLayout), entryId, hidden);
+  persistTopToolbarLayout();
+}
+
+void ToolbarsCustomizationModule::onTopToolbarMoveUp()
+{
+  const int row = m_topToolbarList ? m_topToolbarList->currentRow() : -1;
+  const QString id = selectedTopToolbarEntryId();
+  if (row <= 0 || id.isEmpty())
+  {
+    return;
+  }
+  m_topToolbarLayout =
+    moveTopToolbarEntry(std::move(m_topToolbarLayout), id, static_cast<size_t>(row - 1));
+  persistTopToolbarLayout();
+  rebuildTopToolbarList(id);
+}
+
+void ToolbarsCustomizationModule::onTopToolbarMoveDown()
+{
+  const int row = m_topToolbarList ? m_topToolbarList->currentRow() : -1;
+  const int count = m_topToolbarList ? m_topToolbarList->count() : 0;
+  const QString id = selectedTopToolbarEntryId();
+  if (row < 0 || row + 1 >= count || id.isEmpty())
+  {
+    return;
+  }
+  m_topToolbarLayout =
+    moveTopToolbarEntry(std::move(m_topToolbarLayout), id, static_cast<size_t>(row + 1));
+  persistTopToolbarLayout();
+  rebuildTopToolbarList(id);
+}
+
+void ToolbarsCustomizationModule::onTopToolbarReset()
+{
+  m_topToolbarLayout = defaultTopToolbarLayout();
+  persistTopToolbarLayout();
+  rebuildTopToolbarList();
 }
 
 } // namespace tb::ui

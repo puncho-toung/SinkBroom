@@ -28,6 +28,9 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMenuBar>
+#include <QOffscreenSurface>
+#include <QOpenGLContext>
+#include <QResizeEvent>
 #include <QScreen>
 #include <QSettings>
 #include <QStatusBar>
@@ -52,6 +55,8 @@
 #include "gl/TestUtils.h"
 #include "gl/Texture.h"
 #include "gl/TextureResource.h"
+#include "gl/Vbo.h"
+#include "gl/VboManager.h"
 #include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushFaceHandle.h"
@@ -84,14 +89,19 @@
 #include "ui/AssembleBrushTool.h"
 #include "ui/BrushToolPalette.h"
 #include "ui/CatchConfig.h"
+#include "ui/ClipTool.h"
 #include "ui/Console.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/DrawShapeToolExtensionKind.h"
 #include "ui/DrawShapeToolExtensionManager.h"
 #include "ui/DrawShapeToolParameters.h"
 #include "ui/EntityInspector.h"
+#include "ui/EntityPropertiesDialog.h"
 #include "ui/FaceInspector.h"
+#include "ui/GeometryToolsPalette.h"
 #include "ui/GestureTracker.h"
+#include "ui/GlFunctions.h"
+#include "ui/GlQt.h"
 #include "ui/InputState.h"
 #include "ui/IssueBrowser.h"
 #include "ui/LightEditorPanel.h"
@@ -106,13 +116,16 @@
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
 #include "ui/MoveObjectsTool.h"
+#include "ui/ObjExportDialog.h"
 #include "ui/PrefabPanel.h"
+#include "ui/RadialMenuConfig.h"
 #include "ui/RadialMenuWidget.h"
 #include "ui/RecentDocuments.h"
 #include "ui/RenderView.h"
 #include "ui/SidebarManager.h"
 #include "ui/SwitchableMapViewContainer.h"
 #include "ui/ToolChain.h"
+#include "ui/ToolSidebarConfig.h"
 #include "ui/ToolController.h"
 #include "ui/ToolSidebar.h"
 #include "ui/ToolSidebarConfig.h"
@@ -635,8 +648,8 @@ TEST_CASE("MapWindow")
 
     for (const auto* action : expectedLeftEntries)
     {
-      // the AAS panel has a text button
-      CHECK(action->icon().isNull() == (action == docks.aas->toggleViewAction()));
+      // All left sidebar panels (including AAS) now have icons
+      CHECK_FALSE(action->icon().isNull());
     }
 
     // 8 entries + 2 inter-island gaps + spacer + lock widget + expand button
@@ -2719,6 +2732,480 @@ TEST_CASE("MapWindow")
       QApplication::processEvents();
       CHECK(window.geometry() == geomBefore);
     }
+  }
+
+  SECTION("Esc ladder, modeless dialogs, floating palette persistence, radial Snap Vertices, and top toolbar layout")
+  {
+    auto& map = window.document().map();
+    auto& toolBox = window.toolBox();
+    auto* view = window.currentMapViewBase();
+    REQUIRE(view != nullptr);
+
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush}}});
+    mdl::selectNodes(map, {brush});
+
+    // 1. Esc ladder: de-arms tool -> plain Select -> deselects -> NEVER toggles Select into DrawShape
+    toolBox.setDefaultToolMode(DefaultToolMode::Select);
+    toolBox.toggleBevelTool();
+    REQUIRE(toolBox.bevelToolActive());
+
+    view->cancel();
+    CHECK_FALSE(toolBox.bevelToolActive());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brush});
+
+    view->cancel();
+    CHECK(map.selection().brushes.empty());
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+
+    // Extra Esc at rest does NOT toggle into DrawShape (A5)
+    view->cancel();
+    CHECK(toolBox.defaultToolMode() == DefaultToolMode::Select);
+    CHECK_FALSE(toolBox.drawShapeTool().active());
+
+    // 2. Modeless dialogs: Esc does NOT close them and does NOT leak to parent MapWindow,
+    //    while explicit close() DOES close them cleanly
+    mdl::selectNodes(map, {brush});
+    EntityPropertiesDialog entityPropsDlg{window.document(), &window};
+    entityPropsDlg.setAttribute(Qt::WA_DontShowOnScreen, true);
+    entityPropsDlg.show();
+    QApplication::processEvents();
+    REQUIRE(entityPropsDlg.isVisible());
+    QKeyEvent escKey{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QCoreApplication::sendEvent(&entityPropsDlg, &escKey);
+    QApplication::processEvents();
+    CHECK(entityPropsDlg.isVisible());
+    // MapWindow selection must not have been cleared by Esc inside the modeless dialog
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brush});
+    CHECK(entityPropsDlg.close());
+    QApplication::processEvents();
+    CHECK_FALSE(entityPropsDlg.isVisible());
+
+    ObjExportDialog objExportDlg{&window};
+    objExportDlg.setAttribute(Qt::WA_DontShowOnScreen, true);
+    objExportDlg.show();
+    QApplication::processEvents();
+    REQUIRE(objExportDlg.isVisible());
+    QKeyEvent escObjKey{QEvent::KeyPress, Qt::Key_Escape, Qt::NoModifier};
+    QCoreApplication::sendEvent(&objExportDlg, &escObjKey);
+    QApplication::processEvents();
+    CHECK(objExportDlg.isVisible());
+    CHECK(objExportDlg.close());
+    QApplication::processEvents();
+    CHECK_FALSE(objExportDlg.isVisible());
+
+    // 3. Manually opened floating GeometryToolsDockWidget stays open on Esc; tool-opened hides
+    if (auto* geoDock = window.findChild<GeometryToolsDockWidget*>())
+    {
+      geoDock->setAttribute(Qt::WA_DontShowOnScreen, true);
+      geoDock->showManually();
+      toolBox.toggleSweepTool();
+      QApplication::processEvents();
+      REQUIRE(toolBox.sweepToolActive());
+      REQUIRE(geoDock->isVisible());
+
+      view->cancel();
+      QApplication::processEvents();
+      CHECK_FALSE(toolBox.sweepToolActive());
+      CHECK(geoDock->isVisible());
+
+      geoDock->hideFromTool();
+    }
+
+    // 4. Radial Menu contains "Snap Vertices to Grid" and arms tools idempotently
+    mdl::selectNodes(map, {brush});
+    const auto sectors = view->buildRadialMenuSectorsForTesting();
+    const RadialMenuSector* geoSector = nullptr;
+    for (const auto& s : sectors)
+    {
+      if (s.label == QStringLiteral("Geometry"))
+      {
+        geoSector = &s;
+        break;
+      }
+    }
+    REQUIRE(geoSector != nullptr);
+    const bool hasSnapVertices = std::ranges::any_of(
+      geoSector->items, [](const RadialMenuAction& a) {
+        return !a.isSeparator && a.label == QStringLiteral("Snap Vertices to Grid");
+      });
+    CHECK(hasSnapVertices);
+
+    CHECK(findRadialQuickAccessAction(QStringLiteral("snap_vertices_to_grid")).has_value());
+
+    // Idempotent arming: clicking Bevel twice via radial menu keeps Bevel armed
+    const auto findBevel = [&]() -> const RadialMenuAction* {
+      for (const auto& a : geoSector->items)
+      {
+        if (!a.isSeparator && a.label == QStringLiteral("Bevel"))
+        {
+          return &a;
+        }
+      }
+      return nullptr;
+    };
+    const auto* bevelAct = findBevel();
+    REQUIRE(bevelAct != nullptr);
+    REQUIRE(bevelAct->callback);
+    bevelAct->callback();
+    CHECK(toolBox.bevelToolActive());
+    bevelAct->callback();
+    CHECK(toolBox.bevelToolActive());
+    toolBox.deactivateAllTools();
+
+    // 5. Top toolbar layout preference updates live while keeping grid combo & spacer
+    auto& prefs = PreferenceManager::instance();
+    const auto restoreToolbarPref =
+      kdl::invoke_later{[&]() { prefs.resetToDefault(Preferences::TopToolbarLayout); }};
+    auto* topBar = window.findChild<QToolBar*>("MapWindowToolBar");
+    REQUIRE(topBar != nullptr);
+    const auto countRotateActions = [&]() {
+      return std::ranges::count_if(topBar->actions(), [](const QAction* act) {
+        return act && act->text().contains("Rotate");
+      });
+    };
+    REQUIRE(countRotateActions() == 1);
+
+    auto cfg = setTopToolbarEntryHidden(
+      defaultTopToolbarLayout(), QStringLiteral("rotate_tool"), true);
+    prefs.set(Preferences::TopToolbarLayout, serializeTopToolbarLayout(cfg));
+    QApplication::processEvents();
+
+    CHECK(countRotateActions() == 0);
+    CHECK(topBar->findChild<QWidget*>("MapWindow_TopToolbarViewportSpacer") != nullptr);
+    CHECK(topBar->findChild<QComboBox*>() != nullptr);
+  }
+
+  SECTION("ClipTool allows standard object actions with 0 points and removes point first when points exist")
+  {
+    auto& map = window.document().map();
+    auto& toolBox = window.toolBox();
+    auto* view = window.currentMapViewBase();
+    REQUIRE(view != nullptr);
+
+    const auto builder =
+      mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+    auto* brush = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+    REQUIRE(mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush}}}).size() == 1u);
+    mdl::selectNodes(map, {brush});
+
+    showWithoutGlViews(window);
+    auto* central = window.centralWidget();
+    REQUIRE(central != nullptr);
+    central->setFocusPolicy(Qt::StrongFocus);
+    window.activateWindow();
+    central->setFocus();
+    QApplication::processEvents();
+
+    toolBox.toggleClipTool();
+    REQUIRE(toolBox.clipToolActive());
+    REQUIRE_FALSE(toolBox.clipTool().hasPoints());
+
+    CHECK(window.canGroupSelectedObjects());
+    CHECK(window.canMoveSelectedObjects());
+    CHECK(view->canFlip());
+
+    // Arrow-key Move translates selected brush when ClipTool has no 3D volume
+    const auto centerBefore = brush->logicalBounds().center();
+    view->move(vm::direction::right);
+    CHECK(brush->logicalBounds().center() != centerBefore);
+
+    // With a clip point placed, Delete removes the last clip point and preserves the brush
+    toolBox.clipTool().addPoint(vm::vec3d{0, 0, 64}, {{0, 0, 1}});
+    REQUIRE(toolBox.clipTool().canRemoveLastPoint());
+    CHECK_FALSE(window.canCutSelection());
+    CHECK(window.canDeleteSelection());
+    window.deleteSelection();
+    CHECK_FALSE(toolBox.clipTool().hasPoints());
+    CHECK(brush->isDescendantOf(map.worldNode()));
+
+    // With an active FaceClip, Auto-Trim, or 3D Volume sub-operation, Delete resets the sub-operation
+    // without deleting the selected brush, and Cut stays disabled.
+    auto* cutter = new mdl::BrushNode{
+      builder.createCuboid(vm::bbox3d{{16, -16, -16}, {80, 80, 80}}, "stone") | kdl::value()};
+    REQUIRE(mdl::addNodes(map, {{&mdl::parentForNodes(map), {cutter}}}).size() == 1u);
+
+    toolBox.clipTool().setFace(mdl::BrushFaceHandle{cutter, 0u});
+    REQUIRE(toolBox.clipTool().hasActiveSubOperation());
+    CHECK_FALSE(window.canCutSelection());
+    CHECK(window.canDeleteSelection());
+    window.deleteSelection();
+    CHECK_FALSE(toolBox.clipTool().hasActiveSubOperation());
+    CHECK(brush->isDescendantOf(map.worldNode()));
+
+    toolBox.clipTool().setTrimFace(mdl::BrushFaceHandle{brush, 0u});
+    REQUIRE(toolBox.clipTool().hasTrimFace());
+    CHECK_FALSE(window.canCutSelection());
+    CHECK(window.canDeleteSelection());
+    window.deleteSelection();
+    CHECK_FALSE(toolBox.clipTool().hasTrimFace());
+    CHECK(brush->isDescendantOf(map.worldNode()));
+
+    REQUIRE(toolBox.clipTool().setVolumeFromBounds(vm::bbox3d{{8, 8, 8}, {40, 40, 40}}));
+    REQUIRE(toolBox.clipTool().hasVolume());
+    CHECK_FALSE(window.canCutSelection());
+    CHECK(window.canDeleteSelection());
+    window.deleteSelection();
+    CHECK_FALSE(toolBox.clipTool().hasVolume());
+    CHECK(brush->isDescendantOf(map.worldNode()));
+
+    // Pending selection swap to Brush B followed immediately by Delete flushes the swap
+    // and deletes Brush B while leaving Brush A intact.
+    toolBox.clipTool().schedulePendingSelectionSwap(*cutter, 10.0f, 10.0f, 500, true);
+    REQUIRE(toolBox.clipTool().hasPendingSelectionSwap());
+    CHECK(window.canDeleteSelection());
+    window.deleteSelection();
+    CHECK_FALSE(toolBox.clipTool().hasPendingSelectionSwap());
+    CHECK_FALSE(cutter->isDescendantOf(map.worldNode()));
+    CHECK(brush->isDescendantOf(map.worldNode()));
+
+    // Re-select Brush A: with ClipTool idle (and mapView focused), Cut & Delete remove Brush A
+    mdl::selectNodes(map, {brush});
+    if (QApplication::focusWidget() == central)
+    {
+      CHECK(window.canCutSelection());
+      CHECK(window.canDeleteSelection());
+      window.deleteSelection();
+      CHECK(map.selection().brushes.empty());
+    }
+
+    toolBox.deactivateAllTools();
+  }
+
+  SECTION("BrushToolDockWidget stays open with all shape buttons unchecked on Esc and re-arms on click")
+  {
+    auto& toolBox = window.toolBox();
+    auto* view = window.currentMapViewBase();
+    REQUIRE(view != nullptr);
+
+    auto* brushDock = window.findChild<BrushToolDockWidget*>();
+    REQUIRE(brushDock != nullptr);
+    auto* brushPalette = brushDock->findChild<BrushToolPalette*>();
+    REQUIRE(brushPalette != nullptr);
+
+    brushDock->setAttribute(Qt::WA_DontShowOnScreen, true);
+    toolBox.toggleAssembleBrushTool();
+    QApplication::processEvents();
+    REQUIRE(toolBox.assembleBrushToolActive());
+    CHECK(brushDock->isVisible());
+
+    const auto checkedShapeButtons = [&]() {
+      int count = 0;
+      if (auto* freeBtn = brushPalette->shapeButton(std::nullopt); freeBtn && freeBtn->isChecked())
+      {
+        ++count;
+      }
+      for (const auto kind : DrawShapeToolExtensionKinds)
+      {
+        if (auto* btn = brushPalette->shapeButton(kind); btn && btn->isChecked())
+        {
+          ++count;
+        }
+      }
+      if (auto* curveBtn = brushPalette->curveButton(); curveBtn && curveBtn->isChecked())
+      {
+        ++count;
+      }
+      return count;
+    };
+
+    CHECK(checkedShapeButtons() == 1);
+
+    // Esc disarms AssembleBrushTool, keeps BrushToolDockWidget open, and unchecks all 10 buttons
+    view->cancel();
+    QApplication::processEvents();
+    CHECK_FALSE(toolBox.assembleBrushToolActive());
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+    CHECK(brushDock->isVisible());
+    CHECK(checkedShapeButtons() == 0);
+
+    // Clicking a shape button immediately re-arms AssembleBrushTool
+    auto* cylBtn = brushPalette->shapeButton(DrawShapeToolExtensionKind::Cylinder);
+    REQUIRE(cylBtn != nullptr);
+    cylBtn->click();
+    QApplication::processEvents();
+    CHECK(toolBox.assembleBrushToolActive());
+    CHECK(cylBtn->isChecked());
+    CHECK(checkedShapeButtons() == 1);
+
+    // Pressing B (toggleBrushToolPalette) while open & armed hides dock and disarms tool;
+    // pressing B while open & unarmed (after Esc) re-arms AssembleBrushTool and keeps dock open.
+    view->cancel();
+    QApplication::processEvents();
+    REQUIRE(brushDock->isVisible());
+    REQUIRE_FALSE(toolBox.assembleBrushToolActive());
+
+    window.toggleBrushToolPalette();
+    QApplication::processEvents();
+    CHECK(brushDock->isVisible());
+    CHECK(toolBox.assembleBrushToolActive());
+
+    window.toggleBrushToolPalette();
+    QApplication::processEvents();
+    CHECK_FALSE(brushDock->isVisible());
+    CHECK_FALSE(toolBox.assembleBrushToolActive());
+
+    // Pressing Esc from CurveShapeTool preserves Curve page (index 9) with all 10 buttons unchecked
+    toolBox.toggleCurveShapeTool();
+    QApplication::processEvents();
+    REQUIRE(toolBox.curveShapeToolActive());
+    REQUIRE(brushDock->isVisible());
+    CHECK(brushPalette->currentPageIndex() == 9);
+    CHECK(brushPalette->curveButton()->isChecked());
+
+    view->cancel();
+    QApplication::processEvents();
+    CHECK_FALSE(toolBox.curveShapeToolActive());
+    CHECK_FALSE(toolBox.assembleBrushToolActive());
+    CHECK(brushDock->isVisible());
+    CHECK(brushPalette->currentPageIndex() == 9);
+    CHECK(checkedShapeButtons() == 0);
+
+    toolBox.deactivateAllTools();
+    brushDock->hideFromTool();
+  }
+
+  SECTION("Closing a docked sidebar widget resists spontaneous resize expansion when not user-sizing")
+  {
+    const auto* scr = window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    REQUIRE(scr != nullptr);
+    const auto avail = scr->availableGeometry();
+
+    const auto docks = findSidebarDocks(window);
+    REQUIRE(docks.entity != nullptr);
+    docks.entity->setFloating(false);
+    docks.entity->show();
+
+    const QSize normalSize{
+      std::min(1024, std::max(640, avail.width() - 120)),
+      std::min(768, std::max(480, avail.height() - 120))};
+    window.move(avail.topLeft());
+    window.resize(normalSize);
+    showWithoutGlViews(window);
+
+    const QSize preCloseSize = window.size();
+
+    // Hide docked sidebar widget -> arms m_pendingDockCloseClamp capped at preCloseSize
+    docks.entity->hide();
+    QApplication::processEvents();
+
+    // Simulate Win32 internal WM_SIZE while !m_userSizingWindow: must NOT cancel clamp
+    const QSize oversized{avail.width() + 240, avail.height() + 240};
+    window.resize(oversized);
+    QApplication::processEvents();
+    QResizeEvent resizeEv{oversized, preCloseSize};
+    QCoreApplication::sendEvent(&window, &resizeEv);
+    QApplication::processEvents();
+
+    // Subsequent layout expansion attempt must stay clamped within preCloseSize & available screen
+    window.resize(preCloseSize.width() + 200, preCloseSize.height() + 160);
+    QApplication::processEvents();
+
+    CHECK(window.width() <= preCloseSize.width());
+    CHECK(window.height() <= preCloseSize.height());
+    CHECK(window.frameGeometry().width() <= avail.width());
+    CHECK(window.frameGeometry().height() <= avail.height());
+  }
+
+  SECTION("Closing front tab of a tabified dock group keeps dock-close clamp active when sibling tab becomes visible")
+  {
+    const auto* scr = window.screen() ? window.screen() : QGuiApplication::primaryScreen();
+    REQUIRE(scr != nullptr);
+    const auto avail = scr->availableGeometry();
+
+    const auto docks = findSidebarDocks(window);
+    REQUIRE(docks.map != nullptr);
+    REQUIRE(docks.entity != nullptr);
+    docks.map->setFloating(false);
+    docks.entity->setFloating(false);
+    docks.map->show();
+    docks.entity->show();
+    window.tabifyDockWidget(docks.map, docks.entity);
+    docks.entity->raise();
+
+    const QSize normalSize{
+      std::min(1024, std::max(640, avail.width() - 120)),
+      std::min(768, std::max(480, avail.height() - 120))};
+    window.move(avail.topLeft());
+    window.resize(normalSize);
+    showWithoutGlViews(window);
+
+    const QSize preCloseSize = window.size();
+
+    // Close front tab (entity); Qt makes sibling tab (map) visible -> must NOT cancel clamp
+    docks.entity->hide();
+    QApplication::processEvents();
+
+    window.resize(preCloseSize.width() + 200, preCloseSize.height() + 160);
+    QApplication::processEvents();
+
+    CHECK(window.width() <= preCloseSize.width());
+    CHECK(window.height() <= preCloseSize.height());
+    CHECK(window.frameGeometry().width() <= avail.width());
+    CHECK(window.frameGeometry().height() <= avail.height());
+  }
+}
+
+TEST_CASE("AppController.ShutdownFlushesPendingVbosEvenWithMouseButtonHeld")
+{
+  const auto* shareContext = QOpenGLContext::globalShareContext();
+  const auto format =
+    shareContext != nullptr ? shareContext->format() : QSurfaceFormat::defaultFormat();
+
+  QOffscreenSurface surface;
+  surface.setFormat(format);
+  surface.create();
+
+  QOpenGLContext ctx;
+  ctx.setFormat(format);
+  ctx.setShareContext(QOpenGLContext::globalShareContext());
+  if (!surface.isValid() || !ctx.create() || !ctx.makeCurrent(&surface))
+  {
+    SUCCEED("Headless environment without OpenGL context; skipping GL shutdown check");
+    return;
+  }
+
+  QWidget dummyWidget;
+  dummyWidget.setAttribute(Qt::WA_DontShowOnScreen, true);
+  dummyWidget.resize(32, 32);
+  dummyWidget.show();
+  QApplication::processEvents();
+
+  const auto releaseMouse = kdl::invoke_later{[&]() {
+    if (QGuiApplication::mouseButtons() != Qt::NoButton)
+    {
+      QTest::mouseRelease(&dummyWidget, Qt::LeftButton);
+      QApplication::processEvents();
+    }
+  }};
+
+  {
+    auto appFixture = AppControllerFixture{};
+    auto& glManager = appFixture.appController().glManager();
+    auto& glFunctions = getGlFunctions("AppControllerShutdownTest", &ctx);
+    auto gl = GlQt{glFunctions};
+    REQUIRE(glManager.initialize(gl));
+
+    auto& vboManager = glManager.vboManager();
+    auto vbo = vboManager.allocateVbo(gl, gl::VboType::ArrayBuffer, 64u);
+    REQUIRE(vbo != nullptr);
+    vboManager.destroyVbo(std::move(vbo));
+    REQUIRE(vboManager.hasPendingDestroys());
+    REQUIRE(vboManager.pendingDestroyCount() <= 256u);
+    ctx.doneCurrent();
+
+    // Simulate Win32 native [X] close leaving LeftButton set in QGuiApplication::mouseButtons()
+    QTest::mousePress(&dummyWidget, Qt::LeftButton);
+    QApplication::processEvents();
+    REQUIRE(QGuiApplication::mouseButtons() != Qt::NoButton);
+
+    // Exiting scope runs AppController::~AppController() -> processGlResources(true)
+    // which must free pending VBOs despite mouseButtons() != Qt::NoButton (avoiding Vbo.cpp:45).
   }
 }
 

@@ -740,6 +740,50 @@ TEST_CASE("ToolSidebar")
       CHECK(image.isGrayscale());
     }
   }
+
+  SECTION("hiddenIds hides individual entries and omits empty island gaps")
+  {
+    auto terrain = QAction{"Terrain"};
+    auto prefabs = QAction{"Prefabs"};
+    auto entity = QAction{"Entity Palette"};
+    auto face = QAction{"Face Inspector"};
+    auto hotspot = QAction{"Hotspot Inspector"};
+    auto textureDoc = QAction{"TextureDoc..."};
+    auto lightEditor = QAction{"Light Editor"};
+    auto aas = QAction{"AAS"};
+
+    auto sidebar = ToolSidebar{};
+    sidebar.addEntry(QStringLiteral("Terrain"), &terrain);
+    sidebar.addEntry(QStringLiteral("Prefabs"), &prefabs);
+    sidebar.addEntry(QStringLiteral("EntityInspector"), &entity);
+    sidebar.addEntry(QStringLiteral("FaceInspector"), &face);
+    sidebar.addEntry(QStringLiteral("HotspotInspector"), &hotspot);
+    sidebar.addEntry(QStringLiteral("TextureDoc"), &textureDoc);
+    sidebar.addEntry(QStringLiteral("LightEditor"), &lightEditor);
+    sidebar.addEntry(QStringLiteral("AAS"), &aas);
+
+    // Hide the entire middle island -> only 1 inter-island gap should remain between islands 0 and 2
+    auto layout = defaultToolSidebarLayout();
+    layout.hiddenIds = {
+      QStringLiteral("FaceInspector"),
+      QStringLiteral("HotspotInspector"),
+      QStringLiteral("TextureDoc"),
+    };
+    sidebar.setLayoutConfig(layout);
+
+    const auto actions = sidebar.actions();
+    // 5 visible entries + 1 inter-island gap + spacer + lock widget + expand button = 9
+    REQUIRE(actions.size() == 9);
+    CHECK(actions[0] == &terrain);
+    CHECK(actions[1] == &prefabs);
+    CHECK(actions[2] == &entity);
+    CHECK(qobject_cast<QWidgetAction*>(actions[3]) != nullptr);
+    CHECK(actions[4] == &lightEditor);
+    CHECK(actions[5] == &aas);
+    CHECK(!actions.contains(&face));
+    CHECK(!actions.contains(&hotspot));
+    CHECK(!actions.contains(&textureDoc));
+  }
 }
 
 TEST_CASE("toolSidebarEntryLess")

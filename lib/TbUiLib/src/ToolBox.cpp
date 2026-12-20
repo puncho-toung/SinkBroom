@@ -331,6 +331,19 @@ const Tool* ToolBox::activatingTool() const
   return m_activatingTool;
 }
 
+ToolInteractionPolicy ToolBox::activeInteractionPolicy() const
+{
+  if (m_modalToolStack.empty())
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::DeselectAll,
+      EmptySpaceDragPolicy::BrushMarquee,
+      true,
+      false};
+  }
+  return m_modalToolStack.back()->interactionPolicy();
+}
+
 bool ToolBox::enabled() const
 {
   return m_enabled;
@@ -378,30 +391,57 @@ void ToolBox::renderTools(
 
 void ToolBox::activateTool(Tool& tool)
 {
+  if (tool.active())
+  {
+    return;
+  }
+
   const auto* previousActivatingTool = m_activatingTool;
+  const auto previousSwitching = m_switchingTools;
   m_activatingTool = &tool;
-  const auto resetActivatingTool =
-    kdl::invoke_later{[&]() { m_activatingTool = previousActivatingTool; }};
+  m_switchingTools = true;
+  const auto restoreState = kdl::invoke_later{[&]() {
+    m_activatingTool = previousActivatingTool;
+    m_switchingTools = previousSwitching;
+  }};
+
+  const auto previouslySuppressedTools = currentlySuppressedTools();
 
   for (auto* excludedTool : excludedTools(tool))
   {
     if (excludedTool->active())
     {
-      deactivateTool(*excludedTool);
+      deactivateToolInternal(*excludedTool, false);
     }
   }
 
-  const auto previouslySuppressedTools = currentlySuppressedTools();
-  if (tool.activate())
+  const bool activated = tool.activate();
+  const auto nowSuppressedTools = currentlySuppressedTools();
+
+  const auto toolsToSuppress =
+    kdl::set_difference(nowSuppressedTools, previouslySuppressedTools);
+  for (auto* toolToSuppress : toolsToSuppress)
   {
-    const auto toolsToSuppress =
-      kdl::set_difference(currentlySuppressedTools(), previouslySuppressedTools);
-    for (auto* toolToSuppress : toolsToSuppress)
+    if (toolToSuppress->active())
     {
       toolToSuppress->deactivate();
       toolDeactivatedNotifier(*toolToSuppress);
     }
+  }
 
+  const auto toolsToRelease =
+    kdl::set_difference(previouslySuppressedTools, nowSuppressedTools);
+  for (auto* toolToRelease : toolsToRelease)
+  {
+    if (!toolToRelease->active())
+    {
+      toolToRelease->activate();
+      toolActivatedNotifier(*toolToRelease);
+    }
+  }
+
+  if (activated)
+  {
     m_modalToolStack.push_back(&tool);
     toolActivatedNotifier(tool);
   }
@@ -409,23 +449,41 @@ void ToolBox::activateTool(Tool& tool)
 
 void ToolBox::deactivateTool(Tool& tool)
 {
+  deactivateToolInternal(tool, !m_switchingTools);
+}
+
+void ToolBox::deactivateToolInternal(Tool& tool, const bool releaseSuppressed)
+{
+  if (!tool.active())
+  {
+    std::erase(m_modalToolStack, &tool);
+    return;
+  }
+
   if (dragging())
   {
     cancelMouseDrag();
   }
 
-  const auto previouslySuppressedTools = currentlySuppressedTools();
+  const auto previouslySuppressedTools =
+    releaseSuppressed ? currentlySuppressedTools() : std::vector<Tool*>{};
 
   tool.deactivate();
   std::erase(m_modalToolStack, &tool);
   toolDeactivatedNotifier(tool);
 
-  const auto toolsToRelease =
-    kdl::set_difference(previouslySuppressedTools, currentlySuppressedTools());
-  for (auto* toolToRelease : toolsToRelease)
+  if (releaseSuppressed)
   {
-    toolToRelease->activate();
-    toolActivatedNotifier(*toolToRelease);
+    const auto toolsToRelease =
+      kdl::set_difference(previouslySuppressedTools, currentlySuppressedTools());
+    for (auto* toolToRelease : toolsToRelease)
+    {
+      if (!toolToRelease->active())
+      {
+        toolToRelease->activate();
+        toolActivatedNotifier(*toolToRelease);
+      }
+    }
   }
 }
 

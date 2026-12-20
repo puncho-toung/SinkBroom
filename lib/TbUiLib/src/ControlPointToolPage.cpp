@@ -18,6 +18,7 @@
  */
 
 #include "ui/ControlPointToolPage.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QBoxLayout>
 #include <QLabel>
@@ -139,6 +140,7 @@ ControlPointToolPage::ControlPointToolPage(MapDocument& document, QWidget* paren
     [this](const int value) { updateVerticalSubdivisions(value); });
 
   connectObservers();
+  installSpinBoxFocusReturnFilters(*this);
   updateControls();
 }
 

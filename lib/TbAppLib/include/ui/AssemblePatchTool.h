@@ -137,6 +137,14 @@ public:
 
   PatchShapeKind shapeKind() const;
   void setShapeKind(PatchShapeKind kind);
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      m_shapeKind == PatchShapeKind::Freeform};
+  }
 
   size_t pointRowCount() const;
   void setPointRowCount(size_t rows);

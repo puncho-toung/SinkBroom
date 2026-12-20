@@ -366,6 +366,10 @@ std::vector<QAction*> ToolSidebar::entries() const
   {
     for (const auto& id : island)
     {
+      if (isToolSidebarEntryHidden(m_layout, id))
+      {
+        continue;
+      }
       if (auto* action = findActionById(id))
       {
         result.push_back(action);
@@ -818,30 +822,36 @@ void ToolSidebar::rebuildStrip()
 
   if (m_expanded)
   {
+    bool hasPrevVisibleIsland = false;
+    size_t gapCount = 0u;
     for (size_t islandIdx = 0u; islandIdx < m_layout.islands.size(); ++islandIdx)
     {
       const auto& island = m_layout.islands[islandIdx];
-      bool insertedAnyInIsland = false;
+      std::vector<QAction*> visibleIslandActions;
+      visibleIslandActions.reserve(island.size());
 
       for (const auto& id : island)
       {
+        if (isToolSidebarEntryHidden(m_layout, id))
+        {
+          continue;
+        }
         if (auto* action = findActionById(id))
         {
-          insertAction(m_spacerAction, action);
-          insertedAnyInIsland = true;
-          if (auto* button = widgetForAction(action))
-          {
-            button->installEventFilter(this);
-            m_filteredButtons.emplace_back(button);
-          }
+          visibleIslandActions.push_back(action);
         }
       }
 
-      if (insertedAnyInIsland && islandIdx + 1u < m_layout.islands.size())
+      if (visibleIslandActions.empty())
+      {
+        continue;
+      }
+
+      if (hasPrevVisibleIsland)
       {
         auto* gap = new QWidget{};
         gap->setObjectName(QStringLiteral("MapWindow_ToolSidebar_IslandGap_%1")
-                             .arg(static_cast<qulonglong>(islandIdx)));
+                             .arg(static_cast<qulonglong>(gapCount++)));
         gap->setFixedHeight(IslandGapHeight);
         gap->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
         gap->setFocusPolicy(Qt::NoFocus);
@@ -850,6 +860,18 @@ void ToolSidebar::rebuildStrip()
         auto* gapAction = insertWidget(m_spacerAction, gap);
         m_islandGapActions.emplace_back(gapAction);
       }
+
+      for (auto* action : visibleIslandActions)
+      {
+        insertAction(m_spacerAction, action);
+        if (auto* button = widgetForAction(action))
+        {
+          button->installEventFilter(this);
+          m_filteredButtons.emplace_back(button);
+        }
+      }
+
+      hasPrevVisibleIsland = true;
     }
   }
 

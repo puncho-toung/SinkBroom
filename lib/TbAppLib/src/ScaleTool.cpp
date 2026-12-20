@@ -42,8 +42,10 @@
 
 #include "vm/bbox.h"
 #include "vm/distance.h"
+#include "vm/intersection.h"
 #include "vm/mat_ext.h"
 #include "vm/polygon.h"
+#include "vm/segment.h"
 #include "vm/vec.h"
 #include "vm/vec_io.h" // IWYU pragma: keep
 
@@ -632,6 +634,11 @@ bool ScaleTool::applies() const
   return m_document.map().selection().hasNodes();
 }
 
+void ScaleTool::setRequireProximityForBackSidePick(const bool requireProximity)
+{
+  m_requireProximityForBackSidePick = requireProximity;
+}
+
 BackSide pickBackSideOfBox(
   const vm::ray3d& pickRay, const gl::Camera& /* camera */, const vm::bbox3d& box)
 {
@@ -682,7 +689,24 @@ void ScaleTool::pickBackSides(
   // select back sides. Used for both 2D and 3D.
   if (pickResult.empty())
   {
-    const auto result = pickBackSideOfBox(pickRay, camera, bounds());
+    const auto box = bounds();
+    if (m_requireProximityForBackSidePick && !vm::intersect_ray_bbox(pickRay, box))
+    {
+      const double margin = static_cast<double>(pref(Preferences::HandleRadius)) * 4.0;
+      bool nearAnyEdge = false;
+      box.for_each_edge([&](const vm::vec3d& start, const vm::vec3d& end) {
+        if (!nearAnyEdge && camera.pickLineSegmentHandle(pickRay, vm::segment3d{start, end}, margin))
+        {
+          nearAnyEdge = true;
+        }
+      });
+      if (!nearAnyEdge)
+      {
+        return;
+      }
+    }
+
+    const auto result = pickBackSideOfBox(pickRay, camera, box);
 
     // The hit point is the closest point on the pick ray to one of the edges of the face.
     // For face dragging, we'll project the pick ray onto the line through this point and
@@ -1190,6 +1214,27 @@ void ScaleTool::cancelScale()
   m_resizing = false;
   m_pictureMode = false;
   refreshViews();
+}
+
+bool ScaleTool::doActivate()
+{
+  m_resizing = false;
+  m_pictureMode = false;
+  m_dragStartHit = mdl::Hit::NoHit;
+  m_anchorPos = AnchorPos::Opposite;
+  m_proportionalAxes = ProportionalAxes::None();
+  return true;
+}
+
+bool ScaleTool::doDeactivate()
+{
+  m_resizing = false;
+  m_pictureMode = false;
+  m_dragStartHit = mdl::Hit::NoHit;
+  m_anchorPos = AnchorPos::Opposite;
+  m_proportionalAxes = ProportionalAxes::None();
+  refreshViews();
+  return true;
 }
 
 } // namespace tb::ui

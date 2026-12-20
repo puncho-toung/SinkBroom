@@ -141,6 +141,16 @@ const std::optional<std::string>& Action::statusTip() const
   return m_statusTip;
 }
 
+const std::optional<ShortcutCategory>& Action::shortcutCategory() const
+{
+  return m_shortcutCategory;
+}
+
+void Action::setShortcutCategory(const std::optional<ShortcutCategory> category)
+{
+  m_shortcutCategory = category;
+}
+
 bool Action::isMenuAction() const
 {
   return m_isMenuAction;

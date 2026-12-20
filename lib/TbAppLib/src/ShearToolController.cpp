@@ -222,7 +222,7 @@ std::unique_ptr<GestureTracker> ShearToolController::acceptMouseDrag(
     return nullptr;
   }
 
-  const auto vertical = inputState.modifierKeysDown(ModifierKeys::Alt);
+  const auto vertical = inputState.modifierKeysPressed(ModifierKeys::Alt);
   if (!(inputState.modifierKeysPressed(ModifierKeys::None) || vertical))
   {
     return nullptr;

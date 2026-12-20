@@ -49,6 +49,7 @@
 #include "ui/AssemblePatchToolController.h"
 #include "ui/BendToolController.h"
 #include "ui/BevelToolController.h"
+#include "ui/BooleanToolController.h"
 #include "ui/CameraAnimation.h"
 #include "ui/CameraTool3D.h"
 #include "ui/ClipToolController.h"
@@ -66,7 +67,6 @@
 #include "ui/SculptPaintToolController.h"
 #include "ui/FaceToolController.h"
 #include "ui/FlyModeHelper.h"
-#include "ui/InsetToolController.h"
 #include "ui/LightVolumeToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -137,8 +137,9 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
   addToolController(std::make_unique<TwistToolController3D>(toolBox.twistTool()));
   addToolController(std::make_unique<BendToolController>(toolBox.bendTool()));
-  addToolController(
-    std::make_unique<InsetToolController3D>(toolBox.insetTool(), m_document));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanSubtractTool()));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanUnionTool()));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanIntersectTool()));
   addToolController(std::make_unique<ExtrudeToolController3D>(toolBox.extrudeTool()));
   addToolController(
     std::make_unique<AssembleBrushToolController3D>(toolBox.assembleBrushTool()));
@@ -159,11 +160,12 @@ void MapView3D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(
     std::make_unique<CreatePrefabToolController3D>(toolBox.createPrefabTool()));
   addToolController(std::make_unique<SetBrushFaceAttributesTool>(m_document));
-  addToolController(
-    std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
+  const auto policyQuery = [&toolBox]() { return toolBox.activeInteractionPolicy(); };
+  addToolController(std::make_unique<MarqueeSelectToolController>(
+    toolBox.marqueeSelectTool(), m_document, policyQuery));
   addToolController(
     std::make_unique<DrawShapeToolController3D>(toolBox.drawShapeTool(), m_document));
-  addToolController(std::make_unique<SelectionTool>(m_document));
+  addToolController(std::make_unique<SelectionTool>(m_document, policyQuery));
 }
 
 void MapView3D::connectObservers()

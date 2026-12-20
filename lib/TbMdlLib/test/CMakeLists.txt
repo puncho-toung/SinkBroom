@@ -9,6 +9,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Autosaver.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BezierPatch.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Brush.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushBooleanOps.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushBuilder.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushEntityModelValidator.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_BrushFace.cpp
@@ -135,6 +136,7 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchUv.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PickResult.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PointTrace.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PolygonDecomposition.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Polyhedron.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PortalFile.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PrefabFile.cpp

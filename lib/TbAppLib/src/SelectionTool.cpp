@@ -297,10 +297,12 @@ public:
 
 } // namespace
 
-SelectionTool::SelectionTool(MapDocument& document)
+SelectionTool::SelectionTool(
+  MapDocument& document, ToolInteractionPolicyQuery policyQuery)
   : ToolController{}
   , Tool{true}
   , m_document{document}
+  , m_policyQuery{std::move(policyQuery)}
 {
 }
 
@@ -321,7 +323,21 @@ bool SelectionTool::mouseClick(const InputState& inputState)
   auto& map = m_document.map();
   const auto& editorContext = map.editorContext();
 
-  if (!handleClick(inputState, editorContext))
+  const auto policy = m_policyQuery
+                        ? m_policyQuery()
+                        : ToolInteractionPolicy{
+                            EmptySpaceClickPolicy::DeselectAll,
+                            EmptySpaceDragPolicy::BrushMarquee,
+                            true,
+                            false};
+
+  const bool allowCtrlOverride =
+    policy.blocksPlainViewportSelection && isMultiClick(inputState)
+    && !isFaceClick(inputState) && inputState.mouseButtonsPressed(MouseButtons::Left)
+    && inputState.checkModifierKeys(
+      ModifierKeyPressed::Yes, ModifierKeyPressed::No, ModifierKeyPressed::No);
+
+  if (!allowCtrlOverride && !handleClick(inputState, editorContext))
   {
     return false;
   }
@@ -420,7 +436,10 @@ bool SelectionTool::mouseClick(const InputState& inputState)
     }
     else
     {
-      deselectAll(map);
+      if (policy.emptyClick == EmptySpaceClickPolicy::DeselectAll)
+      {
+        deselectAll(map);
+      }
     }
   }
   else
@@ -460,7 +479,10 @@ bool SelectionTool::mouseClick(const InputState& inputState)
     }
     else
     {
-      deselectAll(map);
+      if (policy.emptyClick == EmptySpaceClickPolicy::DeselectAll)
+      {
+        deselectAll(map);
+      }
     }
   }
 
@@ -621,7 +643,21 @@ std::unique_ptr<GestureTracker> SelectionTool::acceptMouseDrag(
   auto& map = m_document.map();
   const auto& editorContext = map.editorContext();
 
-  if (!handleClick(inputState, editorContext) || !isMultiClick(inputState))
+  const auto policy = m_policyQuery
+                        ? m_policyQuery()
+                        : ToolInteractionPolicy{
+                            EmptySpaceClickPolicy::DeselectAll,
+                            EmptySpaceDragPolicy::BrushMarquee,
+                            true,
+                            false};
+
+  const bool allowCtrlOverride =
+    policy.blocksPlainViewportSelection && isMultiClick(inputState)
+    && !isFaceClick(inputState) && inputState.mouseButtonsPressed(MouseButtons::Left)
+    && inputState.checkModifierKeys(
+      ModifierKeyPressed::Yes, ModifierKeyPressed::No, ModifierKeyPressed::No);
+
+  if ((!allowCtrlOverride && !handleClick(inputState, editorContext)) || !isMultiClick(inputState))
   {
     return nullptr;
   }

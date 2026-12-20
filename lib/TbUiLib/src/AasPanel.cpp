@@ -442,6 +442,11 @@ QString AasPanel::title() const
   return tr("AAS");
 }
 
+std::filesystem::path AasPanel::iconPath() const
+{
+  return "Aas.svg";
+}
+
 void AasPanel::panelShown()
 {
   if (!m_splitterSized && height() > 0)

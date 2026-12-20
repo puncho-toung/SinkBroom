@@ -19,6 +19,8 @@
 
 #include "ui/RadialMenuConfig.h"
 
+#include "ui/ToolDescriptor.h"
+
 #include <QByteArray>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -38,8 +40,9 @@ const std::vector<RadialWedgeCategoryMeta>& cachedWedgeCategories()
     {
       QStringLiteral("geometry"),
       QStringLiteral("Geometry"),
-      QStringLiteral("Modeling tools: Shear, Sweep, Bevel, Twist, Bend, Inset, Clip, "
-                     "Rotate, Scale, Vertex/Edge/Face, Control Points"),
+      QStringLiteral("Modeling tools: Shear, Sweep, Bevel, Twist, Bend, Clip/Inset, "
+                     "Boolean, Rotate, Scale, Modal Face Extrude, Vertex/Edge/Face, Control Points, "
+                     "and Snap Vertices to Grid"),
       QStringLiteral("GeometryTools.svg"),
     },
     {
@@ -103,121 +106,158 @@ const std::vector<RadialWedgeCategoryMeta>& cachedWedgeCategories()
 
 const std::vector<RadialQuickAccessActionMeta>& cachedQuickAccessActions()
 {
-  static const auto actions = std::vector<RadialQuickAccessActionMeta>{
-    // Default 6 quick-access items (exact order)
-    {
-      QStringLiteral("properties"),
-      QStringLiteral("Properties"),
-      QStringLiteral("EntityInspector.svg"),
-    },
-    {
-      QStringLiteral("create_light"),
-      QStringLiteral("Create Light"),
-      QStringLiteral("LightEditor.svg"),
-    },
-    {
-      QStringLiteral("create_sound"),
-      QStringLiteral("Create Sound"),
-      QStringLiteral("Add.svg"),
-    },
-    {
-      QStringLiteral("group_objects"),
-      QStringLiteral("Group Objects"),
-      QStringLiteral("DuplicateObjects.svg"),
-    },
-    {
-      QStringLiteral("ungroup_objects"),
-      QStringLiteral("Ungroup Objects"),
-      QStringLiteral("DuplicateObjects.svg"),
-    },
-    {
-      QStringLiteral("save_prefab"),
-      QStringLiteral("Save Selection as Prefab..."),
-      QStringLiteral("Prefabs.svg"),
-    },
+  static const auto actions = []() {
+    auto list = std::vector<RadialQuickAccessActionMeta>{
+      // Default 6 quick-access items (exact order)
+      {
+        QStringLiteral("properties"),
+        QStringLiteral("Properties"),
+        QStringLiteral("EntityInspector.svg"),
+      },
+      {
+        QStringLiteral("create_light"),
+        QStringLiteral("Create Light"),
+        QStringLiteral("LightEditor.svg"),
+      },
+      {
+        QStringLiteral("create_sound"),
+        QStringLiteral("Create Sound"),
+        QStringLiteral("Add.svg"),
+      },
+      {
+        QStringLiteral("group_objects"),
+        QStringLiteral("Group Objects"),
+        QStringLiteral("DuplicateObjects.svg"),
+      },
+      {
+        QStringLiteral("ungroup_objects"),
+        QStringLiteral("Ungroup Objects"),
+        QStringLiteral("DuplicateObjects.svg"),
+      },
+      {
+        QStringLiteral("save_prefab"),
+        QStringLiteral("Save Selection as Prefab..."),
+        QStringLiteral("Prefabs.svg"),
+      },
 
-    // Additional selectable quick-access items
+      // Additional selectable quick-access items
+      {
+        QStringLiteral("duplicate"),
+        QStringLiteral("Duplicate"),
+        QStringLiteral("DuplicateObjects.svg"),
+      },
+      {
+        QStringLiteral("delete"),
+        QStringLiteral("Delete"),
+        QStringLiteral("Remove.svg"),
+      },
+      {
+        QStringLiteral("make_structural"),
+        QStringLiteral("Make Structural"),
+        QStringLiteral("BrushTool.svg"),
+      },
+      {
+        QStringLiteral("snap_vertices_to_grid"),
+        QStringLiteral("Snap Vertices to Grid"),
+        QStringLiteral("VertexTool.svg"),
+      },
+      {
+        QStringLiteral("safe_snap_vertices_to_grid"),
+        QStringLiteral("Safe Snap Vertices to Grid"),
+        QStringLiteral("VertexTool.svg"),
+      },
+      {
+        QStringLiteral("texture_lock"),
+        QStringLiteral("Texture Lock"),
+        QStringLiteral("AlignmentLock.svg"),
+      },
+      {
+        QStringLiteral("uv_lock"),
+        QStringLiteral("UV Lock"),
+        QStringLiteral("UVLock.svg"),
+      },
+      {
+        QStringLiteral("face_inspector"),
+        QStringLiteral("Face Inspector"),
+        QStringLiteral("FaceInspector.svg"),
+      },
+      {
+        QStringLiteral("sculpt_tool"),
+        QStringLiteral("Sculpt Tool"),
+        QStringLiteral("SculptPaintTool.svg"),
+      },
+      {
+        QStringLiteral("clip_tool"),
+        QStringLiteral("Clip / Inset Tool"),
+        QStringLiteral("ClipTool.svg"),
+      },
+      {
+        QStringLiteral("brush_tool"),
+        QStringLiteral("Brush Tool"),
+        QStringLiteral("BrushTool.svg"),
+      },
+      {
+        QStringLiteral("curve_shape"),
+        QStringLiteral("Curve Shape"),
+        QStringLiteral("CurveShapeTool.svg"),
+      },
+      {
+        QStringLiteral("flip_h"),
+        QStringLiteral("Flip Horizontally"),
+        QStringLiteral("FlipHorizontally.svg"),
+      },
+      {
+        QStringLiteral("flip_v"),
+        QStringLiteral("Flip Vertically"),
+        QStringLiteral("FlipVertically.svg"),
+      },
+      {
+        QStringLiteral("hide_selected"),
+        QStringLiteral("Hide Selected"),
+        QStringLiteral("Hidden.svg"),
+      },
+      {
+        QStringLiteral("isolate_selected"),
+        QStringLiteral("Isolate Selected"),
+        QStringLiteral("Hidden.svg"),
+      },
+      {
+        QStringLiteral("unhide_all"),
+        QStringLiteral("Unhide All"),
+        QStringLiteral("Hidden.svg"),
+      },
+      {
+        QStringLiteral("center_camera"),
+        QStringLiteral("Center Camera on Selection"),
+        QStringLiteral("ViewPreferences.svg"),
+      },
+    };
+
+    auto seen = std::unordered_set<QString>{};
+    for (const auto& item : list)
     {
-      QStringLiteral("duplicate"),
-      QStringLiteral("Duplicate"),
-      QStringLiteral("DuplicateObjects.svg"),
-    },
+      seen.insert(item.id);
+    }
+
+    for (const auto& desc : toolDescriptors())
     {
-      QStringLiteral("delete"),
-      QStringLiteral("Delete"),
-      QStringLiteral("Remove.svg"),
-    },
-    {
-      QStringLiteral("make_structural"),
-      QStringLiteral("Make Structural"),
-      QStringLiteral("BrushTool.svg"),
-    },
-    {
-      QStringLiteral("texture_lock"),
-      QStringLiteral("Texture Lock"),
-      QStringLiteral("AlignmentLock.svg"),
-    },
-    {
-      QStringLiteral("uv_lock"),
-      QStringLiteral("UV Lock"),
-      QStringLiteral("UVLock.svg"),
-    },
-    {
-      QStringLiteral("face_inspector"),
-      QStringLiteral("Face Inspector"),
-      QStringLiteral("FaceInspector.svg"),
-    },
-    {
-      QStringLiteral("sculpt_tool"),
-      QStringLiteral("Sculpt Tool"),
-      QStringLiteral("SculptPaintTool.svg"),
-    },
-    {
-      QStringLiteral("clip_tool"),
-      QStringLiteral("Clip Tool"),
-      QStringLiteral("ClipTool.svg"),
-    },
-    {
-      QStringLiteral("brush_tool"),
-      QStringLiteral("Brush Tool"),
-      QStringLiteral("BrushTool.svg"),
-    },
-    {
-      QStringLiteral("curve_shape"),
-      QStringLiteral("Curve Shape"),
-      QStringLiteral("CurveShapeTool.svg"),
-    },
-    {
-      QStringLiteral("flip_h"),
-      QStringLiteral("Flip Horizontally"),
-      QStringLiteral("FlipHorizontally.svg"),
-    },
-    {
-      QStringLiteral("flip_v"),
-      QStringLiteral("Flip Vertically"),
-      QStringLiteral("FlipVertically.svg"),
-    },
-    {
-      QStringLiteral("hide_selected"),
-      QStringLiteral("Hide Selected"),
-      QStringLiteral("Hidden.svg"),
-    },
-    {
-      QStringLiteral("isolate_selected"),
-      QStringLiteral("Isolate Selected"),
-      QStringLiteral("Hidden.svg"),
-    },
-    {
-      QStringLiteral("unhide_all"),
-      QStringLiteral("Unhide All"),
-      QStringLiteral("Hidden.svg"),
-    },
-    {
-      QStringLiteral("center_camera"),
-      QStringLiteral("Center Camera on Selection"),
-      QStringLiteral("ViewPreferences.svg"),
-    },
-  };
+      if (!desc.showInRadialQuickAccess)
+      {
+        continue;
+      }
+      const auto id = QString::fromStdString(desc.id);
+      if (seen.insert(id).second)
+      {
+        list.push_back(RadialQuickAccessActionMeta{
+          id,
+          QString::fromStdString(desc.label),
+          QString::fromStdString(desc.iconFile),
+        });
+      }
+    }
+
+    return list;
+  }();
   return actions;
 }
 

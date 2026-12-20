@@ -226,7 +226,9 @@ std::unique_ptr<GestureTracker> ScaleToolController::acceptMouseDrag(
 {
   using namespace mdl::HitFilters;
 
-  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  if (
+    !inputState.mouseButtonsPressed(MouseButtons::Left)
+    || inputState.modifierKeysDown(ModifierKeys::CtrlCmd))
   {
     return nullptr;
   }
@@ -401,12 +403,14 @@ void ScaleToolController::render(
 {
   if (m_tool.applies())
   {
-    if (ScaleTool::hasScalableBounds(m_tool.bounds()))
+    if (!ScaleTool::hasScalableBounds(m_tool.bounds()))
     {
-      renderBounds(renderContext, renderBatch, m_tool.bounds());
-      renderCornerHandles(
-        renderContext, renderBatch, visibleCornerHandles(m_tool, renderContext.camera()));
+      return;
     }
+
+    renderBounds(renderContext, renderBatch, m_tool.bounds());
+    renderCornerHandles(
+      renderContext, renderBatch, visibleCornerHandles(m_tool, renderContext.camera()));
 
     renderDragSideHighlights(
       renderContext, renderBatch, m_tool.polygonsHighlightedByDrag());

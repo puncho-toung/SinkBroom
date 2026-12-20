@@ -44,6 +44,7 @@
 #include "ui/AssemblePatchToolController.h"
 #include "ui/BendToolController.h"
 #include "ui/BevelToolController.h"
+#include "ui/BooleanToolController.h"
 #include "ui/CameraAnimation.h"
 #include "ui/CameraLinkHelper.h"
 #include "ui/CameraTool2D.h"
@@ -59,7 +60,6 @@
 #include "ui/ExtrudeToolController.h"
 #include "ui/FaceTool.h" // IWYU pragma: keep
 #include "ui/FaceToolController.h"
-#include "ui/InsetToolController.h"
 #include "ui/LightVolumeToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
@@ -165,8 +165,9 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
   addToolController(std::make_unique<BevelToolController>(toolBox.bevelTool()));
   addToolController(std::make_unique<TwistToolController2D>(toolBox.twistTool()));
   addToolController(std::make_unique<BendToolController>(toolBox.bendTool()));
-  addToolController(
-    std::make_unique<InsetToolController2D>(toolBox.insetTool(), m_document));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanSubtractTool()));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanUnionTool()));
+  addToolController(std::make_unique<BooleanToolController>(toolBox.booleanIntersectTool()));
   addToolController(std::make_unique<ExtrudeToolController2D>(toolBox.extrudeTool()));
   addToolController(
     std::make_unique<AssembleBrushToolController2D>(toolBox.assembleBrushTool()));
@@ -186,11 +187,12 @@ void MapView2D::initializeToolChain(MapViewToolBox& toolBox)
     std::make_unique<CreateEntityToolController2D>(toolBox.createEntityTool()));
   addToolController(
     std::make_unique<CreatePrefabToolController2D>(toolBox.createPrefabTool()));
-  addToolController(
-    std::make_unique<MarqueeSelectToolController>(toolBox.marqueeSelectTool(), m_document));
+  const auto policyQuery = [&toolBox]() { return toolBox.activeInteractionPolicy(); };
+  addToolController(std::make_unique<MarqueeSelectToolController>(
+    toolBox.marqueeSelectTool(), m_document, policyQuery));
   addToolController(
     std::make_unique<DrawShapeToolController2D>(toolBox.drawShapeTool(), m_document));
-  addToolController(std::make_unique<SelectionTool>(m_document));
+  addToolController(std::make_unique<SelectionTool>(m_document, policyQuery));
 }
 
 void MapView2D::connectObservers()

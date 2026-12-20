@@ -67,6 +67,8 @@
 #include "ui/BendToolController.h"
 #include "ui/BevelTool.h"
 #include "ui/BevelToolController.h"
+#include "ui/ClipTool.h"
+#include "ui/ClipToolController.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/DrawShapeToolController2D.h"
 #include "ui/DrawShapeToolController3D.h"
@@ -75,8 +77,6 @@
 #include "ui/InputState.h"
 #include "ui/ScrollUtils.h"
 #include "ui/ShapeVolumeDraft.h"
-#include "ui/InsetTool.h"
-#include "ui/InsetToolController.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
 #include "ui/PickRequest.h"
@@ -1012,7 +1012,7 @@ TEST_CASE("GeometryTools.BendToolCantileverMultiBrushAndPatch")
   CHECK(patchNode->logicalBounds().max.z() > 1.0);
 }
 
-TEST_CASE("GeometryTools.InsetToolDeferredSubtractAndDirectVolumeManipulation")
+TEST_CASE("GeometryTools.ClipToolDeferredSubtractAndDirectVolumeManipulation")
 {
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -1026,7 +1026,7 @@ TEST_CASE("GeometryTools.InsetToolDeferredSubtractAndDirectVolumeManipulation")
   mdl::addNodes(map, {{&mdl::parentForNodes(map), {wall, patchNode}}});
   mdl::selectNodes(map, {wall, patchNode});
 
-  InsetTool tool{document};
+  ClipTool tool{document};
   REQUIRE(tool.activate());
   REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 32}, {96, 96, 96}}));
   CHECK(tool.hasVolume());
@@ -1037,7 +1037,7 @@ TEST_CASE("GeometryTools.InsetToolDeferredSubtractAndDirectVolumeManipulation")
   REQUIRE(tool.extrudeVolumeFace(topFaceIdx, vm::vec3d{0, 0, 16}, base));
   CHECK(tool.volumeBrush()->bounds().max.z() == vm::approx{112.0});
   REQUIRE(tool.moveVolume(vm::vec3d{0, 0, 0}));
-  // Map must STILL have only the 2 original children until Enter/performInset!
+  // Map must STILL have only the 2 original children until Enter/performSubtract!
   CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
 
   SECTION("Esc cancels volume without touching map")
@@ -1047,9 +1047,9 @@ TEST_CASE("GeometryTools.InsetToolDeferredSubtractAndDirectVolumeManipulation")
     CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
   }
 
-  SECTION("performInset CSG subtracts wall into hollow pieces and insets patch")
+  SECTION("performSubtract CSG subtracts wall into hollow pieces and insets patch")
   {
-    REQUIRE(tool.performInset());
+    REQUIRE(tool.performSubtract());
     CHECK_FALSE(tool.hasVolume());
     CHECK(map.worldNode().defaultLayer()->childCount() > 2u);
     CHECK(patchNode->patch().bounds().min.z() == vm::approx{32.0});
@@ -1264,17 +1264,17 @@ TEST_CASE("GeometryTools.ModalExtrudePatchExtrudeShearAndSweepPatches")
     CHECK(shear.bboxShearMatrix() == vm::mat4x4d::identity());
     shear.commitShear();
 
-    // InsetTool skips brushes inside closed groups when nothing is selected
+    // Unified ClipTool skips brushes inside closed groups when nothing is selected
     mdl::deselectAll(map);
     mdl::selectNodes(map, {b});
     auto* grp = mdl::groupSelectedNodes(map, "ClosedGrp");
     REQUIRE(grp != nullptr);
     mdl::deselectAll(map);
 
-    InsetTool inset{document};
-    REQUIRE(inset.activate());
-    REQUIRE(inset.setVolumeFromBounds(vm::bbox3d{{-16, -16, -16}, {80, 80, 80}}));
-    CHECK_FALSE(inset.performInset());
+    ClipTool clipTool{document};
+    REQUIRE(clipTool.activate());
+    REQUIRE(clipTool.setVolumeFromBounds(vm::bbox3d{{-16, -16, -16}, {80, 80, 80}}));
+    CHECK_FALSE(clipTool.performSubtract());
   }
 }
 
@@ -1465,7 +1465,7 @@ TEST_CASE("GeometryTools.BevelTwistBendInsetPreviewRenderSafe")
     bevel.deactivate();
   }
 
-  SECTION("TwistTool, BendTool, and InsetTool previews survive RenderBatch::render and deactivate cleanly")
+  SECTION("TwistTool, BendTool, and ClipTool previews survive RenderBatch::render and deactivate cleanly")
   {
     {
       TwistTool twist{document};
@@ -1493,14 +1493,26 @@ TEST_CASE("GeometryTools.BevelTwistBendInsetPreviewRenderSafe")
     }
 
     {
-      InsetTool inset{document};
-      REQUIRE(inset.activate());
-      REQUIRE(inset.setVolumeFromBounds(vm::bbox3d{{16, 16, 16}, {48, 48, 48}}));
-      REQUIRE(inset.hasVolume());
+      ClipTool clipTool{document};
+      REQUIRE(clipTool.activate());
+      REQUIRE(clipTool.setVolumeFromBounds(vm::bbox3d{{16, 16, 16}, {48, 48, 48}}));
+      REQUIRE(clipTool.hasVolume());
       renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
-        inset.render(ctx, batch, mdl::PickResult{});
+        clipTool.render(ctx, batch, mdl::PickResult{});
       });
-      inset.deactivate();
+      clipTool.clearVolume();
+
+      // Multi-viewport Shift+hover Auto-Trim face highlight must not retain a VBO across deactivate
+      clipTool.updateHoveredTrimFace(mdl::BrushFaceHandle{brushNode, 0u});
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        clipTool.render(ctx, batch, mdl::PickResult{}, std::nullopt, true);
+      });
+      renderToolBatch([&](render::RenderContext& ctx, render::RenderBatch& batch) {
+        clipTool.render(ctx, batch, mdl::PickResult{}, std::nullopt, true);
+      });
+      clipTool.deactivate();
+      CHECK(vboManager.currentVboCount() == 0u);
+      CHECK_FALSE(vboManager.hasPendingDestroys());
     }
 
     {
@@ -1620,7 +1632,7 @@ TEST_CASE("GeometryTools.AssembleBrushToolUndoHistoryAndShiftExtrudeAutoCreate")
   }
 }
 
-TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
+TEST_CASE("GeometryTools.ClipToolPolygonVolumeAttentionLockAndUndo")
 {
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -1668,25 +1680,27 @@ TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
     return st;
   };
 
-  InsetTool tool{document};
-  InsetToolController3D controller{tool, document};
+  ClipTool tool{document};
+  ClipToolController3D controller{tool};
   ToolController& tc = controller;
   REQUIRE(tool.activate());
 
-  // Step 1: Click 4 vertices like Brush Tool to draw a 2D quad on top of wall
+  // Step 1: Click 4 vertices to draw a 2D quad on top of wall (3-pt Clip -> 4-pt Polygon2D)
   CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
   CHECK(tc.mouseClick(makeInput(vm::vec3d{96, 32, 128})));
   CHECK(tc.mouseClick(makeInput(vm::vec3d{96, 96, 128})));
   CHECK(tc.mouseClick(makeInput(vm::vec3d{32, 96, 128})));
 
-  CHECK(tool.hasDrawingShape());
+  CHECK(tool.hasPolygon());
   CHECK_FALSE(tool.hasVolume());
-  CHECK(tool.polyhedron().polygon());
-  CHECK(tool.polyhedron().vertexCount() == 4u);
+  CHECK(tool.pointCount() == 4u);
   REQUIRE(tool.undo());
-  CHECK(tool.polyhedron().vertexCount() == 3u);
+  CHECK(tool.pointCount() == 3u);
+  CHECK_FALSE(tool.hasPolygon());
+  CHECK(tool.canClip());
   REQUIRE(tool.redo());
-  CHECK(tool.polyhedron().vertexCount() == 4u);
+  CHECK(tool.hasPolygon());
+  CHECK(tool.pointCount() == 4u);
 
   // Step 2: Shift+drag extrudes the 2D shape down into a 3D subtraction volume
   auto shiftDown =
@@ -1699,7 +1713,7 @@ TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
   extrudeTracker->end(shiftDrag);
 
   REQUIRE(tool.hasVolume());
-  CHECK_FALSE(tool.hasDrawingShape());
+  CHECK_FALSE(tool.hasPolygon());
   CHECK(tool.volumeBrush()->bounds() == vm::bbox3d{{32, 32, 64}, {96, 96, 128}});
   // Nothing mutated in the map yet
   CHECK(map.worldNode().defaultLayer()->childCount() == 2u);
@@ -1737,8 +1751,7 @@ TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
   REQUIRE(tool.undo());
   REQUIRE(tool.undo());
   CHECK_FALSE(tool.hasVolume());
-  CHECK(tool.hasDrawingShape());
-  CHECK(tool.polyhedron().polygon());
+  CHECK(tool.hasPolygon());
 
   // Re-redo both back to full volume and verify backing out clears pseudo-volume
   REQUIRE(tool.redo());
@@ -1746,13 +1759,13 @@ TEST_CASE("GeometryTools.InsetToolBrushWorkflowAttentionLockAndUndo")
   REQUIRE(tool.hasVolume());
   REQUIRE(tool.deactivate());
   CHECK_FALSE(tool.hasVolume());
-  CHECK_FALSE(tool.hasDrawingShape());
+  CHECK_FALSE(tool.hasPolygon());
   CHECK_FALSE(tool.canUndo());
 
-  // Reactivate, recreate volume, and verify Enter (performInset) subtracts cleanly
+  // Reactivate, recreate volume, and verify Enter (performSubtract) subtracts cleanly
   REQUIRE(tool.activate());
   REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 64}, {96, 96, 128}}));
-  REQUIRE(tool.performInset());
+  REQUIRE(tool.performSubtract());
   CHECK_FALSE(tool.hasVolume());
   CHECK_FALSE(tool.canUndo());
   CHECK(map.worldNode().defaultLayer()->childCount() > 2u);
@@ -2516,7 +2529,7 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
   auto& map = document.map();
   const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
 
-  SECTION("performInset preserves exact non-default texture scale on every face of every fragment")
+  SECTION("performSubtract preserves exact non-default texture scale on every face of every fragment")
   {
     const auto testScale = [&](const vm::vec2f customScale) {
       mdl::Brush brush =
@@ -2534,12 +2547,12 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       mdl::deselectAll(map);
       mdl::selectNodes(map, {wall});
 
-      InsetTool tool{document};
+      ClipTool tool{document};
       REQUIRE(tool.activate());
       // Subtraction volume shares the front/top outer plane with wall to verify outer face
       // attributes are never clobbered by the subtrahend's default scale.
       REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{32, 32, 64}, {96, 96, 128}}));
-      REQUIRE(tool.performInset());
+      REQUIRE(tool.performSubtract());
 
       REQUIRE_FALSE(map.selection().brushes.empty());
       for (const auto* fragNode : map.selection().brushes)
@@ -2585,7 +2598,7 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
       REQUIRE(topIdx.has_value());
 
-      InsetTool tool{document};
+      ClipTool tool{document};
       REQUIRE(tool.activate());
       CHECK_FALSE(tool.canPerformAutoTrim());
 
@@ -2600,8 +2613,8 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       tool.setTrimWidth(16.0);
       REQUIRE(tool.canPerformAutoTrim());
 
-      // Enter / performInset delegates to performAutoTrim when no volume exists
-      REQUIRE(tool.performInset());
+      // Enter / performAction delegates to performAutoTrim when trim face is active
+      REQUIRE(tool.performAction());
       CHECK_FALSE(tool.hasTrimFace());
 
       // 4 mitered trim pieces + 1 center piece = 5 total brushes
@@ -2653,7 +2666,7 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
       REQUIRE(topIdx.has_value());
 
-      InsetTool tool{document};
+      ClipTool tool{document};
       REQUIRE(tool.activate());
       tool.setTrimWidth(16.0);
       tool.setTrimFullDepth(false);
@@ -2703,9 +2716,10 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       const auto topIdx = origNode->brush().findFace(vm::vec3d{0, 0, 1});
       REQUIRE(topIdx.has_value());
 
-      InsetTool tool{document};
+      ClipTool tool{document};
       REQUIRE(tool.activate());
-      InsetToolController3D controller{tool, document};
+      ClipToolController3D controller{tool};
+      ToolController& tc = controller;
 
       const vm::ray3d ray{vm::vec3d{64, 64, 128}, vm::vec3d{0, 0, -1}};
       auto pickResult = mdl::PickResult::byDistance();
@@ -2716,17 +2730,17 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       inputState.setModifierKeys(ModifierKeys::Shift);
       inputState.setPickResult(pickResult);
 
-      REQUIRE(controller.mouseClick(inputState));
+      REQUIRE(tc.mouseClick(inputState));
       REQUIRE(tool.hasTrimFace());
       CHECK(tool.trimFaceHandle()->node() == origNode);
       CHECK(tool.trimFaceHandle()->faceIndex() == *topIdx);
 
       // Shift+Clicking same face toggles it off
-      REQUIRE(controller.mouseClick(inputState));
+      REQUIRE(tc.mouseClick(inputState));
       CHECK_FALSE(tool.hasTrimFace());
 
       // Re-select and remove brush: handle must clear cleanly without dangling
-      REQUIRE(controller.mouseClick(inputState));
+      REQUIRE(tc.mouseClick(inputState));
       REQUIRE(tool.hasTrimFace());
       mdl::removeNodes(map, {origNode});
       CHECK_FALSE(tool.hasTrimFace());
@@ -2735,7 +2749,7 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       tool.deactivate();
     }
 
-    SECTION("Inset/Subtract in Standard (Paraxial) format preserves exact rotated UV scale")
+    SECTION("ClipTool Subtract in Standard (Paraxial) format preserves exact rotated UV scale")
     {
       auto paraxialFixture = MapDocumentFixture{};
       auto& paraxialDoc = paraxialFixture.create(mdl::MapFixtureConfig{
@@ -2758,10 +2772,10 @@ TEST_CASE("GeometryTools.InsetSubtractTextureScaleAndAutoTrim")
       mdl::addNodes(pMap, {{&mdl::parentForNodes(pMap), {brushNode}}});
       mdl::selectNodes(pMap, {brushNode});
 
-      InsetTool pTool{paraxialDoc};
+      ClipTool pTool{paraxialDoc};
       REQUIRE(pTool.activate());
       REQUIRE(pTool.setVolumeFromBounds(vm::bbox3d{{32, 32, 32}, {96, 96, 64}}));
-      REQUIRE(pTool.performInset());
+      REQUIRE(pTool.performSubtract());
 
       const auto& resultBrushes = pMap.selection().brushes;
       REQUIRE(!resultBrushes.empty());
@@ -3010,7 +3024,7 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
     }
   }
 
-  SECTION("InsetToolController scroll adjusts Trim Width and Shift+Scroll adjusts Trim Depth only when Full Depth is unchecked")
+  SECTION("ClipToolController scroll adjusts Trim Width and Shift+Scroll adjusts Trim Depth only when Full Depth is unchecked")
   {
     auto fixture = MapDocumentFixture{};
     auto& document = fixture.create();
@@ -3024,30 +3038,31 @@ TEST_CASE("GeometryTools.UniversalMouseScrollControls")
     const auto topIdx = brushNode->brush().findFace(vm::vec3d{0, 0, 1});
     REQUIRE(topIdx.has_value());
 
-    InsetTool tool{document};
-    InsetToolController3D controller{tool, document};
+    ClipTool tool{document};
+    ClipToolController3D controller{tool};
+    ToolController& tc = controller;
     REQUIRE(tool.activate());
 
     // Without trim face, scroll is not consumed
-    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f)));
-    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK_FALSE(tc.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK_FALSE(tc.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
 
     tool.setTrimFace(mdl::BrushFaceHandle{brushNode, *topIdx});
     const double initialWidth = tool.trimWidth();
     const double initialDepth = tool.trimDepth();
 
     // Plain scroll adjusts Trim Width by grid step (8u)
-    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f)));
+    CHECK(tc.consumeMouseScroll(makeScrollInput(3.0f)));
     CHECK(tool.trimWidth() == Catch::Approx(initialWidth + 8.0));
 
-    // Full Depth checked: Shift+Scroll must NOT change Trim Depth and returns false
+    // Full Depth checked: Shift+Scroll consumes scroll without changing Trim Depth
     tool.setTrimFullDepth(true);
-    CHECK_FALSE(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tc.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
     CHECK(tool.trimDepth() == Catch::Approx(initialDepth));
 
     // Full Depth unchecked: Shift+Scroll adjusts Trim Depth by grid step (8u) and returns true
     tool.setTrimFullDepth(false);
-    CHECK(controller.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
+    CHECK(tc.consumeMouseScroll(makeScrollInput(3.0f, ModifierKeys::Shift)));
     CHECK(tool.trimDepth() == Catch::Approx(initialDepth + 8.0));
 
     tool.deactivate();
@@ -3502,17 +3517,18 @@ TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
     REQUIRE(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
     REQUIRE_FALSE(tool.hasSelectedEdges());
 
-    // Plain click empty space deselects A while Bevel remains active
+    // Plain click empty space is a no-op while Bevel remains active (keeps brush A selected)
     CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
     CHECK(tool.active());
 
     // Nothing selected + plain click Brush A selects A (Bevel remains active)
+    mdl::deselectAll(map);
     CHECK(chain.mouseClick(makeInput(brushACenter)));
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
     CHECK(tool.active());
 
-    // Plain click Brush B selects B
+    // Plain click Brush B swaps selection to B
     CHECK(chain.mouseClick(makeInput(brushBCenter)));
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
 
@@ -3525,31 +3541,28 @@ TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
     CHECK(brushB->selected());
   }
 
-  SECTION("Edge selected: 2-stage clear then deselect/reselect, and Ctrl+click adds without clearing edge")
+  SECTION("Edge selected: empty space is no-op, Esc clears edge, clicking Brush B swaps directly, Ctrl+click adds")
   {
     mdl::selectNodes(map, {brushA});
     CHECK(chain.mouseClick(makeInput(brushAEdge)));
     REQUIRE(tool.hasSelectedEdges());
 
-    // 1st plain click empty space clears Edge 1 while keeping Brush A selected
+    // Plain click empty space is a no-op (preserves both Edge 1 and Brush A)
     CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(tool.hasSelectedEdges());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // Esc / cancel() clears Edge 1 while keeping Brush A selected
+    CHECK(chain.cancel());
     CHECK_FALSE(tool.hasSelectedEdges());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // 2nd plain click empty space deselects Brush A
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
-
-    // Same 2-stage flow when clicking Brush B
-    mdl::selectNodes(map, {brushA});
+    // Clicking Brush B while an edge is selected on A swaps selection directly to B and clears stale edge
     CHECK(chain.mouseClick(makeInput(brushAEdge)));
     REQUIRE(tool.hasSelectedEdges());
 
     CHECK(chain.mouseClick(makeInput(brushBCenter)));
     CHECK_FALSE(tool.hasSelectedEdges());
-    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
-
-    CHECK(chain.mouseClick(makeInput(brushBCenter)));
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
 
     // Ctrl+click Brush B while Edge 1 is selected adds Brush B without clearing Edge 1
@@ -3564,7 +3577,7 @@ TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
     CHECK(brushB->selected());
   }
 
-  SECTION("Stale previewFailed state cleared on 1st off-edge click, 2nd click deselects")
+  SECTION("Stale previewFailed state persists on empty-space click and clears on cancel()")
   {
     mdl::selectNodes(map, {brushA});
     const vm::segment3d invalidEdge{{0, 0, 0}, {1, 1, 1}};
@@ -3577,17 +3590,16 @@ TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
     REQUIRE_FALSE(tool.hasSelectedEdges());
     REQUIRE(tool.previewFailed());
 
-    // 1st off-edge click clears previewFailed() while keeping Brush A selected
+    // Empty-space click is a no-op while armed (keeps brush selected)
     CHECK(chain.mouseClick(makeInput(emptySpace)));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+
+    // cancel() clears stale previewFailed() while keeping brush selected
+    CHECK(tool.cancel());
     CHECK_FALSE(tool.previewFailed());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // 2nd off-edge click deselects Brush A
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
-
-    // Also verify cancel() clears stale previewFailed()
-    mdl::selectNodes(map, {brushA});
+    // Verify cancel() on a fresh stale previewFailed() state
     tool.selectEdge(brushA, invalidEdge, false);
     tool.updatePreview();
     tool.selectEdge(brushA, invalidEdge, true);
@@ -3611,7 +3623,7 @@ TEST_CASE("GeometryTools.BevelToolChainSelectionAndDeselection")
   tool.deactivate();
 }
 
-TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
+TEST_CASE("GeometryTools.ClipToolChainSelectionAndDeselection")
 {
   auto fixture = MapDocumentFixture{};
   auto& document = fixture.create();
@@ -3656,17 +3668,22 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
   const vm::vec3d emptySpace{64, -220, 0};
 
   auto runIdleAndNoSelectionChecks = [&](const bool is3D) {
-    InsetTool tool{document};
+    ClipTool tool{document};
     REQUIRE(tool.activate());
 
     ToolChain chain;
+    ClipToolControllerBase* clipController = nullptr;
     if (is3D)
     {
-      chain.append(std::make_unique<InsetToolController3D>(tool, document));
+      auto ctrl = std::make_unique<ClipToolController3D>(tool);
+      clipController = ctrl.get();
+      chain.append(std::move(ctrl));
     }
     else
     {
-      chain.append(std::make_unique<InsetToolController2D>(tool, document));
+      auto ctrl = std::make_unique<ClipToolController2D>(tool);
+      clipController = ctrl.get();
+      chain.append(std::move(ctrl));
     }
     chain.append(std::make_unique<SelectionTool>(document));
 
@@ -3696,38 +3713,56 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     mdl::selectNodes(map, {brushA});
     REQUIRE(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // Plain drag on empty space or unselected Brush B returns nullptr
-    CHECK(chain.acceptMouseDrag(makeInput(emptySpace)) == nullptr);
+    // Plain drag on unselected Brush B returns nullptr; in 3D empty-space drag is also nullptr
+    if (is3D)
+    {
+      CHECK(chain.acceptMouseDrag(makeInput(emptySpace)) == nullptr);
+      // In 3D, clicking empty space is a no-op (never deselects selected brush)
+      CHECK(chain.mouseClick(makeInput(emptySpace)));
+      CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    }
     CHECK(chain.acceptMouseDrag(makeInput(brushBCenter)) == nullptr);
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPoints());
 
-    // Plain click empty space deselects A
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
-    CHECK_FALSE(tool.hasDrawingShape());
-
-    // Nothing selected: plain click Brush A selects A, subsequent click draws vertex
+    // Nothing selected: plain click Brush A selects A, subsequent click places point 1
+    mdl::deselectAll(map);
     CHECK(chain.mouseClick(makeInput(brushACenter)));
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPoints());
 
     CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
-    CHECK(tool.hasDrawingShape());
-    CHECK(tool.polyhedron().vertexCount() == 1u);
+    CHECK(tool.hasPoints());
+    CHECK(tool.pointCount() == 1u);
     tool.clearVolume();
 
-    // Plain click unselected Brush B selects B
+    // Double-clicking unselected Brush B while Brush A is selected arms Face Clip on B
+    // while keeping Brush A selected
     CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(clipController->hasPendingSelectionSwap());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK(chain.mouseDoubleClick(makeInput(brushBCenter)));
+    CHECK_FALSE(clipController->hasPendingSelectionSwap());
+    CHECK(tool.canClip());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK(tool.reset());
+
+    // Plain single-click unselected Brush B defers swap; flushing selects B
+    CHECK(chain.mouseClick(makeInput(brushBCenter)));
+    CHECK(clipController->hasPendingSelectionSwap());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+    CHECK(clipController->flushPendingSelectionSwap());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPoints());
 
     // Ctrl+click Brush A adds A to selection
     CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::CtrlCmd)));
     CHECK(brushA->selected());
     CHECK(brushB->selected());
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPoints());
 
-    // Unselected brush in front of selected Brush A selects front brush (no click-through!)
+    // In 3D: unselected brush in front of selected Brush A defers swap to front brush (no click-through!)
+    // In 2D wireframe: a smaller overlapping unselected brush in PickResult::bySize must NOT
+    // hijack clip point #1 from the currently selected brushA.
     auto* frontBrush = new mdl::BrushNode{
       builder.createCuboid(vm::bbox3d{{16, 16, 160}, {112, 112, 224}}, "stone")
       | kdl::value()};
@@ -3737,10 +3772,23 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     REQUIRE(brushA->selected());
     REQUIRE_FALSE(frontBrush->selected());
 
-    CHECK(chain.acceptMouseDrag(makeInput(vm::vec3d{64, 64, 224})) == nullptr);
-    CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
-    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{frontBrush});
-    CHECK_FALSE(tool.hasDrawingShape());
+    if (is3D)
+    {
+      CHECK(chain.acceptMouseDrag(makeInput(vm::vec3d{64, 64, 224})) == nullptr);
+      CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
+      CHECK(clipController->hasPendingSelectionSwap());
+      CHECK(clipController->flushPendingSelectionSwap());
+      CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{frontBrush});
+      CHECK_FALSE(tool.hasPoints());
+    }
+    else
+    {
+      CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
+      CHECK_FALSE(clipController->hasPendingSelectionSwap());
+      CHECK(tool.hasPoints());
+      CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
+      tool.clearVolume();
+    }
 
     mdl::removeNodes(map, {frontBrush});
 
@@ -3756,12 +3804,14 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
       mdl::selectNodes(map, {brushA});
 
       CHECK(chain.mouseClick(makeInput(vm::vec3d{64, 64, 224})));
-      CHECK(tool.hasDrawingShape());
+      CHECK(tool.hasPoints());
       CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
       tool.clearVolume();
 
       CHECK(chain.mouseClick(makeInput(vm::vec3d{144, 144, 224})));
-      CHECK_FALSE(tool.hasDrawingShape());
+      CHECK_FALSE(tool.hasPoints());
+      CHECK(clipController->hasPendingSelectionSwap());
+      CHECK(clipController->flushPendingSelectionSwap());
       CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{largerCeiling});
 
       mdl::removeNodes(map, {largerCeiling});
@@ -3782,11 +3832,11 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
 
   SECTION("2D drawing shape, Auto-Trim, 3D volume, and closed group double-click")
   {
-    InsetTool tool{document};
+    ClipTool tool{document};
     REQUIRE(tool.activate());
 
     ToolChain chain;
-    chain.append(std::make_unique<InsetToolController3D>(tool, document));
+    chain.append(std::make_unique<ClipToolController3D>(tool));
     chain.append(std::make_unique<SelectionTool>(document));
 
     auto makeInput = [&](
@@ -3806,31 +3856,7 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
       return st;
     };
 
-    // In-progress 2D drawing shape: 1st off-brush click clears sketch, 2nd deselects / reselects
-    mdl::deselectAll(map);
-    mdl::selectNodes(map, {brushA});
-    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
-    REQUIRE(tool.hasDrawingShape());
-
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK_FALSE(tool.hasDrawingShape());
-    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
-
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
-
-    mdl::selectNodes(map, {brushA});
-    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
-    REQUIRE(tool.hasDrawingShape());
-
-    CHECK(chain.mouseClick(makeInput(brushBCenter)));
-    CHECK_FALSE(tool.hasDrawingShape());
-    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
-
-    CHECK(chain.mouseClick(makeInput(brushBCenter)));
-    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
-
-    // Armed Auto-Trim face: 1st plain click empty space clears trim face, 2nd deselects
+    // Armed Auto-Trim face: plain click empty space clears trim face while keeping selection
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushA});
     CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::Shift)));
@@ -3841,11 +3867,7 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     CHECK_FALSE(tool.hasTrimFace());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    CHECK(chain.mouseClick(makeInput(emptySpace)));
-    CHECK(map.selection().brushes.empty());
-
     // Shift+click off brush face clears trim face and does NOT switch to face selection
-    mdl::selectNodes(map, {brushA});
     CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::Shift)));
     REQUIRE(tool.hasTrimFace());
     CHECK(chain.mouseClick(makeInput(emptySpace, ModifierKeys::Shift)));
@@ -3853,18 +3875,21 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     CHECK_FALSE(map.selection().hasAnyFaces());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // Shift+double-click does NOT select all brush faces
+    // Shift+double-click does NOT select all brush faces and does NOT toggle Auto-Trim off
+    CHECK(chain.mouseClick(makeInput(brushACenter, ModifierKeys::Shift)));
+    REQUIRE(tool.hasTrimFace());
     CHECK(chain.mouseDoubleClick(makeInput(brushACenter, ModifierKeys::Shift)));
+    CHECK(tool.hasTrimFace());
     CHECK_FALSE(map.selection().hasAnyFaces());
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // Dragging a rectangle on a selected brush clears an armed Auto-Trim face immediately,
+    // Starting a clip drag on a selected brush clears an armed Auto-Trim face immediately,
     // and cancelling the drag restores the prior Auto-Trim face (L1)
     REQUIRE(tool.hasTrimFace());
     auto drawTracker = chain.acceptMouseDrag(makeInput(vm::vec3d{32, 32, 128}));
     REQUIRE(drawTracker != nullptr);
     CHECK_FALSE(tool.hasTrimFace());
-    CHECK(tool.hasDrawingShape());
+    CHECK(tool.hasPoints());
     drawTracker->cancel();
     CHECK(tool.hasTrimFace());
     tool.clearVolume();
@@ -3899,29 +3924,32 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     mdl::removeNodes(map, {occludingPatch});
     tool.clearVolume();
 
-    // M3: Adding geometry via Ctrl+Click preserves 2D sketch, while deselecting all clears it
+    // M3: Adding geometry via Ctrl+Click preserves 2D polygon sketch, while deselecting all clears it
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushA});
-    CHECK(chain.mouseClick(makeInput(vm::vec3d{32, 32, 128})));
-    REQUIRE(tool.hasDrawingShape());
+    tool.addPoint(vm::vec3d{32, 32, 128}, {{0, 0, 1}});
+    tool.addPoint(vm::vec3d{96, 32, 128}, {{0, 0, 1}});
+    tool.addPoint(vm::vec3d{96, 96, 128}, {{0, 0, 1}});
+    tool.addPoint(vm::vec3d{32, 96, 128}, {{0, 0, 1}});
+    REQUIRE(tool.hasPolygon());
     CHECK(chain.mouseClick(makeInput(brushBCenter, ModifierKeys::CtrlCmd)));
     CHECK(brushA->selected());
     CHECK(brushB->selected());
-    CHECK(tool.hasDrawingShape());
+    CHECK(tool.hasPolygon());
 
     mdl::deselectAll(map);
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPolygon());
     CHECK(chain.mouseClick(makeInput(brushBCenter)));
     CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushB});
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.hasPolygon());
 
-    // Double-click on unselected closed group when idle opens group rather than adding face
+    // Double-click on unselected closed group when idle opens group rather than clipping face
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushA});
     REQUIRE(map.editorContext().currentGroup() == nullptr);
     CHECK(chain.mouseDoubleClick(makeInput(groupCenter)));
     CHECK(map.editorContext().currentGroup() == groupNode);
-    CHECK_FALSE(tool.hasDrawingShape());
+    CHECK_FALSE(tool.canClip());
     mdl::closeGroup(map);
     REQUIRE(map.editorContext().currentGroup() == nullptr);
 
@@ -3988,6 +4016,163 @@ TEST_CASE("GeometryTools.InsetToolChainSelectionAndDeselection")
     mdl::closeGroup(map);
 
     tool.deactivate();
+  }
+}
+
+TEST_CASE("GeometryTools.InsetShiftHoverHighlightAndGuards")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushA = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* brushB = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, brushB}}});
+  mdl::selectNodes(map, {brushA});
+
+  ClipTool tool{document};
+  ClipToolController3D controller{tool};
+  ToolController& tc = controller;
+  REQUIRE(tool.activate());
+
+  const auto topA = brushA->brush().findFace(vm::vec3d{0, 0, 1});
+  const auto topB = brushB->brush().findFace(vm::vec3d{0, 0, 1});
+  REQUIRE(topA.has_value());
+  REQUIRE(topB.has_value());
+
+  const auto makeFaceHitInput = [&](mdl::BrushNode* node, size_t faceIdx, ModifierKeyState mods) {
+    InputState st{0.0f, 0.0f};
+    st.setModifierKeys(mods);
+    mdl::PickResult pr;
+    pr.addHit(mdl::Hit{
+      mdl::BrushNode::BrushHitType,
+      10.0,
+      node->logicalBounds().center(),
+      mdl::BrushFaceHandle{node, faceIdx}});
+    st.setPickResult(std::move(pr));
+    return st;
+  };
+
+  // Shift+hover over selected brush A sets hoveredTrimFaceHandle
+  tc.mouseMove(makeFaceHitInput(brushA, *topA, ModifierKeys::Shift));
+  REQUIRE(tool.hoveredTrimFaceHandle().has_value());
+  CHECK(tool.hoveredTrimFaceHandle()->node() == brushA);
+  CHECK(tool.hoveredTrimFaceHandle()->faceIndex() == *topA);
+
+  // Shift+hover over unselected brush B while A is selected ignores B
+  tc.mouseMove(makeFaceHitInput(brushB, *topB, ModifierKeys::Shift));
+  CHECK_FALSE(tool.hoveredTrimFaceHandle().has_value());
+
+  // Releasing Shift clears hoveredTrimFaceHandle
+  tc.mouseMove(makeFaceHitInput(brushA, *topA, ModifierKeys::Shift));
+  REQUIRE(tool.hoveredTrimFaceHandle().has_value());
+  tc.modifierKeyChange(makeFaceHitInput(brushA, *topA, ModifierKeys::None));
+  CHECK_FALSE(tool.hoveredTrimFaceHandle().has_value());
+
+  // With 0 brushes selected, Shift+hover highlights any visible unlocked brush face
+  mdl::deselectAll(map);
+  tc.mouseMove(makeFaceHitInput(brushB, *topB, ModifierKeys::Shift));
+  REQUIRE(tool.hoveredTrimFaceHandle().has_value());
+  CHECK(tool.hoveredTrimFaceHandle()->node() == brushB);
+
+  // 0 brushes selected + non-intersecting volume does not modify map
+  REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{-200, -200, -200}, {-100, -100, -100}}));
+  CHECK_FALSE(tool.performSubtract());
+  tool.clearVolume();
+
+  // 0 brushes selected + intersecting volume only cuts intersecting visible brushA, leaving brushB untouched
+  REQUIRE(tool.setVolumeFromBounds(vm::bbox3d{{16, 16, 16}, {48, 48, 48}}));
+  REQUIRE(tool.performSubtract());
+  CHECK(brushB->parent() == map.worldNode().defaultLayer());
+  REQUIRE(map.canUndoCommand());
+  map.undoCommand();
+  tool.clearVolume();
+
+  // 0 brushes selected + no volume/points/polygon/trim -> ClipTool allows empty-space brush marquee
+  mdl::deselectAll(map);
+  tool.clearVolume();
+  CHECK(tool.interactionPolicy().emptyDrag == EmptySpaceDragPolicy::BrushMarquee);
+
+  // Shift+click is blocked while drawing a 2D polygon (does not wipe polygon)
+  mdl::selectNodes(map, {brushA});
+  tool.addPoint(vm::vec3d{8, 8, 64}, {{0, 0, 1}});
+  tool.addPoint(vm::vec3d{56, 8, 64}, {{0, 0, 1}});
+  tool.addPoint(vm::vec3d{56, 56, 64}, {{0, 0, 1}});
+  tool.addPoint(vm::vec3d{8, 56, 64}, {{0, 0, 1}});
+  REQUIRE(tool.hasPolygon());
+  CHECK(tool.interactionPolicy().emptyDrag == EmptySpaceDragPolicy::ToolHandled);
+  auto shiftClick = makeFaceHitInput(brushA, *topA, ModifierKeys::Shift);
+  shiftClick.mouseDown(MouseButtons::Left);
+  CHECK(tc.mouseClick(shiftClick));
+  CHECK(tool.hasPolygon());
+  CHECK_FALSE(tool.hasTrimFace());
+
+  tool.deactivate();
+}
+
+TEST_CASE("GeometryTools.AuditRegressions_LockedClickAndBendUndo")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brushA = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  auto* lockedBg = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{128, 0, 0}, {192, 64, 64}}, "sky") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brushA, lockedBg}}});
+  lockedBg->setLockState(mdl::LockState::Locked);
+  mdl::selectNodes(map, {brushA});
+
+  // 1. Clicking a locked background brush while BevelTool has edges selected is a no-op
+  {
+    BevelTool bevelTool{document};
+    BevelToolController bevelController{bevelTool};
+    REQUIRE(bevelTool.activate());
+    const vm::segment3d edge{{64, 0, 64}, {64, 64, 64}};
+    bevelTool.selectEdge(brushA, edge, false);
+    REQUIRE(bevelTool.hasSelectedEdges());
+
+    InputState clickLocked{0.0f, 0.0f};
+    clickLocked.mouseDown(MouseButtons::Left);
+    auto pr = mdl::PickResult::byDistance();
+    pr.addHit(mdl::Hit{
+      mdl::BrushNode::BrushHitType,
+      20.0,
+      lockedBg->logicalBounds().center(),
+      mdl::BrushFaceHandle{lockedBg, 0u}});
+    clickLocked.setPickResult(std::move(pr));
+
+    CHECK(bevelController.mouseClick(clickLocked));
+    CHECK(bevelTool.hasSelectedEdges());
+    bevelTool.deactivate();
+  }
+
+  // 2. BendTool Undo after slices == 1 in-place bend clears floating selected handle
+  {
+    BendTool bendTool{document};
+    REQUIRE(bendTool.activate());
+    bendTool.setSlices(1);
+    const BendHandleData topHandle{
+      vm::vec3d{32, 32, 64},
+      vm::vec3d{0, 0, 1},
+      {{0, 0, 64}, {64, 0, 64}, {64, 64, 64}, {0, 64, 64}}};
+    bendTool.selectFaceHandle(topHandle);
+    REQUIRE(bendTool.hasSelectedHandle());
+
+    REQUIRE(bendTool.beginBend(topHandle.center, topHandle.normal));
+    bendTool.updateBend(topHandle.center + vm::vec3d{16, 0, 0});
+    REQUIRE(bendTool.commitBend());
+    REQUIRE(bendTool.hasSelectedHandle());
+
+    map.undoCommand();
+    CHECK_FALSE(bendTool.hasSelectedHandle());
+    CHECK_FALSE(bendTool.hasPreview());
+    bendTool.deactivate();
   }
 }
 

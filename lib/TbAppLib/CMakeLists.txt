@@ -15,6 +15,8 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BendToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BevelTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BevelToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BooleanTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BooleanToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraAnimation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraLinkHelper.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraTool2D.cpp
@@ -50,8 +52,6 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GestureTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/HandleDragTracker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/InputState.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/InsetTool.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/src/InsetToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Lasso.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LightVolumeToolController.cpp
@@ -109,6 +109,8 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BendToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BevelTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BevelToolController.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BooleanTool.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BooleanToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/BrushHandleToolBase.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CameraAnimation.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CameraLinkHelper.h
@@ -147,8 +149,6 @@ target_sources(TbAppLib
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/GestureTracker.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/HandleDragTracker.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InputState.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InsetTool.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/InsetToolController.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/Lasso.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeTool.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LightVolumeToolController.h

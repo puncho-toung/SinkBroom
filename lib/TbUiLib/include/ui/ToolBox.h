@@ -24,6 +24,8 @@
 #include "base/Notifier.h"
 #include "base/NotifierConnection.h"
 
+#include "ui/Tool.h"
+
 #include <memory>
 #include <string>
 #include <unordered_map>
@@ -69,6 +71,7 @@ private:
   std::unordered_map<Tool*, std::vector<Tool*>> m_suppressedTools;
 
   bool m_enabled = true;
+  bool m_switchingTools = false;
   const Tool* m_activatingTool = nullptr;
 
   NotifierConnection m_notifierConnection;
@@ -142,11 +145,14 @@ public: // tool management
     (m_suppressedTools[&primaryTool].push_back(&suppressedTool), ...);
   }
 
+  void activateTool(Tool& tool);
+  void deactivateTool(Tool& tool);
   void toggleTool(Tool& tool);
   virtual bool deactivateCurrentTool();
   void deactivateAllTools();
   bool hasActiveModalTool() const;
   const Tool* activatingTool() const;
+  virtual ToolInteractionPolicy activeInteractionPolicy() const;
 
   bool enabled() const;
   void enable();
@@ -165,11 +171,9 @@ public: // rendering
     render::RenderBatch& renderBatch);
 
 private:
-  void activateTool(Tool& tool);
-  void deactivateTool(Tool& tool);
-
   std::vector<Tool*> excludedTools(const Tool& tool) const;
   std::vector<Tool*> currentlySuppressedTools() const;
+  void deactivateToolInternal(Tool& tool, bool releaseSuppressed);
 };
 
 } // namespace ui

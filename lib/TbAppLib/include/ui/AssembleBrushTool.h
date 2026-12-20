@@ -67,6 +67,14 @@ public:
 
   std::optional<DrawShapeToolExtensionKind> shapeKind() const;
   void setShapeKind(std::optional<DrawShapeToolExtensionKind> kind);
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      !m_shapeKind.has_value()};
+  }
 
   DrawShapeToolExtensionManager& extensionManager();
   const DrawShapeToolExtensionManager& extensionManager() const;

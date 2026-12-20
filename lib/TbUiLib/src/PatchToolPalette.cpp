@@ -18,6 +18,7 @@
  */
 
 #include "ui/PatchToolPalette.h"
+#include "ui/SpinBoxFocusReturnFilter.h"
 
 #include <QAbstractSpinBox>
 #include <QCheckBox>
@@ -102,54 +103,6 @@ QComboBox* createAxisCombo(QWidget* parent)
   combo->addItems({"X", "Y", "Z"});
   return combo;
 }
-
-class SpinBoxFocusReturnFilter : public QObject
-{
-private:
-  QAbstractSpinBox& m_spinBox;
-  std::function<void()> m_returnFocus;
-
-public:
-  SpinBoxFocusReturnFilter(QAbstractSpinBox& spinBox, std::function<void()> returnFocus)
-    : QObject{&spinBox}
-    , m_spinBox{spinBox}
-    , m_returnFocus{std::move(returnFocus)}
-  {
-    m_spinBox.setFocusPolicy(Qt::ClickFocus);
-    m_spinBox.installEventFilter(this);
-    if (auto* edit = m_spinBox.findChild<QLineEdit*>())
-    {
-      edit->installEventFilter(this);
-    }
-    QObject::connect(
-      &m_spinBox, &QAbstractSpinBox::editingFinished, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-  }
-
-  bool eventFilter(QObject* watched, QEvent* event) override
-  {
-    if (event->type() == QEvent::KeyPress)
-    {
-      auto* keyEvent = static_cast<QKeyEvent*>(event);
-      if (keyEvent->key() == Qt::Key_Escape)
-      {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-        return true;
-      }
-    }
-    else if (watched == &m_spinBox && event->type() == QEvent::MouseButtonRelease)
-    {
-      QTimer::singleShot(0, &m_spinBox, [this]() {
-        m_spinBox.clearFocus();
-        m_returnFocus();
-      });
-    }
-    return QObject::eventFilter(watched, event);
-  }
-};
 
 } // namespace
 
@@ -689,11 +642,34 @@ PatchToolDockWidget::PatchToolDockWidget(QWidget* parent)
     | QDockWidget::DockWidgetFloatable);
 }
 
+void PatchToolDockWidget::showManually()
+{
+  m_openedManuallyByUser = true;
+  show();
+  raise();
+}
+
+void PatchToolDockWidget::showFromTool()
+{
+  if (!isVisible())
+  {
+    m_openedManuallyByUser = false;
+  }
+  show();
+  raise();
+}
+
 void PatchToolDockWidget::hideFromTool()
 {
   m_suppressCloseSignal = true;
+  m_openedManuallyByUser = false;
   hide();
   m_suppressCloseSignal = false;
+}
+
+bool PatchToolDockWidget::openedManuallyByUser() const
+{
+  return m_openedManuallyByUser;
 }
 
 void PatchToolDockWidget::closeEvent(QCloseEvent* event)
@@ -701,6 +677,7 @@ void PatchToolDockWidget::closeEvent(QCloseEvent* event)
   QDockWidget::closeEvent(event);
   if (!m_suppressCloseSignal)
   {
+    m_openedManuallyByUser = false;
     emit closedByUser();
   }
 }

@@ -281,34 +281,17 @@ void DrawShapeTool::applyExtensionParameters()
   auto& map = m_document.map();
   if (const auto& selectionBounds = map.selectionBounds())
   {
-    m_extensionManager.createBrushes(*selectionBounds) | kdl::transform([](auto brushes) {
-      return brushes | std::views::transform([](auto brush) {
-               return std::make_unique<mdl::BrushNode>(std::move(brush));
-             })
-             | kdl::ranges::to<std::vector>();
-    }) | kdl::transform([&](auto brushNodes) {
-      if (brushNodes.empty())
-      {
-        logPendingExtensionWarning();
-        return;
-      }
-      auto transaction = mdl::Transaction{map, "Update Brushes"};
-
-      removeSelectedNodes(map);
-      const auto addedNodes = addNodes(
-        map,
-        {
-          {&parentForNodes(map), brushNodes | std::views::transform([](auto& node) {
-                                   return static_cast<mdl::Node*>(node.release());
-                                 }) | kdl::ranges::to<std::vector>()},
-        });
-      selectNodes(map, addedNodes);
-
-      transaction.commit();
+    update(*selectionBounds);
+    if (!hasBrushes())
+    {
       logPendingExtensionWarning();
-    }) | kdl::transform_error([&](auto e) {
-      m_document.logger().error() << "Could not update brushes: " << e;
-    });
+      return;
+    }
+    auto transaction = mdl::Transaction{map, "Update Brushes"};
+    mdl::removeSelectedNodes(map);
+    createBrushes(groupNameForCreatedBrushes());
+    logPendingExtensionWarning();
+    transaction.commit();
   }
 }
 

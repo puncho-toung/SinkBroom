@@ -22,9 +22,11 @@
 #include "base/KeySequence.h"
 #include "base/Preference.h"
 #include "ui/ActionContext.h"
+#include "ui/KeyboardShortcutUtils.h"
 
 #include <compare>
 #include <filesystem>
+#include <optional>
 #include <unordered_set>
 #include <vector>
 
@@ -51,13 +53,15 @@ private:
   std::filesystem::path m_displayPath;
   ActionContext::Type m_actionContext;
   const Preference<std::vector<KeySequence>>* m_keyboardShortcutPreference;
+  std::optional<ShortcutCategory> m_explicitCategory;
 
 public:
   ActionInfo(
     ActionInfoType type,
     std::filesystem::path displayPath,
     ActionContext::Type actionContext,
-    const Preference<std::vector<KeySequence>>& keyboardShortcutPreference);
+    const Preference<std::vector<KeySequence>>& keyboardShortcutPreference,
+    std::optional<ShortcutCategory> explicitCategory = std::nullopt);
 
   const std::filesystem::path& displayPath() const;
 
@@ -65,6 +69,7 @@ public:
 
   ActionContext::Type actionContext() const;
   const Preference<std::vector<KeySequence>>& keyboardShortcutPreference() const;
+  const std::optional<ShortcutCategory>& explicitCategory() const;
 
   std::strong_ordering operator<=>(const ActionInfo& other) const;
   bool operator==(const ActionInfo& other) const;

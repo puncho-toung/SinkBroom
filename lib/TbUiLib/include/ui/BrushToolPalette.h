@@ -158,6 +158,7 @@ private:
   QComboBox* m_curveExtrudeOrientationCombo = nullptr;
   QPushButton* m_curveClearButton = nullptr;
 
+  bool m_showingCurveSlot = false;
   NotifierConnection m_notifierConnection;
 
 public:
@@ -175,6 +176,7 @@ signals:
   void requestMapViewFocus();
 
 private:
+  bool canApplyShapeToSelection() const;
   void createGui();
   void connectObservers();
   void syncFromTool();
@@ -186,11 +188,15 @@ class BrushToolDockWidget : public QDockWidget
   Q_OBJECT
 private:
   bool m_suppressCloseSignal = false;
+  bool m_openedManuallyByUser = false;
 
 public:
   explicit BrushToolDockWidget(QWidget* parent = nullptr);
 
+  void showManually();
+  void showFromTool();
   void hideFromTool();
+  bool openedManuallyByUser() const;
 
 signals:
   void closedByUser();

@@ -200,24 +200,30 @@ TEST_CASE("SweepTool.SelectionAndApplies")
   CHECK(tool.pitchAngle() == Catch::Approx(-1.0));
   tool.setPitchAngle(SweepTool::DefaultPitchAngle);
 
-  SECTION("Empty-space click clears selected edges when non-empty, passes through when empty")
+  SECTION("Empty-space click is a no-op while armed; cancel clears selected edges")
   {
     mdl::selectNodes(map, {brushA});
     SweepToolController controller{tool};
     REQUIRE(tool.activate());
 
     const auto cam = make3DCamera();
-    // Click on empty space with no edges selected -> returns false for brush reselection
+    // Click on empty space with no edges selected -> consumed as no-op (stays armed, keeps selection)
     auto emptyClick = makePickedInput(controller, cam, vm::vec3d{-500, -500, -500});
     CHECK_FALSE(tool.hasSelectedEdges());
-    CHECK_FALSE(controller.mouseClick(emptyClick));
+    CHECK(controller.mouseClick(emptyClick));
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
-    // Select an edge, then click empty space -> clears edge selection and consumes click
+    // Select an edge, then click empty space -> no-op preserves selected edge
     const vm::segment3d topSouth{{0, 0, 64}, {64, 0, 64}};
     tool.selectEdge(brushA, topSouth, false);
     REQUIRE(tool.hasSelectedEdges());
     CHECK(controller.mouseClick(emptyClick));
+    CHECK(tool.hasSelectedEdges());
+
+    // Esc / cancel() clears selected edges while keeping the brush selected
+    CHECK(controller.cancel());
     CHECK_FALSE(tool.hasSelectedEdges());
+    CHECK(map.selection().brushes == std::vector<mdl::BrushNode*>{brushA});
 
     tool.deactivate();
   }
@@ -366,7 +372,7 @@ TEST_CASE("SweepTool.BendFoldDomeDragsAndCommit")
     CHECK(tool.lastResult()->angle == Catch::Approx(vm::Cd::half_pi()).margin(1e-6));
     CHECK(tool.previewBrushCount() == 1u);
     CHECK(tool.dragStatusText() == "Bend 90 deg r 64 h 64");
-    CHECK(tool.dragParamsText() == "Arc: 90 deg  Pitch: 0 deg  Steps: 4 [Grid]");
+    CHECK(tool.dragParamsText() == "Arc: 90 deg  Pitch: 0 deg  Steps: 4  Elbow: Straight [Grid]");
 
     // Lift past radius by 16 u (lift = 80) and extend 32 u past far edge (across = 96)
     auto liftAndRun = makeCamInput(cam, vm::vec3d{32, 96, 144});
@@ -2317,6 +2323,56 @@ TEST_CASE("SweepTool.MultiBrushSweeps")
     trackerFold->cancel();
     tool.deactivate();
   }
+}
+
+TEST_CASE("SweepTool.CtrlScrollAdjustsElbowSegments")
+{
+  auto fixture = MapDocumentFixture{};
+  auto& document = fixture.create();
+  auto& map = document.map();
+  map.grid().setSize(3); // 8-unit grid
+  const auto builder = mdl::BrushBuilder{map.worldNode().mapFormat(), map.worldBounds()};
+
+  auto* brush = new mdl::BrushNode{
+    builder.createCuboid(vm::bbox3d{{0, 0, 0}, {64, 64, 64}}, "stone") | kdl::value()};
+  mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush}}});
+  mdl::selectNodes(map, {brush});
+
+  SweepTool tool{document};
+  SweepToolController controller{tool};
+  REQUIRE(tool.activate());
+
+  CHECK(tool.elbowSegments() == 1);
+  CHECK(tool.dragParamsText().find("Elbow: Straight") != std::string::npos);
+
+  const vm::segment3d edgeSeg{{0, 0, 64}, {64, 0, 64}};
+  tool.selectEdge(brush, edgeSeg, false);
+
+  const auto cam = makeFrontAbove3DCamera();
+  auto press = makePickedInput(controller, cam, vm::vec3d{32, 0, 64});
+  auto tracker = controller.acceptMouseDrag(press);
+  REQUIRE(tracker != nullptr);
+
+  // Ctrl+Scroll increments elbowSegments without altering steps
+  const int initialSteps = tool.steps();
+  auto scrollUp = press;
+  scrollUp.setModifierKeys(ModifierKeys::CtrlCmd);
+  scrollUp.scroll(ScrollSource::Mouse, 0.0f, 3.0f);
+  tracker->mouseScroll(scrollUp);
+  CHECK(tool.elbowSegments() == 2);
+  CHECK(tool.steps() == initialSteps);
+  CHECK(tool.dragParamsText().find("Elbow: 2") != std::string::npos);
+
+  // Ctrl+Scroll down decrements back to 1 (Straight)
+  auto scrollDown = press;
+  scrollDown.setModifierKeys(ModifierKeys::CtrlCmd);
+  scrollDown.scroll(ScrollSource::Mouse, 0.0f, -3.0f);
+  tracker->mouseScroll(scrollDown);
+  CHECK(tool.elbowSegments() == 1);
+  CHECK(tool.dragParamsText().find("Elbow: Straight") != std::string::npos);
+
+  tracker->cancel();
+  tool.deactivate();
 }
 
 } // namespace tb::ui

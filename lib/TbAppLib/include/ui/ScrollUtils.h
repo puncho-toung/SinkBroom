@@ -60,17 +60,22 @@ private:
   float m_accumulator = 0.0f;
   bool m_lastShiftDown = false;
   bool m_lastAltDown = false;
+  bool m_lastCtrlDown = false;
 
 public:
   int consume(const InputState& inputState)
   {
     const bool shiftDown = inputState.modifierKeysDown(ModifierKeys::Shift);
     const bool altDown = inputState.modifierKeysDown(ModifierKeys::Alt);
-    if (shiftDown != m_lastShiftDown || altDown != m_lastAltDown)
+    const bool ctrlDown = inputState.modifierKeysDown(ModifierKeys::CtrlCmd);
+    if (
+      shiftDown != m_lastShiftDown || altDown != m_lastAltDown
+      || ctrlDown != m_lastCtrlDown)
     {
       m_accumulator = 0.0f;
       m_lastShiftDown = shiftDown;
       m_lastAltDown = altDown;
+      m_lastCtrlDown = ctrlDown;
     }
 
     float raw = inputState.scrollY();

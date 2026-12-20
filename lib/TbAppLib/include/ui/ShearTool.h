@@ -63,6 +63,7 @@ private:
   // ES S3: above the picture-drag threshold the shear moves only the preview and
   // commits one real shearSelection of the accumulated delta on release.
   bool m_pictureMode = false;
+  bool m_requireProximityForBackSidePick = false;
 
 public:
   explicit ShearTool(MapDocument& document);
@@ -71,6 +72,7 @@ public:
   const mdl::Grid& grid() const;
 
   bool applies() const;
+  void setRequireProximityForBackSidePick(bool requireProximity);
 
   void pickBackSides(
     const vm::ray3d& pickRay,
@@ -108,6 +110,10 @@ public:
 
   bool constrainVertical() const;
   void setConstrainVertical(bool constrainVertical);
+
+private:
+  bool doActivate() override;
+  bool doDeactivate() override;
 };
 
 } // namespace ui

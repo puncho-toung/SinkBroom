@@ -242,6 +242,7 @@ private:
   // commits one real scaleSelection to m_pictureNewBox on release.
   bool m_pictureMode = false;
   vm::bbox3d m_pictureNewBox;
+  bool m_requireProximityForBackSidePick = false;
 
 public:
   explicit ScaleTool(MapDocument& document);
@@ -251,6 +252,7 @@ public:
 
   const mdl::Hit& dragStartHit() const;
   bool applies() const;
+  void setRequireProximityForBackSidePick(bool requireProximity);
 
   void pickBackSides(
     const vm::ray3d& pickRay,
@@ -308,6 +310,10 @@ public:
   void scaleByDelta(const vm::vec3d& delta);
   void commitScale();
   void cancelScale();
+
+private:
+  bool doActivate() override;
+  bool doDeactivate() override;
 };
 
 } // namespace ui

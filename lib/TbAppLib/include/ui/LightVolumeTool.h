@@ -524,6 +524,15 @@ public:
    * with nothing selected and a point entity definition named "light".
    */
   bool canDraw() const;
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return mode() == Mode::Draw
+             ? ToolInteractionPolicy{EmptySpaceClickPolicy::ToolHandled,
+                                     EmptySpaceDragPolicy::ToolHandled,
+                                     true,
+                                     false}
+             : ToolInteractionPolicy{};
+  }
 
   /**
    * Sets the world box of the volume being drawn: a selected spot light fills it with its

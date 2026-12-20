@@ -740,6 +740,10 @@ void AssembleBrushToolController3D::modifierKeyChange(const InputState& inputSta
   {
     m_tool.updateShapeVolumeExtrusion(inputState, false);
   }
+  else if (!m_tool.shapeKind().has_value() && m_tool.polyhedron().polygon())
+  {
+    m_tool.refreshViews();
+  }
 }
 
 void AssembleBrushToolController3D::mouseDown(const InputState& inputState)
@@ -771,7 +775,7 @@ bool AssembleBrushToolController3D::mouseClick(const InputState& inputState)
   }
 
   if (
-    m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
+    m_tool.shapeKind().has_value() || !inputState.mouseButtonsPressed(MouseButtons::Left)
     || !inputState.checkModifierKeys(
       ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
@@ -807,7 +811,7 @@ bool AssembleBrushToolController3D::mouseDoubleClick(const InputState& inputStat
   }
 
   if (
-    m_tool.shapeKind().has_value() || !inputState.mouseButtonsDown(MouseButtons::Left)
+    m_tool.shapeKind().has_value() || !inputState.mouseButtonsPressed(MouseButtons::Left)
     || !inputState.checkModifierKeys(
       ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::No))
   {
@@ -839,13 +843,13 @@ bool AssembleBrushToolController3D::doShouldHandleMouseDrag(
 {
   if (m_tool.shapeKind().has_value())
   {
-    return inputState.mouseButtonsDown(MouseButtons::Left)
+    return inputState.mouseButtonsPressed(MouseButtons::Left)
            && inputState.checkModifierKeys(
              ModifierKeyPressed::No,
              ModifierKeyPressed::DontCare,
              ModifierKeyPressed::DontCare);
   }
-  return inputState.mouseButtonsDown(MouseButtons::Left)
+  return inputState.mouseButtonsPressed(MouseButtons::Left)
          && inputState.checkModifierKeys(
            ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::DontCare);
 }
@@ -911,7 +915,7 @@ bool AssembleBrushToolController3D::cancel()
   }
 
   const auto& polyhedron = m_tool.polyhedron();
-  if (polyhedron.empty())
+  if (polyhedron.empty() && !m_tool.hasBrushes())
   {
     return false;
   }

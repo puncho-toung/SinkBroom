@@ -42,6 +42,7 @@
 #include "kd/contracts.h"
 
 #include "vm/intersection.h"
+#include "vm/segment.h"
 
 namespace tb::ui
 {
@@ -85,15 +86,37 @@ bool ShearTool::applies() const
   return m_document.map().selection().hasNodes();
 }
 
+void ShearTool::setRequireProximityForBackSidePick(const bool requireProximity)
+{
+  m_requireProximityForBackSidePick = requireProximity;
+}
+
 void ShearTool::pickBackSides(
   const vm::ray3d& pickRay, const gl::Camera& camera, mdl::PickResult& pickResult) const
 {
   // select back sides. Used for both 2D and 3D.
   if (pickResult.empty())
   {
-    const auto result = pickBackSideOfBox(pickRay, camera, bounds());
+    const auto box = bounds();
+    if (m_requireProximityForBackSidePick && !vm::intersect_ray_bbox(pickRay, box))
+    {
+      const double margin = static_cast<double>(pref(Preferences::HandleRadius)) * 4.0;
+      bool nearAnyEdge = false;
+      box.for_each_edge([&](const vm::vec3d& start, const vm::vec3d& end) {
+        if (!nearAnyEdge && camera.pickLineSegmentHandle(pickRay, vm::segment3d{start, end}, margin))
+        {
+          nearAnyEdge = true;
+        }
+      });
+      if (!nearAnyEdge)
+      {
+        return;
+      }
+    }
+
+    const auto result = pickBackSideOfBox(pickRay, camera, box);
     const size_t shearAxis = vm::find_abs_max_component(result.pickedSideNormal);
-    if (bounds().size()[shearAxis] < 1e-4)
+    if (box.size()[shearAxis] < 1e-4)
     {
       return;
     }
@@ -372,6 +395,25 @@ bool ShearTool::constrainVertical() const
 void ShearTool::setConstrainVertical(const bool constrainVertical)
 {
   m_constrainVertical = constrainVertical;
+}
+
+bool ShearTool::doActivate()
+{
+  m_resizing = false;
+  m_pictureMode = false;
+  m_constrainVertical = false;
+  m_dragStartHit = mdl::Hit::NoHit;
+  return true;
+}
+
+bool ShearTool::doDeactivate()
+{
+  m_resizing = false;
+  m_pictureMode = false;
+  m_constrainVertical = false;
+  m_dragStartHit = mdl::Hit::NoHit;
+  refreshViews();
+  return true;
 }
 
 } // namespace tb::ui

@@ -49,6 +49,7 @@ struct EdgeSweepParams
   double arcTurnAngle = 90.0; // degrees, 1..180: total sweep arc turn angle
   double pitchAngle = 0.0;    // degrees, -75..+75: launch/pitch tilt relative to face normal
   bool straightOnly = false;  // true: build a straight strip prism extrusion (no bend)
+  int elbowSegments = 1;      // 1 = straight riser (default); >= 2 = inner-radius elbow segments per quarter turn
 };
 
 enum class EdgeSweepKind
@@ -64,7 +65,7 @@ struct EdgeSweepResult
   EdgeSweepKind kind = EdgeSweepKind::Bend;
   std::vector<std::vector<vm::vec3d>> brushes; // one point list per convex brush
   double angle = 0.0;       // radians: the bend, fold or roll angle actually built
-  double innerRadius = 0.0; // Bend: vertical riser height (alias for riser)
+  double innerRadius = 0.0; // Bend: inner curve radius (or riser height when elbowSegments == 1)
   double radius = 0.0;      // Bend: active curve strip width / radius R
   double riser = 0.0;       // Bend: vertical riser extrusion height below the curve
   double straight = 0.0;    // Bend: exit-tangent straight run length actually built

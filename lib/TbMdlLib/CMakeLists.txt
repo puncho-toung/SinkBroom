@@ -12,6 +12,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BasicShapes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BezierPatch.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Brush.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushBooleanOps.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushBuilder.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushEntityModelValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/BrushFace.cpp
@@ -187,6 +188,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PickResult.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PointEntityWithBrushesValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PointTrace.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/PolygonDecomposition.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Polyhedron_Instantiation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PortalFile.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/PrefabFile.cpp

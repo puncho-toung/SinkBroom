@@ -76,12 +76,12 @@ TEST_CASE("SculptPaintPalette.ToolBoxContextAndWidgetSync")
   auto* bookLayout = new QStackedLayout{&host};
   MapViewToolBox toolBox{document, bookLayout};
 
-  SECTION("SculptPaintTool requires brushes-only selection and suppresses move/marquee")
+  SECTION("SculptPaintTool can arm with any selection and suppresses move/extrude")
   {
-    CHECK_FALSE(toolBox.canToggleSculptPaintTool());
+    CHECK(toolBox.canToggleSculptPaintTool());
 
     mdl::selectNodes(map, {entityNode});
-    CHECK_FALSE(toolBox.canToggleSculptPaintTool());
+    CHECK(toolBox.canToggleSculptPaintTool());
 
     mdl::deselectAll(map);
     mdl::selectNodes(map, {brushNode});
@@ -93,7 +93,7 @@ TEST_CASE("SculptPaintPalette.ToolBoxContextAndWidgetSync")
     CHECK_FALSE(toolBox.anyModalToolActive());
     CHECK_FALSE(toolBox.moveObjectsTool().active());
     CHECK_FALSE(toolBox.extrudeTool().active());
-    CHECK_FALSE(toolBox.marqueeSelectTool().active());
+    CHECK(toolBox.marqueeSelectTool().active());
 
     // ActionContext::SculptPaintTool keeps move/grid/undo/flip unlocked (D20),
     // while scoping [, ], O exclusively to SculptPaintTool and excluding other modal tools.
@@ -245,9 +245,11 @@ TEST_CASE("SculptPaintPalette.ToolBoxContextAndWidgetSync")
     const double sizeGrown = tool.size();
     CHECK(sizeGrown > sizeBeforeGrow);
 
+    // Dock no longer hardcodes [ / ] / O in keyPressEvent (shortcuts route through ActionManager)
     QKeyEvent decKey{QEvent::KeyPress, Qt::Key_BracketLeft, Qt::NoModifier};
     QCoreApplication::sendEvent(&dock, &decKey);
-    CHECK(decKey.isAccepted());
+    CHECK_FALSE(decKey.isAccepted());
+    CHECK(dockedPalette->handleShortcutKey(Qt::Key_BracketLeft));
     CHECK(tool.size() < sizeGrown);
 
     CHECK(dockedPalette->handleShortcutKey(Qt::Key_O));

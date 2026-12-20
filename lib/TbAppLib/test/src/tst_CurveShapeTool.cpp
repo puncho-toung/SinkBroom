@@ -784,29 +784,20 @@ TEST_CASE("CurveShapeTool")
     tool.commitExtrudeHeight(0.0, 64.0);
     REQUIRE(tool.hasBrushes());
 
-    // 1st Esc: drop extrusion back to flat line
+    // 1st Esc (A5): cancels the entire in-progress curve and extrusion in one step
     CHECK(controller2D.cancel());
     CHECK(tool.extrudeHeight() == Catch::Approx(0.0));
     CHECK_FALSE(tool.hasBrushes());
-    CHECK(tool.closed());
-    CHECK(tool.points().size() == 3u);
-
-    // 2nd Esc: open closed loop
-    CHECK(controller2D.cancel());
     CHECK_FALSE(tool.closed());
-    CHECK(tool.points().size() == 3u);
-
-    // 3rd, 4th, 5th Esc: remove points one by one
-    CHECK(controller2D.cancel());
-    CHECK(tool.points().size() == 2u);
-    CHECK(controller2D.cancel());
-    CHECK(tool.points().size() == 1u);
-    CHECK(controller2D.cancel());
     CHECK(tool.points().empty());
     CHECK_FALSE(tool.plane().has_value());
 
-    // 6th Esc: nothing left -> returns false so ToolBox deactivates the tool
+    // 2nd Esc: nothing left -> returns false so ToolBox deactivates the tool
     CHECK_FALSE(controller2D.cancel());
+    // Clear Curve stays undoable via Ctrl+Z while the tool remains active, then clears on deactivate
+    CHECK(tool.canUndo());
+    CHECK_FALSE(tool.canRedo());
+    CHECK(tool.deactivate());
     CHECK_FALSE(tool.canUndo());
     CHECK_FALSE(tool.canRedo());
   }
@@ -1047,23 +1038,32 @@ TEST_CASE("CurveShapeTool")
     CHECK_FALSE(controller2D.hoverPoint().has_value());
     CHECK_FALSE(controller2D.hoveringStartPoint());
 
-    // Reopen, re-hover start point, then press Esc to drop below 3 points
-    REQUIRE(controller2D.cancel()); // opens loop
+    // Reopen via Backspace/removeLastPoint, re-hover start point, then drop below 3 points
+    REQUIRE(tool.removeLastPoint()); // opens loop
     CHECK_FALSE(tool.closed());
     auto hoverAgain = makeInputStateAt(camXY, map, sp0);
     controller2D.mouseMove(hoverAgain);
     REQUIRE(controller2D.hoveringStartPoint());
 
-    REQUIRE(controller2D.cancel()); // removes 3rd point -> 2 points left
+    REQUIRE(tool.removeLastPoint()); // removes 3rd point -> 2 points left
     CHECK(tool.points().size() == 2u);
     CHECK_FALSE(controller2D.hoveringStartPoint());
 
-    // Hover in 2D pane, then deactivate/reactivate -> inactive pane clears stale hoverPoint
+    // Hover in 2D pane, then Esc cancels the curve and clears hover state
     const auto spMid = worldToScreen(camXY, viewport, {64.0, 64.0, 0.0});
     auto hoverMid = makeInputStateAt(camXY, map, spMid);
     controller2D.mouseMove(hoverMid);
     REQUIRE(controller2D.hoverPoint().has_value());
 
+    REQUIRE(controller2D.cancel());
+    CHECK(tool.points().empty());
+    CHECK_FALSE(controller2D.hoverPoint().has_value());
+    CHECK_FALSE(controller2D.hoveringStartPoint());
+    CHECK_FALSE(controller2D.shiftHoverBand());
+
+    // Hover again then deactivate -> clears stale hoverPoint
+    controller2D.mouseMove(hoverMid);
+    REQUIRE(controller2D.hoverPoint().has_value());
     REQUIRE(tool.deactivate());
     CHECK_FALSE(controller2D.hoverPoint().has_value());
     CHECK_FALSE(controller2D.hoveringStartPoint());
@@ -1516,14 +1516,11 @@ TEST_CASE("CurveShapeTool")
     tool.commitExtrudeHeight(0.0, 48.0);
     REQUIRE(tool.hasBrushes());
 
-    CHECK(controller3D.cancel()); // drops extrusion
+    CHECK(controller3D.cancel()); // cancels entire in-progress curve & extrusion in 1 step
     CHECK_FALSE(tool.isExtruded());
-    CHECK(controller3D.cancel()); // removes 3rd point
-    CHECK(controller3D.cancel()); // removes 2nd point
-    CHECK(controller3D.cancel()); // removes 1st point -> empty
     CHECK(tool.points().empty());
     CHECK_FALSE(controller3D.cancel());
-    CHECK_FALSE(tool.canUndo());
+    CHECK(tool.canUndo()); // Clear Curve undoable until deactivated
     CHECK_FALSE(tool.canRedo());
 
     // Single map.undoCommand() removes the entire committed Curve group and all its brushes

@@ -27,8 +27,13 @@
 #include "mdl/BrushFace.h"
 #include "mdl/BrushGeometry.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Hit.h"
+#include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/Map.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/Node.h"
 #include "mdl/PatchGeometryOps.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
@@ -41,6 +46,7 @@
 #include "ui/CursorOverlay.h"
 #include "ui/GestureTracker.h"
 #include "ui/InputState.h"
+#include "ui/MapDocument.h"
 
 #include "vm/constants.h"
 #include "vm/distance.h"
@@ -635,14 +641,45 @@ bool BevelToolController::mouseClick(const InputState& inputState)
 
   if (!hit.isMatch())
   {
-    if (
-      !toggle
-      && (m_tool.hasSelectedEdges() || m_tool.hasPreview() || m_tool.previewFailed()))
+    if (toggle)
     {
-      m_tool.clearSelection();
-      return true;
+      return false;
     }
-    return false;
+    const auto& editorContext = m_tool.document().map().editorContext();
+    const mdl::HitFilter isSelectableNode = [&](const mdl::Hit& h) {
+      if (const auto faceHandle = mdl::hitToFaceHandle(h);
+          faceHandle && !editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+      {
+        return false;
+      }
+      if (const auto* n = mdl::hitToNode(h))
+      {
+        return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(n));
+      }
+      return false;
+    };
+    if (const auto& nodeHit =
+          inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectableNode);
+        nodeHit.isMatch())
+    {
+      const auto* node = mdl::hitToNode(nodeHit);
+      const auto* target = node ? mdl::findOutermostClosedGroupOrNode(node) : nullptr;
+      if (target && !target->selected())
+      {
+        if (m_tool.hasSelectedEdges() || m_tool.hasPreview() || m_tool.previewFailed())
+        {
+          m_tool.clearSelection();
+        }
+        return false;
+      }
+      if (m_tool.hasSelectedEdges() || m_tool.hasPreview() || m_tool.previewFailed())
+      {
+        m_tool.clearSelection();
+        return true;
+      }
+      return false;
+    }
+    return true;
   }
 
   if (hit.hasType(BevelTool::BrushEdgeHitType))
@@ -718,7 +755,10 @@ bool BevelToolController::consumeMouseScroll(const InputState& inputState)
 std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
   const InputState& inputState)
 {
-  if (!inputState.mouseButtonsPressed(MouseButtons::Left))
+  if (
+    !inputState.mouseButtonsPressed(MouseButtons::Left)
+    || inputState.modifierKeysDown(ModifierKeys::CtrlCmd)
+    || inputState.modifierKeysDown(ModifierKeys::Alt))
   {
     return nullptr;
   }
@@ -727,7 +767,7 @@ std::unique_ptr<GestureTracker> BevelToolController::acceptMouseDrag(
   const auto& hit = inputState.pickResult().first(
     type(BevelTool::BrushEdgeHitType | BevelTool::PatchEdgeHitType));
 
-  if (inputState.modifierKeysPressed(ModifierKeys::Shift))
+  if (m_tool.applies() && inputState.modifierKeysPressed(ModifierKeys::Shift))
   {
     if (hit.isMatch())
     {

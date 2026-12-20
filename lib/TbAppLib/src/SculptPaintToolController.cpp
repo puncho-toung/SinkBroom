@@ -227,10 +227,6 @@ std::unique_ptr<GestureTracker> SculptPaintToolController::acceptMouseDrag(
   auto startFrame = m_tool.pickSelectedBrushSurface(inputState.pickRay());
   if (!startFrame)
   {
-    startFrame = m_tool.hoverFrame();
-  }
-  if (!startFrame)
-  {
     return nullptr;
   }
 

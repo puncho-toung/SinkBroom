@@ -21,9 +21,16 @@
 
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
+#include "mdl/BrushFace.h"
+#include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/Grid.h"
 #include "mdl/Hit.h"
+#include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
+#include "mdl/Map.h"
+#include "mdl/ModelUtils.h"
+#include "mdl/Node.h"
 #include "mdl/PickResult.h"
 #include "prefs/Preferences.h"
 #include "render/RenderContext.h"
@@ -31,6 +38,7 @@
 #include "ui/HandleDragTracker.h"
 #include "ui/InputState.h"
 #include "ui/Lasso.h"
+#include "ui/MapDocument.h"
 
 #include "vm/intersection.h"
 #include "vm/plane.h"
@@ -171,7 +179,9 @@ public:
   void end(const InputState& inputState, const DragState&) override
   {
     m_tool.selectVerticesInLasso(
-      *m_lasso, inputState.modifierKeysDown(ModifierKeys::CtrlCmd));
+      *m_lasso,
+      inputState.modifierKeysDown(ModifierKeys::Shift)
+        || inputState.modifierKeysDown(ModifierKeys::CtrlCmd));
   }
 
   void cancel(const DragState&) override {}
@@ -240,12 +250,42 @@ bool BendToolController::mouseClick(const InputState& inputState)
     m_tool.selectFaceHandle(fHit.target<BendHandleData>());
     return true;
   }
-  if (noMod && m_tool.hasSelectedHandle())
+  if (ctrlMod)
   {
-    m_tool.deselectAllHandles();
-    return true;
+    return false;
   }
-  return false;
+  const auto& editorContext = m_tool.document().map().editorContext();
+  const mdl::HitFilter isSelectableNode = [&](const mdl::Hit& h) {
+    if (const auto faceHandle = mdl::hitToFaceHandle(h);
+        faceHandle && !editorContext.selectable(*faceHandle->node(), faceHandle->face()))
+    {
+      return false;
+    }
+    if (const auto* n = mdl::hitToNode(h))
+    {
+      return editorContext.selectable(*mdl::findOutermostClosedGroupOrNode(n));
+    }
+    return false;
+  };
+  if (const auto& nodeHit =
+        inputState.pickResult().first(type(mdl::nodeHitType()) && isSelectableNode);
+      nodeHit.isMatch())
+  {
+    const auto* node = mdl::hitToNode(nodeHit);
+    const auto* target = node ? mdl::findOutermostClosedGroupOrNode(node) : nullptr;
+    if (target && !target->selected())
+    {
+      m_tool.deselectAllHandles();
+      return false;
+    }
+    if (m_tool.hasSelectedHandle())
+    {
+      m_tool.deselectAllHandles();
+      return true;
+    }
+    return false;
+  }
+  return true;
 }
 
 bool BendToolController::consumeMouseScroll(const InputState& inputState)
@@ -276,7 +316,7 @@ std::unique_ptr<GestureTracker> BendToolController::acceptMouseDrag(
 
   const bool noMod = inputState.modifierKeysPressed(ModifierKeys::None);
   const bool altMod = inputState.modifierKeysPressed(ModifierKeys::Alt);
-  const bool ctrlMod = inputState.modifierKeysPressed(ModifierKeys::CtrlCmd);
+  const bool shiftMod = inputState.modifierKeysPressed(ModifierKeys::Shift);
 
   using namespace mdl::HitFilters;
   if (noMod || altMod)
@@ -324,8 +364,9 @@ std::unique_ptr<GestureTracker> BendToolController::acceptMouseDrag(
     }
   }
 
-  // Empty-space drag starts vertex-selection lasso (matching VertexTool)
-  if (noMod || ctrlMod)
+  // Empty-space drag starts vertex-selection lasso only when geometry is selected.
+  // Ctrl+empty drag or dragging with nothing selected falls through to brush marquee.
+  if (m_tool.applies() && (noMod || shiftMod))
   {
     const auto& camera = inputState.camera();
     const auto plane = vm::orthogonal_plane(

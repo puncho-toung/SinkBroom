@@ -28,6 +28,7 @@
 #include "mdl/HitAdapter.h"
 #include "mdl/HitFilter.h"
 #include "mdl/Map.h"
+#include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "ui/DrawShapeTool.h"
 #include "ui/HandleDragTracker.h"
@@ -467,7 +468,7 @@ std::unique_ptr<GestureTracker> DrawShapeToolController3D::acceptMouseDrag(
   }
 
   if (!inputState.checkModifierKeys(
-        ModifierKeyPressed::No, ModifierKeyPressed::No, ModifierKeyPressed::DontCare))
+        ModifierKeyPressed::No, ModifierKeyPressed::DontCare, ModifierKeyPressed::DontCare))
   {
     return nullptr;
   }
@@ -491,7 +492,8 @@ std::unique_ptr<GestureTracker> DrawShapeToolController3D::acceptMouseDrag(
     return nullptr;
   }
 
-  const auto& hit = inputState.pickResult().first(type(mdl::BrushNode::BrushHitType));
+  const auto& hit = inputState.pickResult().first(
+    type(mdl::BrushNode::BrushHitType | mdl::PatchNode::PatchHitType));
   const auto initialHandlePosition =
     hit.isMatch() ? hit.hitPoint() : inputState.defaultPointUnderMouse();
 

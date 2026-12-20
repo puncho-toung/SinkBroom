@@ -21,8 +21,35 @@
 
 #include "base/Notifier.h"
 
+#include <functional>
+
 namespace tb::ui
 {
+
+enum class EmptySpaceClickPolicy
+{
+  DeselectAll,   // Plain Select mode (no modal tool armed)
+  NoOpKeepArmed, // Armed manipulation/component/geometry tool: empty LMB click is a no-op
+  ToolHandled,   // Creation tools & 2D Clip: tool handles empty clicks to place geometry
+};
+
+enum class EmptySpaceDragPolicy
+{
+  BrushMarquee,               // Plain drag (when no brush selected) or Ctrl+empty drag -> MarqueeSelect
+  ComponentLassoWhenSelected, // Plain drag -> tool's component lasso if brush(es) selected, else BrushMarquee; Ctrl+empty drag -> additive BrushMarquee
+  ToolHandled,                // Creation tools & 2D Clip: plain drag draws; Ctrl+empty drag -> additive BrushMarquee
+};
+
+struct ToolInteractionPolicy
+{
+  EmptySpaceClickPolicy emptyClick = EmptySpaceClickPolicy::NoOpKeepArmed;
+  EmptySpaceDragPolicy emptyDrag = EmptySpaceDragPolicy::BrushMarquee;
+  bool allowsArmingWithoutSelection = true;
+  bool blocksPlainViewportSelection = false;
+};
+
+using ToolInteractionPolicyQuery = std::function<ToolInteractionPolicy()>;
+
 class Tool
 {
 private:
@@ -48,6 +75,7 @@ public:
   void notifyToolHandleSelectionChanged();
 
   virtual bool ownsSelection() const;
+  virtual ToolInteractionPolicy interactionPolicy() const;
 
 private:
   virtual bool doActivate();

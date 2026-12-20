@@ -27,6 +27,7 @@
 #include "mdl/BezierPatch.h"
 #include "mdl/BrushBuilder.h"
 #include "mdl/BrushNode.h"
+#include "mdl/EditorContext.h"
 #include "mdl/PatchNode.h"
 #include "mdl/Entity.h"
 #include "mdl/EntityNode.h"
@@ -269,14 +270,40 @@ TEST_CASE("MarqueeSelectTool")
     const auto pRight1 = toWindowPos(ortho, {120.0, 32.0, 0.0});
     const auto overRight = toWindowPos(ortho, {96.0, 0.0, 0.0});
 
-    // Holding Ctrl turns off marquee drag-selection for all combinations (including Shift+Ctrl, Alt+Ctrl)
+    // Holding Shift+Ctrl or Alt+Ctrl turns off marquee drag-selection
     for (const auto mod :
-         {ModifierKeys::CtrlCmd,
-          ModifierKeys::Shift | ModifierKeys::CtrlCmd,
+         {ModifierKeys::Shift | ModifierKeys::CtrlCmd,
           ModifierKeys::Alt | ModifierKeys::CtrlCmd})
     {
       CHECK(controller.acceptMouseDrag(makeDragInput(ortho, p0, mod)) == nullptr);
       CHECK(controller.acceptMouseDrag(makeDragInput(ortho, overRight, mod)) == nullptr);
+    }
+
+    // Ctrl+drag starting over a selectable brush is rejected (belongs to SelectionTool/Move)
+    {
+      auto ctrlOverBrush = makeDragInput(ortho, overRight, ModifierKeys::CtrlCmd);
+      auto pr = mdl::PickResult::byDistance();
+      pr.addHit(mdl::Hit{
+        mdl::BrushNode::BrushHitType,
+        10.0,
+        rightBrush->logicalBounds().center(),
+        mdl::BrushFaceHandle{rightBrush, 0u}});
+      ctrlOverBrush.setPickResult(std::move(pr));
+      CHECK(controller.acceptMouseDrag(ctrlOverBrush) == nullptr);
+    }
+
+    // Ctrl+drag starting on empty space starts an additive marquee drag (A3)
+    {
+      mdl::selectNodes(map, {rightBrush});
+      auto ctrlAdd = controller.acceptMouseDrag(
+        makeDragInput(ortho, p0, ModifierKeys::CtrlCmd));
+      REQUIRE(ctrlAdd != nullptr);
+      CHECK(ctrlAdd->update(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd)));
+      ctrlAdd->end(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd));
+      CHECK_THAT(
+        map.selection().nodes,
+        UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
+      mdl::deselectAll(map);
     }
 
     // Drag starting directly on an unselected brush succeeds (A2)
@@ -595,6 +622,82 @@ TEST_CASE("MarqueeSelectTool")
 
     PreferenceManager::instance().resetToDefault(Preferences::MarqueeSelectVisibleOnly);
     PreferenceManager::instance().resetToDefault(Preferences::MarqueeSelectEnclose);
+  }
+
+  SECTION("ToolInteractionPolicy gates plain drag when armed with selection, while Ctrl+drag works on empty space")
+  {
+    auto ortho = gl::OrthographicCamera{};
+    initTestOrthoCamera(ortho);
+    tool.setEnclose(false);
+
+    const auto p0 = toWindowPos(ortho, {-120.0, -32.0, 0.0});
+    const auto p1 = toWindowPos(ortho, {24.0, 32.0, 0.0});
+
+    // Armed manipulation tool with a selected brush suppresses plain empty-space brush marquee
+    auto armedPolicy = ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+    auto policyController = MarqueeSelectToolController{
+      tool, document, [&]() { return armedPolicy; }};
+
+    mdl::selectNodes(map, {rightBrush});
+    CHECK(policyController.acceptMouseDrag(makeDragInput(ortho, p0)) == nullptr);
+
+    // Ctrl+drag on empty space still runs additive brush marquee
+    auto ctrlTracker = policyController.acceptMouseDrag(
+      makeDragInput(ortho, p0, ModifierKeys::CtrlCmd));
+    REQUIRE(ctrlTracker != nullptr);
+    CHECK(ctrlTracker->update(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd)));
+    ctrlTracker->end(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd));
+    CHECK_THAT(
+      map.selection().nodes,
+      UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
+
+    // Releasing Ctrl mid-drag during Ctrl+empty-space additive override does NOT downgrade to Replace
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {rightBrush});
+    auto lockAddTracker = policyController.acceptMouseDrag(
+      makeDragInput(ortho, p0, ModifierKeys::CtrlCmd));
+    REQUIRE(lockAddTracker != nullptr);
+    CHECK(lockAddTracker->update(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd)));
+    lockAddTracker->modifierKeyChange(makeDragInput(ortho, p1, ModifierKeys::None));
+    lockAddTracker->end(makeDragInput(ortho, p1, ModifierKeys::None));
+    CHECK_THAT(
+      map.selection().nodes,
+      UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
+
+    // Removing a node mid-drag safely purges cached pointers in MarqueeDragTracker
+    mdl::deselectAll(map);
+    auto liveDrag = controller.acceptMouseDrag(makeDragInput(ortho, p0));
+    REQUIRE(liveDrag != nullptr);
+    CHECK(liveDrag->update(makeDragInput(ortho, p1)));
+    mdl::removeNodes(map, {leftBrush});
+    CHECK_NOTHROW(liveDrag->end(makeDragInput(ortho, p1)));
+    CHECK_THAT(
+      map.selection().nodes,
+      UnorderedEquals(std::vector<mdl::Node*>{centerBrush}));
+    map.undoCommand();
+    map.undoCommand();
+
+    // Creation tool with blocksPlainViewportSelection + editorContext.blockSelection still allows Ctrl+drag
+    mdl::deselectAll(map);
+    mdl::selectNodes(map, {rightBrush});
+    map.editorContext().setBlockSelection(true);
+    armedPolicy.emptyDrag = EmptySpaceDragPolicy::ToolHandled;
+    armedPolicy.blocksPlainViewportSelection = true;
+
+    CHECK(policyController.acceptMouseDrag(makeDragInput(ortho, p0)) == nullptr);
+    auto creationCtrlTracker = policyController.acceptMouseDrag(
+      makeDragInput(ortho, p0, ModifierKeys::CtrlCmd));
+    REQUIRE(creationCtrlTracker != nullptr);
+    CHECK(creationCtrlTracker->update(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd)));
+    creationCtrlTracker->end(makeDragInput(ortho, p1, ModifierKeys::CtrlCmd));
+    CHECK_THAT(
+      map.selection().nodes,
+      UnorderedEquals(std::vector<mdl::Node*>{leftBrush, centerBrush, rightBrush}));
+    map.editorContext().setBlockSelection(false);
   }
 }
 

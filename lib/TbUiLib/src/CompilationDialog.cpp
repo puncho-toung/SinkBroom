@@ -208,16 +208,13 @@ void CompilationDialog::createGui()
 
 void CompilationDialog::keyPressEvent(QKeyEvent* event)
 {
-  // Dismissing the dialog with Escape doesn't invoke CompilationDialog::closeEvent, so
-  // handle it here, so we can potentially block it.
+  // Modeless window: Esc does not close windows; use Close button or window X.
   if (event->key() == Qt::Key_Escape)
   {
-    close();
+    event->accept();
+    return;
   }
-  else
-  {
-    QDialog::keyPressEvent(event);
-  }
+  QDialog::keyPressEvent(event);
 }
 
 void CompilationDialog::updateCompileButtons()

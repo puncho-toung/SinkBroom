@@ -20,6 +20,7 @@
 #include "ui/EntityPropertiesDialog.h"
 
 #include <QGuiApplication>
+#include <QKeyEvent>
 #include <QScreen>
 #include <QShowEvent>
 #include <QVBoxLayout>
@@ -137,6 +138,16 @@ void EntityPropertiesDialog::showEvent(QShowEvent* event)
 {
   QDialog::showEvent(event);
   updateWindowTitle();
+}
+
+void EntityPropertiesDialog::keyPressEvent(QKeyEvent* event)
+{
+  if (event && (event->key() == Qt::Key_Escape || event->matches(QKeySequence::Cancel)))
+  {
+    event->accept();
+    return;
+  }
+  QDialog::keyPressEvent(event);
 }
 
 void EntityPropertiesDialog::updateWindowTitle()

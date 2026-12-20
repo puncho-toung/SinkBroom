@@ -140,6 +140,14 @@ public:
   std::optional<vm::vec3d> pickFlatBand(const vm::ray3d& ray) const;
   std::optional<std::string> groupNameForCreatedBrushes() const;
   bool commitBrushes();
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::ToolHandled,
+      EmptySpaceDragPolicy::ToolHandled,
+      true,
+      true};
+  }
 
   bool canUndo() const;
   bool canRedo() const;

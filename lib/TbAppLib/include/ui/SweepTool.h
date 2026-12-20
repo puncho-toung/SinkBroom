@@ -106,6 +106,10 @@ public:
   static constexpr int MaxSteps = 16;
   static constexpr int DefaultSteps = 4;
 
+  static constexpr int MinElbowSegments = 1;
+  static constexpr int MaxElbowSegments = 16;
+  static constexpr int DefaultElbowSegments = 1;
+
   static constexpr double MinArcTurnAngle = 1.0;
   static constexpr double MaxArcTurnAngle = 180.0;
   static constexpr double DefaultArcTurnAngle = 90.0;
@@ -121,6 +125,7 @@ public:
 private:
   MapDocument& m_document;
   int m_steps = DefaultSteps;
+  int m_elbowSegments = DefaultElbowSegments;
   double m_arcTurnAngle = DefaultArcTurnAngle;
   double m_pitchAngle = DefaultPitchAngle;
   bool m_snapToGrid = true;
@@ -163,6 +168,7 @@ private:
     int rollNotches = 0;
     double rollAngle = 0.0;
     int steps = DefaultSteps;
+    int elbowSegments = DefaultElbowSegments;
     double arcTurnAngle = DefaultArcTurnAngle;
     double pitchAngle = DefaultPitchAngle;
     bool snapToGrid = true;
@@ -204,13 +210,25 @@ public:
 
   bool doActivate() override;
   bool doDeactivate() override;
+  ToolInteractionPolicy interactionPolicy() const override
+  {
+    return ToolInteractionPolicy{
+      EmptySpaceClickPolicy::NoOpKeepArmed,
+      EmptySpaceDragPolicy::ComponentLassoWhenSelected,
+      true,
+      false};
+  }
 
+  const MapDocument& document() const { return m_document; }
   const mdl::Grid& grid() const;
   double gridStep() const;
   const vm::bbox3d& worldBounds() const;
 
   int steps() const;
   void setSteps(int steps);
+
+  int elbowSegments() const;
+  void setElbowSegments(int segments);
 
   double arcTurnAngle() const;
   void setArcTurnAngle(double degrees);
