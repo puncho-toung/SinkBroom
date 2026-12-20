@@ -497,128 +497,149 @@ class FloorGrid
 public:
   static constexpr double CellSize = 128.0;
 
-  FloorGrid(const AasOverlay& overlay, const std::optional<vm::bbox2d>& region)
-  {
-    for (const auto& chunk : overlay.chunks)
-    {
-      if (
-        region
-        && (chunk.bounds.max.x() < region->min.x() || chunk.bounds.min.x() > region->max.x()
-            || chunk.bounds.max.y() < region->min.y()
-            || chunk.bounds.min.y() > region->max.y()))
-      {
-        continue;
-      }
-      for (const auto f : chunk.floors)
-      {
-        auto info = floorInfo(overlay, f);
-        if (!info)
-        {
-          continue;
-        }
-        if (
-          region
-          && (info->box.max.x() < region->min.x() || info->box.min.x() > region->max.x()
-              || info->box.max.y() < region->min.y()
-              || info->box.min.y() > region->max.y()))
-        {
-          continue;
-        }
-        const auto index = uint32_t(m_floors.size());
-        for (auto x = cell(info->box.min.x()); x <= cell(info->box.max.x()); ++x)
-        {
-          for (auto y = cell(info->box.min.y()); y <= cell(info->box.max.y()); ++y)
-          {
-            m_cells[key(x, y)].push_back(index);
-          }
-        }
-        m_byFloor.emplace(f, index);
-        m_floors.push_back(std::move(*info));
-      }
-    }
-  }
+  FloorGrid(const AasOverlay& overlay, const std::optional<vm::bbox2d>& region);
 
-  const std::vector<FloorInfo>& floors() const { return m_floors; }
+  const std::vector<FloorInfo>& floors() const;
+  const FloorInfo* byFloor(uint32_t f) const;
 
-  const FloorInfo* byFloor(const uint32_t f) const
-  {
-    const auto it = m_byFloor.find(f);
-    return it != m_byFloor.end() ? &m_floors[it->second] : nullptr;
-  }
-
-  /** Every floor holding the x-y point (within eps) whose plane there lies in [zlo, zhi]. */
   template <typename F>
-  void at(const vm::vec2d& p, const double zlo, const double zhi, const double eps, F&& f) const
-  {
-    const auto it = m_cells.find(key(cell(p.x()), cell(p.y())));
-    if (it == m_cells.end())
-    {
-      return;
-    }
-    for (const auto index : it->second)
-    {
-      const auto& info = m_floors[index];
-      if (
-        p.x() < info.box.min.x() - eps || p.x() > info.box.max.x() + eps
-        || p.y() < info.box.min.y() - eps || p.y() > info.box.max.y() + eps)
-      {
-        continue;
-      }
-      const auto z = info.plane.zAt(p);
-      if (z < zlo || z > zhi || !insideCcw(info.xy, p, eps))
-      {
-        continue;
-      }
-      f(info, z);
-    }
-  }
+  void at(const vm::vec2d& p, double zlo, double zhi, double eps, F&& f) const;
 
-  /** Every floor whose bounds touch the x-y box (each once). */
   template <typename F>
-  void touching(const vm::bbox2d& box, F&& f) const
-  {
-    auto seen = std::vector<uint32_t>{};
-    for (auto x = cell(box.min.x()); x <= cell(box.max.x()); ++x)
-    {
-      for (auto y = cell(box.min.y()); y <= cell(box.max.y()); ++y)
-      {
-        const auto it = m_cells.find(key(x, y));
-        if (it == m_cells.end())
-        {
-          continue;
-        }
-        for (const auto index : it->second)
-        {
-          const auto& info = m_floors[index];
-          if (
-            info.box.max.x() < box.min.x() || info.box.min.x() > box.max.x()
-            || info.box.max.y() < box.min.y() || info.box.min.y() > box.max.y())
-          {
-            continue;
-          }
-          seen.push_back(index);
-        }
-      }
-    }
-    std::sort(seen.begin(), seen.end());
-    seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
-    for (const auto index : seen)
-    {
-      f(m_floors[index]);
-    }
-  }
+  void touching(const vm::bbox2d& box, F&& f) const;
 
 private:
-  static int64_t cell(const double v) { return int64_t(std::floor(v / CellSize)); }
-  static int64_t key(const int64_t x, const int64_t y)
-  {
-    return (x << 32) ^ (y & int64_t(0xffffffff));
-  }
+  static int64_t cell(double v);
+  static int64_t key(int64_t x, int64_t y);
 
   std::vector<FloorInfo> m_floors;
   std::unordered_map<int64_t, std::vector<uint32_t>> m_cells;
   std::unordered_map<uint32_t, uint32_t> m_byFloor;
 };
+
+/** Every floor holding the x-y point (within eps) whose plane there lies in [zlo, zhi]. */
+template <typename F>
+void FloorGrid::at(const vm::vec2d& p, const double zlo, const double zhi, const double eps, F&& f) const
+{
+  const auto it = m_cells.find(key(cell(p.x()), cell(p.y())));
+  if (it == m_cells.end())
+  {
+    return;
+  }
+  for (const auto index : it->second)
+  {
+    const auto& info = m_floors[index];
+    if (
+      p.x() < info.box.min.x() - eps || p.x() > info.box.max.x() + eps
+      || p.y() < info.box.min.y() - eps || p.y() > info.box.max.y() + eps)
+    {
+      continue;
+    }
+    const auto z = info.plane.zAt(p);
+    if (z < zlo || z > zhi || !insideCcw(info.xy, p, eps))
+    {
+      continue;
+    }
+    f(info, z);
+  }
+}
+
+/** Every floor whose bounds touch the x-y box (each once). */
+template <typename F>
+void FloorGrid::touching(const vm::bbox2d& box, F&& f) const
+{
+  auto seen = std::vector<uint32_t>{};
+  for (auto x = cell(box.min.x()); x <= cell(box.max.x()); ++x)
+  {
+    for (auto y = cell(box.min.y()); y <= cell(box.max.y()); ++y)
+    {
+      const auto it = m_cells.find(key(x, y));
+      if (it == m_cells.end())
+      {
+        continue;
+      }
+      for (const auto index : it->second)
+      {
+        const auto& info = m_floors[index];
+        if (
+          info.box.max.x() < box.min.x() || info.box.min.x() > box.max.x()
+          || info.box.max.y() < box.min.y() || info.box.min.y() > box.max.y())
+        {
+          continue;
+        }
+        seen.push_back(index);
+      }
+    }
+  }
+  std::sort(seen.begin(), seen.end());
+  seen.erase(std::unique(seen.begin(), seen.end()), seen.end());
+  for (const auto index : seen)
+  {
+    f(m_floors[index]);
+  }
+}
+
+FloorGrid::FloorGrid(const AasOverlay& overlay, const std::optional<vm::bbox2d>& region)
+{
+  for (const auto& chunk : overlay.chunks)
+  {
+    if (
+      region
+      && (chunk.bounds.max.x() < region->min.x() || chunk.bounds.min.x() > region->max.x()
+          || chunk.bounds.max.y() < region->min.y()
+          || chunk.bounds.min.y() > region->max.y()))
+    {
+      continue;
+    }
+    for (const auto f : chunk.floors)
+    {
+      auto info = floorInfo(overlay, f);
+      if (!info)
+      {
+        continue;
+      }
+      if (
+        region
+        && (info->box.max.x() < region->min.x() || info->box.min.x() > region->max.x()
+            || info->box.max.y() < region->min.y()
+            || info->box.min.y() > region->max.y()))
+      {
+        continue;
+      }
+      const auto index = uint32_t(m_floors.size());
+      for (auto x = cell(info->box.min.x()); x <= cell(info->box.max.x()); ++x)
+      {
+        for (auto y = cell(info->box.min.y()); y <= cell(info->box.max.y()); ++y)
+        {
+          m_cells[key(x, y)].push_back(index);
+        }
+      }
+      m_byFloor.emplace(f, index);
+      m_floors.push_back(std::move(*info));
+    }
+  }
+}
+
+const std::vector<FloorInfo>& FloorGrid::floors() const
+{
+  return m_floors;
+}
+
+const FloorInfo* FloorGrid::byFloor(const uint32_t f) const
+{
+  const auto it = m_byFloor.find(f);
+  return it != m_byFloor.end() ? &m_floors[it->second] : nullptr;
+}
+
+int64_t FloorGrid::cell(const double v)
+{
+  return int64_t(std::floor(v / CellSize));
+}
+
+int64_t FloorGrid::key(const int64_t x, const int64_t y)
+{
+  return (x << 32) ^ (y & int64_t(0xffffffff));
+}
 
 double areaFloor(const AasOverlay& overlay, const uint32_t area)
 {
@@ -723,290 +744,319 @@ class SolidGrid
 public:
   static constexpr double CellSize = 256.0;
 
-  SolidGrid(const Map& map, const std::string& type, const vm::bbox2d& region)
-  {
-    const auto add = [&](const vm::bbox3d& bounds, std::vector<vm::plane3d> planes) {
-      if (
-        bounds.max.x() < region.min.x() || bounds.min.x() > region.max.x()
-        || bounds.max.y() < region.min.y() || bounds.min.y() > region.max.y())
-      {
-        return;
-      }
-      const auto index = uint32_t(m_solids.size());
-      m_highest = std::max(m_highest, bounds.max.z());
-      m_solids.push_back(Solid{bounds, std::move(planes)});
-      for (auto x = cell(bounds.min.x()); x <= cell(bounds.max.x()); ++x)
-      {
-        for (auto y = cell(bounds.min.y()); y <= cell(bounds.max.y()); ++y)
-        {
-          m_cells[key(x, y)].push_back(index);
-        }
-      }
-    };
-    const auto addBrush = [&](const BrushNode& node, const bool forced) {
-      const auto& brush = node.brush();
-      if (
-        !forced
-        && std::none_of(brush.faces().begin(), brush.faces().end(), [](const auto& face) {
-             return aasSolidMaterial(face);
-           }))
-      {
-        return;
-      }
-      auto planes = std::vector<vm::plane3d>{};
-      planes.reserve(brush.faceCount());
-      for (const auto& face : brush.faces())
-      {
-        planes.push_back(face.boundary());
-      }
-      add(brush.bounds(), std::move(planes));
-    };
-    map.worldNode().accept(kdl::overload(
-      [](auto&& thisLambda, const WorldNode& node) { node.visitChildren(thisLambda); },
-      [](auto&& thisLambda, const LayerNode& node) {
-        if (!node.layer().omitFromExport())
-        {
-          node.visitChildren(thisLambda);
-        }
-      },
-      [](auto&& thisLambda, const GroupNode& node) { node.visitChildren(thisLambda); },
-      [&](const EntityNode& node) {
-        const auto& entity = node.entity();
-        if (entity.classname() == AasTypeSolidClassname && listsType(entity, type))
-        {
-          for (const auto* child : node.children())
-          {
-            if (const auto* brushNode = dynamic_cast<const BrushNode*>(child))
-            {
-              addBrush(*brushNode, true);
-            }
-          }
-        }
-        // H4 review (Opus A): the map loader moves a plain func_group's primitives into worldspawn
-        // (MapFile.cpp:1982), so the compiler reads them as world brushes
-        else if (entity.classname() == "func_group")
-        {
-          for (const auto* child : node.children())
-          {
-            if (const auto* brushNode = dynamic_cast<const BrushNode*>(child))
-            {
-              addBrush(*brushNode, false);
-            }
-          }
-        }
-      },
-      [&](const BrushNode& node) { addBrush(node, false); },
-      [](const PatchNode&) {}));
-  }
+  SolidGrid(const Map& map, const std::string& type, const vm::bbox2d& region);
 
-  /**
-   * The lowest bottom of a solid above (x, y, z) on the vertical line through it (z itself
-   * when the point is inside one), or +inf.
-   */
-  double ceiling(const vm::vec2d& p, const double z) const
-  {
-    auto best = Inf;
-    visit(p, [&](const Solid& solid) {
-      if (solid.bounds.max.z() <= z)
-      {
-        return;
-      }
-      const auto [lo, hi] = span(solid, p);
-      if (lo < hi && hi > z)
-      {
-        best = std::min(best, std::max(lo, z));
-      }
-    });
-    return best;
-  }
-
-  /** The highest top of a solid at or below (x, y, z) on the vertical line, or -inf. */
-  double ground(const vm::vec2d& p, const double z) const
-  {
-    auto best = -Inf;
-    visit(p, [&](const Solid& solid) {
-      if (solid.bounds.min.z() >= z)
-      {
-        return;
-      }
-      const auto [lo, hi] = span(solid, p);
-      if (lo < hi && lo < z)
-      {
-        best = std::max(best, std::min(hi, z));
-      }
-    });
-    return best;
-  }
-
-  /** Phase 2C H4 fix 1: the highest top of the solids in the region, or -inf. */
-  double highest() const { return m_highest; }
-
-  /**
-   * Phase 2C H4 fix 1: the ground the type's box stands on with its bottom centre over the
-   * point: the highest top at or below z under the box's footprint, or -inf; the AAS floor's
-   * height there when there is one. Exact: on a crest, a cliff's corner or a wall's edge the
-   * box rests on a point that can lie anywhere under it.
-   */
-  double standGround(const vm::vec2d& p, const double z, const vm::bbox3f& box) const
-  {
-    const auto min = vm::vec2d{p.x() + double(box.min.x()), p.y() + double(box.min.y())};
-    const auto max = vm::vec2d{p.x() + double(box.max.x()), p.y() + double(box.max.y())};
-    auto polygon = std::vector<vm::vec2d>{};
-    auto clipped = std::vector<vm::vec2d>{};
-    auto best = -Inf;
-    for (auto x = cell(min.x()); x <= cell(max.x()); ++x)
-    {
-      for (auto y = cell(min.y()); y <= cell(max.y()); ++y)
-      {
-        const auto it = m_cells.find(key(x, y));
-        if (it == m_cells.end())
-        {
-          continue;
-        }
-        for (const auto index : it->second)
-        {
-          const auto& solid = m_solids[index];
-          if (
-            solid.bounds.min.z() < z && std::min(solid.bounds.max.z(), z) > best
-            && solid.bounds.max.x() >= min.x() && solid.bounds.min.x() <= max.x()
-            && solid.bounds.max.y() >= min.y() && solid.bounds.min.y() <= max.y())
-          {
-            best = std::max(best, highestTop(solid, min, max, z, polygon, clipped));
-          }
-        }
-      }
-    }
-    return best;
-  }
+  double ceiling(const vm::vec2d& p, double z) const;
+  double ground(const vm::vec2d& p, double z) const;
+  double highest() const;
+  double standGround(const vm::vec2d& p, double z, const vm::bbox3f& box) const;
 
 private:
   template <typename F>
-  void visit(const vm::vec2d& p, F&& f) const
-  {
-    const auto it = m_cells.find(key(cell(p.x()), cell(p.y())));
-    if (it == m_cells.end())
-    {
-      return;
-    }
-    for (const auto index : it->second)
-    {
-      const auto& solid = m_solids[index];
-      if (
-        p.x() >= solid.bounds.min.x() && p.x() <= solid.bounds.max.x()
-        && p.y() >= solid.bounds.min.y() && p.y() <= solid.bounds.max.y())
-      {
-        f(solid);
-      }
-    }
-  }
+  void visit(const vm::vec2d& p, F&& f) const;
 
-  /** The z range of the vertical line through p inside the convex solid. */
-  static std::pair<double, double> span(const Solid& solid, const vm::vec2d& p)
-  {
-    auto lo = -Inf;
-    auto hi = Inf;
-    for (const auto& plane : solid.planes)
-    {
-      const auto& n = plane.normal;
-      const auto rest = plane.distance - n.x() * p.x() - n.y() * p.y();
-      if (std::abs(n.z()) < 1e-9)
-      {
-        if (rest < -1e-6)
-        {
-          return {Inf, -Inf};
-        }
-        continue;
-      }
-      if (n.z() > 0.0)
-      {
-        hi = std::min(hi, rest / n.z());
-      }
-      else
-      {
-        lo = std::max(lo, rest / n.z());
-      }
-    }
-    return {lo, hi};
-  }
-
-  /**
-   * The highest point over the rectangle of the solid cut off at z, or -inf. Each of its
-   * upward faces, the cut included, is the rectangle clipped to where the face is. The two
-   * lists are the caller's, to be used again.
-   */
+  static std::pair<double, double> span(const Solid& solid, const vm::vec2d& p);
   static double highestTop(
     const Solid& solid,
     const vm::vec2d& min,
     const vm::vec2d& max,
-    const double z,
+    double z,
     std::vector<vm::vec2d>& polygon,
-    std::vector<vm::vec2d>& clipped)
-  {
-    const auto cut = vm::plane3d{z, vm::vec3d{0, 0, 1}};
-    const auto planeAt = [&](const size_t i) -> const vm::plane3d& {
-      return i < solid.planes.size() ? solid.planes[i] : cut;
-    };
-    auto best = -Inf;
-    for (size_t i = 0; i <= solid.planes.size(); ++i)
-    {
-      const auto& top = planeAt(i);
-      if (top.normal.z() < 1e-9)
-      {
-        continue;
-      }
-      // the face's height at (x, y): h + hx x + hy y
-      const auto h = top.distance / top.normal.z();
-      const auto hx = -top.normal.x() / top.normal.z();
-      const auto hy = -top.normal.y() / top.normal.z();
-      polygon.assign({min, {max.x(), min.y()}, max, {min.x(), max.y()}});
-      for (size_t j = 0; j <= solid.planes.size() && !polygon.empty(); ++j)
-      {
-        if (j == i)
-        {
-          continue;
-        }
-        // how far the face's point over q lies outside the plane
-        const auto& plane = planeAt(j);
-        const auto outside = [&](const vm::vec2d& q) {
-          const auto& n = plane.normal;
-          return n.x() * q.x() + n.y() * q.y() + n.z() * (h + hx * q.x() + hy * q.y())
-                 - plane.distance - 1e-6;
-        };
-        clipped.clear();
-        for (size_t k = 0; k < polygon.size(); ++k)
-        {
-          const auto& q0 = polygon[k];
-          const auto& q1 = polygon[(k + 1) % polygon.size()];
-          const auto d0 = outside(q0), d1 = outside(q1);
-          if (d0 <= 0.0)
-          {
-            clipped.push_back(q0);
-          }
-          if ((d0 <= 0.0) != (d1 <= 0.0))
-          {
-            clipped.push_back(q0 + (q1 - q0) * (d0 / (d0 - d1)));
-          }
-        }
-        std::swap(polygon, clipped);
-      }
-      for (const auto& q : polygon)
-      {
-        best = std::max(best, h + hx * q.x() + hy * q.y());
-      }
-    }
-    return best;
-  }
+    std::vector<vm::vec2d>& clipped);
 
-  static int64_t cell(const double v) { return int64_t(std::floor(v / CellSize)); }
-  static int64_t key(const int64_t x, const int64_t y)
-  {
-    return (x << 32) ^ (y & int64_t(0xffffffff));
-  }
+  static int64_t cell(double v);
+  static int64_t key(int64_t x, int64_t y);
 
   std::vector<Solid> m_solids;
   std::unordered_map<int64_t, std::vector<uint32_t>> m_cells;
   double m_highest = -Inf;
 };
+
+SolidGrid::SolidGrid(const Map& map, const std::string& type, const vm::bbox2d& region)
+{
+  const auto add = [&](const vm::bbox3d& bounds, std::vector<vm::plane3d> planes) {
+    if (
+      bounds.max.x() < region.min.x() || bounds.min.x() > region.max.x()
+      || bounds.max.y() < region.min.y() || bounds.min.y() > region.max.y())
+    {
+      return;
+    }
+    const auto index = uint32_t(m_solids.size());
+    m_highest = std::max(m_highest, bounds.max.z());
+    m_solids.push_back(Solid{bounds, std::move(planes)});
+    for (auto x = cell(bounds.min.x()); x <= cell(bounds.max.x()); ++x)
+    {
+      for (auto y = cell(bounds.min.y()); y <= cell(bounds.max.y()); ++y)
+      {
+        m_cells[key(x, y)].push_back(index);
+      }
+    }
+  };
+  const auto addBrush = [&](const BrushNode& node, const bool forced) {
+    const auto& brush = node.brush();
+    if (
+      !forced
+      && std::none_of(brush.faces().begin(), brush.faces().end(), [](const auto& face) {
+           return aasSolidMaterial(face);
+         }))
+    {
+      return;
+    }
+    auto planes = std::vector<vm::plane3d>{};
+    planes.reserve(brush.faceCount());
+    for (const auto& face : brush.faces())
+    {
+      planes.push_back(face.boundary());
+    }
+    add(brush.bounds(), std::move(planes));
+  };
+  map.worldNode().accept(kdl::overload(
+    [](auto&& thisLambda, const WorldNode& node) { node.visitChildren(thisLambda); },
+    [](auto&& thisLambda, const LayerNode& node) {
+      if (!node.layer().omitFromExport())
+      {
+        node.visitChildren(thisLambda);
+      }
+    },
+    [](auto&& thisLambda, const GroupNode& node) { node.visitChildren(thisLambda); },
+    [&](const EntityNode& node) {
+      const auto& entity = node.entity();
+      if (entity.classname() == AasTypeSolidClassname && listsType(entity, type))
+      {
+        for (const auto* child : node.children())
+        {
+          if (const auto* brushNode = dynamic_cast<const BrushNode*>(child))
+          {
+            addBrush(*brushNode, true);
+          }
+        }
+      }
+      // H4 review (Opus A): the map loader moves a plain func_group's primitives into worldspawn
+      // (MapFile.cpp:1982), so the compiler reads them as world brushes
+      else if (entity.classname() == "func_group")
+      {
+        for (const auto* child : node.children())
+        {
+          if (const auto* brushNode = dynamic_cast<const BrushNode*>(child))
+          {
+            addBrush(*brushNode, false);
+          }
+        }
+      }
+    },
+    [&](const BrushNode& node) { addBrush(node, false); },
+    [](const PatchNode&) {}));
+}
+
+template <typename F>
+void SolidGrid::visit(const vm::vec2d& p, F&& f) const
+{
+  const auto it = m_cells.find(key(cell(p.x()), cell(p.y())));
+  if (it == m_cells.end())
+  {
+    return;
+  }
+  for (const auto index : it->second)
+  {
+    const auto& solid = m_solids[index];
+    if (
+      p.x() >= solid.bounds.min.x() && p.x() <= solid.bounds.max.x()
+      && p.y() >= solid.bounds.min.y() && p.y() <= solid.bounds.max.y())
+    {
+      f(solid);
+    }
+  }
+}
+
+/**
+ * The lowest bottom of a solid above (x, y, z) on the vertical line through it (z itself
+ * when the point is inside one), or +inf.
+ */
+double SolidGrid::ceiling(const vm::vec2d& p, const double z) const
+{
+  auto best = Inf;
+  visit(p, [&](const Solid& solid) {
+    if (solid.bounds.max.z() <= z)
+    {
+      return;
+    }
+    const auto [lo, hi] = span(solid, p);
+    if (lo < hi && hi > z)
+    {
+      best = std::min(best, std::max(lo, z));
+    }
+  });
+  return best;
+}
+
+/** The highest top of a solid at or below (x, y, z) on the vertical line, or -inf. */
+double SolidGrid::ground(const vm::vec2d& p, const double z) const
+{
+  auto best = -Inf;
+  visit(p, [&](const Solid& solid) {
+    if (solid.bounds.min.z() >= z)
+    {
+      return;
+    }
+    const auto [lo, hi] = span(solid, p);
+    if (lo < hi && lo < z)
+    {
+      best = std::max(best, std::min(hi, z));
+    }
+  });
+  return best;
+}
+
+/** Phase 2C H4 fix 1: the highest top of the solids in the region, or -inf. */
+double SolidGrid::highest() const
+{
+  return m_highest;
+}
+
+/**
+ * Phase 2C H4 fix 1: the ground the type's box stands on with its bottom centre over the
+ * point: the highest top at or below z under the box's footprint, or -inf; the AAS floor's
+ * height there when there is one. Exact: on a crest, a cliff's corner or a wall's edge the
+ * box rests on a point that can lie anywhere under it.
+ */
+double SolidGrid::standGround(const vm::vec2d& p, const double z, const vm::bbox3f& box) const
+{
+  const auto min = vm::vec2d{p.x() + double(box.min.x()), p.y() + double(box.min.y())};
+  const auto max = vm::vec2d{p.x() + double(box.max.x()), p.y() + double(box.max.y())};
+  auto polygon = std::vector<vm::vec2d>{};
+  auto clipped = std::vector<vm::vec2d>{};
+  auto best = -Inf;
+  for (auto x = cell(min.x()); x <= cell(max.x()); ++x)
+  {
+    for (auto y = cell(min.y()); y <= cell(max.y()); ++y)
+    {
+      const auto it = m_cells.find(key(x, y));
+      if (it == m_cells.end())
+      {
+        continue;
+      }
+      for (const auto index : it->second)
+      {
+        const auto& solid = m_solids[index];
+        if (
+          solid.bounds.min.z() < z && std::min(solid.bounds.max.z(), z) > best
+          && solid.bounds.max.x() >= min.x() && solid.bounds.min.x() <= max.x()
+          && solid.bounds.max.y() >= min.y() && solid.bounds.min.y() <= max.y())
+        {
+          best = std::max(best, highestTop(solid, min, max, z, polygon, clipped));
+        }
+      }
+    }
+  }
+  return best;
+}
+
+/** The z range of the vertical line through p inside the convex solid. */
+std::pair<double, double> SolidGrid::span(const Solid& solid, const vm::vec2d& p)
+{
+  auto lo = -Inf;
+  auto hi = Inf;
+  for (const auto& plane : solid.planes)
+  {
+    const auto& n = plane.normal;
+    const auto rest = plane.distance - n.x() * p.x() - n.y() * p.y();
+    if (std::abs(n.z()) < 1e-9)
+    {
+      if (rest < -1e-6)
+      {
+        return {Inf, -Inf};
+      }
+      continue;
+    }
+    if (n.z() > 0.0)
+    {
+      hi = std::min(hi, rest / n.z());
+    }
+    else
+    {
+      lo = std::max(lo, rest / n.z());
+    }
+  }
+  return {lo, hi};
+}
+
+/**
+ * The highest point over the rectangle of the solid cut off at z, or -inf. Each of its
+ * upward faces, the cut included, is the rectangle clipped to where the face is. The two
+ * lists are the caller's, to be used again.
+ */
+double SolidGrid::highestTop(
+  const Solid& solid,
+  const vm::vec2d& min,
+  const vm::vec2d& max,
+  const double z,
+  std::vector<vm::vec2d>& polygon,
+  std::vector<vm::vec2d>& clipped)
+{
+  const auto cut = vm::plane3d{z, vm::vec3d{0, 0, 1}};
+  const auto planeAt = [&](const size_t i) -> const vm::plane3d& {
+    return i < solid.planes.size() ? solid.planes[i] : cut;
+  };
+  auto best = -Inf;
+  for (size_t i = 0; i <= solid.planes.size(); ++i)
+  {
+    const auto& top = planeAt(i);
+    if (top.normal.z() < 1e-9)
+    {
+      continue;
+    }
+    // the face's height at (x, y): h + hx x + hy y
+    const auto h = top.distance / top.normal.z();
+    const auto hx = -top.normal.x() / top.normal.z();
+    const auto hy = -top.normal.y() / top.normal.z();
+    polygon.assign({min, {max.x(), min.y()}, max, {min.x(), max.y()}});
+    for (size_t j = 0; j <= solid.planes.size() && !polygon.empty(); ++j)
+    {
+      if (j == i)
+      {
+        continue;
+      }
+      // how far the face's point over q lies outside the plane
+      const auto& plane = planeAt(j);
+      const auto outside = [&](const vm::vec2d& q) {
+        const auto& n = plane.normal;
+        return n.x() * q.x() + n.y() * q.y() + n.z() * (h + hx * q.x() + hy * q.y())
+               - plane.distance - 1e-6;
+      };
+      clipped.clear();
+      for (size_t k = 0; k < polygon.size(); ++k)
+      {
+        const auto& q0 = polygon[k];
+        const auto& q1 = polygon[(k + 1) % polygon.size()];
+        const auto d0 = outside(q0), d1 = outside(q1);
+        if (d0 <= 0.0)
+        {
+          clipped.push_back(q0);
+        }
+        if ((d0 <= 0.0) != (d1 <= 0.0))
+        {
+          clipped.push_back(q0 + (q1 - q0) * (d0 / (d0 - d1)));
+        }
+      }
+      std::swap(polygon, clipped);
+    }
+    for (const auto& q : polygon)
+    {
+      best = std::max(best, h + hx * q.x() + hy * q.y());
+    }
+  }
+  return best;
+}
+
+int64_t SolidGrid::cell(const double v)
+{
+  return int64_t(std::floor(v / CellSize));
+}
+
+int64_t SolidGrid::key(const int64_t x, const int64_t y)
+{
+  return (x << 32) ^ (y & int64_t(0xffffffff));
+}
 
 // ---- planning helpers --------------------------------------------------------------------
 
