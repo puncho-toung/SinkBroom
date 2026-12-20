@@ -135,9 +135,12 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapViewToolBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MapWindowManager.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerFilters.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerIO.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWindow.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerWidget.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerWidget_local.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialCollectionEditor.cpp
