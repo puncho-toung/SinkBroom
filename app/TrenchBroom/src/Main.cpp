@@ -18,16 +18,22 @@
  */
 
 #include <QApplication>
+#include <QColor>
 #include <QCommandLineParser>
 #include <QEvent>
 #include <QFile>
 #include <QMenuBar>
 #include <QMessageBox>
+#include <QPainter>
 #include <QPalette>
+#include <QPen>
+#include <QPointF>
 #include <QProxyStyle>
+#include <QRectF>
 #include <QSettings>
 #include <QString>
 #include <QStyleHints>
+#include <QStyleOption>
 #include <QSurfaceFormat>
 #include <QtGlobal>
 
@@ -45,6 +51,9 @@
 #include "ui/QPreferenceStore.h"
 #include "ui/RecentDocuments.h"
 #include "ui/SystemPaths.h"
+
+#include <algorithm>
+#include <cmath>
 
 using namespace tb;
 using namespace tb::ui;
@@ -116,6 +125,30 @@ QPalette darkPalette()
   return palette;
 }
 
+QColor blendColors(const QColor& a, const QColor& b, const double t)
+{
+  const auto clamped = std::clamp(t, 0.0, 1.0);
+  const auto inv = 1.0 - clamped;
+  return QColor{
+    static_cast<int>(std::lround(a.red() * inv + b.red() * clamped)),
+    static_cast<int>(std::lround(a.green() * inv + b.green() * clamped)),
+    static_cast<int>(std::lround(a.blue() * inv + b.blue() * clamped)),
+    static_cast<int>(std::lround(a.alpha() * inv + b.alpha() * clamped)),
+  };
+}
+
+QColor toolbarDividerColor(const QPalette& palette)
+{
+  const auto window = palette.color(QPalette::Window);
+  const auto mid = palette.color(QPalette::Mid);
+  if (std::abs(mid.lightness() - window.lightness()) >= 35)
+  {
+    return blendColors(window, mid, 0.82);
+  }
+  const auto text = palette.color(QPalette::WindowText);
+  return blendColors(window, text, 0.38);
+}
+
 void loadStyle(QApplication& app)
 {
   // We can't use auto mnemonics in TrenchBroom. e.g. by default with Qt, Alt+D opens
@@ -150,6 +183,55 @@ void loadStyle(QApplication& app)
       return hint == QStyle::SH_MenuBar_AltKeyNavigation
                ? 0
                : QProxyStyle::styleHint(hint, option, widget, returnData);
+    }
+
+    int pixelMetric(
+      const PixelMetric metric,
+      const QStyleOption* option = nullptr,
+      const QWidget* widget = nullptr) const override
+    {
+      if (metric == QStyle::PM_ToolBarSeparatorExtent)
+      {
+        return 12;
+      }
+      return QProxyStyle::pixelMetric(metric, option, widget);
+    }
+
+    void drawPrimitive(
+      const PrimitiveElement element,
+      const QStyleOption* option,
+      QPainter* painter,
+      const QWidget* widget = nullptr) const override
+    {
+      if (element == QStyle::PE_IndicatorToolBarSeparator && option && painter)
+      {
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing, true);
+        auto pen = QPen{toolbarDividerColor(option->palette), 2.0};
+        pen.setCapStyle(Qt::RoundCap);
+        painter->setPen(pen);
+
+        const auto rect = QRectF{option->rect};
+        if (option->state & QStyle::State_Horizontal)
+        {
+          const auto x = rect.center().x();
+          const auto inset = std::min(5.0, rect.height() * 0.25);
+          painter->drawLine(
+            QPointF{x, rect.top() + inset}, QPointF{x, rect.bottom() - inset});
+        }
+        else
+        {
+          const auto y = rect.center().y();
+          const auto inset = std::min(5.0, rect.width() * 0.25);
+          painter->drawLine(
+            QPointF{rect.left() + inset, y}, QPointF{rect.right() - inset, y});
+        }
+
+        painter->restore();
+        return;
+      }
+
+      QProxyStyle::drawPrimitive(element, option, painter, widget);
     }
   };
 

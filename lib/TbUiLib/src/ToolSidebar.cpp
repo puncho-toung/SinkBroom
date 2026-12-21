@@ -21,6 +21,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QColor>
 #include <QContextMenuEvent>
 #include <QDrag>
 #include <QDragEnterEvent>
@@ -57,7 +58,9 @@
 #include <cmath>
 #include <cstdlib>
 #include <limits>
+#include <optional>
 #include <utility>
+#include <vector>
 
 namespace tb::ui
 {
@@ -67,6 +70,18 @@ namespace
 constexpr auto ToolSidebarDragMimeType = "application/x-trenchbroom-toolsidebar-entry";
 constexpr int IslandGapHeight = 10;
 constexpr int BottomDropMarginMinHeight = 12;
+
+QColor blendColors(const QColor& a, const QColor& b, const double t)
+{
+  const auto clamped = std::clamp(t, 0.0, 1.0);
+  const auto inv = 1.0 - clamped;
+  return QColor{
+    static_cast<int>(std::lround(a.red() * inv + b.red() * clamped)),
+    static_cast<int>(std::lround(a.green() * inv + b.green() * clamped)),
+    static_cast<int>(std::lround(a.blue() * inv + b.blue() * clamped)),
+    static_cast<int>(std::lround(a.alpha() * inv + b.alpha() * clamped)),
+  };
+}
 
 QString entryKey(const QAction& action)
 {
@@ -439,19 +454,32 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
   painter.setRenderHint(QPainter::Antialiasing, true);
 
   const auto windowColor = palette().color(QPalette::Window);
+  const auto windowText = palette().color(QPalette::WindowText);
+  const auto midColor = palette().color(QPalette::Mid);
   const bool isDark = windowColor.lightness() < 128;
+  const bool hasContrastingMid =
+    std::abs(midColor.lightness() - windowColor.lightness()) >= 35;
 
-  auto fillColor = isDark ? windowColor.lighter(132) : windowColor.darker(106);
-  fillColor.setAlpha(isDark ? 155 : 140);
+  auto fillColor =
+    isDark ? blendColors(windowColor, windowText, 0.06) : windowColor.darker(106);
+  fillColor.setAlpha(isDark ? 200 : 140);
 
-  auto borderColor = palette().color(QPalette::Mid);
-  borderColor.setAlpha(isDark ? 120 : 145);
+  auto borderColor =
+    hasContrastingMid ? midColor : blendColors(windowColor, windowText, 0.26);
+  borderColor.setAlpha(hasContrastingMid ? 200 : (isDark ? 195 : 165));
+
+  const auto dividerColor = hasContrastingMid
+                              ? blendColors(windowColor, midColor, 0.85)
+                              : blendColors(windowColor, windowText, 0.38);
 
   const int pillWidth = std::max(0, width() - 4);
   if (pillWidth > 2)
   {
     painter.setBrush(fillColor);
     painter.setPen(QPen{borderColor, 1.0});
+
+    auto prevIslandBottom = std::optional<int>{};
+    auto dividerYs = std::vector<qreal>{};
 
     for (const auto& island : m_layout.islands)
     {
@@ -478,6 +506,11 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
         const int rectHeight = std::max(0, bottom - top + 1);
         if (rectHeight > 2)
         {
+          if (prevIslandBottom && top > *prevIslandBottom + 1)
+          {
+            dividerYs.push_back(static_cast<qreal>(*prevIslandBottom + top) * 0.5);
+          }
+
           const auto pillRect = QRectF{
             2.5,
             static_cast<qreal>(top) + 0.5,
@@ -485,7 +518,22 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
             static_cast<qreal>(rectHeight) - 1.0,
           };
           painter.drawRoundedRect(pillRect, 6.0, 6.0);
+          prevIslandBottom = bottom;
         }
+      }
+    }
+
+    if (!dividerYs.empty() && width() > 12)
+    {
+      auto dividerPen = QPen{dividerColor, 2.0};
+      dividerPen.setCapStyle(Qt::RoundCap);
+      painter.setPen(dividerPen);
+      painter.setBrush(Qt::NoBrush);
+      const qreal x1 = 6.0;
+      const qreal x2 = static_cast<qreal>(width()) - 6.0;
+      for (const qreal y : dividerYs)
+      {
+        painter.drawLine(QPointF{x1, y}, QPointF{x2, y});
       }
     }
   }
