@@ -50,7 +50,7 @@ std::optional<std::tuple<std::string, mdl::MapFormat>> GameDialog::showNewDocume
   auto dialog = GameDialog{
     appController,
     "Select Game",
-    R"(Select a game from the list on the right, then click OK. Once the new document is created, you can set up mod directories, entity definitions and materials by going to the map inspector, the entity inspector and the face inspector, respectively.)",
+    R"(Select a game from the list on the right, then click OK. Once the new document is created, you can set up mod directories, entity definitions and materials by going to the map inspector, the Entity Palette and the Material Palette, respectively.)",
     GameDialog::DialogType::New,
     parent};
 

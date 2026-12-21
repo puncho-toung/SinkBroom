@@ -1006,7 +1006,7 @@ TEST_CASE("RadialMenuConfig")
     CHECK(hoverAfterMove >= 0);
   }
 
-  SECTION("renders cleanly under Black & Gold palette")
+  SECTION("adapts painted wheel palette between System light and Black & Gold themes")
   {
     CHECK(Preferences::BlackGoldTheme == "Black & Gold");
 
@@ -1015,34 +1015,48 @@ TEST_CASE("RadialMenuConfig")
     auto widget =
       RadialMenuWidget{makeSevenTestSectors(directCount, disabledCount), nullptr};
 
-    auto palette = QPalette{QColor{0x30, 0x1C, 0x1D}};
-    palette.setColor(QPalette::Window, QColor{0x26, 0x15, 0x16});
-    palette.setColor(QPalette::Base, QColor{0x1B, 0x0F, 0x10});
-    palette.setColor(QPalette::Mid, QColor{0x7E, 0x64, 0x38});
-    palette.setColor(QPalette::Highlight, QColor{0x8A, 0x66, 0x2A});
-    palette.setColor(QPalette::Accent, QColor{0xC4, 0x9E, 0x52});
-    palette.setColor(QPalette::WindowText, QColor{0xFF, 0xFF, 0xFF});
-    palette.setColor(QPalette::Text, QColor{0xFF, 0xFF, 0xFF});
-    palette.setColor(QPalette::ButtonText, QColor{0xFF, 0xFF, 0xFF});
-    palette.setColor(QPalette::Disabled, QPalette::Text, QColor{0x84, 0x76, 0x72});
+    const auto sampleSectorPixel = [&](const QPalette& palette) {
+      widget.setPalette(palette);
+      auto image = QImage{widget.size(), QImage::Format_ARGB32_Premultiplied};
+      image.fill(Qt::transparent);
+      widget.render(&image);
 
-    widget.setPalette(palette);
-    auto image = QImage{widget.size(), QImage::Format_ARGB32_Premultiplied};
-    image.fill(Qt::transparent);
-    widget.render(&image);
+      // Sample midpoint of sector 0 (12 o'clock, clear of center text)
+      const auto c = widget.wheelCenter();
+      const double sampleR = RadialMenuWidget::InnerRadius + 14.0;
+      const auto pt =
+        QPoint{static_cast<int>(std::lround(c.x())), static_cast<int>(std::lround(c.y() - sampleR))};
+      return image.pixelColor(pt);
+    };
 
-    int nonTransparentPixels = 0;
-    for (int y = 0; y < image.height(); ++y)
-    {
-      for (int x = 0; x < image.width(); ++x)
-      {
-        if (qAlpha(image.pixel(x, y)) > 0)
-        {
-          ++nonTransparentPixels;
-        }
-      }
-    }
-    CHECK(nonTransparentPixels > 0);
+    // Black & Gold dark crimson-black palette
+    auto bgPalette = QPalette{QColor{0x30, 0x1C, 0x1D}};
+    bgPalette.setColor(QPalette::Window, QColor{0x26, 0x15, 0x16});
+    bgPalette.setColor(QPalette::Base, QColor{0x1B, 0x0F, 0x10});
+    bgPalette.setColor(QPalette::Mid, QColor{0x7E, 0x64, 0x38});
+    bgPalette.setColor(QPalette::Highlight, QColor{0x8A, 0x66, 0x2A});
+    bgPalette.setColor(QPalette::Accent, QColor{0xC4, 0x9E, 0x52});
+    bgPalette.setColor(QPalette::WindowText, QColor{0xFF, 0xFF, 0xFF});
+    bgPalette.setColor(QPalette::Text, QColor{0xFF, 0xFF, 0xFF});
+    bgPalette.setColor(QPalette::ButtonText, QColor{0xFF, 0xFF, 0xFF});
+    bgPalette.setColor(QPalette::HighlightedText, QColor{0xFF, 0xFF, 0xFF});
+    bgPalette.setColor(QPalette::Disabled, QPalette::WindowText, QColor{0x84, 0x76, 0x72});
+
+    const auto bgColor = sampleSectorPixel(bgPalette);
+    CHECK(bgColor.alpha() > 180);
+    CHECK(bgColor.red() > bgColor.green());
+    CHECK(bgColor.red() > bgColor.blue());
+
+    // System light palette -> cool dark-slate overlay
+    auto lightPalette = QPalette{QColor{240, 240, 240}};
+    lightPalette.setColor(QPalette::Window, QColor{240, 240, 240});
+    lightPalette.setColor(QPalette::WindowText, QColor{20, 20, 20});
+    lightPalette.setColor(QPalette::Highlight, QColor{255, 185, 0}); // low-contrast yellow accent
+    lightPalette.setColor(QPalette::HighlightedText, QColor{255, 255, 255});
+
+    const auto lightColor = sampleSectorPixel(lightPalette);
+    CHECK(lightColor.alpha() > 180);
+    CHECK(lightColor.blue() > lightColor.red());
   }
 }
 

@@ -508,7 +508,7 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
         {
           if (prevIslandBottom && top > *prevIslandBottom + 1)
           {
-            dividerYs.push_back(static_cast<qreal>(*prevIslandBottom + top) * 0.5);
+            dividerYs.push_back(static_cast<qreal>(*prevIslandBottom + top + 1) * 0.5);
           }
 
           const auto pillRect = QRectF{

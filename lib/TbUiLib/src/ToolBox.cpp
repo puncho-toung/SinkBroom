@@ -192,18 +192,18 @@ void ToolBox::endMouseDrag(const InputState& inputState)
 {
   contract_pre(enabled() && dragging());
 
-  auto tracker = std::move(m_gestureTracker);
+  const auto tracker = std::move(m_gestureTracker);
+  const auto notifyDragEnded = kdl::invoke_later{[&]() { dragDidEndNotifier(); }};
   tracker->end(inputState);
-  dragDidEndNotifier();
 }
 
 void ToolBox::cancelMouseDrag()
 {
   contract_pre(dragging());
 
-  auto tracker = std::move(m_gestureTracker);
+  const auto tracker = std::move(m_gestureTracker);
+  const auto notifyDragEnded = kdl::invoke_later{[&]() { dragDidEndNotifier(); }};
   tracker->cancel();
-  dragDidEndNotifier();
 }
 
 void ToolBox::mouseScroll(ToolChain& chain, const InputState& inputState)
@@ -265,10 +265,10 @@ void ToolBox::endGesture(const InputState& inputState)
 {
   contract_pre(enabled());
 
-  if (auto tracker = std::move(m_gestureTracker))
+  if (const auto tracker = std::move(m_gestureTracker))
   {
+    const auto notifyDragEnded = kdl::invoke_later{[&]() { dragDidEndNotifier(); }};
     tracker->end(inputState);
-    dragDidEndNotifier();
   }
 }
 

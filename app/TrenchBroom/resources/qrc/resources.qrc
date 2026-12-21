@@ -1,5 +1,7 @@
 <!DOCTYPE RCC><RCC version="1.0">
 <qresource>
     <file>opengl_buglist.json</file>
+    <file>checkbox_tick.svg</file>
+    <file>checkbox_dash.svg</file>
 </qresource>
 </RCC>

@@ -110,6 +110,23 @@ QColor blendColor(const QColor& a, const QColor& b, const double t)
     lerpChannel(a.alpha(), b.alpha())};
 }
 
+double relativeLuminance(const QColor& color)
+{
+  const auto linearize = [](const double channel) {
+    return channel <= 0.03928 ? channel / 12.92
+                              : std::pow((channel + 0.055) / 1.055, 2.4);
+  };
+  return 0.2126 * linearize(color.redF()) + 0.7152 * linearize(color.greenF())
+         + 0.0722 * linearize(color.blueF());
+}
+
+double wcagContrastRatio(const QColor& a, const QColor& b)
+{
+  const double l1 = relativeLuminance(a);
+  const double l2 = relativeLuminance(b);
+  return (std::max(l1, l2) + 0.05) / (std::min(l1, l2) + 0.05);
+}
+
 RadialMenuColors radialMenuColors(const QPalette& pal)
 {
   const QColor window = pal.color(QPalette::Active, QPalette::Window);
@@ -140,10 +157,28 @@ RadialMenuColors radialMenuColors(const QPalette& pal)
 
     const QColor rawHighlightedText =
       pal.color(QPalette::Active, QPalette::HighlightedText);
-    highlightedText =
-      (rawHighlightedText.isValid() && rawHighlightedText.lightness() >= 180)
-        ? rawHighlightedText
-        : QColor{255, 255, 255};
+    const QColor candidateText =
+      rawHighlightedText.isValid() ? rawHighlightedText : QColor{255, 255, 255};
+
+    if (
+      palHighlight.isValid() && palHighlight.lightness() > 25
+      && wcagContrastRatio(palHighlight, candidateText) >= 4.0)
+    {
+      highlight = palHighlight;
+      highlightedText = candidateText;
+    }
+    else if (
+      palHighlight.isValid() && palHighlight.lightness() > 25
+      && wcagContrastRatio(palHighlight, QColor{255, 255, 255}) >= 4.0)
+    {
+      highlight = palHighlight;
+      highlightedText = QColor{255, 255, 255};
+    }
+    else
+    {
+      highlight = QColor{56, 124, 236};
+      highlightedText = QColor{255, 255, 255};
+    }
 
     const QColor rawDisabled = pal.color(QPalette::Disabled, QPalette::WindowText);
     disabledText = (rawDisabled.isValid() && rawDisabled != text)
@@ -154,12 +189,6 @@ RadialMenuColors radialMenuColors(const QPalette& pal)
     const bool hasContrastingMid =
       mid.isValid() && mid.lightness() > surface.lightness() + 25;
     borderBase = hasContrastingMid ? mid : blendColor(surface, text, 0.36);
-
-    highlight =
-      (palHighlight.isValid() && palHighlight.lightness() > 25
-       && palHighlight.lightness() < 200)
-        ? palHighlight
-        : QColor{56, 124, 236};
 
     const bool hasDistinctAccent =
       palAccent.isValid() && palAccent != highlight
@@ -178,8 +207,8 @@ RadialMenuColors radialMenuColors(const QPalette& pal)
     disabledText = QColor{150, 158, 170, 135};
 
     highlight =
-      (palHighlight.isValid() && palHighlight.lightness() >= 40
-       && palHighlight.lightness() <= 170)
+      (palHighlight.isValid()
+       && wcagContrastRatio(palHighlight, highlightedText) >= 4.0)
         ? palHighlight
         : QColor{56, 124, 236};
     accentBase =

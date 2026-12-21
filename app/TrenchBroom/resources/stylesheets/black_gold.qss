@@ -38,6 +38,14 @@ QPushButton:checked:hover {
   border-color: #C49E52;
 }
 
+QPushButton:default {
+  border-color: #C49E52;
+}
+
+QDialogButtonBox QPushButton {
+  min-width: 72px;
+}
+
 QPushButton:focus {
   border-color: #C49E52;
 }
@@ -63,13 +71,19 @@ QPushButton:flat:pressed {
   border-color: #7E6438;
 }
 
-/* Flat/unbordered tool buttons stay clean at rest and reveal a subtle gold outline on hover */
+/* Non-autoRaise tool buttons keep crisp chrome; autoRaise & toolbar buttons stay flat at rest */
 QToolButton {
-  background-color: transparent;
+  background-color: #301C1D;
   color: #FFFFFF;
-  border: 1px solid transparent;
+  border: 1px solid #7E6438;
   border-radius: 3px;
   padding: 2px;
+}
+
+QToolButton[autoRaise="true"],
+QToolBar QToolButton {
+  background-color: transparent;
+  border-color: transparent;
 }
 
 QToolBar QToolButton {
@@ -78,6 +92,11 @@ QToolBar QToolButton {
 
 QToolButton:hover {
   background-color: #3C2425;
+  border-color: #C49E52;
+}
+
+QToolButton[autoRaise="true"]:hover,
+QToolBar QToolButton:hover {
   border-color: #5A4628;
 }
 
@@ -98,9 +117,21 @@ QToolButton:checked:hover {
 }
 
 QToolButton:disabled {
-  background-color: transparent;
+  background-color: #221415;
   color: #847672;
+  border-color: #4A3A24;
+}
+
+QToolButton[autoRaise="true"]:disabled,
+QToolBar QToolButton:disabled {
+  background-color: transparent;
   border-color: transparent;
+}
+
+QToolButton:checked:disabled {
+  background-color: #3A2B18;
+  color: #847672;
+  border-color: #6E5632;
 }
 
 QToolButton#toolButton_withBorder {
@@ -178,8 +209,6 @@ tb--ui--BitmapButton::menu-indicator {
 /* --- Inputs & Text Editors ---------------------------------------------- */
 
 QLineEdit,
-QSpinBox,
-QDoubleSpinBox,
 QComboBox {
   background-color: #1B0F10;
   color: #FFFFFF;
@@ -188,6 +217,17 @@ QComboBox {
   border: 1px solid #6E5632;
   border-radius: 3px;
   padding: 2px 4px;
+}
+
+QSpinBox,
+QDoubleSpinBox {
+  background-color: #1B0F10;
+  color: #FFFFFF;
+  selection-background-color: #8A662A;
+  selection-color: #FFFFFF;
+  border: 1px solid #6E5632;
+  border-radius: 3px;
+  padding: 0px 4px;
 }
 
 QPlainTextEdit,
@@ -229,9 +269,10 @@ QTextEdit:disabled {
   border-color: #4A3A24;
 }
 
-QComboBox::drop-down {
-  border-left: 1px solid #5A4628;
-  width: 18px;
+QLineEdit:no-frame {
+  border: none;
+  border-radius: 0px;
+  padding: 0px;
 }
 
 QComboBox QAbstractItemView {
@@ -366,15 +407,11 @@ QToolTip {
 
 /* --- Dock Titles, Group Boxes & Headers --------------------------------- */
 
-QDockWidget {
-  color: #FFFFFF;
-}
-
 QDockWidget::title {
   background-color: #2C191A;
   color: #FFFFFF;
   border-bottom: 1px solid #7E6438;
-  padding: 4px 6px;
+  padding: 4px 6px 3px 6px;
   text-align: left;
 }
 
@@ -408,7 +445,7 @@ QHeaderView::section {
   border: none;
   border-right: 1px solid #5A4628;
   border-bottom: 1px solid #7E6438;
-  padding: 3px 6px;
+  padding: 0px 6px;
 }
 
 QHeaderView::section:hover {
@@ -418,6 +455,10 @@ QHeaderView::section:hover {
 QHeaderView::section:checked {
   background-color: #3C2425;
   border-bottom: 1px solid #C49E52;
+}
+
+QHeaderView::section:disabled {
+  color: #847672;
 }
 
 /* --- Item Views (keep base.qss border: none intact) --------------------- */
@@ -431,6 +472,12 @@ QTableView {
   selection-background-color: #8A662A;
   selection-color: #FFFFFF;
   outline: none;
+}
+
+QTreeView:disabled,
+QListView:disabled,
+QTableView:disabled {
+  color: #847672;
 }
 
 QTreeView::item:selected,
@@ -530,7 +577,10 @@ QRadioButton:disabled {
   color: #847672;
 }
 
-QCheckBox::indicator {
+QCheckBox::indicator,
+QTreeView::indicator,
+QListView::indicator,
+QTableView::indicator {
   width: 14px;
   height: 14px;
   background-color: #1B0F10;
@@ -538,32 +588,59 @@ QCheckBox::indicator {
   border-radius: 2px;
 }
 
-QCheckBox::indicator:hover {
+QCheckBox::indicator:hover,
+QTreeView::indicator:hover,
+QListView::indicator:hover,
+QTableView::indicator:hover {
   border-color: #C49E52;
 }
 
-QCheckBox::indicator:checked {
+QCheckBox::indicator:checked,
+QTreeView::indicator:checked,
+QListView::indicator:checked,
+QTableView::indicator:checked {
   background-color: qlineargradient(
     x1: 0, y1: 0, x2: 0, y2: 1,
     stop: 0 #C49E52,
     stop: 1 #8A662A
   );
   border: 1px solid #C49E52;
+  image: url(:/checkbox_tick.svg);
 }
 
-QCheckBox::indicator:indeterminate {
+QCheckBox::indicator:indeterminate,
+QTreeView::indicator:indeterminate,
+QListView::indicator:indeterminate,
+QTableView::indicator:indeterminate {
   background-color: #6C5024;
   border: 1px solid #C49E52;
+  image: url(:/checkbox_dash.svg);
 }
 
-QCheckBox::indicator:disabled {
+QCheckBox::indicator:disabled,
+QTreeView::indicator:disabled,
+QListView::indicator:disabled,
+QTableView::indicator:disabled {
   background-color: #1A0F10;
   border-color: #4A3A24;
 }
 
-QCheckBox::indicator:checked:disabled {
+QCheckBox::indicator:checked:disabled,
+QTreeView::indicator:checked:disabled,
+QListView::indicator:checked:disabled,
+QTableView::indicator:checked:disabled {
   background-color: #4A3A24;
-  border-color: #4A3A24;
+  border-color: #6E5632;
+  image: url(:/checkbox_tick.svg);
+}
+
+QCheckBox::indicator:indeterminate:disabled,
+QTreeView::indicator:indeterminate:disabled,
+QListView::indicator:indeterminate:disabled,
+QTableView::indicator:indeterminate:disabled {
+  background-color: #3E301E;
+  border-color: #6E5632;
+  image: url(:/checkbox_dash.svg);
 }
 
 QRadioButton::indicator {
@@ -571,7 +648,7 @@ QRadioButton::indicator {
   height: 14px;
   background-color: #1B0F10;
   border: 1px solid #7E6438;
-  border-radius: 7px;
+  border-radius: 8px;
 }
 
 QRadioButton::indicator:hover {
@@ -599,7 +676,7 @@ QRadioButton::indicator:checked:disabled {
   border-color: #4A3A24;
 }
 
-/* --- Supporting Chrome (Sliders, Splitters, Status & Progress) ---------- */
+/* --- Supporting Chrome (Splitters, Status & Progress) ------------------- */
 
 QSplitter::handle {
   background-color: #4A3A24;
@@ -617,32 +694,6 @@ QStatusBar {
 
 QStatusBar::item {
   border: none;
-}
-
-QSlider::groove:horizontal {
-  height: 4px;
-  background: #1B0F10;
-  border: 1px solid #5A4628;
-  border-radius: 2px;
-}
-
-QSlider::sub-page:horizontal {
-  background: #8A662A;
-  border-radius: 2px;
-}
-
-QSlider::handle:horizontal {
-  width: 12px;
-  height: 12px;
-  margin: -5px 0px;
-  background: #C49E52;
-  border: 1px solid #7E6438;
-  border-radius: 6px;
-}
-
-QSlider::handle:horizontal:hover {
-  background: #D8B468;
-  border-color: #FFFFFF;
 }
 
 QProgressBar {

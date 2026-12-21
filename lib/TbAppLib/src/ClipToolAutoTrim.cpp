@@ -58,8 +58,6 @@
 
 namespace tb::ui
 {
-using namespace clip_tool_detail;
-
 namespace
 {
 

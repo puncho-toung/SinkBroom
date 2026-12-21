@@ -19,13 +19,34 @@
 
 #include "ui/Splitter.h"
 
+#include <QColor>
 #include <QDebug>
 #include <QPaintEvent>
 #include <QPainter>
 #include <QtSystemDetection>
 
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
 namespace tb::ui
 {
+namespace
+{
+
+QColor blendColors(const QColor& a, const QColor& b, const double t)
+{
+  const auto clamped = std::clamp(t, 0.0, 1.0);
+  const auto inv = 1.0 - clamped;
+  return QColor{
+    static_cast<int>(std::lround(a.red() * inv + b.red() * clamped)),
+    static_cast<int>(std::lround(a.green() * inv + b.green() * clamped)),
+    static_cast<int>(std::lround(a.blue() * inv + b.blue() * clamped)),
+    static_cast<int>(std::lround(a.alpha() * inv + b.alpha() * clamped)),
+  };
+}
+
+} // namespace
 
 SplitterHandle::SplitterHandle(
   const Qt::Orientation orientation, const DrawKnob drawKnob, QSplitter* parent)
@@ -43,16 +64,25 @@ void SplitterHandle::paintEvent(QPaintEvent* event)
 {
   const auto rect = event->rect();
 
+  const auto windowColor = palette().color(QPalette::Window);
+  const auto midColor = palette().color(QPalette::Mid);
+  const auto midlightColor = palette().color(QPalette::Midlight);
+  const bool isDarkWithAccentMid =
+    windowColor.lightness() < 128 && midColor.lightness() > windowColor.lightness() + 35;
+
+  const auto barColor =
+    isDarkWithAccentMid ? blendColors(windowColor, midColor, 0.42) : midColor;
+  const auto knobColor =
+    isDarkWithAccentMid ? blendColors(windowColor, midlightColor, 0.65) : midlightColor;
+
   auto painter = QPainter{this};
   painter.setPen(Qt::NoPen);
-  painter.fillRect(rect, QBrush{palette().color(QPalette::Mid)});
+  painter.fillRect(rect, QBrush{barColor});
 
   if (m_drawKnob)
   {
     const auto knob = QRect{rect.center() - QPoint{20, 20}, QSize{40, 40}};
-    painter.fillRect(
-      knob.intersected(rect.adjusted(+1, +1, -1, -1)),
-      QBrush{palette().color(QPalette::Midlight)});
+    painter.fillRect(knob.intersected(rect.adjusted(+1, +1, -1, -1)), QBrush{knobColor});
   }
 }
 

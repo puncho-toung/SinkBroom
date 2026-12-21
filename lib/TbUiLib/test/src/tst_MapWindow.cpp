@@ -280,16 +280,16 @@ struct SidebarDocks
   {
     return {
       aas->toggleViewAction(),
+      hotspot->toggleViewAction(),
       console->toggleViewAction(),
       entity->toggleViewAction(),
-      face->toggleViewAction(),
-      hotspot->toggleViewAction(),
       issues->toggleViewAction(),
       lightEditor->toggleViewAction(),
 #ifdef TB_ENABLE_LIT_PREVIEW
       litPreview->toggleViewAction(),
 #endif
       map->toggleViewAction(),
+      face->toggleViewAction(),
       prefabs->toggleViewAction(),
       terrain->toggleViewAction(),
     };
@@ -620,7 +620,7 @@ TEST_CASE("MapWindow")
 
     // default 3 islands:
     //  - Island 0: Terrain, Prefabs, Entity Palette
-    //  - Island 1: Face Inspector, Hotspot Inspector, TextureDoc...
+    //  - Island 1: Material Palette, Auto-UV Palette, TextureDoc...
     //  - Island 2: Light Editor, AAS
     CHECK(toolSidebar->layoutConfig() == defaultToolSidebarLayout());
     const auto expectedLeftEntries = std::vector<QAction*>{

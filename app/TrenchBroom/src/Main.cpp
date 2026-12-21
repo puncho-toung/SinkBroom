@@ -171,8 +171,8 @@ QPalette blackGoldPalette()
   palette.setColor(QPalette::Disabled, QPalette::Mid, QColor{0x4A, 0x3A, 0x24});
   palette.setColor(QPalette::Midlight, QColor{0xA6, 0x86, 0x4A});
 
-  palette.setColor(QPalette::Active, QPalette::Light, QColor{0x60, 0x44, 0x34});
-  palette.setColor(QPalette::Inactive, QPalette::Light, QColor{0x60, 0x44, 0x34});
+  palette.setColor(QPalette::Active, QPalette::Light, QColor{0xB8, 0x96, 0x58});
+  palette.setColor(QPalette::Inactive, QPalette::Light, QColor{0x9A, 0x7C, 0x42});
   palette.setColor(QPalette::Disabled, QPalette::Light, QColor{0x1E, 0x12, 0x13});
   palette.setColor(QPalette::Dark, QColor{0x13, 0x0A, 0x0B});
   palette.setColor(QPalette::Shadow, QColor{0x0C, 0x06, 0x07});
