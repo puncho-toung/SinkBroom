@@ -23,7 +23,11 @@ target_sources(TbAppLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CameraTool3D.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CellLayout.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipTool.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipTool_local.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipToolAutoTrim.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipToolController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipToolPolygonVolume.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ClipToolStrategies.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ControlPointTool.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ControlPointToolController.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CreateBrushesToolBase.cpp
