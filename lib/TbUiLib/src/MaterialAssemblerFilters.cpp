@@ -69,8 +69,10 @@ img::Image downscaleProxyImage(const img::Image& src, const size_t maxDim)
   const double scale = std::min(
     static_cast<double>(maxDim) / static_cast<double>(src.width),
     static_cast<double>(maxDim) / static_cast<double>(src.height));
-  const size_t nw = std::max<size_t>(1u, static_cast<size_t>(std::lround(src.width * scale)));
-  const size_t nh = std::max<size_t>(1u, static_cast<size_t>(std::lround(src.height * scale)));
+  const size_t nw = std::max<size_t>(
+    1u, static_cast<size_t>(std::lround(static_cast<double>(src.width) * scale)));
+  const size_t nh = std::max<size_t>(
+    1u, static_cast<size_t>(std::lround(static_cast<double>(src.height) * scale)));
   return img::resizeImageBilinear(src, nw, nh);
 }
 

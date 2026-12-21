@@ -35,10 +35,17 @@ using Poly2 = std::vector<vm::vec2d>;
 using Poly3 = std::vector<vm::vec3d>;
 
 inline constexpr double Inf = std::numeric_limits<double>::infinity();
+
+// the brush's bottom under the ground the floor stands on, u
 inline constexpr double DeleteSink = 1.0;
 inline constexpr double MergeSink = 2.0;
+// a floor polygon or brush outline narrower than this is no brush
 inline constexpr double MinWidth = 0.5;
+// Phase 2C H4 fix 1: Merge's drop test probes at most about this many points (Opus B: it is
+// planned again at every selection change); H4 fix 2: more over a hull so large that they would
+// lie farther apart than the type's box is wide
 inline constexpr size_t MaxDropProbes = 16384;
+// the engine's minFloorCos for every type (def/aas.def)
 inline constexpr double MinFloorCos = 0.7;
 
 struct Plane
