@@ -160,7 +160,7 @@ QString FaceInspector::panelId() const
 
 QString FaceInspector::title() const
 {
-  return tr("Face Inspector");
+  return tr("Material Palette");
 }
 
 std::filesystem::path FaceInspector::iconPath() const

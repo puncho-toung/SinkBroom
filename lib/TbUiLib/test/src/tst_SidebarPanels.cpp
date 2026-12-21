@@ -39,8 +39,10 @@ TEST_CASE("SidebarPanels")
     // a new panel is one more entry, so only the built-in ones are pinned
     CHECK(std::ranges::any_of(
       panels, [](const auto& panel) { return panel->panelId() == "LightEditor"; }));
-    CHECK(std::ranges::any_of(
-      panels, [](const auto& panel) { return panel->panelId() == "HotspotInspector"; }));
+    const auto hotspotIt = std::ranges::find_if(
+      panels, [](const auto& panel) { return panel->panelId() == "HotspotInspector"; });
+    REQUIRE(hotspotIt != panels.end());
+    CHECK((*hotspotIt)->title() == "Auto-UV Palette");
     checkGreyscaleIcon("HotspotInspector.svg");
 
     // the inspectors come first, in the order of the old inspector's pages, then the
@@ -50,6 +52,7 @@ TEST_CASE("SidebarPanels")
     CHECK(panels[0]->panelId() == "MapInspector");
     CHECK(panels[1]->panelId() == "EntityInspector");
     CHECK(panels[2]->panelId() == "FaceInspector");
+    CHECK(panels[2]->title() == "Material Palette");
     CHECK(panels[3]->panelId() == "Console");
     CHECK(panels[4]->panelId() == "Issues");
     CHECK(panels[5]->panelId() == "LightEditor");

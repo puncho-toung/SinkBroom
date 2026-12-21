@@ -76,7 +76,7 @@ const std::vector<RadialWedgeCategoryMeta>& cachedWedgeCategories()
     {
       QStringLiteral("surface"),
       QStringLiteral("Surface"),
-      QStringLiteral("Material browser reveal/copy, Face Inspector, patch conversion, "
+      QStringLiteral("Material browser reveal/copy, Material Palette, patch conversion, "
                      "and UV wrapping"),
       QStringLiteral("FaceInspector.svg"),
     },
@@ -96,7 +96,7 @@ const std::vector<RadialWedgeCategoryMeta>& cachedWedgeCategories()
     {
       QStringLiteral("view"),
       QStringLiteral("View / Panels"),
-      QStringLiteral("Quick access to Map Inspector, Entity Palette, Face Inspector, "
+      QStringLiteral("Quick access to Map Inspector, Entity Palette, Material Palette, "
                      "Console, Issues, and Center Camera"),
       QStringLiteral("ViewPreferences.svg"),
     },
@@ -178,7 +178,7 @@ const std::vector<RadialQuickAccessActionMeta>& cachedQuickAccessActions()
       },
       {
         QStringLiteral("face_inspector"),
-        QStringLiteral("Face Inspector"),
+        QStringLiteral("Material Palette"),
         QStringLiteral("FaceInspector.svg"),
       },
       {

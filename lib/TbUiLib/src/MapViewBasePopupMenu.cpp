@@ -1286,7 +1286,7 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
 
     {
       auto faceInspectorItem = RadialMenuAction{};
-      faceInspectorItem.label = tr("Face Inspector");
+      faceInspectorItem.label = tr("Material Palette");
       faceInspectorItem.icon = loadSVGIcon("FaceInspector.svg");
       faceInspectorItem.enabled = mapWindow != nullptr;
       faceInspectorItem.callback = [win]() {
@@ -1419,7 +1419,7 @@ RadialMenuSector MapViewBase::buildRadialSectorForCategory(
     {
       addPanelItem(tr("Map Inspector"), QString::fromLatin1(MapInspector::PanelId), "MapInspector.svg");
       addPanelItem(tr("Entity Palette"), QString::fromLatin1(EntityInspector::PanelId), "EntityInspector.svg");
-      addPanelItem(tr("Face Inspector"), QString::fromLatin1(FaceInspector::PanelId), "FaceInspector.svg");
+      addPanelItem(tr("Material Palette"), QString::fromLatin1(FaceInspector::PanelId), "FaceInspector.svg");
       addPanelItem(tr("Console"), QString::fromLatin1(Console::PanelId), "Console.svg");
       addPanelItem(tr("Issues"), QString::fromLatin1(IssueBrowser::PanelId), "Issues.svg");
     }
@@ -1667,7 +1667,7 @@ std::vector<RadialMenuAction> MapViewBase::buildRadialMenuQuickAccess(
     else if (id == QStringLiteral("face_inspector"))
     {
       auto item = RadialMenuAction{};
-      item.label = tr("Face Inspector");
+      item.label = tr("Material Palette");
       item.icon = loadSVGIcon("FaceInspector.svg");
       item.enabled = mapWindow != nullptr;
       item.callback = [win]() {

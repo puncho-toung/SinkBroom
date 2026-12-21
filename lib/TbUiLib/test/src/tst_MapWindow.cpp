@@ -545,7 +545,7 @@ TEST_CASE("MapWindow")
     CHECK(qobject_cast<MapInspector*>(docks.map->widget()) != nullptr);
     CHECK(docks.entity->windowTitle() == "Entity Palette");
     CHECK(qobject_cast<EntityInspector*>(docks.entity->widget()) != nullptr);
-    CHECK(docks.face->windowTitle() == "Face Inspector");
+    CHECK(docks.face->windowTitle() == "Material Palette");
     CHECK(qobject_cast<FaceInspector*>(docks.face->widget()) != nullptr);
     CHECK(docks.console->windowTitle() == "Console");
     CHECK(qobject_cast<Console*>(docks.console->widget()) != nullptr);
@@ -923,7 +923,7 @@ TEST_CASE("MapWindow")
     const auto showActions = std::vector<std::pair<QString, QDockWidget*>>{
       {"Show Map Inspector", docks.map},
       {"Show Entity Palette", docks.entity},
-      {"Show Face Inspector", docks.face},
+      {"Show Material Palette", docks.face},
     };
 
     for (const auto& [text, dock] : showActions)
@@ -1465,9 +1465,9 @@ TEST_CASE("MapWindow")
       CHECK(window.dockWidgetArea(docks.face) == Qt::LeftDockWidgetArea);
     }
 
-    SECTION("Show Face Inspector brings a dock behind a tab to the front")
+    SECTION("Show Material Palette brings a dock behind a tab to the front")
     {
-      findViewMenuAction(window, "Show Face Inspector")->trigger();
+      findViewMenuAction(window, "Show Material Palette")->trigger();
       QApplication::processEvents();
       CHECK(docks.face->toggleViewAction()->isChecked());
       CHECK(!docks.map->toggleViewAction()->isChecked());

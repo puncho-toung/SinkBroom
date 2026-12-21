@@ -909,7 +909,7 @@ QString HotspotInspector::panelId() const
 
 QString HotspotInspector::title() const
 {
-  return tr("Hotspot Inspector");
+  return tr("Auto-UV Palette");
 }
 
 std::filesystem::path HotspotInspector::iconPath() const

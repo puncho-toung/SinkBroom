@@ -197,7 +197,7 @@ TEST_CASE("FaceInspector")
 
   SECTION("title")
   {
-    CHECK(panel.title() == "Face Inspector");
+    CHECK(panel.title() == "Material Palette");
   }
 
   SECTION("iconPath")

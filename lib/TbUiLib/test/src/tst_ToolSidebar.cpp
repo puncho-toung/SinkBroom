@@ -229,8 +229,8 @@ TEST_CASE("ToolSidebar")
     auto terrain = QAction{"Terrain"};
     auto prefabs = QAction{"Prefabs"};
     auto entity = QAction{"Entity Palette"};
-    auto face = QAction{"Face Inspector"};
-    auto hotspot = QAction{"Hotspot Inspector"};
+    auto face = QAction{"Material Palette"};
+    auto hotspot = QAction{"Auto-UV Palette"};
     auto textureDoc = QAction{"TextureDoc..."};
     auto lightEditor = QAction{"Light Editor"};
     auto aas = QAction{"AAS"};
@@ -430,8 +430,8 @@ TEST_CASE("ToolSidebar")
     auto terrain = QAction{"Terrain"};
     auto prefabs = QAction{"Prefabs"};
     auto entity = QAction{"Entity Palette"};
-    auto face = QAction{"Face Inspector"};
-    auto hotspot = QAction{"Hotspot Inspector"};
+    auto face = QAction{"Material Palette"};
+    auto hotspot = QAction{"Auto-UV Palette"};
     auto textureDoc = QAction{"TextureDoc..."};
     auto lightEditor = QAction{"Light Editor"};
     auto aas = QAction{"AAS"};
@@ -602,7 +602,7 @@ TEST_CASE("ToolSidebar")
   {
     auto terrain = QAction{"Terrain"};
     auto prefabs = QAction{"Prefabs"};
-    auto face = QAction{"Face Inspector"};
+    auto face = QAction{"Material Palette"};
 
     auto sidebar = ToolSidebar{};
     sidebar.addEntry(QStringLiteral("Terrain"), &terrain);
@@ -638,7 +638,7 @@ TEST_CASE("ToolSidebar")
   {
     auto t1 = QAction{"Terrain"};
     auto p1 = QAction{"Prefabs"};
-    auto f1 = QAction{"Face Inspector"};
+    auto f1 = QAction{"Material Palette"};
 
     auto sidebarA = ToolSidebar{};
     sidebarA.setOrientation(Qt::Vertical);
@@ -666,7 +666,7 @@ TEST_CASE("ToolSidebar")
     // Second sidebar syncs automatically when sidebarA changes layout, with zero write-back loop
     auto t2 = QAction{"Terrain"};
     auto p2 = QAction{"Prefabs"};
-    auto f2 = QAction{"Face Inspector"};
+    auto f2 = QAction{"Material Palette"};
     auto sidebarB = ToolSidebar{};
     sidebarB.beginBatchUpdate();
     sidebarB.addEntry(QStringLiteral("Terrain"), &t2);
@@ -746,8 +746,8 @@ TEST_CASE("ToolSidebar")
     auto terrain = QAction{"Terrain"};
     auto prefabs = QAction{"Prefabs"};
     auto entity = QAction{"Entity Palette"};
-    auto face = QAction{"Face Inspector"};
-    auto hotspot = QAction{"Hotspot Inspector"};
+    auto face = QAction{"Material Palette"};
+    auto hotspot = QAction{"Auto-UV Palette"};
     auto textureDoc = QAction{"TextureDoc..."};
     auto lightEditor = QAction{"Light Editor"};
     auto aas = QAction{"AAS"};

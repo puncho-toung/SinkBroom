@@ -2559,7 +2559,7 @@ void ActionManager::createViewMenu()
   }));
   viewMenu.addItem(addAction(Action{
     "Menu/View/Switch to Face Inspector",
-    "Show Face Inspector",
+    "Show Material Palette",
     ActionContext::Any,
     KeySequence{"Ctrl+3"},
     [](auto& context) { context.mapWindow().showSidebarPanel(FaceInspector::PanelId); },
