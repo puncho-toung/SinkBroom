@@ -56,12 +56,17 @@
 #include "ui/ClipTool.h"
 #include "ui/ExtrudeTool.h"
 #include "ui/GeometryToolsPalette.h"
+#include "ui/GestureTracker.h"
+#include "ui/InputState.h"
 #include "ui/MapDocument.h"
 #include "ui/MapDocumentFixture.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/PatchToolPalette.h"
 #include "ui/ShearTool.h"
 #include "ui/SweepTool.h"
+#include "ui/Tool.h"
+#include "ui/ToolChain.h"
+#include "ui/ToolController.h"
 #include "ui/ToolDescriptor.h"
 #include "ui/TwistTool.h"
 
@@ -812,6 +817,166 @@ TEST_CASE("GeometryToolsPalette.ButtonsPagesAndActionManager")
     for (const auto kind : DrawShapeToolExtensionKinds)
     {
       CHECK_FALSE(brushPalette.shapeButton(kind)->isChecked());
+    }
+  }
+
+  SECTION("Drag-based multi-selection keeps GeometryToolsPalette and BrushToolPalette buttons enabled")
+  {
+    auto* brush2 = new mdl::BrushNode{
+      builder.createCube(64.0, "texture") | kdl::value()};
+    mdl::addNodes(map, {{&mdl::parentForNodes(map), {brush2}}});
+    mdl::deselectAll(map);
+
+    BrushToolPalette brushPalette{document, toolBox};
+    brushPalette.shapeButton(DrawShapeToolExtensionKind::Cylinder)->click();
+
+    struct DummyTool : public Tool
+    {
+      DummyTool()
+        : Tool{true}
+      {
+      }
+    };
+
+    struct LambdaDragTracker : public GestureTracker
+    {
+      std::function<void()> onUpdate;
+      std::function<void()> onEnd;
+      std::function<void()> onCancel;
+
+      bool update(const InputState&) override
+      {
+        if (onUpdate)
+        {
+          onUpdate();
+        }
+        return true;
+      }
+
+      void end(const InputState&) override
+      {
+        if (onEnd)
+        {
+          onEnd();
+        }
+      }
+
+      void cancel() override
+      {
+        if (onCancel)
+        {
+          onCancel();
+        }
+      }
+    };
+
+    struct LambdaDragController : public ToolController
+    {
+      DummyTool& dummyTool;
+      std::function<std::unique_ptr<GestureTracker>()> makeTracker;
+
+      LambdaDragController(
+        DummyTool& t, std::function<std::unique_ptr<GestureTracker>()> factory)
+        : dummyTool{t}
+        , makeTracker{std::move(factory)}
+      {
+      }
+
+      Tool& tool() override { return dummyTool; }
+      const Tool& tool() const override { return dummyTool; }
+      std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState&) override
+      {
+        return makeTracker();
+      }
+    };
+
+    auto checkAllGeometryButtonsEnabled = [&]() {
+      for (int i = 0; i < 9; ++i)
+      {
+        CHECK(palette.toolButton(static_cast<GeometryToolsPalette::ToolSlot>(i))->isEnabled());
+      }
+    };
+
+    DummyTool dummyTool;
+    const auto inputState = InputState{0.0f, 0.0f};
+
+    // 1. Marquee-style selection: selectNodes fires inside GestureTracker::end()
+    {
+      ToolChain chain;
+      chain.append(std::make_unique<LambdaDragController>(dummyTool, [&]() {
+        auto tracker = std::make_unique<LambdaDragTracker>();
+        tracker->onEnd = [&]() {
+          mdl::selectNodes(map, {brushNode, brush2});
+        };
+        return tracker;
+      }));
+
+      toolBox.startMouseDrag(chain, inputState);
+      REQUIRE(toolBox.dragging());
+      toolBox.endMouseDrag(inputState);
+      REQUIRE_FALSE(toolBox.dragging());
+      REQUIRE(map.selection().brushes.size() == 2u);
+
+      checkAllGeometryButtonsEnabled();
+      CHECK(brushPalette.applyButton()->isEnabled());
+
+      // Clicking a widget icon actually activates the tool
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Bevel)->click();
+      CHECK(toolBox.bevelToolActive());
+      toolBox.toggleBevelTool();
+      REQUIRE_FALSE(toolBox.bevelToolActive());
+    }
+
+    // 2. Paint-select-style drag: selectNodes fires during update(), end() only commits
+    {
+      mdl::deselectAll(map);
+      ToolChain chain;
+      chain.append(std::make_unique<LambdaDragController>(dummyTool, [&]() {
+        auto tracker = std::make_unique<LambdaDragTracker>();
+        tracker->onUpdate = [&]() {
+          mdl::selectNodes(map, {brushNode, brush2});
+        };
+        return tracker;
+      }));
+
+      toolBox.startMouseDrag(chain, inputState);
+      REQUIRE(toolBox.dragging());
+      toolBox.mouseDrag(inputState);
+      // Mid-drag buttons are disabled because dragging() == true
+      CHECK_FALSE(palette.toolButton(GeometryToolsPalette::ToolSlot::Shear)->isEnabled());
+
+      toolBox.endMouseDrag(inputState);
+      REQUIRE_FALSE(toolBox.dragging());
+      REQUIRE(map.selection().brushes.size() == 2u);
+
+      checkAllGeometryButtonsEnabled();
+      CHECK(brushPalette.applyButton()->isEnabled());
+
+      palette.toolButton(GeometryToolsPalette::ToolSlot::Clip)->click();
+      CHECK(toolBox.clipToolActive());
+      toolBox.toggleClipTool();
+      REQUIRE_FALSE(toolBox.clipToolActive());
+    }
+
+    // 3. Cancelled drag after mid-drag selection re-enables all buttons immediately
+    {
+      mdl::deselectAll(map);
+      ToolChain chain;
+      chain.append(std::make_unique<LambdaDragController>(dummyTool, [&]() {
+        auto tracker = std::make_unique<LambdaDragTracker>();
+        tracker->onUpdate = [&]() {
+          mdl::selectNodes(map, {brushNode, brush2});
+        };
+        return tracker;
+      }));
+
+      toolBox.startMouseDrag(chain, inputState);
+      toolBox.mouseDrag(inputState);
+      CHECK_FALSE(palette.toolButton(GeometryToolsPalette::ToolSlot::Sweep)->isEnabled());
+
+      toolBox.cancelMouseDrag();
+      REQUIRE_FALSE(toolBox.dragging());
+      checkAllGeometryButtonsEnabled();
     }
   }
 }

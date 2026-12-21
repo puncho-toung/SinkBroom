@@ -802,6 +802,8 @@ void MapWindow::connectObservers()
     this, &MapWindow::toolDeactivated);
   m_notifierConnection += m_mapView->toolBox().toolHandleSelectionChangedNotifier.connect(
     this, &MapWindow::toolHandleSelectionChanged);
+  m_notifierConnection += m_mapView->toolBox().dragDidEndNotifier.connect(
+    [this]() { updateActionStateDelayed(); });
   m_notifierConnection += m_mapView->toolBox().defaultToolModeDidChangeNotifier.connect(
     [this](const DefaultToolMode) {
       updateDefaultToolAction();

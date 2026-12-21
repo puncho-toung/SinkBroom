@@ -192,16 +192,18 @@ void ToolBox::endMouseDrag(const InputState& inputState)
 {
   contract_pre(enabled() && dragging());
 
-  m_gestureTracker->end(inputState);
-  m_gestureTracker = nullptr;
+  auto tracker = std::move(m_gestureTracker);
+  tracker->end(inputState);
+  dragDidEndNotifier();
 }
 
 void ToolBox::cancelMouseDrag()
 {
   contract_pre(dragging());
 
-  m_gestureTracker->cancel();
-  m_gestureTracker = nullptr;
+  auto tracker = std::move(m_gestureTracker);
+  tracker->cancel();
+  dragDidEndNotifier();
 }
 
 void ToolBox::mouseScroll(ToolChain& chain, const InputState& inputState)
@@ -263,10 +265,10 @@ void ToolBox::endGesture(const InputState& inputState)
 {
   contract_pre(enabled());
 
-  if (m_gestureTracker)
+  if (auto tracker = std::move(m_gestureTracker))
   {
-    m_gestureTracker->end(inputState);
-    m_gestureTracker = nullptr;
+    tracker->end(inputState);
+    dragDidEndNotifier();
   }
 }
 

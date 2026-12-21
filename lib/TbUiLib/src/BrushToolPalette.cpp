@@ -1423,6 +1423,8 @@ void BrushToolPalette::connectObservers()
     m_notifierConnection +=
       m_toolBox->toolDeactivatedNotifier.connect([this](Tool&) { syncFromTool(); });
     m_notifierConnection +=
+      m_toolBox->dragDidEndNotifier.connect([this]() { syncFromTool(); });
+    m_notifierConnection +=
       m_toolBox->clipTool().parametersDidChangeNotifier.connect([this]() {
         syncFromTool();
       });

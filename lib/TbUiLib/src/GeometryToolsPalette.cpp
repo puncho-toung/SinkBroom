@@ -747,6 +747,9 @@ void GeometryToolsPalette::connectObservers()
   m_notifierConnection += m_toolBox.toolDeactivatedNotifier.connect([this](Tool&) {
     requestSyncFromTools();
   });
+  m_notifierConnection += m_toolBox.dragDidEndNotifier.connect([this]() {
+    requestSyncFromTools();
+  });
   m_notifierConnection += m_document.selectionDidChangeNotifier.connect(
     [this](const mdl::SelectionChange&) { requestSyncFromTools(); });
   m_notifierConnection += m_document.nodeLockingDidChangeNotifier.connect(

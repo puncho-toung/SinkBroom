@@ -81,6 +81,7 @@ public:
   Notifier<Tool&> toolDeactivatedNotifier;
   Notifier<Tool&> refreshViewsNotifier;
   Notifier<Tool&> toolHandleSelectionChangedNotifier;
+  Notifier<> dragDidEndNotifier;
 
 public:
   ToolBox();
