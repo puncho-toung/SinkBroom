@@ -21,6 +21,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QColor>
 #include <QEventLoop>
 #include <QFontMetricsF>
 #include <QGuiApplication>
@@ -57,43 +58,224 @@ constexpr int HoverSubmenuDelayMs = 90;
 constexpr double QuickAccessMinWidth = 220.0;
 constexpr double QuickAccessMaxWidth = 248.0;
 
-const QString SubmenuStyleSheet = QStringLiteral(
-  "QMenu {"
-  "  background-color: rgba(28, 31, 37, 242);"
-  "  color: #ebeff5;"
-  "  border: 1px solid rgba(110, 122, 140, 180);"
-  "  border-radius: 6px;"
-  "  padding: 4px 2px;"
-  "}"
-  "QMenu::item {"
-  "  padding: 5px 24px 5px 28px;"
-  "  border-radius: 4px;"
-  "  margin: 1px 3px;"
-  "}"
-  "QMenu::icon {"
-  "  padding-left: 6px;"
-  "}"
-  "QMenu::indicator {"
-  "  width: 14px;"
-  "  height: 14px;"
-  "  margin-left: 4px;"
-  "}"
-  "QMenu::item:checked {"
-  "  background-color: rgba(62, 130, 246, 58);"
-  "  color: #ffffff;"
-  "}"
-  "QMenu::item:selected {"
-  "  background-color: rgba(62, 130, 246, 210);"
-  "  color: #ffffff;"
-  "}"
-  "QMenu::item:disabled {"
-  "  color: rgba(160, 168, 180, 120);"
-  "}"
-  "QMenu::separator {"
-  "  height: 1px;"
-  "  background: rgba(120, 130, 145, 90);"
-  "  margin: 4px 8px;"
-  "}");
+struct RadialMenuColors
+{
+  QColor wheelShadow;
+  QColor panelShadow;
+  QColor sectorFill;
+  QColor sectorDisabledFill;
+  QColor sectorHoverFill;
+  QColor sectorActiveToolFill;
+  QColor sectorBorder;
+  QColor sectorHoverBorder;
+  QColor sectorActiveToolBorder;
+  QColor accent;
+  QColor text;
+  QColor highlightedText;
+  QColor disabledText;
+  QColor centerFill;
+  QColor centerBorder;
+  QColor centerText;
+  QColor panelFill;
+  QColor panelBorder;
+  QColor rowHoverFill;
+  QColor separator;
+  QColor scrollIndicator;
+  QColor menuBg;
+  QColor menuBorder;
+  QColor menuCheckedBg;
+  QColor menuSelectedBg;
+};
+
+QColor withAlpha(QColor color, const int alpha)
+{
+  color.setAlpha(std::clamp(alpha, 0, 255));
+  return color;
+}
+
+QColor blendColor(const QColor& a, const QColor& b, const double t)
+{
+  const double clamped = std::clamp(t, 0.0, 1.0);
+  const auto lerpChannel = [clamped](const int ca, const int cb) {
+    return std::clamp(
+      static_cast<int>(std::lround(
+        static_cast<double>(ca) * (1.0 - clamped) + static_cast<double>(cb) * clamped)),
+      0,
+      255);
+  };
+  return QColor{
+    lerpChannel(a.red(), b.red()),
+    lerpChannel(a.green(), b.green()),
+    lerpChannel(a.blue(), b.blue()),
+    lerpChannel(a.alpha(), b.alpha())};
+}
+
+RadialMenuColors radialMenuColors(const QPalette& pal)
+{
+  const QColor window = pal.color(QPalette::Active, QPalette::Window);
+  const bool isDark = window.isValid() && window.lightness() < 128;
+
+  const QColor palHighlight = pal.color(QPalette::Active, QPalette::Highlight);
+  const QColor palAccent = pal.color(QPalette::Active, QPalette::Accent);
+
+  QColor surface;
+  QColor deepSurface;
+  QColor borderBase;
+  QColor highlight;
+  QColor accentBase;
+  QColor text;
+  QColor highlightedText;
+  QColor disabledText;
+
+  if (isDark)
+  {
+    const QColor base = pal.color(QPalette::Active, QPalette::Base);
+    surface = window;
+    deepSurface = (base.isValid() && base.lightness() < 128) ? base : window.darker(125);
+
+    const QColor rawText = pal.color(QPalette::Active, QPalette::WindowText);
+    text = (rawText.isValid() && rawText.lightness() >= 140)
+             ? rawText
+             : QColor{240, 240, 240};
+
+    const QColor rawHighlightedText =
+      pal.color(QPalette::Active, QPalette::HighlightedText);
+    highlightedText =
+      (rawHighlightedText.isValid() && rawHighlightedText.lightness() >= 180)
+        ? rawHighlightedText
+        : QColor{255, 255, 255};
+
+    const QColor rawDisabled = pal.color(QPalette::Disabled, QPalette::WindowText);
+    disabledText = (rawDisabled.isValid() && rawDisabled != text)
+                     ? withAlpha(rawDisabled, 215)
+                     : withAlpha(text, 130);
+
+    const QColor mid = pal.color(QPalette::Active, QPalette::Mid);
+    const bool hasContrastingMid =
+      mid.isValid() && mid.lightness() > surface.lightness() + 25;
+    borderBase = hasContrastingMid ? mid : blendColor(surface, text, 0.36);
+
+    highlight =
+      (palHighlight.isValid() && palHighlight.lightness() > 25
+       && palHighlight.lightness() < 200)
+        ? palHighlight
+        : QColor{56, 124, 236};
+
+    const bool hasDistinctAccent =
+      palAccent.isValid() && palAccent != highlight
+      && palAccent.lightness() > surface.lightness() + 35;
+    accentBase = hasDistinctAccent ? palAccent : highlight.lighter(125);
+  }
+  else
+  {
+    // Light System theme: keep a crisp dark-slate translucent overlay so the radial menu
+    // stays high-contrast and legible over 3D viewports.
+    surface = QColor{30, 34, 42};
+    deepSurface = QColor{24, 27, 34};
+    borderBase = QColor{110, 122, 140};
+    text = QColor{235, 239, 245};
+    highlightedText = QColor{255, 255, 255};
+    disabledText = QColor{150, 158, 170, 135};
+
+    highlight =
+      (palHighlight.isValid() && palHighlight.lightness() >= 40
+       && palHighlight.lightness() <= 170)
+        ? palHighlight
+        : QColor{56, 124, 236};
+    accentBase =
+      (palAccent.isValid() && palAccent != highlight && palAccent.lightness() >= 80)
+        ? palAccent
+        : highlight.lighter(125);
+  }
+
+  auto c = RadialMenuColors{};
+  c.wheelShadow = withAlpha(deepSurface.darker(260), 100);
+  c.panelShadow = withAlpha(deepSurface.darker(280), 120);
+  c.sectorFill = withAlpha(surface, 230);
+  c.sectorDisabledFill = withAlpha(deepSurface, 192);
+  c.sectorHoverFill = withAlpha(highlight, 236);
+  c.sectorActiveToolFill = withAlpha(blendColor(surface, highlight, 0.30), 234);
+  c.sectorBorder = withAlpha(borderBase, 175);
+  c.sectorHoverBorder = withAlpha(accentBase, 238);
+  c.sectorActiveToolBorder = withAlpha(accentBase, 225);
+  c.accent = accentBase;
+  c.text = text;
+  c.highlightedText = highlightedText;
+  c.disabledText = disabledText;
+  c.centerFill = withAlpha(deepSurface, 238);
+  c.centerBorder = withAlpha(borderBase, 195);
+  c.centerText = withAlpha(text, 215);
+  c.panelFill = withAlpha(deepSurface, 242);
+  c.panelBorder = withAlpha(borderBase, 200);
+  c.rowHoverFill = withAlpha(highlight, 228);
+  c.separator = withAlpha(borderBase, 110);
+  c.scrollIndicator = withAlpha(accentBase, 210);
+  c.menuBg = withAlpha(deepSurface, 242);
+  c.menuBorder = withAlpha(borderBase, 200);
+  c.menuCheckedBg = withAlpha(highlight, 70);
+  c.menuSelectedBg = withAlpha(highlight, 222);
+  return c;
+}
+
+QString cssRgba(const QColor& color)
+{
+  return QStringLiteral("rgba(%1, %2, %3, %4)")
+    .arg(color.red())
+    .arg(color.green())
+    .arg(color.blue())
+    .arg(color.alpha());
+}
+
+QString buildSubmenuStyleSheet(const QPalette& pal)
+{
+  const auto c = radialMenuColors(pal);
+  return QStringLiteral(
+           "QMenu {"
+           "  background-color: %1;"
+           "  color: %2;"
+           "  border: 1px solid %3;"
+           "  border-radius: 6px;"
+           "  padding: 4px 2px;"
+           "}"
+           "QMenu::item {"
+           "  padding: 5px 24px 5px 28px;"
+           "  border-radius: 4px;"
+           "  margin: 1px 3px;"
+           "}"
+           "QMenu::icon {"
+           "  padding-left: 6px;"
+           "}"
+           "QMenu::indicator {"
+           "  width: 14px;"
+           "  height: 14px;"
+           "  margin-left: 4px;"
+           "}"
+           "QMenu::item:checked {"
+           "  background-color: %4;"
+           "  color: %5;"
+           "}"
+           "QMenu::item:selected {"
+           "  background-color: %6;"
+           "  color: %5;"
+           "}"
+           "QMenu::item:disabled {"
+           "  color: %7;"
+           "}"
+           "QMenu::separator {"
+           "  height: 1px;"
+           "  background: %8;"
+           "  margin: 4px 8px;"
+           "}")
+    .arg(
+      cssRgba(c.menuBg),
+      cssRgba(c.text),
+      cssRgba(c.menuBorder),
+      cssRgba(c.menuCheckedBg),
+      cssRgba(c.highlightedText),
+      cssRgba(c.menuSelectedBg),
+      cssRgba(c.disabledText),
+      cssRgba(c.separator));
+}
 
 } // namespace
 
@@ -830,6 +1012,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
   painter.setRenderHint(QPainter::TextAntialiasing, true);
   painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
 
+  const auto colors = radialMenuColors(palette());
   const auto center = wheelCenter();
   const size_t n = m_sectors.size();
   const auto qaPanelRect = quickAccessRect();
@@ -849,7 +1032,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
 
     // Subtle ambient shadow behind the radial wheel
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor{10, 12, 16, 90});
+    painter.setBrush(colors.wheelShadow);
     if (m_quickAccessItems.empty())
     {
       painter.drawEllipse(center, OuterRadius + 4.0, OuterRadius + 4.0);
@@ -899,26 +1082,26 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       QColor fillColor;
       if (!sector.enabled)
       {
-        fillColor = QColor{26, 29, 34, 185};
+        fillColor = colors.sectorDisabledFill;
       }
       else if (isHovered)
       {
-        fillColor = QColor{56, 124, 236, 236};
+        fillColor = colors.sectorHoverFill;
       }
       else if (sector.hasActiveTool)
       {
-        fillColor = QColor{38, 56, 84, 232};
+        fillColor = colors.sectorActiveToolFill;
       }
       else
       {
-        fillColor = QColor{30, 34, 42, 224};
+        fillColor = colors.sectorFill;
       }
 
       painter.setBrush(fillColor);
       painter.setPen(QPen{
         sector.hasActiveTool && !isHovered
-          ? QColor{96, 158, 248, 225}
-          : QColor{96, 108, 126, isHovered ? 235 : 155},
+          ? colors.sectorActiveToolBorder
+          : (isHovered ? colors.sectorHoverBorder : colors.sectorBorder),
         (isHovered || sector.hasActiveTool) ? 1.5 : 1.0});
       painter.drawPath(path);
 
@@ -933,7 +1116,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         accentArc.arcTo(accentRect, startQtDeg - padDeg, sweepQtDeg + 2.0 * padDeg);
         painter.setBrush(Qt::NoBrush);
         painter.setPen(QPen{
-          isHovered ? QColor{255, 255, 255, 235} : QColor{96, 168, 255, 235},
+          isHovered ? withAlpha(colors.highlightedText, 235) : withAlpha(colors.accent, 235),
           2.5,
           Qt::SolidLine,
           Qt::RoundCap});
@@ -975,8 +1158,8 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         36.0};
       painter.setPen(
         !sector.enabled
-          ? QColor{150, 158, 170, 120}
-          : (isHovered ? QColor{255, 255, 255} : QColor{232, 237, 244}));
+          ? colors.disabledText
+          : (isHovered ? colors.highlightedText : colors.text));
       painter.drawText(
         textRect,
         Qt::AlignHCenter | (hasIcon ? Qt::AlignTop : Qt::AlignVCenter) | Qt::TextWordWrap,
@@ -985,12 +1168,12 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
     }
 
     // Center cancel disc
-    painter.setBrush(QColor{22, 25, 31, 236});
-    painter.setPen(QPen{QColor{110, 122, 140, 180}, 1.25});
+    painter.setBrush(colors.centerFill);
+    painter.setPen(QPen{colors.centerBorder, 1.25});
     painter.drawEllipse(center, InnerRadius - 2.0, InnerRadius - 2.0);
 
     painter.setFont(m_centerFont);
-    painter.setPen(QColor{185, 194, 208});
+    painter.setPen(colors.centerText);
     painter.drawText(
       QRectF{center.x() - 16.0, center.y() - 16.0, 32.0, 32.0},
       Qt::AlignCenter,
@@ -1002,12 +1185,12 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
   {
     // Subtle panel shadow
     painter.setPen(Qt::NoPen);
-    painter.setBrush(QColor{8, 10, 14, 110});
+    painter.setBrush(colors.panelShadow);
     painter.drawRoundedRect(qaPanelRect.adjusted(-2.0, -1.0, 2.0, 3.0), 10.0, 10.0);
 
     // Translucent dark backdrop with subtle accent border
-    painter.setBrush(QColor{26, 30, 38, 242});
-    painter.setPen(QPen{QColor{92, 134, 204, 185}, 1.2});
+    painter.setBrush(colors.panelFill);
+    painter.setPen(QPen{colors.panelBorder, 1.2});
     painter.drawRoundedRect(qaPanelRect, 8.0, 8.0);
 
     painter.setFont(m_qaFont);
@@ -1032,7 +1215,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       if (item.isSeparator)
       {
         const double lineY = y + QuickAccessSeparatorHeight * 0.5;
-        painter.setPen(QPen{QColor{120, 132, 150, 95}, 1.0});
+        painter.setPen(QPen{colors.separator, 1.0});
         painter.drawLine(
           QPointF{qaPanelRect.left() + 10.0, lineY},
           QPointF{qaPanelRect.right() - 10.0, lineY});
@@ -1050,7 +1233,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
       if (isHovered)
       {
         painter.setPen(Qt::NoPen);
-        painter.setBrush(QColor{56, 124, 236, 224});
+        painter.setBrush(colors.rowHoverFill);
         painter.drawRoundedRect(rowRect, 5.0, 5.0);
       }
 
@@ -1080,8 +1263,8 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
         rowRect.height()};
       painter.setPen(
         !item.enabled
-          ? QColor{150, 158, 170, 118}
-          : (isHovered ? QColor{255, 255, 255} : QColor{234, 239, 246}));
+          ? colors.disabledText
+          : (isHovered ? colors.highlightedText : colors.text));
       const QString& elidedLabel =
         i < m_elidedQuickAccessLabels.size() ? m_elidedQuickAccessLabels[i] : item.label;
       painter.drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elidedLabel);
@@ -1092,8 +1275,8 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
           QRectF{rowRect.right() - 20.0, rowRect.top(), 16.0, rowRect.height()};
         painter.setPen(
           !item.enabled
-            ? QColor{150, 158, 170, 118}
-            : (isHovered ? QColor{255, 255, 255} : QColor{110, 172, 255}));
+            ? colors.disabledText
+            : (isHovered ? colors.highlightedText : colors.accent));
         painter.drawText(checkRect, Qt::AlignCenter, QStringLiteral("\u2713"));
       }
 
@@ -1104,7 +1287,7 @@ void RadialMenuWidget::paintEvent(QPaintEvent*)
     const double maxScroll = quickAccessMaxScroll();
     if (maxScroll > 0.5)
     {
-      painter.setPen(QColor{150, 175, 215, 200});
+      painter.setPen(colors.scrollIndicator);
       if (m_quickAccessScrollY > 0.5)
       {
         painter.drawText(
@@ -1364,7 +1547,7 @@ QPoint RadialMenuWidget::submenuAnchorGlobalPos(const int sectorIndex) const
 void RadialMenuWidget::populateQMenu(
   QMenu& menu, const std::vector<RadialMenuAction>& actions)
 {
-  menu.setStyleSheet(SubmenuStyleSheet);
+  menu.setStyleSheet(buildSubmenuStyleSheet(palette()));
   for (const auto& item : actions)
   {
     if (item.isSeparator)

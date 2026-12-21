@@ -116,6 +116,7 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_themeCombo->addItems({
     QString::fromStdString(Preferences::SystemTheme),
     QString::fromStdString(Preferences::DarkTheme),
+    QString::fromStdString(Preferences::BlackGoldTheme),
   });
   auto* themeInfo = new QLabel{};
   themeInfo->setText(tr("Requires restart after changing"));

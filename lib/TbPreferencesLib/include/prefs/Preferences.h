@@ -47,6 +47,7 @@ inline auto MapViewLayout = Preference<int>{"Views/Map view layout", 0};
 
 inline const auto SystemTheme = std::string{"System"};
 inline const auto DarkTheme = std::string{"Dark"};
+inline const auto BlackGoldTheme = std::string{"Black & Gold"};
 inline auto Theme = Preference<std::string>{"Theme", SystemTheme};
 
 inline auto ShowAxes = Preference<bool>{"render/Show axes", true};

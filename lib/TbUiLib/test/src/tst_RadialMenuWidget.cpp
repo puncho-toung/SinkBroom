@@ -19,15 +19,19 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QColor>
 #include <QGuiApplication>
+#include <QImage>
 #include <QKeyEvent>
 #include <QMenu>
 #include <QMouseEvent>
+#include <QPalette>
 #include <QPixmap>
 #include <QScreen>
 #include <QTimer>
 #include <QWheelEvent>
 
+#include "prefs/Preferences.h"
 #include "ui/CatchConfig.h"
 #include "ui/RadialMenuConfig.h"
 #include "ui/RadialMenuWidget.h"
@@ -1000,6 +1004,45 @@ TEST_CASE("RadialMenuConfig")
     CHECK(hoverOnOpen == -1);
     CHECK(hoverAfterSamePos == -1);
     CHECK(hoverAfterMove >= 0);
+  }
+
+  SECTION("renders cleanly under Black & Gold palette")
+  {
+    CHECK(Preferences::BlackGoldTheme == "Black & Gold");
+
+    int directCount = 0;
+    int disabledCount = 0;
+    auto widget =
+      RadialMenuWidget{makeSevenTestSectors(directCount, disabledCount), nullptr};
+
+    auto palette = QPalette{QColor{0x30, 0x1C, 0x1D}};
+    palette.setColor(QPalette::Window, QColor{0x26, 0x15, 0x16});
+    palette.setColor(QPalette::Base, QColor{0x1B, 0x0F, 0x10});
+    palette.setColor(QPalette::Mid, QColor{0x7E, 0x64, 0x38});
+    palette.setColor(QPalette::Highlight, QColor{0x8A, 0x66, 0x2A});
+    palette.setColor(QPalette::Accent, QColor{0xC4, 0x9E, 0x52});
+    palette.setColor(QPalette::WindowText, QColor{0xFF, 0xFF, 0xFF});
+    palette.setColor(QPalette::Text, QColor{0xFF, 0xFF, 0xFF});
+    palette.setColor(QPalette::ButtonText, QColor{0xFF, 0xFF, 0xFF});
+    palette.setColor(QPalette::Disabled, QPalette::Text, QColor{0x84, 0x76, 0x72});
+
+    widget.setPalette(palette);
+    auto image = QImage{widget.size(), QImage::Format_ARGB32_Premultiplied};
+    image.fill(Qt::transparent);
+    widget.render(&image);
+
+    int nonTransparentPixels = 0;
+    for (int y = 0; y < image.height(); ++y)
+    {
+      for (int x = 0; x < image.width(); ++x)
+      {
+        if (qAlpha(image.pixel(x, y)) > 0)
+        {
+          ++nonTransparentPixels;
+        }
+      }
+    }
+    CHECK(nonTransparentPixels > 0);
   }
 }
 

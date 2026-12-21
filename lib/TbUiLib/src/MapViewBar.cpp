@@ -261,7 +261,7 @@ void MapViewBar::createGui(MapDocument& document)
   m_viewEditor = new ViewPopupEditor{document};
 
 #if defined(Q_OS_MACOS)
-  const auto vMargin = pref(Preferences::Theme) == Preferences::DarkTheme
+  const auto vMargin = pref(Preferences::Theme) != Preferences::SystemTheme
                          ? LayoutConstants::MediumVMargin
                          : 0;
 #else

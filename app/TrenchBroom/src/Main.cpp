@@ -73,7 +73,20 @@ bool loadStyleSheets()
   {
     // closed automatically by destructor
     contract_assert(file.open(QFile::ReadOnly | QFile::Text));
-    qApp->setStyleSheet(QTextStream{&file}.readAll());
+    auto styleSheet = QTextStream{&file}.readAll();
+
+    if (pref(Preferences::Theme) == Preferences::BlackGoldTheme)
+    {
+      const auto themePath = SystemPaths::findResourceFile("stylesheets/black_gold.qss");
+      if (auto themeFile = QFile{pathAsQPath(themePath)}; themeFile.exists())
+      {
+        contract_assert(themeFile.open(QFile::ReadOnly | QFile::Text));
+        styleSheet.append(QChar{'\n'});
+        styleSheet.append(QTextStream{&themeFile}.readAll());
+      }
+    }
+
+    qApp->setStyleSheet(styleSheet);
 
     return true;
   }
@@ -121,6 +134,72 @@ QPalette darkPalette()
   palette.setColor(QPalette::Active, QPalette::Highlight, highlight);
   palette.setColor(QPalette::Inactive, QPalette::Highlight, highlight);
   palette.setColor(QPalette::Disabled, QPalette::Highlight, highlight);
+
+  return palette;
+}
+
+QPalette blackGoldPalette()
+{
+  const auto base = QColor{0x1B, 0x0F, 0x10};
+  const auto alternateBase = QColor{0x21, 0x13, 0x14};
+  const auto windowActive = QColor{0x26, 0x15, 0x16};
+  const auto windowInactive = QColor{0x20, 0x12, 0x13};
+  const auto windowDisabled = QColor{0x1A, 0x0F, 0x10};
+  const auto button = QColor{0x30, 0x1C, 0x1D};
+  const auto buttonDisabled = QColor{0x22, 0x14, 0x15};
+  const auto textActive = QColor{0xFF, 0xFF, 0xFF};
+  const auto textInactive = QColor{0xEB, 0xE6, 0xE2};
+  const auto textDisabled = QColor{0x84, 0x76, 0x72};
+
+  auto palette = QPalette{button};
+
+  palette.setColor(QPalette::Base, base);
+  palette.setColor(QPalette::AlternateBase, alternateBase);
+  palette.setColor(QPalette::ToolTipBase, QColor{0x1E, 0x11, 0x12});
+  palette.setColor(QPalette::ToolTipText, textActive);
+
+  palette.setColor(QPalette::Active, QPalette::Window, windowActive);
+  palette.setColor(QPalette::Inactive, QPalette::Window, windowInactive);
+  palette.setColor(QPalette::Disabled, QPalette::Window, windowDisabled);
+
+  palette.setColor(QPalette::Active, QPalette::Button, button);
+  palette.setColor(QPalette::Inactive, QPalette::Button, button);
+  palette.setColor(QPalette::Disabled, QPalette::Button, buttonDisabled);
+
+  palette.setColor(QPalette::Active, QPalette::Mid, QColor{0x7E, 0x64, 0x38});
+  palette.setColor(QPalette::Inactive, QPalette::Mid, QColor{0x7E, 0x64, 0x38});
+  palette.setColor(QPalette::Disabled, QPalette::Mid, QColor{0x4A, 0x3A, 0x24});
+  palette.setColor(QPalette::Midlight, QColor{0xA6, 0x86, 0x4A});
+
+  palette.setColor(QPalette::Active, QPalette::Light, QColor{0x60, 0x44, 0x34});
+  palette.setColor(QPalette::Inactive, QPalette::Light, QColor{0x60, 0x44, 0x34});
+  palette.setColor(QPalette::Disabled, QPalette::Light, QColor{0x1E, 0x12, 0x13});
+  palette.setColor(QPalette::Dark, QColor{0x13, 0x0A, 0x0B});
+  palette.setColor(QPalette::Shadow, QColor{0x0C, 0x06, 0x07});
+
+  palette.setColor(QPalette::Active, QPalette::Highlight, QColor{0x8A, 0x66, 0x2A});
+  palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor{0x6C, 0x50, 0x24});
+  palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor{0x4C, 0x38, 0x1C});
+
+  palette.setColor(QPalette::Active, QPalette::Accent, QColor{0xC4, 0x9E, 0x52});
+  palette.setColor(QPalette::Inactive, QPalette::Accent, QColor{0x9A, 0x7C, 0x42});
+  palette.setColor(QPalette::Disabled, QPalette::Accent, QColor{0x60, 0x4E, 0x2C});
+
+  palette.setColor(QPalette::Link, QColor{0xD6, 0xB4, 0x6C});
+  palette.setColor(QPalette::LinkVisited, QColor{0xB0, 0x90, 0x58});
+  palette.setColor(QPalette::PlaceholderText, QColor{0x96, 0x86, 0x80});
+
+  for (const auto role :
+       {QPalette::WindowText,
+        QPalette::Text,
+        QPalette::ButtonText,
+        QPalette::BrightText,
+        QPalette::HighlightedText})
+  {
+    palette.setColor(QPalette::Active, role, textActive);
+    palette.setColor(QPalette::Inactive, role, textInactive);
+    palette.setColor(QPalette::Disabled, role, textDisabled);
+  }
 
   return palette;
 }
@@ -235,11 +314,17 @@ void loadStyle(QApplication& app)
     }
   };
 
-  // Apply either the Fusion style + dark palette, or the system style
+  // Apply either the Fusion style + dark/Black & Gold palette, or the system style
   if (pref(Preferences::Theme) == Preferences::DarkTheme)
   {
     app.setStyle(new TrenchBroomProxyStyle{"Fusion"});
     app.setPalette(darkPalette());
+    app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+  }
+  else if (pref(Preferences::Theme) == Preferences::BlackGoldTheme)
+  {
+    app.setStyle(new TrenchBroomProxyStyle{"Fusion"});
+    app.setPalette(blackGoldPalette());
     app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
   }
   else
