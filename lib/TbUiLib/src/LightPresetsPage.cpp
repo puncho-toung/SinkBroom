@@ -20,6 +20,7 @@
 #include "ui/LightPresetsPage.h"
 
 #include <QAbstractButton>
+#include <QAbstractItemView>
 #include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QButtonGroup>
@@ -66,6 +67,7 @@
 #include "ui/BorderLine.h"
 #include "ui/ColorButton.h"
 #include "ui/FileDialogDefaultDir.h"
+#include "ui/FitWidthScrollArea.h"
 #include "ui/FormWithSectionsLayout.h"
 #include "ui/MapDocument.h"
 #include "ui/QPathUtils.h"
@@ -193,6 +195,8 @@ QWidget* createVec3Widget(
   for (std::size_t i = 0; i < 3; ++i)
   {
     spins[i] = createSpin(name + suffixes[i], range);
+    spins[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    spins[i]->setMinimumWidth(52);
     layout->addWidget(spins[i], 1);
   }
   auto* widget = new QWidget{};
@@ -206,6 +210,7 @@ QLayout* createSliderLayout(
   slider = new QSlider{Qt::Horizontal};
   slider->setObjectName(presetControlName(name + "Slider"));
   slider->setRange(0, SliderSteps);
+  slider->setMinimumWidth(48);
   const auto span = range.max - range.min;
   slider->setSingleStep(
     std::max(
@@ -214,6 +219,7 @@ QLayout* createSliderLayout(
         std::ceil(SliderSteps * std::pow(10.0, -range.decimals) / span - 1e-9))));
 
   spin = createSpin(name, range);
+  spin->setMinimumWidth(62);
 
   auto* layout = createRowLayout();
   layout->addWidget(slider, 1);
@@ -232,6 +238,13 @@ QComboBox* createComboBox(const QString& name, const QStringList& items)
 {
   auto* comboBox = new QComboBox{};
   comboBox->setObjectName(presetControlName(name));
+  comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  comboBox->setMinimumContentsLength(10);
+  comboBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  if (auto* view = comboBox->view())
+  {
+    view->setTextElideMode(Qt::ElideMiddle);
+  }
   comboBox->addItems(items);
   return comboBox;
 }
@@ -242,6 +255,7 @@ QToolButton* createTextButton(const QString& name, const QString& text)
   button->setObjectName(presetControlName(name));
   button->setText(text);
   button->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  button->setMinimumWidth(0);
   return button;
 }
 
@@ -532,7 +546,7 @@ void LightPresetsPage::createGui()
 {
   auto& c = *m_controls;
 
-  auto* form = new FormWithSectionsLayout{};
+  auto* form = new FormWithSectionsLayout{LayoutConstants::WideHMargin};
   form->setContentsMargins(0, 0, 0, 0);
   form->setHorizontalSpacing(LayoutConstants::NarrowHMargin);
   form->setVerticalSpacing(LayoutConstants::NarrowVMargin);
@@ -572,7 +586,9 @@ void LightPresetsPage::createGui()
   c.defaultKind->addItem(tr("Sun"), static_cast<int>(mdl::LightType::Sun));
   c.defaultKind->setToolTip(
     tr("Light kind and preset applied to every newly placed light"));
-  form->addRow(tr("Default kind for new lights"), c.defaultKind);
+  auto* defaultKindLabel = new QLabel{tr("Default kind")};
+  defaultKindLabel->setToolTip(tr("Default kind for new lights"));
+  form->addRow(defaultKindLabel, c.defaultKind);
 
   c.saveButton = createTextButton("Save", tr("Save presets..."));
   c.loadButton = createTextButton("Load", tr("Load presets..."));
@@ -659,8 +675,10 @@ void LightPresetsPage::createGui()
     QString{}, createVec3Widget(c.centerXyz, "Center", PositionRange));
 
   c.coneH = createSpin("ConeH", ConeRange);
+  c.coneH->setMinimumWidth(52);
   c.coneH->setToolTip(tr("The full horizontal angle of the beam in degrees"));
   c.coneV = createSpin("ConeV", ConeRange);
+  c.coneV->setMinimumWidth(52);
   c.coneV->setToolTip(tr("The full vertical angle of the beam in degrees"));
   auto* coneLayout = createRowLayout();
   coneLayout->addWidget(new QLabel{tr("H")});
@@ -817,7 +835,7 @@ void LightPresetsPage::createGui()
   contentLayout->setContentsMargins(
     LayoutConstants::WideHMargin,
     LayoutConstants::WideVMargin,
-    0,
+    LayoutConstants::MediumHMargin,
     LayoutConstants::WideVMargin);
   contentLayout->setSpacing(LayoutConstants::MediumVMargin);
   contentLayout->addLayout(form);
@@ -826,10 +844,7 @@ void LightPresetsPage::createGui()
   auto* content = new QWidget{};
   content->setLayout(contentLayout);
 
-  auto* scrollArea = new QScrollArea{};
-  scrollArea->setWidgetResizable(true);
-  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scrollArea->setFrameShape(QFrame::NoFrame);
+  auto* scrollArea = new FitWidthScrollArea{};
   scrollArea->setWidget(content);
 
   // Footer bar pinned below scroll area: Apply button + status line

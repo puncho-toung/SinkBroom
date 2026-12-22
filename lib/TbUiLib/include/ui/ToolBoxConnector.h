@@ -73,6 +73,7 @@ public:
   ~ToolBoxConnector() override;
 
 public:
+  const InputState& inputState() const;
   const vm::ray3d& pickRay() const;
   const mdl::PickResult& pickResult() const;
 

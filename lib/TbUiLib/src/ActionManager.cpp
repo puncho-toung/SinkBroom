@@ -2608,6 +2608,15 @@ void ActionManager::createViewMenu()
     std::filesystem::path{"TextureDoc.svg"},
   }));
   viewMenu.addItem(addAction(Action{
+    "Menu/View/Entity Editor...",
+    "Entity Editor...",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) { context.mapWindow().openEntityEditor(); },
+    [](const auto& context) { return context.hasDocument(); },
+    std::filesystem::path{"EntityEditor.svg"},
+  }));
+  viewMenu.addItem(addAction(Action{
     "Menu/View/Toggle Info Panel",
     "Toggle Info Panel",
     ActionContext::Any,
@@ -2846,6 +2855,7 @@ void ActionManager::createToolSidebar()
 {
   // Actions on the vertical left side toolbar that open standalone authoring windows.
   m_toolSidebar.addItem(existingAction("Menu/View/TextureDoc..."));
+  m_toolSidebar.addItem(existingAction("Menu/View/Entity Editor..."));
 }
 
 Action& ActionManager::existingAction(const std::filesystem::path& preferencePath)

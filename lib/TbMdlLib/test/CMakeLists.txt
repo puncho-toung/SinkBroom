@@ -30,11 +30,16 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EdgeSweep.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EditorContext.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Entity.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityAssetIndex.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityBlueprint.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityCapabilityCatalog.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityColorPropertyValue.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefWriter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionFileSpec.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionUtils.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityEditorSave.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityLinkManager.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityModel.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityModelManager.cpp
@@ -42,7 +47,9 @@ target_sources(TbMdlLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityNode.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityRotation.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityRotationKeyValidator.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityScriptWriter.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntParser.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FgdDocument.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FgdParser.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GameFileSystem.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GameManager.cpp

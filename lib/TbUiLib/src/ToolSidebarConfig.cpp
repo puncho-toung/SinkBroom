@@ -72,6 +72,9 @@ std::vector<ToolSidebarEntryMeta> defaultToolSidebarEntryCatalog()
     {QStringLiteral("EntityInspector"),
      QStringLiteral("Entity Palette"),
      QStringLiteral("EntityInspector.svg")},
+    {QString::fromLatin1(EntityEditorSidebarEntryId),
+     QStringLiteral("Entity Editor..."),
+     QStringLiteral("EntityEditor.svg")},
     {QStringLiteral("FaceInspector"),
      QStringLiteral("Material Palette"),
      QStringLiteral("FaceInspector.svg")},
@@ -94,7 +97,8 @@ ToolSidebarLayoutConfig defaultToolSidebarLayout()
     {
       {QStringLiteral("Terrain"),
        QStringLiteral("Prefabs"),
-       QStringLiteral("EntityInspector")},
+       QStringLiteral("EntityInspector"),
+       QString::fromLatin1(EntityEditorSidebarEntryId)},
       {QStringLiteral("FaceInspector"),
        QStringLiteral("HotspotInspector"),
        QString::fromLatin1(TextureDocSidebarEntryId)},
@@ -273,6 +277,24 @@ ToolSidebarLayoutConfig reconcileToolSidebarLayout(
       if (!filtered.empty())
       {
         result.islands.push_back(std::move(filtered));
+      }
+    }
+  }
+
+  // Anchored insertion for newly introduced entries: place EntityEditor right after
+  // EntityInspector in whichever island currently holds EntityInspector.
+  const auto entityEditorId = QString::fromLatin1(EntityEditorSidebarEntryId);
+  if (registeredSet.contains(entityEditorId) && !placed.contains(entityEditorId))
+  {
+    const auto anchorId = QStringLiteral("EntityInspector");
+    for (auto& island : result.islands)
+    {
+      if (const auto anchorIt = std::ranges::find(island, anchorId);
+          anchorIt != island.end())
+      {
+        island.insert(std::next(anchorIt), entityEditorId);
+        placed.insert(entityEditorId);
+        break;
       }
     }
   }

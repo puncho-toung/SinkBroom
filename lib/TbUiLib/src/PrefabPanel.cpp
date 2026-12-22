@@ -656,6 +656,8 @@ void PrefabPanel::createGui()
 
   m_kindChoice = new QComboBox{};
   m_kindChoice->setObjectName("PrefabPanel_kindChoice");
+  m_kindChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_kindChoice->setMinimumContentsLength(6);
   m_kindChoice->setToolTip(tr("Show entity snapshots, assemblies or both"));
   m_kindChoice->addItem(tr("All"), static_cast<int>(PrefabKindFilter::All));
   m_kindChoice->addItem(tr("Entities"), static_cast<int>(PrefabKindFilter::Entities));
@@ -689,6 +691,7 @@ void PrefabPanel::createGui()
   m_refreshButton = new QToolButton{};
   m_refreshButton->setObjectName("PrefabPanel_refreshButton");
   m_refreshButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  m_refreshButton->setMinimumWidth(0);
   connect(m_refreshButton, &QToolButton::clicked, this, [&]() {
     promptToRefreshPlacements(m_document.map().prefabLibrary().changedPlacements());
   });
@@ -696,6 +699,7 @@ void PrefabPanel::createGui()
   m_applyButton = new QToolButton{};
   m_applyButton->setObjectName("PrefabPanel_applyButton");
   m_applyButton->setToolButtonStyle(Qt::ToolButtonTextOnly);
+  m_applyButton->setMinimumWidth(0);
   m_applyButton->setText(tr("Apply to Selection"));
   connect(m_applyButton, &QToolButton::clicked, this, &PrefabPanel::applyToSelection);
 

@@ -26,6 +26,7 @@
 #include "fs/TraversalMode.h"
 #include "mdl/CatchConfig.h"
 #include "mdl/EntityDefinition.h"
+#include "mdl/EntityDefinitionClassInfo.h"
 #include "mdl/EntityDefinitionFileSpec.h"
 #include "mdl/EntityDefinitionTestUtils.h"
 #include "mdl/FgdParser.h"
@@ -1745,6 +1746,32 @@ TEST_CASE("FgdParser")
           mdl::PointEntityDefinition{{{-8, -8, -8}, {8, 8, 8}}, {}, {}},
         },
       });
+  }
+
+  SECTION("parseClassInfosOnly")
+  {
+    const auto file = R"(
+@BaseClass = BaseMonster
+[
+  health(integer) : "Hit points" : 100
+]
+@PointClass base(BaseMonster) color(255 0 0) size(-16 -16 0, 16 16 64) = monster_imp : "Imp"
+[
+  speed(float) : "Move speed" : "200"
+])";
+
+    auto parser = FgdParser{file, RgbaF{1.0f, 1.0f, 1.0f, 1.0f}};
+    auto status = TestParserStatus{};
+    const auto infos = parser.parseClassInfosOnly(status);
+    REQUIRE(infos.size() == 2u);
+    CHECK(infos[0].type == EntityDefinitionClassType::BaseClass);
+    CHECK(infos[0].name == "BaseMonster");
+    CHECK(infos[0].propertyDefinitions.size() == 1u);
+    CHECK(infos[1].type == EntityDefinitionClassType::PointClass);
+    CHECK(infos[1].name == "monster_imp");
+    CHECK(infos[1].superClasses == std::vector<std::string>{"BaseMonster"});
+    CHECK(infos[1].propertyDefinitions.size() == 1u);
+    CHECK(infos[1].propertyDefinitions[0].key == "speed");
   }
 }
 

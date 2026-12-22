@@ -23,6 +23,7 @@
 #include "ui/MapViewBase.h"
 
 #include <filesystem>
+#include <optional>
 #include <vector>
 
 class QKeyEvent;
@@ -32,6 +33,11 @@ namespace tb
 namespace gl
 {
 class PerspectiveCamera;
+}
+
+namespace render
+{
+class Grid3DRenderer;
 }
 
 namespace ui
@@ -44,6 +50,7 @@ class MapView3D : public MapViewBase
 private:
   std::unique_ptr<gl::PerspectiveCamera> m_camera;
   std::unique_ptr<FlyModeHelper> m_flyModeHelper;
+  std::unique_ptr<render::Grid3DRenderer> m_grid3DRenderer;
   bool m_ignoreCameraChangeEvents = false;
 
   NotifierConnection m_notifierConnection;
@@ -126,6 +133,7 @@ private: // implement MapViewBase interface
     render::MapRenderer& renderer,
     render::RenderContext& renderContext,
     render::RenderBatch& renderBatch) override;
+  std::optional<vm::vec3d> computeGrid3DCursorPosition() const;
   void renderTools(
     MapViewToolBox& toolBox,
     render::RenderContext& renderContext,

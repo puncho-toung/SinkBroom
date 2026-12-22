@@ -616,10 +616,12 @@ TEST_CASE("MapWindow")
 
     const auto docks = findSidebarDocks(window);
     auto* textureDocAction = window.findAction("Menu/View/TextureDoc...");
+    auto* entityEditorAction = window.findAction("Menu/View/Entity Editor...");
     REQUIRE(textureDocAction != nullptr);
+    REQUIRE(entityEditorAction != nullptr);
 
     // default 3 islands:
-    //  - Island 0: Terrain, Prefabs, Entity Palette
+    //  - Island 0: Terrain, Prefabs, Entity Palette, Entity Editor...
     //  - Island 1: Material Palette, Auto-UV Palette, TextureDoc...
     //  - Island 2: Light Editor, AAS
     CHECK(toolSidebar->layoutConfig() == defaultToolSidebarLayout());
@@ -627,6 +629,7 @@ TEST_CASE("MapWindow")
       docks.terrain->toggleViewAction(),
       docks.prefabs->toggleViewAction(),
       docks.entity->toggleViewAction(),
+      entityEditorAction,
       docks.face->toggleViewAction(),
       docks.hotspot->toggleViewAction(),
       textureDocAction,
@@ -652,25 +655,26 @@ TEST_CASE("MapWindow")
       CHECK_FALSE(action->icon().isNull());
     }
 
-    // 8 entries + 2 inter-island gaps + spacer + lock widget + expand button
+    // 9 entries + 2 inter-island gaps + spacer + lock widget + expand button
     const auto actions = toolSidebar->actions();
-    REQUIRE(actions.size() == 13);
+    REQUIRE(actions.size() == 14);
     CHECK(actions[0] == docks.terrain->toggleViewAction());
     CHECK(actions[1] == docks.prefabs->toggleViewAction());
     CHECK(actions[2] == docks.entity->toggleViewAction());
-    CHECK(qobject_cast<QWidgetAction*>(actions[3]) != nullptr);
-    CHECK(actions[4] == docks.face->toggleViewAction());
-    CHECK(actions[5] == docks.hotspot->toggleViewAction());
-    CHECK(actions[6] == textureDocAction);
-    CHECK(qobject_cast<QWidgetAction*>(actions[7]) != nullptr);
-    CHECK(actions[8] == docks.lightEditor->toggleViewAction());
-    CHECK(actions[9] == docks.aas->toggleViewAction());
-    auto* spacerAct = actions[10];
-    auto* lockWidgetAct = actions[11];
+    CHECK(actions[3] == entityEditorAction);
+    CHECK(qobject_cast<QWidgetAction*>(actions[4]) != nullptr);
+    CHECK(actions[5] == docks.face->toggleViewAction());
+    CHECK(actions[6] == docks.hotspot->toggleViewAction());
+    CHECK(actions[7] == textureDocAction);
+    CHECK(qobject_cast<QWidgetAction*>(actions[8]) != nullptr);
+    CHECK(actions[9] == docks.lightEditor->toggleViewAction());
+    CHECK(actions[10] == docks.aas->toggleViewAction());
+    auto* spacerAct = actions[11];
+    auto* lockWidgetAct = actions[12];
     CHECK(qobject_cast<QWidgetAction*>(spacerAct) != nullptr);
     CHECK(qobject_cast<QWidgetAction*>(lockWidgetAct) != nullptr);
     CHECK(lockWidgetAct->isVisible());
-    CHECK(actions[12] == toolSidebar->expandAction());
+    CHECK(actions[13] == toolSidebar->expandAction());
 
     auto* lockButton =
       toolSidebar->findChild<QToolButton*>("MapWindow_ToolSidebar_LockButton");

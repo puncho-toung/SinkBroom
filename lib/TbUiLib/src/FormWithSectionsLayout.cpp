@@ -28,9 +28,16 @@
 namespace tb::ui
 {
 
-namespace
+FormWithSectionsLayout::FormWithSectionsLayout(QWidget* parent)
+  : QFormLayout{parent}
 {
-constexpr auto FieldLeftMargin = 3 * LayoutConstants::WideHMargin;
+}
+
+FormWithSectionsLayout::FormWithSectionsLayout(
+  const int fieldLeftMargin, QWidget* parent)
+  : QFormLayout{parent}
+  , m_fieldLeftMargin{fieldLeftMargin}
+{
 }
 
 void FormWithSectionsLayout::addSection(const QString& title, const QString& info)
@@ -90,7 +97,7 @@ void FormWithSectionsLayout::addRow(QLayout* field)
 void FormWithSectionsLayout::insertRow(const int row, QWidget* label, QWidget* field)
 {
   auto* labelLayout = new QHBoxLayout{};
-  labelLayout->setContentsMargins(FieldLeftMargin, 0, 0, 0);
+  labelLayout->setContentsMargins(m_fieldLeftMargin, 0, 0, 0);
   labelLayout->addWidget(label);
 
   auto* fieldLayout = new QHBoxLayout{};
@@ -104,7 +111,7 @@ void FormWithSectionsLayout::insertRow(const int row, QWidget* label, QWidget* f
 void FormWithSectionsLayout::insertRow(const int row, QWidget* label, QLayout* field)
 {
   auto* labelLayout = new QHBoxLayout{};
-  labelLayout->setContentsMargins(FieldLeftMargin, 0, 0, 0);
+  labelLayout->setContentsMargins(m_fieldLeftMargin, 0, 0, 0);
   labelLayout->addWidget(label);
 
   auto* fieldLayout = new QHBoxLayout{};
@@ -130,7 +137,7 @@ void FormWithSectionsLayout::insertRow(
 void FormWithSectionsLayout::insertRow(int row, QWidget* field)
 {
   auto* layout = new QHBoxLayout{};
-  layout->setContentsMargins(FieldLeftMargin, 0, LayoutConstants::WideHMargin, 0);
+  layout->setContentsMargins(m_fieldLeftMargin, 0, LayoutConstants::WideHMargin, 0);
   layout->addWidget(field);
   QFormLayout::insertRow(row, layout);
 }
@@ -138,7 +145,7 @@ void FormWithSectionsLayout::insertRow(int row, QWidget* field)
 void FormWithSectionsLayout::insertRow(int row, QLayout* field)
 {
   auto* layout = new QHBoxLayout{};
-  layout->setContentsMargins(FieldLeftMargin, 0, LayoutConstants::WideHMargin, 0);
+  layout->setContentsMargins(m_fieldLeftMargin, 0, LayoutConstants::WideHMargin, 0);
   layout->addLayout(field);
   QFormLayout::insertRow(row, layout);
 }

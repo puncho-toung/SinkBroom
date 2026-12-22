@@ -190,6 +190,11 @@ TEST_CASE("InterfacePreferencePane")
     CHECK_FALSE(toolbarsMod->lockCheckBox()->isChecked());
     const auto defaultLayout = defaultToolSidebarLayout();
     CHECK(toolbarsMod->islandTree()->topLevelItemCount() == static_cast<int>(defaultLayout.islands.size()));
+    REQUIRE(defaultLayout.islands.size() >= 1u);
+    CHECK(
+      std::ranges::find(
+        defaultLayout.islands[0], QString::fromLatin1(EntityEditorSidebarEntryId))
+      != defaultLayout.islands[0].end());
 
     // Toggle sidebar lock
     toolbarsMod->lockCheckBox()->setChecked(true);

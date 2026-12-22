@@ -1,0 +1,97 @@
+#version 120
+
+/*
+ Copyright (C) 2026 TrenchBroom contributors
+
+ This file is part of TrenchBroom.
+
+ TrenchBroom is free software: you can redistribute it and/or modify
+ it under the terms of the GNU General Public License as published by
+ the Free Software Foundation, either version 3 of the License, or
+ (at your option) any later version.
+
+ TrenchBroom is distributed in the hope that it will be useful,
+ but WITHOUT ANY WARRANTY; without even the implied warranty of
+ MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
+ GNU General Public License for more details.
+
+ You should have received a copy of the GNU General Public License
+ along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
+ */
+
+uniform int PassMode;
+uniform vec3 CameraPos;
+uniform vec3 CursorPos;
+uniform float HasCursor;
+uniform float SphereRadius;
+uniform float AmbientMaxDist;
+uniform float GridAlpha;
+uniform float AmbientAlpha;
+
+varying vec3 worldPos;
+varying vec4 vertexColor;
+
+void main(void)
+{
+  float camDist = distance(worldPos, CameraPos);
+  float camFade = 1.0 - smoothstep(AmbientMaxDist * 0.5, AmbientMaxDist, camDist);
+
+  if (PassMode == 0)
+  {
+    // Pass 0: 5% ambient lattice, discarding inside the active cursor sphere
+    if (HasCursor > 0.5)
+    {
+      float cursorDist = distance(worldPos, CursorPos);
+      if (cursorDist < SphereRadius)
+      {
+        discard;
+      }
+    }
+
+    float alpha = AmbientAlpha * camFade;
+    if (alpha <= 0.001)
+    {
+      discard;
+    }
+    gl_FragColor = vec4(vertexColor.rgb, alpha);
+  }
+  else if (PassMode == 1)
+  {
+    // Pass 1: grid-scaled cursor sphere smoothly fading from GridAlpha toward sphere edges
+    // down to baseAlpha (coarse lines vertexColor.a == 1.0 fade to ambient;
+    // fine lines vertexColor.a == 0.0 fade to 0.0).
+    float cursorDist = distance(worldPos, CursorPos);
+    if (cursorDist > SphereRadius)
+    {
+      discard;
+    }
+
+    float t = clamp(cursorDist / max(SphereRadius, 0.0001), 0.0, 1.0);
+    float sphereFade = 1.0 - smoothstep(0.15, 1.0, t);
+    float baseAlpha = (vertexColor.a >= 0.5) ? (AmbientAlpha * camFade) : 0.0;
+    float alpha = mix(baseAlpha, GridAlpha, sphereFade);
+    if (alpha <= 0.001)
+    {
+      discard;
+    }
+    gl_FragColor = vec4(vertexColor.rgb, alpha);
+  }
+  else
+  {
+    // Pass 2: 3 closest X/Y/Z axis segments smoothly fading toward sphere edges
+    float cursorDist = distance(worldPos, CursorPos);
+    if (cursorDist > SphereRadius)
+    {
+      discard;
+    }
+
+    float t = clamp(cursorDist / max(SphereRadius, 0.0001), 0.0, 1.0);
+    float edgeFade = 1.0 - smoothstep(0.5, 1.0, t);
+    float alpha = vertexColor.a * edgeFade;
+    if (alpha <= 0.001)
+    {
+      discard;
+    }
+    gl_FragColor = vec4(vertexColor.rgb, alpha);
+  }
+}

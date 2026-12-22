@@ -73,6 +73,8 @@
 #include "ui/EntityPropertiesDialog.h"
 #include "ui/FaceInspector.h"
 #include "ui/GeometryToolsPalette.h"
+#include "ui/EntityEditorRegistry.h"
+#include "ui/EntityEditorWindow.h"
 #include "ui/HotspotEditorRegistry.h"
 #include "ui/HotspotInspector.h"
 #include "ui/HotspotLibraryController.h"
@@ -1604,6 +1606,23 @@ void MapWindow::openTextureDoc()
   {
     win->openNewMultiSource(choice.layoutPreset);
   }
+  win->show();
+  win->raise();
+  win->activateWindow();
+}
+
+void MapWindow::openEntityEditor()
+{
+  if (auto* existing =
+        EntityEditorRegistry::instance().windowForDocument(m_document.get()))
+  {
+    existing->show();
+    existing->raise();
+    existing->activateWindow();
+    return;
+  }
+
+  auto* win = new EntityEditorWindow{m_appController, *m_document, nullptr};
   win->show();
   win->raise();
   win->activateWindow();

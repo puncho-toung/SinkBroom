@@ -653,6 +653,7 @@ public:
   EntityPropertiesDialog* entityPropertiesDialog() const;
 
   void openTextureDoc();
+  void openEntityEditor();
   void openHotspotSheetInTextureDoc(const std::filesystem::path& path);
   void importDroppedMaterialImages(const std::vector<std::filesystem::path>& paths);
   HotspotLibraryController* hotspotLibraryController() const;

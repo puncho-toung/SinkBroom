@@ -99,6 +99,8 @@ public:
 
   ~FgdParser() override;
 
+  std::vector<EntityDefinitionClassInfo> parseClassInfosOnly(ParserStatus& status);
+
 private:
   class PushIncludePath;
   void pushIncludePath(std::filesystem::path path);

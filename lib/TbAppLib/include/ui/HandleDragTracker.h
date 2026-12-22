@@ -364,6 +364,11 @@ public:
    */
   bool needsPickResult() const override { return m_delegate.needsPickResult(); }
 
+  std::optional<vm::vec3d> activeDragPoint() const override
+  {
+    return m_dragState.currentHandlePosition;
+  }
+
   /**
    * Called during the drag to allow the delegate to set render options.
    */

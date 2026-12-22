@@ -316,6 +316,15 @@ bool CreatePrefabTool::placing() const
   return m_prefabNode != nullptr;
 }
 
+std::optional<vm::vec3d> CreatePrefabTool::prefabPosition() const
+{
+  if (m_prefabNode != nullptr)
+  {
+    return m_prefabNode->logicalBounds().center();
+  }
+  return std::nullopt;
+}
+
 void CreatePrefabTool::updateCreatedPrefab(const vm::vec3d& delta)
 {
   contract_pre(placing());

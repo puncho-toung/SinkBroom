@@ -25,6 +25,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -60,6 +61,7 @@
 #include "prefs/Preferences.h"
 #include "render/AasOverlayRenderer.h"
 #include "ui/AasEdgePickTool.h"
+#include "ui/FitWidthScrollArea.h"
 #include "ui/MapDocument.h"
 #include "ui/QPathUtils.h"
 #include "ui/QStyleUtils.h"
@@ -530,35 +532,44 @@ void AasPanel::createGui()
   topLayout->addStretch(1);
   top->setLayout(topLayout);
 
-  auto* scrollArea = new QScrollArea{};
+  auto* scrollArea = new FitWidthScrollArea{};
   scrollArea->setWidget(top);
-  scrollArea->setWidgetResizable(true);
-  scrollArea->setFrameShape(QFrame::NoFrame);
-  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
 
   auto* bottom = new QWidget{};
   auto* bottomLayout = new QVBoxLayout{};
   margins(bottomLayout);
 
-  auto* problemBar = new QHBoxLayout{};
+  auto* problemHeaderRow = new QHBoxLayout{};
   auto* problemHeader = new QLabel{tr("Problems")};
   setEmphasizedStyle(problemHeader);
-  problemBar->addWidget(problemHeader);
-  problemBar->addStretch(1);
+  problemHeaderRow->addWidget(problemHeader);
+  problemHeaderRow->addStretch(1);
   m_infoCheck = new QCheckBox{tr("Info")};
   m_infoCheck->setObjectName("AasPanel_info");
   m_infoCheck->setToolTip(
     tr("Also list the INFO problems (small islands, cache, curtains)"));
-  problemBar->addWidget(m_infoCheck);
+  problemHeaderRow->addWidget(m_infoCheck);
+
+  auto* problemControlsRow = new QHBoxLayout{};
   m_kindChoice = new QComboBox{};
   m_kindChoice->setObjectName("AasPanel_kind");
+  m_kindChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_kindChoice->setMinimumContentsLength(8);
   m_kindChoice->setToolTip(
     tr("Every kind (INFO as the Info box says), or one kind at every level"));
-  problemBar->addWidget(m_kindChoice);
+  problemControlsRow->addWidget(m_kindChoice, 1);
   auto* previousButton = new QPushButton{tr("Previous")};
+  previousButton->setMinimumWidth(0);
   auto* nextButton = new QPushButton{tr("Next")};
-  problemBar->addWidget(previousButton);
-  problemBar->addWidget(nextButton);
+  nextButton->setMinimumWidth(0);
+  problemControlsRow->addWidget(previousButton);
+  problemControlsRow->addWidget(nextButton);
+
+  auto* problemBar = new QVBoxLayout{};
+  problemBar->setContentsMargins(0, 0, 0, 0);
+  problemBar->setSpacing(LayoutConstants::NarrowVMargin);
+  problemBar->addLayout(problemHeaderRow);
+  problemBar->addLayout(problemControlsRow);
   bottomLayout->addLayout(problemBar);
 
   m_problemTable = new QTableWidget{};
@@ -652,12 +663,17 @@ QWidget* AasPanel::createTopBar()
   auto* buttonRow = new QHBoxLayout{};
 
   m_typeChoice = new QComboBox{};
+  m_typeChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_typeChoice->setMinimumContentsLength(8);
   m_typeChoice->setToolTip(tr("The AAS type whose overlay is shown"));
   m_reloadButton = new QPushButton{tr("Reload")};
+  m_reloadButton->setMinimumWidth(0);
   m_reloadButton->setToolTip(
     tr("Look for the map's overlays again and reload the shown one"));
   m_browseButton = new QPushButton{tr("Browse...")};
+  m_browseButton->setMinimumWidth(0);
   m_unloadButton = new QPushButton{tr("Unload")};
+  m_unloadButton->setMinimumWidth(0);
 
   typeRow->addWidget(new QLabel{tr("Type")});
   typeRow->addWidget(m_typeChoice, 1);
@@ -691,6 +707,8 @@ QWidget* AasPanel::createDisplayControls()
   auto* modeRow = new QHBoxLayout{};
   m_modeChoice = new QComboBox{};
   m_modeChoice->setObjectName("AasPanel_mode");
+  m_modeChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_modeChoice->setMinimumContentsLength(8);
   for (const auto& [mode, name] : render::aasColorModes())
   {
     m_modeChoice->addItem(QString::fromStdString(name), int(mode));
@@ -722,30 +740,41 @@ QWidget* AasPanel::createDisplayControls()
   showRow->addStretch(1);
   layout->addLayout(showRow);
 
-  auto* filterRow = new QHBoxLayout{};
+  auto* filterGrid = new QGridLayout{};
+  filterGrid->setContentsMargins(0, 0, 0, 0);
+  filterGrid->setHorizontalSpacing(LayoutConstants::NarrowHMargin);
+  filterGrid->setVerticalSpacing(LayoutConstants::NarrowVMargin);
   m_radiusSpin = new QDoubleSpinBox{};
   m_radiusSpin->setRange(0.0, 65536.0);
   m_radiusSpin->setDecimals(0);
   m_radiusSpin->setSingleStep(512.0);
   m_radiusSpin->setSpecialValueText(tr("all"));
+  m_radiusSpin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  m_radiusSpin->setMinimumWidth(56);
   m_radiusSpin->setToolTip(
     tr("Only the floors this near the 3D camera (all: every floor)"));
   m_clusterSpin = new QSpinBox{};
   m_clusterSpin->setRange(-1, 1 << 20);
   m_clusterSpin->setValue(-1);
   m_clusterSpin->setSpecialValueText(tr("all"));
+  m_clusterSpin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  m_clusterSpin->setMinimumWidth(56);
   m_clusterSpin->setToolTip(tr("Only this cluster's areas"));
   m_areaSpin = new QSpinBox{};
   m_areaSpin->setRange(0, 1 << 24);
   m_areaSpin->setSpecialValueText(tr("all"));
+  m_areaSpin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  m_areaSpin->setMinimumWidth(56);
   m_areaSpin->setToolTip(tr("Only this area, with its walk reaches"));
-  filterRow->addWidget(new QLabel{tr("Radius")});
-  filterRow->addWidget(m_radiusSpin, 1);
-  filterRow->addWidget(new QLabel{tr("Cluster")});
-  filterRow->addWidget(m_clusterSpin, 1);
-  filterRow->addWidget(new QLabel{tr("Area")});
-  filterRow->addWidget(m_areaSpin, 1);
-  layout->addLayout(filterRow);
+  filterGrid->addWidget(new QLabel{tr("Radius")}, 0, 0);
+  filterGrid->addWidget(m_radiusSpin, 0, 1);
+  filterGrid->addWidget(new QLabel{tr("Cluster")}, 0, 2);
+  filterGrid->addWidget(m_clusterSpin, 0, 3);
+  filterGrid->addWidget(new QLabel{tr("Area")}, 1, 0);
+  filterGrid->addWidget(m_areaSpin, 1, 1);
+  filterGrid->setColumnStretch(1, 1);
+  filterGrid->setColumnStretch(3, 1);
+  layout->addLayout(filterGrid);
 
   auto* bandRow = new QHBoxLayout{};
   m_bandCheck = new QCheckBox{tr("Height")};
@@ -757,6 +786,8 @@ QWidget* AasPanel::createDisplayControls()
     spin->setRange(-131072.0, 131072.0);
     spin->setDecimals(0);
     spin->setSingleStep(64.0);
+    spin->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    spin->setMinimumWidth(56);
     spin->setEnabled(false);
   }
   m_bandMinSpin->setValue(-512.0);
@@ -804,6 +835,7 @@ QWidget* AasPanel::createEdgeControls()
   m_pickEdgeButton = new QPushButton{tr("Pick edge")};
   m_pickEdgeButton->setObjectName("AasPanel_pickEdge");
   m_pickEdgeButton->setCheckable(true);
+  m_pickEdgeButton->setMinimumWidth(0);
   m_pickEdgeButton->setToolTip(
     tr("Click an edge of the drawn AAS floor in a map view to see what made it (left "
        "clicks pick instead of select while this is on; Escape in the view ends it)"));
@@ -821,14 +853,17 @@ QWidget* AasPanel::createEdgeControls()
   auto* selectRow = new QHBoxLayout{};
   m_selectBrushButton = new QPushButton{tr("Select brush")};
   m_selectBrushButton->setObjectName("AasPanel_selectBrush");
+  m_selectBrushButton->setMinimumWidth(0);
   m_selectBrushButton->setToolTip(
     tr("Select the brush, patch or entity that made the picked edge (its group when the "
        "group is closed)"));
   m_selectFaceButton = new QPushButton{tr("Select face")};
   m_selectFaceButton->setObjectName("AasPanel_selectFace");
+  m_selectFaceButton->setMinimumWidth(0);
   m_selectFaceButton->setToolTip(tr("Select the brush side that made the picked edge"));
   m_showEdgeButton = new QPushButton{tr("Show")};
   m_showEdgeButton->setObjectName("AasPanel_showEdge");
+  m_showEdgeButton->setMinimumWidth(0);
   m_showEdgeButton->setToolTip(tr("Move the 3D camera to look at the picked edge"));
   selectRow->addWidget(m_selectBrushButton);
   selectRow->addWidget(m_selectFaceButton);

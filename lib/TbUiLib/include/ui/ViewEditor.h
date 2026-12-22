@@ -111,6 +111,7 @@ private:
 
   QCheckBox* m_showSoftBoundsCheckBox = nullptr;
   QCheckBox* m_showViewportStatsCheckBox = nullptr;
+  QCheckBox* m_show3DGridLatticeCheckBox = nullptr;
 
   NotifierConnection m_notifierConnection;
 
@@ -162,6 +163,7 @@ private:
   void lightVolumesChanged(int id);
   void showSoftMapBoundsChanged(bool checked);
   void showViewportStatsChanged(bool checked);
+  void show3DGridLatticeChanged(bool checked);
   void restoreDefaultsClicked();
 };
 

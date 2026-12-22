@@ -470,9 +470,11 @@ void LitPreviewPanel::createGui()
   m_startButton = new QPushButton{tr("Start")};
   m_startButton->setObjectName("LitPreviewPanel_Start");
   m_startButton->setFocusPolicy(Qt::TabFocus);
+  m_startButton->setMinimumWidth(0);
   m_stopButton = new QPushButton{tr("Stop")};
   m_stopButton->setObjectName("LitPreviewPanel_Stop");
   m_stopButton->setFocusPolicy(Qt::TabFocus);
+  m_stopButton->setMinimumWidth(0);
   connect(m_startButton, &QPushButton::clicked, this, &LitPreviewPanel::start);
   connect(m_stopButton, &QPushButton::clicked, this, &LitPreviewPanel::stop);
 
@@ -532,12 +534,14 @@ void LitPreviewPanel::createGui()
   // status timer hands it to a session started later
   auto* debugView = new QComboBox{};
   debugView->setObjectName(DebugViewName);
+  debugView->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  debugView->setMinimumContentsLength(9);
   debugView->addItem(tr("No debug view"));
   debugView->addItem(tr("Shadow atlas"));
   debugView->addItem(tr("Shadow tiles by age"));
   debugView->setCurrentIndex(0);
   debugView->setToolTip(tr("Draw a shadow debug view over the lit preview"));
-  debugView->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  debugView->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   debugView->setFixedHeight(statusLabel->maximumHeight());
   const auto chosenView = [debugView] {
     return lit::DebugView(std::clamp(debugView->currentIndex(), 0, 2));
@@ -571,6 +575,7 @@ void LitPreviewPanel::createGui()
   m_forceAmbientSlider->setRange(0, ForceAmbientSteps);
   m_forceAmbientSlider->setSingleStep(1);
   m_forceAmbientSlider->setPageStep(2);
+  m_forceAmbientSlider->setMinimumWidth(48);
   m_forceAmbientSlider->setToolTip(
     tr("The ambient pass's strength, as the engine's r_forceAmbient (0 to 1)"));
   m_forceAmbientValue = new QLabel{};
@@ -583,23 +588,35 @@ void LitPreviewPanel::createGui()
     // a click leaves the keyboard with the 3D view (review L3.12)
     widget->setFocusPolicy(Qt::TabFocus);
   }
-  auto* overridesLayout = new QHBoxLayout{};
+  auto* togglesRow = new QHBoxLayout{};
+  togglesRow->setContentsMargins(0, 0, 0, 0);
+  togglesRow->setSpacing(LayoutConstants::MediumHMargin);
+  togglesRow->addWidget(m_ssaoBox);
+  togglesRow->addWidget(m_progressiveAaBox);
+  togglesRow->addStretch(1);
+
+  auto* ambientRow = new QHBoxLayout{};
+  ambientRow->setContentsMargins(0, 0, 0, 0);
+  ambientRow->setSpacing(LayoutConstants::NarrowHMargin);
+  ambientRow->addWidget(forceAmbientLabel);
+  ambientRow->addWidget(m_forceAmbientSlider, 1);
+  ambientRow->addWidget(m_forceAmbientValue);
+
+  auto* overridesLayout = new QVBoxLayout{};
   overridesLayout->setContentsMargins(
     LayoutConstants::WideHMargin,
     LayoutConstants::NarrowVMargin,
     LayoutConstants::WideHMargin,
     LayoutConstants::NarrowVMargin);
-  overridesLayout->addWidget(m_ssaoBox);
-  overridesLayout->addWidget(m_progressiveAaBox);
-  overridesLayout->addWidget(forceAmbientLabel);
-  overridesLayout->addWidget(m_forceAmbientSlider, 1);
-  overridesLayout->addWidget(m_forceAmbientValue);
-  // one row of a fixed height, as the status line: a value shown never resizes the
-  // surface (which would draw frames)
+  overridesLayout->setSpacing(LayoutConstants::NarrowVMargin);
+  overridesLayout->addLayout(togglesRow);
+  overridesLayout->addLayout(ambientRow);
+  // fixed height, as the status line: a value shown never resizes the surface (which
+  // would draw frames)
   auto* overridesRow = new QWidget{};
   overridesRow->setObjectName(OverridesName);
   overridesRow->setLayout(overridesLayout);
-  overridesRow->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  overridesRow->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   overridesRow->setFixedHeight(overridesRow->sizeHint().height());
   surfacePageLayout->addWidget(overridesRow);
   restoreOverrides();

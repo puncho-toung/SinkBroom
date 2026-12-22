@@ -29,6 +29,7 @@ namespace tb::ui
 {
 
 inline constexpr auto TextureDocSidebarEntryId = "TextureDoc";
+inline constexpr auto EntityEditorSidebarEntryId = "EntityEditor";
 
 struct ToolSidebarEntryMeta
 {
@@ -83,7 +84,7 @@ std::vector<ToolSidebarEntryMeta> defaultToolSidebarEntryCatalog();
 
 /**
  * Default 3-island grouping for the left ToolSidebar:
- *  - Island 0: Terrain, Prefabs, Entity Palette
+ *  - Island 0: Terrain, Prefabs, Entity Palette, Entity Editor...
  *  - Island 1: Material Palette, Auto-UV Palette, TextureDoc...
  *  - Island 2: Light Editor, AAS
  */

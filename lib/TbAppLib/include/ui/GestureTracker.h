@@ -19,6 +19,10 @@
 
 #pragma once
 
+#include "vm/vec.h"
+
+#include <optional>
+
 namespace tb
 {
 namespace render
@@ -72,6 +76,12 @@ public:
    * the camera does not raycast the scene every frame.
    */
   virtual bool needsPickResult() const { return true; }
+
+  /**
+   * Returns the live 3D world point being manipulated by this gesture tracker, if any,
+   * so the 3D spatial grid can track the active handle/cursor during drags.
+   */
+  virtual std::optional<vm::vec3d> activeDragPoint() const { return std::nullopt; }
 
   /**
    * Called prior to a rendering pass.

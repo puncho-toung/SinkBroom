@@ -67,6 +67,11 @@ ToolBoxConnector::ToolBoxConnector()
 
 ToolBoxConnector::~ToolBoxConnector() = default;
 
+const InputState& ToolBoxConnector::inputState() const
+{
+  return m_inputState;
+}
+
 const vm::ray3d& ToolBoxConnector::pickRay() const
 {
   return m_inputState.pickRay();

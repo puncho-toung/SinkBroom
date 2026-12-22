@@ -48,6 +48,7 @@
 #include "mdl/Map.h"
 #include "mdl/Selection.h"
 #include "ui/ElidedLabel.h"
+#include "ui/FitWidthScrollArea.h"
 #include "ui/MapDocument.h"
 #include "ui/MapViewToolBox.h"
 #include "ui/MapWindow.h"
@@ -560,15 +561,8 @@ void TerrainPanel::createGui()
   settingsLayout->addStretch(1);
   auto* settingsWidget = new QWidget{};
   settingsWidget->setLayout(settingsLayout);
-  auto* scrollArea = new QScrollArea{};
-  scrollArea->setFrameShape(QFrame::NoFrame);
-  scrollArea->setWidgetResizable(true);
+  auto* scrollArea = new FitWidthScrollArea{};
   scrollArea->setWidget(settingsWidget);
-  // never scrolls sideways: the dock is at least as wide as the settings
-  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scrollArea->setMinimumWidth(
-    settingsWidget->minimumSizeHint().width()
-    + scrollArea->verticalScrollBar()->sizeHint().width());
 
   m_createButton = new QPushButton{tr("Create Brushes")};
   m_createButton->setObjectName("TerrainPanel_Create");

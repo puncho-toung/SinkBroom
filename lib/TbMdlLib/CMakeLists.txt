@@ -45,6 +45,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ContentHash.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CurrentGroupCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DecalDefinition.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/DeclTextDocument.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DefParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Doom3MaterialParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/DuplicateEntityNameValidator.cpp
@@ -55,7 +56,12 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyPropertyKeyValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyPropertyValueValidator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Entity.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityAssetIndex.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityBlueprint.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityCapabilityCatalog.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityCodeGenerator.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityColorPropertyValue.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefWriter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinition.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionClassInfo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionFileSpec.cpp
@@ -63,6 +69,11 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionUtils.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorDocument.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorPaths.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorSave.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityFgdCollection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityFgdWriter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityLinkManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityModel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityModelDataResource.cpp
@@ -74,9 +85,11 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertiesVariableStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityRotation.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityRotationKeyValidator.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityScriptWriter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EnvironmentConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ExportOptions.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FgdDocument.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FgdParser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/GameEngineConfig.cpp
@@ -227,6 +240,7 @@ target_sources(TbMdlLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/QuickCompileConfig.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ReparentNodesCommand.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/RepeatStack.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ScriptIncludeRegistry.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/Selection.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectionChange.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectionCommand.cpp

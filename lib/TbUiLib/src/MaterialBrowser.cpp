@@ -56,6 +56,7 @@
 #include "mdl/Map_Assets.h"
 #include "mdl/WorldNode.h"
 #include "prefs/Preferences.h"
+#include "ui/CollapsibleBlade.h"
 #include "ui/MapDocument.h"
 #include "ui/MapWindow.h"
 #include "ui/MaterialBrowserView.h"
@@ -228,6 +229,11 @@ void MaterialBrowser::setDndEnabled(const bool enabled)
   m_view->setDndEnabled(enabled);
 }
 
+CollapsibleBladePane* MaterialBrowser::fileBladePane() const
+{
+  return m_fileBladePane;
+}
+
 /**
  * See EntityBrowser::createGui
  */
@@ -299,16 +305,24 @@ void MaterialBrowser::createGui(
 
   m_splitter = new Splitter{Qt::Horizontal};
   m_splitter->setObjectName("MaterialBrowser_Splitter");
-  m_splitter->addWidget(m_filePanel);
+
+  m_fileBladePane = new CollapsibleBladePane{
+    tr("Folders"), m_filePanel, BladeEdge::Left, 0, m_splitter};
+  m_fileBladePane->setObjectName("MaterialBrowser_FileBladePane");
+
+  m_splitter->addWidget(m_fileBladePane);
   m_splitter->addWidget(browserPanel);
   m_splitter->setCollapsible(0, true);
   m_splitter->setCollapsible(1, false);
   m_splitter->setStretchFactor(0, 0);
   m_splitter->setStretchFactor(1, 1);
+  m_fileBladePane->attachToSplitter(m_splitter, 0, 1, 180);
   updateFileListStyle();
   updateSplitterForGame(true);
 
   m_sortOrderChoice = new QComboBox{};
+  m_sortOrderChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_sortOrderChoice->setMinimumContentsLength(5);
   m_sortOrderChoice->addItem(tr("Name"), QVariant::fromValue(MaterialSortOrder::Name));
   m_sortOrderChoice->addItem(tr("Usage"), QVariant::fromValue(MaterialSortOrder::Usage));
   m_sortOrderChoice->setCurrentIndex(0);
@@ -321,6 +335,7 @@ void MaterialBrowser::createGui(
     });
 
   m_groupButton = new QPushButton{tr("Group")};
+  m_groupButton->setMinimumWidth(0);
   m_groupButton->setToolTip(tr("Group materials by material collection"));
   m_groupButton->setCheckable(true);
   connect(m_groupButton, &QAbstractButton::clicked, this, [&]() {
@@ -328,6 +343,7 @@ void MaterialBrowser::createGui(
   });
 
   m_usedButton = new QPushButton{tr("Used")};
+  m_usedButton->setMinimumWidth(0);
   m_usedButton->setToolTip(tr("Only show materials currently in use"));
   m_usedButton->setCheckable(true);
   connect(m_usedButton, &QAbstractButton::clicked, this, [&]() {
@@ -336,6 +352,7 @@ void MaterialBrowser::createGui(
 
   // like "Used", this lasts for the session only
   m_missingButton = new QPushButton{tr("Hide missing")};
+  m_missingButton->setMinimumWidth(0);
   m_missingButton->setToolTip(tr("Hide materials whose preview image was not found"));
   m_missingButton->setCheckable(true);
   connect(m_missingButton, &QAbstractButton::clicked, this, [&]() {
@@ -677,11 +694,24 @@ void MaterialBrowser::updateSplitterForGame(const bool forceInitial)
   if (hasShaderFiles)
   {
     constexpr auto initialPanelWidth = 180;
+    if (m_fileBladePane)
+    {
+      m_fileBladePane->setHidden(false);
+      m_fileBladePane->setCollapsible(true);
+      m_fileBladePane->setCollapsed(false);
+    }
+    m_splitter->setCollapsible(0, false);
     m_splitter->setSizes(
       {initialPanelWidth, std::max(100, totalWidth - initialPanelWidth)});
   }
   else
   {
+    if (m_fileBladePane)
+    {
+      m_fileBladePane->setCollapsible(false);
+      m_fileBladePane->setHidden(true);
+    }
+    m_splitter->setCollapsible(0, true);
     m_splitter->setSizes({0, totalWidth});
   }
 }

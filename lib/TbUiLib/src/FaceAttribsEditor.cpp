@@ -689,6 +689,8 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* materialNameLabel = new QLabel{"Material"};
   setEmphasizedStyle(materialNameLabel);
   m_materialName = new QLabel{"none"};
+  m_materialName->setMinimumWidth(40);
+  m_materialName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   m_materialName->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
   auto* textureSizeLabel = new QLabel{"Size"};
@@ -701,6 +703,7 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* xOffsetLabel = new QLabel{"X Offset"};
   setEmphasizedStyle(xOffsetLabel);
   m_xOffsetEditor = new SpinControl{};
+  m_xOffsetEditor->setMinimumWidth(52);
   m_xOffsetEditor->setRange(min, max);
   m_xOffsetEditor->setDigits(0, 6);
   m_xOffsetEditor->setToolTip(
@@ -709,6 +712,7 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* yOffsetLabel = new QLabel{"Y Offset"};
   setEmphasizedStyle(yOffsetLabel);
   m_yOffsetEditor = new SpinControl{};
+  m_yOffsetEditor->setMinimumWidth(52);
   m_yOffsetEditor->setRange(min, max);
   m_yOffsetEditor->setDigits(0, 6);
   m_yOffsetEditor->setToolTip(
@@ -717,6 +721,7 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* xScaleLabel = new QLabel{"X Scale"};
   setEmphasizedStyle(xScaleLabel);
   m_xScaleEditor = new SpinControl{};
+  m_xScaleEditor->setMinimumWidth(52);
   m_xScaleEditor->setRange(min, max);
   m_xScaleEditor->setIncrements(0.1, 0.25, 0.01);
   m_xScaleEditor->setDigits(0, 6);
@@ -724,6 +729,7 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* yScaleLabel = new QLabel{"Y Scale"};
   setEmphasizedStyle(yScaleLabel);
   m_yScaleEditor = new SpinControl{};
+  m_yScaleEditor->setMinimumWidth(52);
   m_yScaleEditor->setRange(min, max);
   m_yScaleEditor->setIncrements(0.1, 0.25, 0.01);
   m_yScaleEditor->setDigits(0, 6);
@@ -731,12 +737,14 @@ QWidget* FaceAttribsEditor::createAttribsWidget()
   auto* rotationLabel = new QLabel{"Angle"};
   setEmphasizedStyle(rotationLabel);
   m_rotationEditor = new SpinControl{};
+  m_rotationEditor->setMinimumWidth(52);
   m_rotationEditor->setRange(min, max);
   m_rotationEditor->setDigits(0, 6);
 
   m_surfaceValueLabel = new QLabel{"Value"};
   setEmphasizedStyle(m_surfaceValueLabel);
   m_surfaceValueEditor = new SpinControl{};
+  m_surfaceValueEditor->setMinimumWidth(52);
   m_surfaceValueEditor->setRange(min, max);
   m_surfaceValueEditor->setIncrements(1.0, 10.0, 100.0);
   m_surfaceValueEditor->setDigits(0, 6);
@@ -1341,6 +1349,7 @@ void FaceAttribsEditor::updateControls()
     if (materialMulti)
     {
       m_materialName->setText("multi");
+      m_materialName->setToolTip("multi");
       m_materialName->setEnabled(false);
       m_textureSize->setText("multi");
       m_textureSize->setEnabled(false);
@@ -1350,6 +1359,7 @@ void FaceAttribsEditor::updateControls()
       if (materialName == mdl::BrushFace::NoMaterialName || materialName.empty())
       {
         m_materialName->setText("none");
+        m_materialName->setToolTip("none");
         m_materialName->setEnabled(false);
         m_textureSize->setText("");
         m_textureSize->setEnabled(false);
@@ -1358,7 +1368,9 @@ void FaceAttribsEditor::updateControls()
       {
         if (const auto* texture = getTexture(singleMaterial))
         {
-          m_materialName->setText(QString::fromStdString(materialName));
+          const auto qName = QString::fromStdString(materialName);
+          m_materialName->setText(qName);
+          m_materialName->setToolTip(qName);
           m_textureSize->setText(
             QStringLiteral("%1 * %2").arg(texture->width()).arg(texture->height()));
           m_materialName->setEnabled(true);
@@ -1366,7 +1378,9 @@ void FaceAttribsEditor::updateControls()
         }
         else
         {
-          m_materialName->setText(QString::fromStdString(materialName) + " (not found)");
+          const auto qName = QString::fromStdString(materialName) + " (not found)";
+          m_materialName->setText(qName);
+          m_materialName->setToolTip(qName);
           m_materialName->setEnabled(false);
           m_textureSize->setText(tr("(not found)"));
           m_textureSize->setEnabled(false);
@@ -1396,6 +1410,7 @@ void FaceAttribsEditor::updateControls()
     m_wrapBoxButton->setEnabled(false);
 
     m_materialName->setText(tr("none"));
+    m_materialName->setToolTip(tr("none"));
     m_materialName->setEnabled(false);
     m_textureSize->setText(QString{});
     m_textureSize->setEnabled(false);

@@ -49,6 +49,7 @@
 #include "base/PreferenceManager.h"
 #include "prefs/Preferences.h"
 #include "ui/ImageUtils.h"
+#include "ui/SinkChromeStyle.h"
 #include "ui/WidgetState.h"
 
 #include "kd/contracts.h"
@@ -70,18 +71,6 @@ namespace
 constexpr auto ToolSidebarDragMimeType = "application/x-trenchbroom-toolsidebar-entry";
 constexpr int IslandGapHeight = 10;
 constexpr int BottomDropMarginMinHeight = 12;
-
-QColor blendColors(const QColor& a, const QColor& b, const double t)
-{
-  const auto clamped = std::clamp(t, 0.0, 1.0);
-  const auto inv = 1.0 - clamped;
-  return QColor{
-    static_cast<int>(std::lround(a.red() * inv + b.red() * clamped)),
-    static_cast<int>(std::lround(a.green() * inv + b.green() * clamped)),
-    static_cast<int>(std::lround(a.blue() * inv + b.blue() * clamped)),
-    static_cast<int>(std::lround(a.alpha() * inv + b.alpha() * clamped)),
-  };
-}
 
 QString entryKey(const QAction& action)
 {
@@ -349,19 +338,29 @@ void ToolSidebar::clearEntries()
   m_suppressedButton = nullptr;
 }
 
+namespace
+{
+
+QString toolSidebarEntryIdForActionText(const QString& text)
+{
+  if (text == QStringLiteral("TextureDoc..."))
+  {
+    return QString::fromLatin1(TextureDocSidebarEntryId);
+  }
+  if (text == QStringLiteral("Entity Editor..."))
+  {
+    return QString::fromLatin1(EntityEditorSidebarEntryId);
+  }
+  return text.isEmpty() ? QStringLiteral("Entry") : text;
+}
+
+} // namespace
+
 void ToolSidebar::addEntry(QAction* action)
 {
   contract_pre(action != nullptr);
 
-  auto baseId = entryKey(*action);
-  if (baseId == QStringLiteral("TextureDoc..."))
-  {
-    baseId = QString::fromLatin1(TextureDocSidebarEntryId);
-  }
-  else if (baseId.isEmpty())
-  {
-    baseId = QStringLiteral("Entry");
-  }
+  const auto baseId = toolSidebarEntryIdForActionText(entryKey(*action));
 
   dropDeadEntries();
   auto uniqueId = baseId;
@@ -453,31 +452,13 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
   auto painter = QPainter{this};
   painter.setRenderHint(QPainter::Antialiasing, true);
 
-  const auto windowColor = palette().color(QPalette::Window);
-  const auto windowText = palette().color(QPalette::WindowText);
-  const auto midColor = palette().color(QPalette::Mid);
-  const bool isDark = windowColor.lightness() < 128;
-  const bool hasContrastingMid =
-    std::abs(midColor.lightness() - windowColor.lightness()) >= 35;
-
-  auto fillColor =
-    isDark ? blendColors(windowColor, windowText, 0.06) : windowColor.darker(106);
-  fillColor.setAlpha(isDark ? 200 : 140);
-
-  auto borderColor =
-    hasContrastingMid ? midColor : blendColors(windowColor, windowText, 0.26);
-  borderColor.setAlpha(hasContrastingMid ? 200 : (isDark ? 195 : 165));
-
-  const auto dividerColor = hasContrastingMid
-                              ? blendColors(windowColor, midColor, 0.85)
-                              : blendColors(windowColor, windowText, 0.38);
+  const auto spec = SinkChromeStyle::activeSpec(palette());
+  const auto dividerColor =
+    SinkChromeStyle::blendColors(spec.substrateBase, spec.borderRest, 0.85);
 
   const int pillWidth = std::max(0, width() - 4);
   if (pillWidth > 2)
   {
-    painter.setBrush(fillColor);
-    painter.setPen(QPen{borderColor, 1.0});
-
     auto prevIslandBottom = std::optional<int>{};
     auto dividerYs = std::vector<qreal>{};
 
@@ -512,12 +493,17 @@ void ToolSidebar::paintEvent(QPaintEvent* /* event */)
           }
 
           const auto pillRect = QRectF{
-            2.5,
-            static_cast<qreal>(top) + 0.5,
-            static_cast<qreal>(pillWidth) - 1.0,
-            static_cast<qreal>(rectHeight) - 1.0,
+            2.0,
+            static_cast<qreal>(top),
+            static_cast<qreal>(pillWidth),
+            static_cast<qreal>(rectHeight),
           };
-          painter.drawRoundedRect(pillRect, 6.0, 6.0);
+          SinkChromeStyle::drawSurface(
+            painter,
+            pillRect,
+            SurfaceRole::Panel,
+            SurfaceState{isEnabled(), false, false, false, true},
+            this);
           prevIslandBottom = bottom;
         }
       }

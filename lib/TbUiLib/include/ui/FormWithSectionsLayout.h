@@ -21,13 +21,20 @@
 
 #include <QFormLayout>
 
+#include "ui/ViewConstants.h"
+
 namespace tb::ui
 {
 
 class FormWithSectionsLayout : public QFormLayout
 {
+private:
+  int m_fieldLeftMargin = 3 * LayoutConstants::WideHMargin;
+
 public:
-  using QFormLayout::QFormLayout;
+  explicit FormWithSectionsLayout(QWidget* parent);
+  explicit FormWithSectionsLayout(
+    int fieldLeftMargin = 3 * LayoutConstants::WideHMargin, QWidget* parent = nullptr);
 
   void addSection(const QString& title, const QString& info = "");
 

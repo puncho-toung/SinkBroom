@@ -1739,4 +1739,41 @@ void MapViewToolBox::updateToolPage()
   }
 }
 
+namespace
+{
+
+vm::vec3d shapeVolumeDraftTopCorner(const ShapeVolumeDraft& draft)
+{
+  const auto axis = draft.extrusionAxis;
+  auto topCorner = draft.extrusionAnchor;
+  const double distToMax = std::abs(draft.currentBounds.max[axis] - draft.baseCoord);
+  const double distToMin = std::abs(draft.currentBounds.min[axis] - draft.baseCoord);
+  topCorner[axis] =
+    distToMax >= distToMin ? draft.currentBounds.max[axis] : draft.currentBounds.min[axis];
+  return topCorner;
+}
+
+} // namespace
+
+std::optional<vm::vec3d> MapViewToolBox::active3DCursorOverride() const
+{
+  if (const auto dragPt = activeDragPoint())
+  {
+    return dragPt;
+  }
+  if (const auto dropPt = activeDropPoint())
+  {
+    return dropPt;
+  }
+  if (const auto& draft = m_drawShapeTool->pendingShapeVolume())
+  {
+    return shapeVolumeDraftTopCorner(*draft);
+  }
+  if (const auto& draft = m_assembleBrushTool->pendingShapeVolume())
+  {
+    return shapeVolumeDraftTopCorner(*draft);
+  }
+  return std::nullopt;
+}
+
 } // namespace tb::ui

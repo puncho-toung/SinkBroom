@@ -67,6 +67,7 @@ private:
   mdl::SculptFrame m_startFrame;
   mdl::SculptFrame m_strokeFrame;
   vm::vec3d m_lastAppliedCursor;
+  vm::vec3d m_currentCursor;
   float m_lastMouseX = 0.0f;
   float m_lastMouseY = 0.0f;
 
@@ -79,6 +80,7 @@ public:
     , m_startFrame{startFrame}
     , m_strokeFrame{mdl::sculptStrokeFrame(startFrame, tool.operation())}
     , m_lastAppliedCursor{startFrame.center}
+    , m_currentCursor{startFrame.center}
     , m_lastMouseX{inputState.mouseX()}
     , m_lastMouseY{inputState.mouseY()}
   {
@@ -87,6 +89,8 @@ public:
       m_tool.applyStrokeStep(startFrame.center);
     }
   }
+
+  std::optional<vm::vec3d> activeDragPoint() const override { return m_currentCursor; }
 
   bool update(const InputState& inputState) override
   {
@@ -129,6 +133,7 @@ public:
 
     m_lastMouseX = inputState.mouseX();
     m_lastMouseY = inputState.mouseY();
+    m_currentCursor = cursorPos;
     m_tool.setHoverFrame(mdl::SculptFrame{
       cursorPos, m_strokeFrame.normal, m_strokeFrame.tangent, m_strokeFrame.bitangent});
 

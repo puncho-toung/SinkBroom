@@ -45,6 +45,7 @@
 #include "ui/KeyboardPreferencePane.h"
 #include "ui/MousePreferencePane.h"
 #include "ui/PreferencePane.h"
+#include "ui/SinkChromeStyle.h"
 #include "ui/ViewPreferencePane.h"
 
 #include <algorithm>
@@ -122,10 +123,12 @@ bool PreferenceDialog::confirmClose()
   {
   case QMessageBox::Save:
     prefs.saveChanges();
+    SinkChromeStyle::applyPreferences();
     return true;
   case QMessageBox::Discard:
     prefs.discardChanges();
     m_appController.clearStagedAutoDetectedGamePaths();
+    SinkChromeStyle::applyPreferences();
     return true;
   default:
     return false;
@@ -206,18 +209,21 @@ void PreferenceDialog::createGui()
       m_buttonBox->button(QDialogButtonBox::Ok), &QPushButton::clicked, this, [&]() {
         auto& prefs = PreferenceManager::instance();
         prefs.saveChanges();
+        SinkChromeStyle::applyPreferences();
         this->close();
       });
     connect(
       m_buttonBox->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, [&]() {
         auto& prefs = PreferenceManager::instance();
         prefs.saveChanges();
+        SinkChromeStyle::applyPreferences();
       });
     connect(
       m_buttonBox->button(QDialogButtonBox::Cancel), &QPushButton::clicked, this, [&]() {
         auto& prefs = PreferenceManager::instance();
         prefs.discardChanges();
         m_appController.clearStagedAutoDetectedGamePaths();
+        SinkChromeStyle::applyPreferences();
         QDialog::reject();
       });
   }

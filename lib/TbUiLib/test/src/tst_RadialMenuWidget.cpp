@@ -35,6 +35,7 @@
 #include "ui/CatchConfig.h"
 #include "ui/RadialMenuConfig.h"
 #include "ui/RadialMenuWidget.h"
+#include "ui/ThemePalettes.h"
 
 #include <cmath>
 #include <string>
@@ -1006,9 +1007,16 @@ TEST_CASE("RadialMenuConfig")
     CHECK(hoverAfterMove >= 0);
   }
 
-  SECTION("adapts painted wheel palette between System light and Black & Gold themes")
+  SECTION("adapts painted wheel palette across Royal, Goldnight, Emeralis, and System themes")
   {
-    CHECK(Preferences::BlackGoldTheme == "Black & Gold");
+    CHECK(Preferences::RoyalTheme == "Royal");
+    CHECK(Preferences::GoldnightTheme == "Goldnight");
+    CHECK(Preferences::EmeralisTheme == "Emeralis");
+    CHECK(Preferences::canonicalThemeName("Black & Gold") == "Royal");
+    CHECK(Preferences::isCustomDarkTheme("Royal"));
+    CHECK(Preferences::isCustomDarkTheme("Goldnight"));
+    CHECK(Preferences::isCustomDarkTheme("Emeralis"));
+    CHECK(Preferences::isCustomDarkTheme("Black & Gold"));
 
     int directCount = 0;
     int disabledCount = 0;
@@ -1029,23 +1037,26 @@ TEST_CASE("RadialMenuConfig")
       return image.pixelColor(pt);
     };
 
-    // Black & Gold dark crimson-black palette
-    auto bgPalette = QPalette{QColor{0x30, 0x1C, 0x1D}};
-    bgPalette.setColor(QPalette::Window, QColor{0x26, 0x15, 0x16});
-    bgPalette.setColor(QPalette::Base, QColor{0x1B, 0x0F, 0x10});
-    bgPalette.setColor(QPalette::Mid, QColor{0x7E, 0x64, 0x38});
-    bgPalette.setColor(QPalette::Highlight, QColor{0x8A, 0x66, 0x2A});
-    bgPalette.setColor(QPalette::Accent, QColor{0xC4, 0x9E, 0x52});
-    bgPalette.setColor(QPalette::WindowText, QColor{0xFF, 0xFF, 0xFF});
-    bgPalette.setColor(QPalette::Text, QColor{0xFF, 0xFF, 0xFF});
-    bgPalette.setColor(QPalette::ButtonText, QColor{0xFF, 0xFF, 0xFF});
-    bgPalette.setColor(QPalette::HighlightedText, QColor{0xFF, 0xFF, 0xFF});
-    bgPalette.setColor(QPalette::Disabled, QPalette::WindowText, QColor{0x84, 0x76, 0x72});
+    // Royal crimson-black + antique gold palette
+    const auto royalPal = paletteForTheme(Preferences::RoyalTheme);
+    const auto royalColor = sampleSectorPixel(royalPal);
+    CHECK(royalColor.alpha() > 180);
+    CHECK(royalColor.red() > royalColor.green());
+    CHECK(royalColor.red() > royalColor.blue());
 
-    const auto bgColor = sampleSectorPixel(bgPalette);
-    CHECK(bgColor.alpha() > 180);
-    CHECK(bgColor.red() > bgColor.green());
-    CHECK(bgColor.red() > bgColor.blue());
+    // Goldnight pure neutral black (R == G == B) + pale gold palette
+    const auto goldnightPal = paletteForTheme(Preferences::GoldnightTheme);
+    const auto goldnightColor = sampleSectorPixel(goldnightPal);
+    CHECK(goldnightColor.alpha() > 180);
+    CHECK(goldnightColor.red() == goldnightColor.green());
+    CHECK(goldnightColor.green() == goldnightColor.blue());
+
+    // Emeralis deep obsidian-emerald + chartreuse highlight palette
+    const auto emeralisPal = paletteForTheme(Preferences::EmeralisTheme);
+    const auto emeralisColor = sampleSectorPixel(emeralisPal);
+    CHECK(emeralisColor.alpha() > 180);
+    CHECK(emeralisColor.green() > emeralisColor.red());
+    CHECK(emeralisColor.green() > emeralisColor.blue());
 
     // System light palette -> cool dark-slate overlay
     auto lightPalette = QPalette{QColor{240, 240, 240}};

@@ -30,6 +30,12 @@ inline const ShaderConfig Grid2DShader = ShaderConfig{
   {"GridCommon.fragsh", "Grid.fragsh", "Grid2D.fragsh"},
 };
 
+inline const ShaderConfig Grid3DShader = ShaderConfig{
+  "3D Grid",
+  {"Grid3D.vertsh"},
+  {"Grid3D.fragsh"},
+};
+
 inline const ShaderConfig VaryingPCShader = ShaderConfig{
   "Varying Position / Color",
   {"VaryingPC.vertsh"},

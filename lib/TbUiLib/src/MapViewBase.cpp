@@ -1993,6 +1993,7 @@ void MapViewBase::dragEnterEvent(QDragEnterEvent* dragEnterEvent)
         dragEnterEvent->mimeData()->text().toStdString()))
   {
     dragEnterEvent->acceptProposedAction();
+    update();
   }
 }
 
@@ -2004,6 +2005,7 @@ void MapViewBase::dragLeaveEvent(QDragLeaveEvent*)
     return;
   }
   dragLeave();
+  update();
 }
 
 void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
@@ -2019,6 +2021,7 @@ void MapViewBase::dragMoveEvent(QDragMoveEvent* dragMoveEvent)
     static_cast<float>(dragMoveEvent->position().y()),
     dragMoveEvent->mimeData()->text().toStdString());
   dragMoveEvent->acceptProposedAction();
+  update();
 }
 
 void MapViewBase::dropEvent(QDropEvent* dropEvent)
@@ -2062,6 +2065,7 @@ void MapViewBase::dropEvent(QDropEvent* dropEvent)
     static_cast<float>(dropEvent->position().y()),
     dropEvent->mimeData()->text().toStdString());
   dropEvent->acceptProposedAction();
+  update();
 }
 
 void MapViewBase::addSelectedObjectsToGroup()

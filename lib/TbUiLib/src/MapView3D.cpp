@@ -31,6 +31,7 @@
 #include "mdl/HitFilter.h"
 #include "mdl/LayerNode.h"
 #include "mdl/Map_Picking.h"
+#include "mdl/ModelUtils.h"
 #include "mdl/PatchNode.h"
 #include "mdl/PickResult.h"
 #include "mdl/PointTrace.h"
@@ -38,6 +39,7 @@
 #include "prefs/Preferences.h"
 #include "render/BoundsGuideRenderer.h"
 #include "render/Compass3D.h"
+#include "render/Grid3DRenderer.h"
 #include "render/MapRenderer.h"
 #include "render/RenderBatch.h"
 #include "render/RenderContext.h"
@@ -94,6 +96,7 @@ MapView3D::MapView3D(
   : MapViewBase{appController, document, toolBox}
   , m_camera{std::make_unique<gl::PerspectiveCamera>()}
   , m_flyModeHelper{std::make_unique<FlyModeHelper>(*m_camera)}
+  , m_grid3DRenderer{std::make_unique<render::Grid3DRenderer>()}
 {
   bindEvents();
   connectObservers();
@@ -105,7 +108,11 @@ MapView3D::MapView3D(
   mapViewBaseVirtualInit();
 }
 
-MapView3D::~MapView3D() = default;
+MapView3D::~MapView3D()
+{
+  makeCurrent();
+  m_grid3DRenderer.reset();
+}
 
 const gl::PerspectiveCamera& MapView3D::perspectiveCamera() const
 {
@@ -192,6 +199,13 @@ void MapView3D::preferenceDidChange(const std::filesystem::path& path)
   if (path == Preferences::CameraFov.path)
   {
     m_camera->setFov(pref(Preferences::CameraFov));
+    update();
+  }
+  else if (
+    path == Preferences::GridAlpha.path || path == Preferences::Grid3DHighlightRadius.path
+    || path == Preferences::GridColor2D.path || path == Preferences::XAxisColor.path
+    || path == Preferences::YAxisColor.path || path == Preferences::ZAxisColor.path)
+  {
     update();
   }
 }
@@ -606,12 +620,59 @@ render::RenderMode MapView3D::renderMode()
   return render::RenderMode::Render3D;
 }
 
+std::optional<vm::vec3d> MapView3D::computeGrid3DCursorPosition() const
+{
+  constexpr double EmptySpaceGridDistance = 128.0;
+
+  if (const auto overridePos = m_toolBox.active3DCursorOverride())
+  {
+    return overridePos;
+  }
+
+  const bool flying = m_flyModeHelper->anyKeyDown();
+  const bool ownsMouse = underMouse() || QWidget::mouseGrabber() == this;
+  const bool dragging = m_toolBox.dragging() && ownsMouse;
+  const bool dropping = m_toolBox.dropping() && underMouse();
+
+  if (!underMouse() && !dragging && !dropping && !flying)
+  {
+    return std::nullopt;
+  }
+
+  if (flying || (dragging && !m_toolBox.draggingNeedsPickResult()))
+  {
+    const auto ray = underMouse()
+                       ? vm::ray3d{m_camera->pickRay(
+                           inputState().mouseX(), inputState().mouseY())}
+                       : vm::ray3d{m_camera->viewRay()};
+    return vm::point_at_distance(ray, EmptySpaceGridDistance);
+  }
+
+  using namespace mdl::HitFilters;
+  const auto& hit = pickResult().first(type(mdl::nodeHitType()));
+  if (hit.isMatch())
+  {
+    return hit.hitPoint();
+  }
+
+  return vm::point_at_distance(pickRay(), EmptySpaceGridDistance);
+}
+
 void MapView3D::renderMap(
   render::MapRenderer& renderer,
   render::RenderContext& renderContext,
   render::RenderBatch& renderBatch)
 {
   renderer.render(renderContext, renderBatch);
+  if (m_grid3DRenderer && renderContext.showGrid())
+  {
+    m_grid3DRenderer->update(
+      *m_camera,
+      computeGrid3DCursorPosition(),
+      renderContext.gridSize(),
+      m_document.map().worldBounds());
+    m_grid3DRenderer->enqueue(renderBatch);
+  }
   renderLightVolumeFills(renderContext, renderBatch);
   renderLightVolumeLines(renderContext, renderBatch);
 

@@ -49,6 +49,7 @@ void initializeShaders(Gl& gl, ShaderManager& shaderManager)
 
   const auto shaders = std::vector<ShaderConfig>{
     Grid2DShader,
+    Grid3DShader,
     VaryingPCShader,
     VaryingPUniformCShader,
     MiniMapEdgeShader,

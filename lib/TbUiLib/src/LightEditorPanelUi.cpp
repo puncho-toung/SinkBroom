@@ -17,6 +17,7 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QAbstractItemView>
 #include <QAbstractSlider>
 #include <QAbstractSpinBox>
 #include <QButtonGroup>
@@ -27,8 +28,8 @@
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QPointer>
 #include <QRadioButton>
-#include <QScrollArea>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedWidget>
@@ -48,6 +49,7 @@
 #include "prefs/Preferences.h"
 #include "ui/BitmapButton.h"
 #include "ui/ColorButton.h"
+#include "ui/FitWidthScrollArea.h"
 #include "ui/FormWithSectionsLayout.h"
 #include "ui/LightPresetsPage.h"
 #include "ui/MapDocument.h"
@@ -68,6 +70,7 @@
 #include <chrono>
 #include <cmath>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -186,6 +189,8 @@ QLayout* createVec3Layout(
   for (size_t i = 0; i < 3; ++i)
   {
     spins[i] = createSpin(name + suffixes[i], range);
+    spins[i]->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+    spins[i]->setMinimumWidth(52);
     layout->addWidget(spins[i], 1);
   }
   return layout;
@@ -201,6 +206,7 @@ QLayout* createSliderLayout(
   slider = new QSlider{Qt::Horizontal};
   slider->setObjectName(controlName(name + "Slider"));
   slider->setRange(0, SliderSteps);
+  slider->setMinimumWidth(48);
   if (sliderMaximum)
   {
     slider->setProperty(SliderMaximumProperty, *sliderMaximum);
@@ -213,6 +219,7 @@ QLayout* createSliderLayout(
       1, int(std::ceil(SliderSteps * std::pow(10.0, -range.decimals) / span - 1e-9))));
 
   spin = createSpin(name, range);
+  spin->setMinimumWidth(62);
 
   auto* layout = createRowLayout();
   layout->addWidget(slider, 1);
@@ -231,6 +238,13 @@ QComboBox* createComboBox(const QString& name, const QStringList& items)
 {
   auto* comboBox = new QComboBox{};
   comboBox->setObjectName(controlName(name));
+  comboBox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  comboBox->setMinimumContentsLength(10);
+  comboBox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  if (auto* view = comboBox->view())
+  {
+    view->setTextElideMode(Qt::ElideMiddle);
+  }
   comboBox->addItems(items);
   return comboBox;
 }
@@ -282,7 +296,7 @@ void guardWheel(const std::vector<QObject*>& inputs, WheelGuard* guard)
 
 FormWithSectionsLayout* createForm()
 {
-  auto* form = new FormWithSectionsLayout{};
+  auto* form = new FormWithSectionsLayout{LayoutConstants::WideHMargin};
   form->setContentsMargins(0, LayoutConstants::WideVMargin, 0, 0);
   form->setHorizontalSpacing(LayoutConstants::NarrowHMargin);
   form->setVerticalSpacing(LayoutConstants::NarrowVMargin);
@@ -564,14 +578,17 @@ QWidget* LightEditorPanel::createEditorPage()
   // (D20); its handles and surfaces work without it (D56)
   c.drawVolumeButton =
     createVolumeToolButton("DrawVolume", "BrushTool.svg", tr("Draw volume"));
+  c.drawVolumeButton->setMinimumWidth(0);
   c.drawVolumeButton->setToolTip(
     tr("Draw a new volume for the light, aligned with the world, in the map views"));
   c.drawVolumeButton->setCheckable(true);
   c.resetVolumeButton =
     createVolumeToolButton("ResetVolume", "ResetUV.svg", tr("Reset volume to default"));
+  c.resetVolumeButton->setMinimumWidth(0);
   c.resetVolumeButton->setToolTip(
     tr("Reset the volume to the engine's default for the light's type"));
   c.handleThreshold = createSpin("HandleThreshold", HandleThresholdRange);
+  c.handleThreshold->setMinimumWidth(58);
   c.handleThreshold->setSuffix(" %");
   c.handleThreshold->setToolTip(
     tr("A point light's handle box lies where its falloff drops below this share of "
@@ -980,7 +997,7 @@ QWidget* LightEditorPanel::createEditorPage()
   contentLayout->setContentsMargins(
     LayoutConstants::WideHMargin,
     LayoutConstants::WideVMargin,
-    0,
+    LayoutConstants::MediumHMargin,
     LayoutConstants::WideVMargin);
   contentLayout->setSpacing(LayoutConstants::MediumVMargin);
   contentLayout->addWidget(c.header);
@@ -995,11 +1012,61 @@ QWidget* LightEditorPanel::createEditorPage()
   auto* content = new QWidget{};
   content->setLayout(contentLayout);
 
-  auto* scrollArea = new QScrollArea{};
-  scrollArea->setWidgetResizable(true);
-  scrollArea->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  scrollArea->setFrameShape(QFrame::NoFrame);
+  auto* scrollArea = new FitWidthScrollArea{};
   scrollArea->setWidget(content);
+
+  const auto updateTabMinWidth =
+    [scrollPtr = QPointer<FitWidthScrollArea>{scrollArea},
+     pages = std::array<TabBookPage*, 3>{c.emitterPage, c.texturePage, c.fogPage}]() {
+      if (!scrollPtr)
+      {
+        return;
+      }
+      int maxPageW = 0;
+      for (auto* page : pages)
+      {
+        if (page)
+        {
+          const auto layoutMinW =
+            page->layout() ? page->layout()->minimumSize().width() : 0;
+          maxPageW = std::max({maxPageW, page->minimumSizeHint().width(), layoutMinW});
+        }
+      }
+      scrollPtr->setExtraMinimumContentWidth(
+        maxPageW + LayoutConstants::WideHMargin + LayoutConstants::MediumHMargin);
+    };
+
+  class TabMinWidthSync : public QObject
+  {
+  private:
+    std::function<void()> m_update;
+
+  public:
+    explicit TabMinWidthSync(std::function<void()> update, QObject* parent)
+      : QObject{parent}
+      , m_update{std::move(update)}
+    {
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+      if (
+        event
+        && (event->type() == QEvent::FontChange || event->type() == QEvent::StyleChange))
+      {
+        m_update();
+      }
+      return QObject::eventFilter(watched, event);
+    }
+  };
+
+  auto* tabMinWidthSync = new TabMinWidthSync{updateTabMinWidth, scrollArea};
+  content->installEventFilter(tabMinWidthSync);
+  connect(c.tabs, &TabBook::pageChanged, scrollArea, [updateTabMinWidth](int) {
+    updateTabMinWidth();
+  });
+  updateTabMinWidth();
+
   return scrollArea;
 }
 

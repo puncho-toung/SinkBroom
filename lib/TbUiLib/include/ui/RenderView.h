@@ -29,6 +29,7 @@
 
 #include <string>
 
+class QEnterEvent;
 class QOpenGLFunctions_2_1;
 
 namespace tb
@@ -88,6 +89,8 @@ protected: // QWindow overrides
   void mousePressEvent(QMouseEvent* event) override;
   void mouseReleaseEvent(QMouseEvent* event) override;
   void wheelEvent(QWheelEvent* event) override;
+  void enterEvent(QEnterEvent* event) override;
+  void leaveEvent(QEvent* event) override;
   bool event(QEvent* event) override;
 
 protected:

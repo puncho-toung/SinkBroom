@@ -24,6 +24,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ChoosePathTypeDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ClickableLabel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ClickableTitleBar.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CodeEditor.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/CollapsibleBlade.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/CollapsibleTitledPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ColorButton.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ColorModel.cpp
@@ -57,21 +59,33 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ElidingPushButton.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EmptyWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EnableDisableTagCallback.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityAssetIndexService.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityBrowser.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityBrowserView.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityCollectionPane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityDefinitionFileChooser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorController.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorDialogs.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorRegistry.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityEditorWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityGroupPane.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityInspector.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPreviewWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertiesDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyGrid.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyItemDelegate.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyModel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyTable.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityPropertyTableModel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityScriptWorkspace.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/EntityValueEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FaceAttribsEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FaceInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FileDialogDefaultDir.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FileEventFilter.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FileLogger.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/FitWidthScrollArea.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FixedWidthFont.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlagsEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/FlagsPopupEditor.cpp
@@ -190,12 +204,14 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ScaleToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SculptPaintPalette.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SearchBox.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SearchablePicker.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SelectToolPage.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/KeyboardShortcutUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SidebarManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SidebarPanel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SidebarPanels.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SignalDelayer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SinkChromeStyle.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SliderWithLabel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SmartChoiceEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SmartColorEditor.cpp
@@ -213,6 +229,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TabBar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TabBook.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TextOutputAdapter.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/ThemePalettes.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/ThreePaneMapView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TitleBar.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/TitledPanel.cpp
@@ -262,6 +279,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ChoosePathTypeDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ClickableLabel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ClickableTitleBar.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CodeEditor.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CollapsibleBlade.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/CollapsibleTitledPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ColorButton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ColorModel.h
@@ -295,21 +314,33 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ElidingPushButton.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EmptyWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EnableDisableTagCallback.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityAssetIndexService.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityBrowser.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityBrowserView.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityCollectionPane.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityDefinitionFileChooser.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityEditorController.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityEditorDialogs.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityEditorRegistry.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityEditorWindow.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityGroupPane.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityInspector.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPreviewWidget.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertiesDialog.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyGrid.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyItemDelegate.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyModel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyTable.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityPropertyTableModel.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityScriptWorkspace.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/EntityValueEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FaceAttribsEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FaceInspector.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FileDialogDefaultDir.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FileEventFilter.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FileLogger.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FitWidthScrollArea.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FixedWidthFont.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FlagsEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/FlagsPopupEditor.h
@@ -421,12 +452,14 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ScaleToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SculptPaintPalette.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SearchBox.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SearchablePicker.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SelectToolPage.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/KeyboardShortcutUtils.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SidebarManager.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SidebarPanel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SidebarPanels.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SignalDelayer.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SinkChromeStyle.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SliderWithLabel.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SmartChoiceEditor.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/SmartColorEditor.h
@@ -445,6 +478,7 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TabBar.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TabBook.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TextOutputAdapter.h
+    ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ThemePalettes.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/ThreePaneMapView.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TitleBar.h
     ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/TitledPanel.h

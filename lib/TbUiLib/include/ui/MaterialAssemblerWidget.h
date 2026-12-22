@@ -52,6 +52,7 @@ class QUndoStack;
 namespace tb::ui
 {
 class AppController;
+class CollapsibleBladePane;
 class ElidedLabel;
 class ElidingPushButton;
 class FloatSliderSpinBox;
@@ -84,6 +85,8 @@ public:
 
   MaterialAssemblerPreviewWidget* previewWidget() const;
   QWidget* previewPane() const;
+  CollapsibleBladePane* leftBladePane() const;
+  CollapsibleBladePane* rightBladePane() const;
   QUndoStack* undoStack() const;
 
   void setPreviewDockHost(MaterialAssemblerPreviewWindow* window);
@@ -255,6 +258,8 @@ private:
   // Layout containers & dock host
   QSplitter* m_mainSplitter = nullptr;
   QSplitter* m_previewSplitter = nullptr;
+  CollapsibleBladePane* m_leftBladePane = nullptr;
+  QPointer<CollapsibleBladePane> m_rightBladePane;
   QPointer<QWidget> m_previewPane;
   QPointer<MaterialAssemblerPreviewWindow> m_dockHost;
   QToolButton* m_leftDockToggleBtn = nullptr;

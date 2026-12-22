@@ -43,14 +43,17 @@ class QListWidget;
 class QListWidgetItem;
 class QProgressBar;
 class QPushButton;
+class QShowEvent;
 class QSlider;
 class QSpinBox;
+class QSplitter;
 class QUndoStack;
 class QVariantAnimation;
 
 namespace tb::ui
 {
 class AppController;
+class CollapsibleBladePane;
 class HotspotLibraryController;
 class HotspotSheetCanvas;
 class MapDocument;
@@ -99,6 +102,9 @@ private:
   bool m_paletteLoaded = false;
 
   HotspotSheetCanvas* m_canvas = nullptr;
+  QSplitter* m_splitter = nullptr;
+  CollapsibleBladePane* m_rightBladePane = nullptr;
+  bool m_stateRestored = false;
 
   // Toolbar controls
   QPushButton* m_drawIslandBtn = nullptr;
@@ -163,6 +169,9 @@ public:
   QUndoStack* undoStack() const;
   HotspotSheetCanvas* canvas() const;
   QListWidget* islandList() const;
+  CollapsibleBladePane* rightBladePane() const;
+  void saveSplitterState() const;
+  void restoreSplitterState();
 
   void openMultiSourceBrowser();
   void closeMultiSourceBrowser();
@@ -183,6 +192,9 @@ signals:
   void dirtyStateChanged(bool dirty);
   void filePathChanged(const std::filesystem::path& path);
   void sheetTitleChanged(const QString& title);
+
+protected:
+  void showEvent(QShowEvent* event) override;
 
 private:
   void createGui();

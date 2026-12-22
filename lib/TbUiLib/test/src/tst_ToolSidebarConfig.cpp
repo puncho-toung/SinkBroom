@@ -37,6 +37,7 @@ TEST_CASE("ToolSidebarConfig")
         QStringLiteral("Terrain"),
         QStringLiteral("Prefabs"),
         QStringLiteral("EntityInspector"),
+        QString::fromLatin1(EntityEditorSidebarEntryId),
       });
     CHECK(
       def.islands[1]
@@ -109,6 +110,36 @@ TEST_CASE("ToolSidebarConfig")
       reconciled
       == ToolSidebarLayoutConfig{{
         {QStringLiteral("Prefabs"), QStringLiteral("Terrain"), QStringLiteral("NewPanel")},
+      }});
+  }
+
+  SECTION("reconcileToolSidebarLayout anchors EntityEditor right after EntityInspector")
+  {
+    const auto saved = ToolSidebarLayoutConfig{{
+      {QStringLiteral("Terrain"), QStringLiteral("Prefabs"), QStringLiteral("EntityInspector")},
+      {QStringLiteral("FaceInspector"), QStringLiteral("HotspotInspector")},
+      {QStringLiteral("LightEditor"), QStringLiteral("AAS")},
+    }};
+    const auto registered = std::vector<QString>{
+      QStringLiteral("Terrain"),
+      QStringLiteral("Prefabs"),
+      QStringLiteral("EntityInspector"),
+      QString::fromLatin1(EntityEditorSidebarEntryId),
+      QStringLiteral("FaceInspector"),
+      QStringLiteral("HotspotInspector"),
+      QStringLiteral("LightEditor"),
+      QStringLiteral("AAS"),
+    };
+    const auto reconciled = reconcileToolSidebarLayout(saved, registered);
+    CHECK(
+      reconciled
+      == ToolSidebarLayoutConfig{{
+        {QStringLiteral("Terrain"),
+         QStringLiteral("Prefabs"),
+         QStringLiteral("EntityInspector"),
+         QString::fromLatin1(EntityEditorSidebarEntryId)},
+        {QStringLiteral("FaceInspector"), QStringLiteral("HotspotInspector")},
+        {QStringLiteral("LightEditor"), QStringLiteral("AAS")},
       }});
   }
 

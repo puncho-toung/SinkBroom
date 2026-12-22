@@ -32,6 +32,7 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Assets.h"
 #include "ui/BorderLine.h"
+#include "ui/ElidedLabel.h"
 #include "ui/FileDialogDefaultDir.h"
 #include "ui/MapDocument.h"
 #include "ui/QPathUtils.h"
@@ -131,10 +132,12 @@ void EntityDefinitionFileChooser::createGui()
   externalPanel->setBackgroundRole(QPalette::Base);
   externalPanel->setAutoFillBackground(true);
 
-  m_externalLabel = new QLabel{tr("use builtin")};
+  m_externalLabel = new ElidedLabel{tr("use builtin"), Qt::ElideMiddle};
   m_browseExternal = new QPushButton{tr("Browse...")};
+  m_browseExternal->setMinimumWidth(0);
   m_browseExternal->setToolTip(tr("Click to browse for an entity definition file"));
   m_reloadExternal = new QPushButton{tr("Reload")};
+  m_reloadExternal->setMinimumWidth(0);
   m_reloadExternal->setToolTip(tr("Reload the currently loaded entity definition file"));
 
   auto* externalLayout = new QHBoxLayout{};
@@ -218,6 +221,7 @@ void EntityDefinitionFileChooser::refresh()
     }
 
     m_externalLabel->setText(tr("use builtin"));
+    m_externalLabel->setFullToolTip({});
 
     auto lightText = QPalette{};
     lightText.setColor(
@@ -235,7 +239,9 @@ void EntityDefinitionFileChooser::refresh()
     contract_assert(spec && spec->type == mdl::EntityDefinitionFileSpec::Type::External);
 
     m_builtin->clearSelection();
-    m_externalLabel->setText(pathAsQString(spec->path));
+    const auto externalPath = pathAsQString(spec->path);
+    m_externalLabel->setText(externalPath);
+    m_externalLabel->setFullToolTip(externalPath);
 
     auto normalPal = QPalette{};
     m_externalLabel->setPalette(normalPal);

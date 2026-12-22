@@ -10,6 +10,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ActionInfo.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Actions.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CellView.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CollapsibleBlade.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationDialog.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationProfileManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_CompilationRunner.cpp
@@ -20,6 +21,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ViewEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityBrowserView.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityDefinitionFileChooser.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityInspector.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityPropertyModel.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Es5Ui.cpp
@@ -54,7 +56,9 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SelectionHitchBenchmark.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarManager.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarPanelLayouts.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SidebarPanels.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SinkChromeStyle.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_KeyboardShortcutUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LayerListBox.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SystemPaths.cpp

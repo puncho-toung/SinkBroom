@@ -20,6 +20,7 @@
 #include "ui/RenderView.h"
 
 #include <QDateTime>
+#include <QEnterEvent>
 #include <QOpenGLContext>
 #include <QOpenGLFunctions_2_1>
 #include <QPalette>
@@ -168,6 +169,18 @@ void RenderView::mouseReleaseEvent(QMouseEvent* event)
 void RenderView::wheelEvent(QWheelEvent* event)
 {
   m_eventRecorder.recordEvent(*event);
+  update();
+}
+
+void RenderView::enterEvent(QEnterEvent* event)
+{
+  QOpenGLWidget::enterEvent(event);
+  update();
+}
+
+void RenderView::leaveEvent(QEvent* event)
+{
+  QOpenGLWidget::leaveEvent(event);
   update();
 }
 

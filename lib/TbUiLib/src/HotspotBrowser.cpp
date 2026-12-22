@@ -356,6 +356,7 @@ void HotspotBrowser::createGui()
   m_createButton->setFixedWidth(28);
 
   m_rescanButton = new QPushButton{tr("Rescan")};
+  m_rescanButton->setMinimumWidth(0);
   m_rescanButton->setToolTip(tr("Rescan hotspot folders for .hotspot files"));
 
   auto* topBar = new QHBoxLayout{};
@@ -386,6 +387,8 @@ void HotspotBrowser::createGui()
   m_activeSheetBanner = new QWidget{};
   m_activeSheetBanner->setObjectName("HotspotInspector_ActiveHotspotBanner");
   m_activeSheetLabel = new QLabel{};
+  m_activeSheetLabel->setMinimumWidth(0);
+  m_activeSheetLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
   setInfoStyle(m_activeSheetLabel);
   m_clearActiveSheetButton = new QPushButton{tr("\u00D7")};
   m_clearActiveSheetButton->setObjectName("HotspotInspector_ClearHotspotButton");
@@ -683,7 +686,9 @@ void HotspotBrowser::syncSelectionFromSession()
       const auto title = !activeEntry->sheet.name.empty()
                            ? QString::fromStdString(activeEntry->sheet.name)
                            : QString::fromStdString(activeEntry->relativePath.stem().string());
-      m_activeSheetLabel->setText(tr("Active sheet: %1").arg(title));
+      const auto bannerText = tr("Active sheet: %1").arg(title);
+      m_activeSheetLabel->setText(bannerText);
+      m_activeSheetLabel->setToolTip(bannerText);
       m_activeSheetBanner->setVisible(true);
     }
     else

@@ -50,6 +50,7 @@
 #include "mdl/HotspotLibrary.h"
 #include "mdl/Map.h"
 #include "ui/AppController.h"
+#include "ui/CollapsibleBlade.h"
 #include "ui/ElidedLabel.h"
 #include "ui/ElidingPushButton.h"
 #include "ui/FloatSliderSpinBox.h"
@@ -192,6 +193,16 @@ QWidget* MaterialAssemblerWidget::previewPane() const
   return m_previewPane;
 }
 
+CollapsibleBladePane* MaterialAssemblerWidget::leftBladePane() const
+{
+  return m_leftBladePane;
+}
+
+CollapsibleBladePane* MaterialAssemblerWidget::rightBladePane() const
+{
+  return m_rightBladePane;
+}
+
 QUndoStack* MaterialAssemblerWidget::undoStack() const
 {
   return m_undoStack;
@@ -253,12 +264,20 @@ void MaterialAssemblerWidget::setPreviewDocked(const bool docked)
     m_mainSplitter->setStretchFactor(1, 5);
     m_previewPane->show();
     m_previewDocked = true;
+    if (m_leftBladePane)
+    {
+      m_leftBladePane->setCollapsible(true);
+    }
   }
   else
   {
     if (!m_dockHost)
     {
       return;
+    }
+    if (m_leftBladePane)
+    {
+      m_leftBladePane->setCollapsible(false);
     }
     m_previewPane->setParent(nullptr);
     m_dockHost->attachPane(m_previewPane);
@@ -271,11 +290,21 @@ void MaterialAssemblerWidget::setPreviewDocked(const bool docked)
 
 void MaterialAssemblerWidget::saveSplitterStates() const
 {
-  if (m_mainSplitter && m_previewDocked)
+  if (m_leftBladePane && m_previewDocked)
+  {
+    m_leftBladePane->saveCollapsedState();
+  }
+  if (m_rightBladePane)
+  {
+    m_rightBladePane->saveCollapsedState();
+  }
+  if (
+    m_mainSplitter && m_previewDocked
+    && (!m_leftBladePane || !m_leftBladePane->isCollapsed()))
   {
     saveWidgetState(m_mainSplitter);
   }
-  if (m_previewSplitter)
+  if (m_previewSplitter && (!m_rightBladePane || !m_rightBladePane->isCollapsed()))
   {
     saveWidgetState(m_previewSplitter);
   }
@@ -286,10 +315,18 @@ void MaterialAssemblerWidget::restoreSplitterStates()
   if (m_mainSplitter && m_previewDocked)
   {
     restoreWidgetState(m_mainSplitter);
+    if (m_leftBladePane)
+    {
+      m_leftBladePane->restoreCollapsedState();
+    }
   }
   if (m_previewSplitter)
   {
     restoreWidgetState(m_previewSplitter);
+    if (m_rightBladePane)
+    {
+      m_rightBladePane->restoreCollapsedState();
+    }
   }
 }
 
@@ -344,11 +381,9 @@ void MaterialAssemblerWidget::createGui()
   leftLayout->setContentsMargins(6, 6, 6, 6);
   leftLayout->setSpacing(8);
 
-  // Top dock/undock header strip for quick toggling
+  // Top dock/undock control strip (CollapsibleBladePane provides the bold pane header)
   auto* leftHeaderBar = new QHBoxLayout{};
   leftHeaderBar->setContentsMargins(0, 0, 0, 0);
-  auto* leftHeaderHint = new QLabel{tr("Components && Per-Component Filters"), leftContent};
-  leftHeaderHint->setStyleSheet("QLabel { font-weight: bold; }");
   m_leftDockToggleBtn = new QToolButton{leftContent};
   m_leftDockToggleBtn->setObjectName("MaterialAssembler_LeftDockToggle");
   m_leftDockToggleBtn->setCheckable(true);
@@ -358,7 +393,7 @@ void MaterialAssemblerWidget::createGui()
   connect(m_leftDockToggleBtn, &QToolButton::clicked, this, [this](const bool checked) {
     setPreviewDocked(checked);
   });
-  leftHeaderBar->addWidget(leftHeaderHint, 1);
+  leftHeaderBar->addStretch(1);
   leftHeaderBar->addWidget(m_leftDockToggleBtn);
   leftLayout->addLayout(leftHeaderBar);
 
@@ -1045,18 +1080,24 @@ void MaterialAssemblerWidget::createGui()
     this,
     &MaterialAssemblerWidget::bakeActiveRmaoChannel);
 
-  auto* leftScroll = new QScrollArea{m_mainSplitter};
+  auto* leftScroll = new QScrollArea{};
   leftScroll->setWidgetResizable(true);
   leftScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-  leftScroll->setMinimumWidth(360);
+  leftScroll->setMinimumWidth(0);
   leftScroll->setWidget(leftContent);
-  m_mainSplitter->addWidget(leftScroll);
+
+  m_leftBladePane = new CollapsibleBladePane{
+    tr("Channels"), leftScroll, BladeEdge::Left, 360, m_mainSplitter};
+  m_leftBladePane->setObjectName("MaterialAssembler_LeftBladePane");
+  m_mainSplitter->addWidget(m_leftBladePane);
 
   // ==================== PREVIEW & OUTPUT PANE (Dockable / Undockable) ====================
   m_previewPane = createPreviewPane();
   m_mainSplitter->addWidget(m_previewPane);
   m_mainSplitter->setStretchFactor(0, 5);
   m_mainSplitter->setStretchFactor(1, 5);
+  m_leftBladePane->attachToSplitter(
+    m_mainSplitter, 0, 1, 420, QStringLiteral("MaterialAssembler/LeftBladeCollapsed"));
   m_previewDocked = true;
   syncDockButtons();
 
@@ -1119,8 +1160,8 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
   m_previewSplitter->addWidget(previewCol);
 
   // --- Right side of Preview Pane: Independent Scrollable Column + Pinned Action Bar ---
-  auto* rightCol = new QWidget{m_previewSplitter};
-  rightCol->setMinimumWidth(300);
+  auto* rightCol = new QWidget{};
+  rightCol->setMinimumWidth(0);
   auto* rightColLayout = new QVBoxLayout{rightCol};
   rightColLayout->setContentsMargins(0, 0, 0, 0);
   rightColLayout->setSpacing(6);
@@ -1300,9 +1341,14 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
   actionBar->addWidget(saveBtn);
   rightColLayout->addLayout(actionBar);
 
-  m_previewSplitter->addWidget(rightCol);
+  m_rightBladePane = new CollapsibleBladePane{
+    tr("Properties"), rightCol, BladeEdge::Right, 300, m_previewSplitter};
+  m_rightBladePane->setObjectName("MaterialAssembler_RightBladePane");
+  m_previewSplitter->addWidget(m_rightBladePane);
   m_previewSplitter->setStretchFactor(0, 3);
   m_previewSplitter->setStretchFactor(1, 2);
+  m_rightBladePane->attachToSplitter(
+    m_previewSplitter, 1, 0, 340, QStringLiteral("MaterialAssembler/RightBladeCollapsed"));
 
   paneLayout->addWidget(m_previewSplitter, 1);
   return pane;

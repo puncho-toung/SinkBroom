@@ -37,6 +37,7 @@
 #include <QPushButton>
 #include <QScreen>
 #include <QScrollArea>
+#include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
 #include <QSpinBox>
@@ -58,6 +59,7 @@
 #include "mdl/Map.h"
 #include "mdl/Map_Assets.h"
 #include "ui/AppController.h"
+#include "ui/CollapsibleBlade.h"
 #include "ui/HotspotEditorRegistry.h"
 #include "ui/HotspotLibraryController.h"
 #include "ui/HotspotSheetCanvas.h"
@@ -68,6 +70,7 @@
 #include "ui/QPathUtils.h"
 #include "ui/SaveHotspotDialog.h"
 #include "ui/ViewConstants.h"
+#include "ui/WidgetState.h"
 
 #include "kd/string_compare.h"
 #include "kd/string_format.h"
@@ -216,6 +219,14 @@ HotspotSheetEditorWidget::HotspotSheetEditorWidget(
 
 HotspotSheetEditorWidget::~HotspotSheetEditorWidget()
 {
+  if (m_stateRestored && m_splitter)
+  {
+    const auto sizes = m_splitter->sizes();
+    if (sizes.size() >= 2 && (sizes[0] + sizes[1]) > 0)
+    {
+      saveSplitterState();
+    }
+  }
   if (m_undoStack)
   {
     m_undoStack->disconnect(this);
@@ -224,6 +235,49 @@ HotspotSheetEditorWidget::~HotspotSheetEditorWidget()
   if (m_multiSourceBrowserWindow)
   {
     delete m_multiSourceBrowserWindow;
+  }
+}
+
+void HotspotSheetEditorWidget::showEvent(QShowEvent* event)
+{
+  QWidget::showEvent(event);
+  if (!m_stateRestored)
+  {
+    restoreSplitterState();
+  }
+}
+
+CollapsibleBladePane* HotspotSheetEditorWidget::rightBladePane() const
+{
+  return m_rightBladePane;
+}
+
+void HotspotSheetEditorWidget::saveSplitterState() const
+{
+  if (m_rightBladePane)
+  {
+    m_rightBladePane->saveCollapsedState();
+  }
+  if (m_splitter && (!m_rightBladePane || !m_rightBladePane->isCollapsed()))
+  {
+    const auto sizes = m_splitter->sizes();
+    if (sizes.size() >= 2 && (sizes[0] + sizes[1]) > 0)
+    {
+      saveWidgetState(m_splitter);
+    }
+  }
+}
+
+void HotspotSheetEditorWidget::restoreSplitterState()
+{
+  m_stateRestored = true;
+  if (m_splitter)
+  {
+    restoreWidgetState(m_splitter);
+  }
+  if (m_rightBladePane)
+  {
+    m_rightBladePane->restoreCollapsedState();
   }
 }
 
@@ -486,19 +540,28 @@ void HotspotSheetEditorWidget::createGui()
   auto* scrollArea = new QScrollArea{};
   scrollArea->setWidgetResizable(true);
   scrollArea->setWidget(rightContent);
-  scrollArea->setMinimumWidth(290);
+  scrollArea->setMinimumWidth(0);
 
-  auto* splitter = new QSplitter{Qt::Horizontal};
-  splitter->addWidget(m_canvas);
-  splitter->addWidget(scrollArea);
-  splitter->setStretchFactor(0, 3);
-  splitter->setStretchFactor(1, 1);
+  m_splitter = new QSplitter{Qt::Horizontal, this};
+  m_splitter->setObjectName("HotspotSheetEditor_Splitter");
+  m_splitter->setChildrenCollapsible(false);
+
+  m_rightBladePane = new CollapsibleBladePane{
+    tr("Hotspot Properties"), scrollArea, BladeEdge::Right, 290, m_splitter};
+  m_rightBladePane->setObjectName("HotspotSheetEditor_RightBladePane");
+
+  m_splitter->addWidget(m_canvas);
+  m_splitter->addWidget(m_rightBladePane);
+  m_splitter->setStretchFactor(0, 3);
+  m_splitter->setStretchFactor(1, 1);
+  m_rightBladePane->attachToSplitter(
+    m_splitter, 1, 0, 310, QStringLiteral("HotspotSheetEditor/RightBladeCollapsed"));
 
   auto* rootLayout = new QVBoxLayout{this};
   rootLayout->setContentsMargins(0, 0, 0, 0);
   rootLayout->setSpacing(0);
   rootLayout->addLayout(toolbarLayout);
-  rootLayout->addWidget(splitter, 1);
+  rootLayout->addWidget(m_splitter, 1);
 
   // Wire signals
   connect(m_drawIslandBtn, &QPushButton::toggled, this, [this](const bool checked) {

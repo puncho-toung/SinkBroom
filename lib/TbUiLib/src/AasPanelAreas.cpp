@@ -317,15 +317,18 @@ QWidget* AasPanel::createAreaControls()
   m_pickAreasButton = new QPushButton{tr("Pick areas")};
   m_pickAreasButton->setObjectName("AasPanel_pickAreas");
   m_pickAreasButton->setCheckable(true);
+  m_pickAreasButton->setMinimumWidth(0);
   m_pickAreasButton->setToolTip(tr(
     "Click AAS floor areas in a map view to select them: Ctrl + click adds or removes "
     "one, a drag selects a rectangle (Ctrl: add, Ctrl + Shift: remove). Left clicks pick "
     "instead of select while this is on; Escape in the view ends it"));
   m_clearAreasButton = new QPushButton{tr("Clear")};
   m_clearAreasButton->setObjectName("AasPanel_clearAreas");
+  m_clearAreasButton->setMinimumWidth(0);
   m_clearAreasButton->setToolTip(tr("Select no area"));
   m_showAreasButton = new QPushButton{tr("Show")};
   m_showAreasButton->setObjectName("AasPanel_showAreas");
+  m_showAreasButton->setMinimumWidth(0);
   m_showAreasButton->setToolTip(tr("Move the 3D camera to look at the selected areas"));
   m_previewCheck = new QCheckBox{tr("Preview")};
   m_previewCheck->setObjectName("AasPanel_preview");
@@ -336,8 +339,12 @@ QWidget* AasPanel::createAreaControls()
   pickRow->addWidget(m_clearAreasButton);
   pickRow->addWidget(m_showAreasButton);
   pickRow->addStretch(1);
-  pickRow->addWidget(m_previewCheck);
   layout->addLayout(pickRow);
+
+  auto* previewRow = new QHBoxLayout{};
+  previewRow->addWidget(m_previewCheck);
+  previewRow->addStretch(1);
+  layout->addLayout(previewRow);
 
   m_areaLabel = new QLabel{};
   m_areaLabel->setObjectName("AasPanel_areas");
@@ -349,16 +356,19 @@ QWidget* AasPanel::createAreaControls()
   auto* commandRow = new QHBoxLayout{};
   m_deleteTypeButton = new QPushButton{tr("Delete")};
   m_deleteTypeButton->setObjectName("AasPanel_deleteType");
+  m_deleteTypeButton->setMinimumWidth(0);
   m_deleteTypeButton->setToolTip(
     tr("No navigation for the shown type over the selected areas: a func_aas_solid that "
        "lists this type (the other types keep theirs)"));
   m_deleteAllButton = new QPushButton{tr("Delete all types")};
   m_deleteAllButton->setObjectName("AasPanel_deleteAll");
+  m_deleteAllButton->setMinimumWidth(0);
   m_deleteAllButton->setToolTip(
     tr("No navigation for any type over the selected areas: editor/aassolid brushes"));
   // H4 fix 1: Merge is the ramp (the user's name)
   m_mergeButton = new QPushButton{tr("Ramp")};
   m_mergeButton->setObjectName("AasPanel_merge");
+  m_mergeButton->setMinimumWidth(0);
   m_mergeButton->setToolTip(
     tr("Ramp over selected floors (monster clip): a monster clip prism monsters walk on, "
        "so the AI floor and the collision agree over stairs and rubble. It gives fewer "
@@ -388,9 +398,11 @@ QWidget* AasPanel::createAreaControls()
   auto* confirmRow = new QHBoxLayout{};
   m_writeButton = new QPushButton{tr("Write")};
   m_writeButton->setObjectName("AasPanel_write");
+  m_writeButton->setMinimumWidth(0);
   m_writeButton->setToolTip(tr("Write the brushes (one undo step) and select them"));
   m_cancelButton = new QPushButton{tr("Cancel")};
   m_cancelButton->setObjectName("AasPanel_cancel");
+  m_cancelButton->setMinimumWidth(0);
   confirmRow->addWidget(m_writeButton);
   confirmRow->addWidget(m_cancelButton);
   confirmRow->addStretch(1);

@@ -21,11 +21,13 @@
 
 #include <QCheckBox>
 #include <QDebug>
+#include <QEvent>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QKeyEvent>
 #include <QKeySequence>
 #include <QMenu>
+#include <QPointer>
 #include <QShortcut>
 #include <QSortFilterProxyModel>
 #include <QTableView>
@@ -56,6 +58,7 @@
 #include "kd/vector_utils.h"
 
 #include <algorithm>
+#include <functional>
 #include <ranges>
 #include <vector>
 
@@ -257,11 +260,59 @@ void EntityPropertyGrid::createGui()
   m_table->horizontalHeader()->setSectionResizeMode(
     EntityPropertyModel::ColumnProtected, QHeaderView::ResizeToContents);
   m_table->horizontalHeader()->setSectionResizeMode(
-    EntityPropertyModel::ColumnKey, QHeaderView::ResizeToContents);
+    EntityPropertyModel::ColumnKey, QHeaderView::Interactive);
   m_table->horizontalHeader()->setSectionResizeMode(
     EntityPropertyModel::ColumnValue, QHeaderView::Stretch);
   m_table->horizontalHeader()->setSectionsClickable(false);
   m_table->setSelectionBehavior(QAbstractItemView::SelectItems);
+
+  const auto clampKeyColumnWidth = [table = QPointer<EntityPropertyTable>{m_table}]() {
+    if (!table || !table->horizontalHeader() || !table->viewport())
+    {
+      return;
+    }
+    const auto* header = table->horizontalHeader();
+    const auto protectedW =
+      header->isSectionHidden(EntityPropertyModel::ColumnProtected)
+        ? 0
+        : header->sectionSize(EntityPropertyModel::ColumnProtected);
+    const auto availW = std::max(0, table->viewport()->width() - protectedW);
+    const auto minValueW = 90;
+    const auto maxKeyW = std::max(80, std::min(220, availW - minValueW));
+    table->resizeColumnToContents(EntityPropertyModel::ColumnKey);
+    const auto clampedKeyW =
+      std::clamp(table->columnWidth(EntityPropertyModel::ColumnKey) + 8, 80, maxKeyW);
+    table->setColumnWidth(EntityPropertyModel::ColumnKey, clampedKeyW);
+  };
+
+  class KeyColumnResizeFilter : public QObject
+  {
+  private:
+    std::function<void()> m_update;
+
+  public:
+    explicit KeyColumnResizeFilter(std::function<void()> update, QObject* parent)
+      : QObject{parent}
+      , m_update{std::move(update)}
+    {
+    }
+
+    bool eventFilter(QObject* watched, QEvent* event) override
+    {
+      if (event && event->type() == QEvent::Resize)
+      {
+        m_update();
+      }
+      return QObject::eventFilter(watched, event);
+    }
+  };
+
+  m_table->viewport()->installEventFilter(
+    new KeyColumnResizeFilter{clampKeyColumnWidth, m_table});
+  connect(m_proxyModel, &QAbstractItemModel::modelReset, this, clampKeyColumnWidth);
+  connect(m_proxyModel, &QAbstractItemModel::rowsInserted, this, clampKeyColumnWidth);
+  connect(m_proxyModel, &QAbstractItemModel::dataChanged, this, clampKeyColumnWidth);
+  clampKeyColumnWidth();
 
   m_addPropertyButton = createBitmapButton(
     "Add.svg",

@@ -225,6 +225,12 @@ FgdParser::FgdParser(std::string_view str, const Color& defaultEntityColor)
 
 FgdParser::~FgdParser() = default;
 
+std::vector<EntityDefinitionClassInfo> FgdParser::parseClassInfosOnly(
+  ParserStatus& status)
+{
+  return parseClassInfos(status);
+}
+
 class FgdParser::PushIncludePath
 {
 private:

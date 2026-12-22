@@ -140,4 +140,13 @@ void CreateEntityTool::updateEntityPosition3D(
   }
 }
 
+std::optional<vm::vec3d> CreateEntityTool::entityPosition() const
+{
+  if (m_entity != nullptr)
+  {
+    return m_entity->logicalBounds().center();
+  }
+  return std::nullopt;
+}
+
 } // namespace tb::ui

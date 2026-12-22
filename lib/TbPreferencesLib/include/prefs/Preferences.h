@@ -47,8 +47,29 @@ inline auto MapViewLayout = Preference<int>{"Views/Map view layout", 0};
 
 inline const auto SystemTheme = std::string{"System"};
 inline const auto DarkTheme = std::string{"Dark"};
-inline const auto BlackGoldTheme = std::string{"Black & Gold"};
+inline const auto RoyalTheme = std::string{"Royal"};
+inline const auto GoldnightTheme = std::string{"Goldnight"};
+inline const auto EmeralisTheme = std::string{"Emeralis"};
+inline const auto LegacyBlackGoldTheme = std::string{"Black & Gold"};
 inline auto Theme = Preference<std::string>{"Theme", SystemTheme};
+
+inline const auto ChromeShapeStandard = std::string{"Standard"};
+inline const auto ChromeShapeBeveled = std::string{"Beveled"};
+inline auto ChromeShape = Preference<std::string>{"UI/Chrome shape", ChromeShapeStandard};
+inline auto PaneOpacity = Preference<int>{"UI/Pane opacity", 90};
+inline auto ShadingIntensity = Preference<int>{"UI/Shading intensity", 65};
+
+inline std::string canonicalThemeName(const std::string& theme)
+{
+  return theme == LegacyBlackGoldTheme ? RoyalTheme : theme;
+}
+
+inline bool isCustomDarkTheme(const std::string& theme)
+{
+  const auto canonical = canonicalThemeName(theme);
+  return canonical == DarkTheme || canonical == RoyalTheme
+         || canonical == GoldnightTheme || canonical == EmeralisTheme;
+}
 
 inline auto ShowAxes = Preference<bool>{"render/Show axes", true};
 inline auto SoftMapBoundsColor =
@@ -202,6 +223,9 @@ inline auto TextureSeamColor =
 
 inline auto Brightness = Preference<float>{"render/Brightness", 1.4f};
 inline auto GridAlpha = Preference<float>{"render/Grid/Alpha", 0.5f};
+inline auto Grid3DHighlightRadius =
+  Preference<int>{"render/Grid/3D highlight radius", 2};
+inline auto Show3DGridLattice = Preference<bool>{"render/Grid/Show 3D lattice", true};
 inline auto GridColor2D =
   Preference<Color>{"render/Grid/Color2D", RgbaF{0.8f, 0.8f, 0.8f, 0.8f}};
 

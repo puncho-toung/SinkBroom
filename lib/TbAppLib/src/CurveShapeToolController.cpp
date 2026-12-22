@@ -720,6 +720,11 @@ public:
   void cancel() override { m_tool.setExtrudeHeightPreview(m_initialHeight); }
 
   bool needsPickResult() const override { return false; }
+
+  std::optional<vm::vec3d> activeDragPoint() const override
+  {
+    return m_anchor + m_tool.activeExtrudeDirection(m_anchor) * m_lastHeight;
+  }
 };
 
 class CurveMovePointTracker : public GestureTracker
@@ -793,6 +798,15 @@ public:
   void cancel() override { m_tool.restoreSnapshot(m_initialSnapshot); }
 
   bool needsPickResult() const override { return m_is3D; }
+
+  std::optional<vm::vec3d> activeDragPoint() const override
+  {
+    if (m_pointIndex < m_tool.points().size())
+    {
+      return m_tool.points()[m_pointIndex];
+    }
+    return std::nullopt;
+  }
 };
 
 bool cancelCurveTool(CurveShapeTool& tool, const bool isActive)

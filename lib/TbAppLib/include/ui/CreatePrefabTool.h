@@ -25,6 +25,7 @@
 #include "vm/ray.h"
 #include "vm/vec.h"
 
+#include <optional>
 #include <string>
 
 namespace tb
@@ -71,6 +72,7 @@ public:
   bool createPrefab(const std::string& payload);
 
   bool placing() const;
+  std::optional<vm::vec3d> prefabPosition() const;
 
   void updateCreatedPrefab(const vm::vec3d& delta);
   void updatePrefabPosition2D(const vm::ray3d& pickRay);

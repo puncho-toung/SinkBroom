@@ -12,6 +12,7 @@ target_sources(TbRenderLibTest PRIVATE
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Compass.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_EntityLinkRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_FrustumCuller.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_Grid3DRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GridRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_GroupLinkRenderer.cpp
   ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LightVolumeMesh.cpp

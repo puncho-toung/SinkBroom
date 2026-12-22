@@ -35,6 +35,7 @@
 #include <fmt/std.h>
 
 #include <algorithm>
+#include <atomic>
 #include <mutex>
 #include <optional>
 #include <ranges>
@@ -48,8 +49,8 @@ namespace
 
 size_t getMountPointId()
 {
-  static auto mountPointId = size_t(0);
-  return ++mountPointId;
+  static auto mountPointId = std::atomic<size_t>{0u};
+  return mountPointId.fetch_add(1u, std::memory_order_relaxed) + 1u;
 }
 
 bool matches(const VirtualMountPoint& mountPoint, const std::filesystem::path& path)

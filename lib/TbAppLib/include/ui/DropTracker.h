@@ -19,6 +19,10 @@
 
 #pragma once
 
+#include "vm/vec.h"
+
+#include <optional>
+
 namespace tb::ui
 {
 class InputState;
@@ -31,6 +35,8 @@ public:
   virtual bool move(const InputState& inputState) = 0;
   virtual bool drop(const InputState& inputState) = 0;
   virtual void leave(const InputState& inputState) = 0;
+
+  virtual std::optional<vm::vec3d> activeDropPoint() const { return std::nullopt; }
 };
 
 } // namespace tb::ui

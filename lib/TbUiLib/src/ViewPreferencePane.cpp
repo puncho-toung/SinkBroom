@@ -32,6 +32,7 @@
 #include "prefs/Preferences.h"
 #include "ui/FormWithSectionsLayout.h"
 #include "ui/QStyleUtils.h"
+#include "ui/SinkChromeStyle.h"
 #include "ui/SliderWithLabel.h"
 #include "ui/ViewConstants.h"
 
@@ -116,7 +117,9 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_themeCombo->addItems({
     QString::fromStdString(Preferences::SystemTheme),
     QString::fromStdString(Preferences::DarkTheme),
-    QString::fromStdString(Preferences::BlackGoldTheme),
+    QString::fromStdString(Preferences::RoyalTheme),
+    QString::fromStdString(Preferences::GoldnightTheme),
+    QString::fromStdString(Preferences::EmeralisTheme),
   });
   auto* themeInfo = new QLabel{};
   themeInfo->setText(tr("Requires restart after changing"));
@@ -126,6 +129,24 @@ QWidget* ViewPreferencePane::createViewPreferences()
   themeLayout->addSpacing(LayoutConstants::NarrowHMargin);
   themeLayout->addWidget(themeInfo);
   themeLayout->setContentsMargins(0, 0, 0, 0);
+
+  m_chromeShapeCombo = new QComboBox{};
+  m_chromeShapeCombo->addItems({
+    QString::fromStdString(Preferences::ChromeShapeStandard),
+    QString::fromStdString(Preferences::ChromeShapeBeveled),
+  });
+  m_chromeShapeCombo->setToolTip(
+    "Sets the UI chrome silhouette (Standard rectangular or Beveled chamfered/notched).");
+
+  m_paneOpacitySlider = new SliderWithLabel{50, 100};
+  m_paneOpacitySlider->setMaximumWidth(400);
+  m_paneOpacitySlider->setToolTip(
+    "Sets the opacity of translucent UI panes over the window backdrop (50-100%).");
+
+  m_shadingIntensitySlider = new SliderWithLabel{0, 100};
+  m_shadingIntensitySlider->setMaximumWidth(400);
+  m_shadingIntensitySlider->setToolTip(
+    "Sets the depth of directional shading, bevel sheen, and rim glow (0-100%).");
 
   m_layoutCombo = new QComboBox{};
   m_layoutCombo->setToolTip("Sets the layout of the editing views.");
@@ -151,6 +172,14 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_gridAlphaSlider->setMaximumWidth(400);
   m_gridAlphaSlider->setToolTip(
     "Sets the visibility of the grid lines in the 3D editing view.");
+  m_grid3DHighlightRadiusSlider = new SliderWithLabel{0, 16};
+  m_grid3DHighlightRadiusSlider->setMaximumWidth(400);
+  m_grid3DHighlightRadiusSlider->setToolTip(
+    "Sets the radius (in grid squares) of the 3D empty-space grid highlight sphere "
+    "around the cursor (0 turns highlights off).");
+  m_show3DGridLattice = new QCheckBox{};
+  m_show3DGridLattice->setToolTip(
+    "Toggle showing the 3D empty-space grid lattice around the camera.");
   m_fovSlider = new SliderWithLabel{50, 150};
   m_fovSlider->setMaximumWidth(400);
   m_fovSlider->setToolTip("Sets the field of vision in the 3D editing view.");
@@ -231,11 +260,16 @@ QWidget* ViewPreferencePane::createViewPreferences()
 
   layout->addSection("User Interface");
   layout->addRow("Theme", themeLayout);
+  layout->addRow("Chrome shape", m_chromeShapeCombo);
+  layout->addRow("Pane opacity", m_paneOpacitySlider);
+  layout->addRow("Shading intensity", m_shadingIntensitySlider);
 
   layout->addSection("Map Views");
   layout->addRow("Layout", viewLayoutLayout);
   layout->addRow("Brightness", m_brightnessSlider);
   layout->addRow("Grid", m_gridAlphaSlider);
+  layout->addRow("3D grid highlight radius", m_grid3DHighlightRadiusSlider);
+  layout->addRow("3D empty-space grid lattice", m_show3DGridLattice);
   layout->addRow("FOV", m_fovSlider);
   layout->addRow("Show axes", m_showAxes);
   layout->addRow("Filter mode", m_filterModeCombo);
@@ -284,6 +318,16 @@ void ViewPreferencePane::bindEvents()
     this,
     &ViewPreferencePane::gridAlphaChanged);
   connect(
+    m_grid3DHighlightRadiusSlider,
+    &SliderWithLabel::valueChanged,
+    this,
+    &ViewPreferencePane::grid3DHighlightRadiusChanged);
+  connect(
+    m_show3DGridLattice,
+    &QCheckBox::checkStateChanged,
+    this,
+    &ViewPreferencePane::show3DGridLatticeChanged);
+  connect(
     m_fovSlider, &SliderWithLabel::valueChanged, this, &ViewPreferencePane::fovChanged);
   connect(
     m_showAxes,
@@ -300,6 +344,21 @@ void ViewPreferencePane::bindEvents()
     QOverload<int>::of(&QComboBox::activated),
     this,
     &ViewPreferencePane::themeChanged);
+  connect(
+    m_chromeShapeCombo,
+    QOverload<int>::of(&QComboBox::currentIndexChanged),
+    this,
+    &ViewPreferencePane::chromeShapeChanged);
+  connect(
+    m_paneOpacitySlider,
+    &SliderWithLabel::valueChanged,
+    this,
+    &ViewPreferencePane::paneOpacityChanged);
+  connect(
+    m_shadingIntensitySlider,
+    &SliderWithLabel::valueChanged,
+    this,
+    &ViewPreferencePane::shadingIntensityChanged);
   connect(
     m_filterModeCombo,
     QOverload<int>::of(&QComboBox::currentIndexChanged),
@@ -354,12 +413,17 @@ void ViewPreferencePane::doResetToDefaults()
   prefs.resetToDefault(Preferences::Link2DCameras);
   prefs.resetToDefault(Preferences::Brightness);
   prefs.resetToDefault(Preferences::GridAlpha);
+  prefs.resetToDefault(Preferences::Grid3DHighlightRadius);
+  prefs.resetToDefault(Preferences::Show3DGridLattice);
   prefs.resetToDefault(Preferences::CameraFov);
   prefs.resetToDefault(Preferences::ShowAxes);
   prefs.resetToDefault(Preferences::EnableMSAA);
   prefs.resetToDefault(Preferences::TextureMinFilter);
   prefs.resetToDefault(Preferences::TextureMagFilter);
   prefs.resetToDefault(Preferences::Theme);
+  prefs.resetToDefault(Preferences::ChromeShape);
+  prefs.resetToDefault(Preferences::PaneOpacity);
+  prefs.resetToDefault(Preferences::ShadingIntensity);
   prefs.resetToDefault(Preferences::MaterialBrowserIconSize);
   prefs.resetToDefault(Preferences::RendererFontSize);
   prefs.resetToDefault(Preferences::AutosaveMaxBackups);
@@ -367,6 +431,7 @@ void ViewPreferencePane::doResetToDefaults()
   prefs.resetToDefault(Preferences::MaxStructuralBrushes);
   prefs.resetToDefault(Preferences::MaxEntities);
   prefs.resetToDefault(Preferences::MaxEditorMemoryMB);
+  SinkChromeStyle::applyPreferences();
 }
 
 void ViewPreferencePane::updateControls()
@@ -375,6 +440,8 @@ void ViewPreferencePane::updateControls()
   const auto link2DCamerasBlocker = QSignalBlocker{m_link2dCameras};
   const auto brightnessBlocker = QSignalBlocker{m_brightnessSlider};
   const auto gridAlphaBlocker = QSignalBlocker{m_gridAlphaSlider};
+  const auto grid3DHighlightRadiusBlocker = QSignalBlocker{m_grid3DHighlightRadiusSlider};
+  const auto show3DGridLatticeBlocker = QSignalBlocker{m_show3DGridLattice};
   const auto fovBlocker = QSignalBlocker{m_fovSlider};
 
   const auto filterModeBlocker = QSignalBlocker{m_filterModeCombo};
@@ -382,6 +449,9 @@ void ViewPreferencePane::updateControls()
   const auto showAxesBlocker = QSignalBlocker{m_showAxes};
   const auto enableMsaaBlocker = QSignalBlocker{m_enableMsaa};
   const auto themeBlocker = QSignalBlocker{m_themeCombo};
+  const auto chromeShapeBlocker = QSignalBlocker{m_chromeShapeCombo};
+  const auto paneOpacityBlocker = QSignalBlocker{m_paneOpacitySlider};
+  const auto shadingIntensityBlocker = QSignalBlocker{m_shadingIntensitySlider};
 
   const auto materialBrowserIconSizeBlocker =
     QSignalBlocker{m_materialBrowserIconSizeCombo};
@@ -400,6 +470,9 @@ void ViewPreferencePane::updateControls()
   m_brightnessSlider->setValue(
     brightnessToUI(prefs.getPendingValue(Preferences::Brightness)));
   m_gridAlphaSlider->setRatio(prefs.getPendingValue(Preferences::GridAlpha));
+  m_grid3DHighlightRadiusSlider->setValue(
+    std::clamp(prefs.getPendingValue(Preferences::Grid3DHighlightRadius), 0, 16));
+  m_show3DGridLattice->setChecked(prefs.getPendingValue(Preferences::Show3DGridLattice));
   m_fovSlider->setValue(int(prefs.getPendingValue(Preferences::CameraFov)));
 
   if (
@@ -414,6 +487,14 @@ void ViewPreferencePane::updateControls()
   m_enableMsaa->setChecked(prefs.getPendingValue(Preferences::EnableMSAA));
   m_themeCombo->setCurrentIndex(
     findThemeIndex(QString::fromStdString(prefs.getPendingValue(Preferences::Theme))));
+
+  const auto chromeShapeIndex = m_chromeShapeCombo->findText(
+    QString::fromStdString(prefs.getPendingValue(Preferences::ChromeShape)));
+  m_chromeShapeCombo->setCurrentIndex(chromeShapeIndex >= 0 ? chromeShapeIndex : 0);
+  m_paneOpacitySlider->setValue(
+    std::clamp(prefs.getPendingValue(Preferences::PaneOpacity), 50, 100));
+  m_shadingIntensitySlider->setValue(
+    std::clamp(prefs.getPendingValue(Preferences::ShadingIntensity), 0, 100));
 
   const auto materialBrowserIconSize =
     prefs.getPendingValue(Preferences::MaterialBrowserIconSize);
@@ -465,7 +546,9 @@ bool ViewPreferencePane::validate()
 
 int ViewPreferencePane::findThemeIndex(const QString& theme) const
 {
-  return m_themeCombo->findText(theme);
+  const auto canonical =
+    QString::fromStdString(Preferences::canonicalThemeName(theme.toStdString()));
+  return m_themeCombo->findText(canonical);
 }
 
 void ViewPreferencePane::layoutChanged(const int index)
@@ -494,6 +577,18 @@ void ViewPreferencePane::gridAlphaChanged(const int /* value */)
   const auto ratio = m_gridAlphaSlider->ratio();
   auto& prefs = PreferenceManager::instance();
   prefs.set(Preferences::GridAlpha, ratio);
+}
+
+void ViewPreferencePane::grid3DHighlightRadiusChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::Grid3DHighlightRadius, std::clamp(value, 0, 16));
+}
+
+void ViewPreferencePane::show3DGridLatticeChanged(const int state)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::Show3DGridLattice, state == Qt::Checked);
 }
 
 void ViewPreferencePane::fovChanged(const int value)
@@ -534,6 +629,27 @@ void ViewPreferencePane::themeChanged(int /*index*/)
 {
   auto& prefs = PreferenceManager::instance();
   prefs.set(Preferences::Theme, m_themeCombo->currentText().toStdString());
+}
+
+void ViewPreferencePane::chromeShapeChanged(int /*index*/)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::ChromeShape, m_chromeShapeCombo->currentText().toStdString());
+  SinkChromeStyle::applyPreferences();
+}
+
+void ViewPreferencePane::paneOpacityChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::PaneOpacity, std::clamp(value, 50, 100));
+  SinkChromeStyle::applyPreferences();
+}
+
+void ViewPreferencePane::shadingIntensityChanged(const int value)
+{
+  auto& prefs = PreferenceManager::instance();
+  prefs.set(Preferences::ShadingIntensity, std::clamp(value, 0, 100));
+  SinkChromeStyle::applyPreferences();
 }
 
 void ViewPreferencePane::materialBrowserIconSizeChanged(const int index)

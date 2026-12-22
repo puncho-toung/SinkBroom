@@ -263,9 +263,7 @@ void MapViewBar::createGui(MapDocument& document)
 #if defined(Q_OS_MACOS)
   const auto theme = pref(Preferences::Theme);
   const auto vMargin =
-    (theme == Preferences::DarkTheme || theme == Preferences::BlackGoldTheme)
-      ? LayoutConstants::MediumVMargin
-      : 0;
+    Preferences::isCustomDarkTheme(theme) ? LayoutConstants::MediumVMargin : 0;
 #else
   const auto vMargin = LayoutConstants::MediumVMargin;
 #endif

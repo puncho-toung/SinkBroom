@@ -600,6 +600,7 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
 
   m_showSoftBoundsCheckBox = new QCheckBox{tr("Show soft bounds")};
   m_showViewportStatsCheckBox = new QCheckBox{tr("Show viewport stats")};
+  m_show3DGridLatticeCheckBox = new QCheckBox{tr("3D empty-space grid lattice")};
 
   auto* restoreDefualtsButton = new QPushButton{tr("Restore Defaults")};
   setEmphasizedStyle(restoreDefualtsButton);
@@ -644,6 +645,11 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
     this,
     &ViewEditor::showViewportStatsChanged);
   connect(
+    m_show3DGridLatticeCheckBox,
+    &QAbstractButton::clicked,
+    this,
+    &ViewEditor::show3DGridLatticeChanged);
+  connect(
     restoreDefualtsButton,
     &QAbstractButton::clicked,
     this,
@@ -677,6 +683,7 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
 
   layout->addWidget(m_showSoftBoundsCheckBox);
   layout->addWidget(m_showViewportStatsCheckBox);
+  layout->addWidget(m_show3DGridLatticeCheckBox);
   layout->addSpacing(LayoutConstants::MediumVMargin);
   layout->addWidget(restoreDefualtsButton, 0, Qt::AlignHCenter);
 
@@ -754,6 +761,7 @@ void ViewEditor::refreshRendererPanel()
   }
   m_showSoftBoundsCheckBox->setChecked(pref(Preferences::ShowSoftMapBounds));
   m_showViewportStatsCheckBox->setChecked(pref(Preferences::ShowViewportStats));
+  m_show3DGridLatticeCheckBox->setChecked(pref(Preferences::Show3DGridLattice));
 }
 
 void ViewEditor::showEntityClassnamesChanged(const bool checked)
@@ -897,6 +905,11 @@ void ViewEditor::showViewportStatsChanged(const bool checked)
   setPref(Preferences::ShowViewportStats, checked);
 }
 
+void ViewEditor::show3DGridLatticeChanged(const bool checked)
+{
+  setPref(Preferences::Show3DGridLattice, checked);
+}
+
 void ViewEditor::restoreDefaultsClicked()
 {
   auto& prefs = PreferenceManager::instance();
@@ -911,6 +924,7 @@ void ViewEditor::restoreDefaultsClicked()
   prefs.resetToDefault(Preferences::ShowEdges);
   prefs.resetToDefault(Preferences::ShowSoftMapBounds);
   prefs.resetToDefault(Preferences::ShowViewportStats);
+  prefs.resetToDefault(Preferences::Show3DGridLattice);
   prefs.resetToDefault(Preferences::ShowPointEntities);
   prefs.resetToDefault(Preferences::ShowBrushes);
   prefs.resetToDefault(Preferences::ShowPatchCollision);

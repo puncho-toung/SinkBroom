@@ -23,7 +23,9 @@
 
 #include "vm/bbox.h"
 #include "vm/ray.h"
+#include "vm/vec.h"
 
+#include <optional>
 #include <string>
 
 namespace tb
@@ -55,6 +57,8 @@ public:
   void updateEntityPosition2D(const vm::ray3d& pickRay);
   void updateEntityPosition3D(
     const vm::ray3d& pickRay, const mdl::PickResult& pickResult);
+
+  std::optional<vm::vec3d> entityPosition() const;
 };
 
 } // namespace ui

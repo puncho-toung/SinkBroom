@@ -69,6 +69,11 @@ public:
   }
 
   void leave(const InputState&) override { m_tool.cancel(); }
+
+  std::optional<vm::vec3d> activeDropPoint() const override
+  {
+    return m_tool.prefabPosition();
+  }
 };
 
 } // namespace

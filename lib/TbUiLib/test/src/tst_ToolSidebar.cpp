@@ -229,6 +229,7 @@ TEST_CASE("ToolSidebar")
     auto terrain = QAction{"Terrain"};
     auto prefabs = QAction{"Prefabs"};
     auto entity = QAction{"Entity Palette"};
+    auto entityEditor = QAction{"Entity Editor..."};
     auto face = QAction{"Material Palette"};
     auto hotspot = QAction{"Auto-UV Palette"};
     auto textureDoc = QAction{"TextureDoc..."};
@@ -241,6 +242,7 @@ TEST_CASE("ToolSidebar")
     sidebar.addEntry(QStringLiteral("FaceInspector"), &face);
     sidebar.addEntry(QStringLiteral("LightEditor"), &lightEditor);
     sidebar.addEntry(&textureDoc); // convenience overload maps "TextureDoc..." -> "TextureDoc"
+    sidebar.addEntry(&entityEditor); // maps "Entity Editor..." -> "EntityEditor"
     sidebar.addEntry(QStringLiteral("EntityInspector"), &entity);
     sidebar.addEntry(QStringLiteral("HotspotInspector"), &hotspot);
     sidebar.addEntry(QStringLiteral("Prefabs"), &prefabs);
@@ -249,7 +251,8 @@ TEST_CASE("ToolSidebar")
     const auto expectedLayout = ToolSidebarLayoutConfig{{
       {QStringLiteral("Terrain"),
        QStringLiteral("Prefabs"),
-       QStringLiteral("EntityInspector")},
+       QStringLiteral("EntityInspector"),
+       QString::fromLatin1(EntityEditorSidebarEntryId)},
       {QStringLiteral("FaceInspector"),
        QStringLiteral("HotspotInspector"),
        QString::fromLatin1(TextureDocSidebarEntryId)},
@@ -259,24 +262,33 @@ TEST_CASE("ToolSidebar")
     CHECK(
       sidebar.entries()
       == std::vector<QAction*>{
-        &terrain, &prefabs, &entity, &face, &hotspot, &textureDoc, &lightEditor, &aas});
+        &terrain,
+        &prefabs,
+        &entity,
+        &entityEditor,
+        &face,
+        &hotspot,
+        &textureDoc,
+        &lightEditor,
+        &aas});
 
-    // 8 entries + 2 inter-island gap widgets + spacer + lockWidgetAction + expandAction
+    // 9 entries + 2 inter-island gap widgets + spacer + lockWidgetAction + expandAction
     const auto actions = sidebar.actions();
-    REQUIRE(actions.size() == 13);
+    REQUIRE(actions.size() == 14);
     CHECK(actions[0] == &terrain);
     CHECK(actions[1] == &prefabs);
     CHECK(actions[2] == &entity);
-    CHECK(qobject_cast<QWidgetAction*>(actions[3]) != nullptr);
-    CHECK(actions[4] == &face);
-    CHECK(actions[5] == &hotspot);
-    CHECK(actions[6] == &textureDoc);
-    CHECK(qobject_cast<QWidgetAction*>(actions[7]) != nullptr);
-    CHECK(actions[8] == &lightEditor);
-    CHECK(actions[9] == &aas);
-    CHECK(actions[10] == spacerAction(sidebar));
-    CHECK(actions[11] == lockWidgetAction(sidebar));
-    CHECK(actions[12] == sidebar.expandAction());
+    CHECK(actions[3] == &entityEditor);
+    CHECK(qobject_cast<QWidgetAction*>(actions[4]) != nullptr);
+    CHECK(actions[5] == &face);
+    CHECK(actions[6] == &hotspot);
+    CHECK(actions[7] == &textureDoc);
+    CHECK(qobject_cast<QWidgetAction*>(actions[8]) != nullptr);
+    CHECK(actions[9] == &lightEditor);
+    CHECK(actions[10] == &aas);
+    CHECK(actions[11] == spacerAction(sidebar));
+    CHECK(actions[12] == lockWidgetAction(sidebar));
+    CHECK(actions[13] == sidebar.expandAction());
 
     // collapsing removes all entries and gap widgets and hides spacer + lock widget
     auto* spacer = spacerAction(sidebar);
@@ -286,7 +298,7 @@ TEST_CASE("ToolSidebar")
       sidebar.actions() == QList<QAction*>{spacer, lockWidgetAct, sidebar.expandAction()});
     CHECK(!spacer->isVisible());
     CHECK(!lockWidgetAct->isVisible());
-    CHECK(sidebar.entries().size() == 8u);
+    CHECK(sidebar.entries().size() == 9u);
     CHECK(terrain.isVisible());
     CHECK(aas.isVisible());
   }
@@ -708,7 +720,10 @@ TEST_CASE("ToolSidebar")
   SECTION("the icons are greyscale images")
   {
     for (const auto* name :
-         {"ToolSidebarExpand.svg", "ToolSidebarCollapse.svg", "LightEditor.svg"})
+         {"ToolSidebarExpand.svg",
+          "ToolSidebarCollapse.svg",
+          "LightEditor.svg",
+          "EntityEditor.svg"})
     {
       CAPTURE(name);
 

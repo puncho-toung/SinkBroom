@@ -26,6 +26,7 @@
 #include "vm/vec.h"
 
 #include <memory>
+#include <optional>
 
 class QStackedLayout;
 class QWidget;
@@ -353,6 +354,8 @@ public: // tools
   ToolInteractionPolicy activeInteractionPolicy() const override;
 
   bool nudgeLightVolumeElement(const vm::vec3d& delta);
+
+  std::optional<vm::vec3d> active3DCursorOverride() const;
 
 private: // Tool related methods
   void createTools(QStackedLayout* bookCtrl);

@@ -47,6 +47,7 @@
 #include "ui/AboutDialog.h"
 #include "ui/ActionManager.h"
 #include "ui/CrashDialog.h"
+#include "ui/EntityEditorRegistry.h"
 #include "ui/FileDialogDefaultDir.h"
 #include "ui/FileLogger.h"
 #include "ui/GameDialog.h"
@@ -237,6 +238,9 @@ AppController::~AppController()
   {
     m_processResourcesTimer->stop();
   }
+  m_aboutDialog.reset();
+  m_welcomeWindow.reset();
+  EntityEditorRegistry::shutdownWorkerPool();
   QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
   processGlResources(true);
   // the documents are gone; a later AppController (tests) installs it again

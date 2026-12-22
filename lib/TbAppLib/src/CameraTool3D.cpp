@@ -146,6 +146,11 @@ public:
 
   bool needsPickResult() const override { return false; }
 
+  std::optional<vm::vec3d> activeDragPoint() const override
+  {
+    return vm::vec3d{m_orbitCenter};
+  }
+
   void mouseScroll(const InputState& inputState) override
   {
     const auto factor = pref(Preferences::CameraMouseWheelInvert) ? -1.0f : 1.0f;

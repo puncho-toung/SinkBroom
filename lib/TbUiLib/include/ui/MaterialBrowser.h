@@ -48,6 +48,7 @@ class Material;
 namespace ui
 {
 class AppController;
+class CollapsibleBladePane;
 class MapDocument;
 class MaterialBrowserView;
 class Splitter;
@@ -81,6 +82,7 @@ private:
   QPushButton* m_missingButton = nullptr;
   QLineEdit* m_filterBox = nullptr;
   Splitter* m_splitter = nullptr;
+  CollapsibleBladePane* m_fileBladePane = nullptr;
   QWidget* m_filePanel = nullptr;
   QLineEdit* m_fileFilterBox = nullptr;
   QListWidget* m_fileList = nullptr;
@@ -112,6 +114,7 @@ public:
   void setHideUnused(bool hideUnused);
   void setFilterText(const std::string& filterText);
   void setDndEnabled(bool enabled);
+  CollapsibleBladePane* fileBladePane() const;
 signals:
   void materialSelected(const gl::Material* material);
   void materialActivated(const gl::Material* material);

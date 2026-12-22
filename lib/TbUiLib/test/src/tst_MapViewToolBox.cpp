@@ -61,6 +61,7 @@
 #include "ui/DrawShapeTool.h"
 #include "ui/DrawShapeToolExtensionManager.h"
 #include "ui/DrawShapeToolParameters.h"
+#include "ui/DropTracker.h"
 #include "ui/EdgeTool.h"
 #include "ui/EdgeToolController.h"
 #include "ui/ExtrudeTool.h"
@@ -1033,6 +1034,112 @@ TEST_CASE("MapViewToolBox")
     CHECK(toolBox.lightVolumeTool().mode() == LightVolumeTool::Mode::Draw);
     lightDesc->toggle(toolBox);
     CHECK_FALSE(toolBox.lightVolumeToolActive());
+  }
+
+  SECTION("active3DCursorOverride tracks drag, drop, and pending shape volumes")
+  {
+    class PointDragTracker : public GestureTracker
+    {
+    private:
+      vm::vec3d m_point;
+
+    public:
+      explicit PointDragTracker(const vm::vec3d& point)
+        : m_point{point}
+      {
+      }
+
+      bool update(const InputState&) override { return true; }
+      void end(const InputState&) override {}
+      void cancel() override {}
+      std::optional<vm::vec3d> activeDragPoint() const override { return m_point; }
+    };
+
+    class PointDropTracker : public DropTracker
+    {
+    private:
+      vm::vec3d m_point;
+
+    public:
+      explicit PointDropTracker(const vm::vec3d& point)
+        : m_point{point}
+      {
+      }
+
+      bool move(const InputState&) override { return true; }
+      bool drop(const InputState&) override { return true; }
+      void leave(const InputState&) override {}
+      std::optional<vm::vec3d> activeDropPoint() const override { return m_point; }
+    };
+
+    class PointDragDropController : public ToolController
+    {
+    private:
+      Tool& m_tool;
+      vm::vec3d m_dragPt;
+      vm::vec3d m_dropPt;
+
+    public:
+      PointDragDropController(
+        Tool& tool, const vm::vec3d& dragPt, const vm::vec3d& dropPt)
+        : m_tool{tool}
+        , m_dragPt{dragPt}
+        , m_dropPt{dropPt}
+      {
+      }
+
+      Tool& tool() override { return m_tool; }
+      const Tool& tool() const override { return m_tool; }
+
+      std::unique_ptr<GestureTracker> acceptMouseDrag(const InputState&) override
+      {
+        return std::make_unique<PointDragTracker>(m_dragPt);
+      }
+
+      bool shouldAcceptDrop(const InputState&, const std::string&) const override
+      {
+        return true;
+      }
+
+      std::unique_ptr<DropTracker> acceptDrop(
+        const InputState&, const std::string&) override
+      {
+        return std::make_unique<PointDropTracker>(m_dropPt);
+      }
+    };
+
+    CHECK_FALSE(toolBox.active3DCursorOverride().has_value());
+
+    // 1. Pending ShapeVolumeDraft on DrawShapeTool reports its extruded topCorner
+    auto draft = ShapeVolumeDraft{};
+    draft.baseBounds = vm::bbox3d{{0, 0, 0}, {64, 64, 0}};
+    draft.currentBounds = vm::bbox3d{{0, 0, 0}, {64, 64, 48}};
+    draft.extrusionAnchor = vm::vec3d{64, 64, 0};
+    draft.extrusionAxis = vm::axis::z;
+    draft.baseCoord = 0.0;
+    toolBox.drawShapeTool().beginShapeVolumeExtrusion(draft);
+    REQUIRE(toolBox.active3DCursorOverride().has_value());
+    CHECK(*toolBox.active3DCursorOverride() == vm::approx{vm::vec3d{64, 64, 48}});
+    toolBox.drawShapeTool().cancelPendingShapeVolume();
+    CHECK_FALSE(toolBox.active3DCursorOverride().has_value());
+
+    // 2. Active drag tracker takes priority
+    auto chain = ToolChain{};
+    chain.append(std::make_unique<PointDragDropController>(
+      toolBox.moveObjectsTool(), vm::vec3d{16, 32, 48}, vm::vec3d{80, 96, 112}));
+    const auto inputState = InputState{0.0f, 0.0f};
+    toolBox.startMouseDrag(chain, inputState);
+    REQUIRE(toolBox.active3DCursorOverride().has_value());
+    CHECK(*toolBox.active3DCursorOverride() == vm::approx{vm::vec3d{16, 32, 48}});
+    toolBox.endMouseDrag(inputState);
+    CHECK_FALSE(toolBox.active3DCursorOverride().has_value());
+
+    // 3. Active drop tracker reports its drop point
+    REQUIRE(toolBox.dragEnter(chain, inputState, "entity:info_player_start"));
+    REQUIRE(toolBox.active3DCursorOverride().has_value());
+    CHECK(*toolBox.active3DCursorOverride() == vm::approx{vm::vec3d{80, 96, 112}});
+    toolBox.dragLeave(chain, inputState);
+    CHECK_FALSE(toolBox.active3DCursorOverride().has_value());
   }
 }
 

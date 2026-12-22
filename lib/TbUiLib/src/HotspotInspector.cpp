@@ -23,6 +23,7 @@
 #include <QCheckBox>
 #include <QCoreApplication>
 #include <QEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHideEvent>
 #include <QImage>
@@ -1080,6 +1081,7 @@ void HotspotInspector::createGui(AppController& appController)
 
   m_selectedRegionLabel = new QLabel{tr("Click a region to select; click center dot for ON/OFF")};
   m_selectedRegionLabel->setObjectName("HotspotInspector_SelectedRegionLabel");
+  m_selectedRegionLabel->setWordWrap(true);
   setInfoStyle(m_selectedRegionLabel);
 
   m_regionRandomRotationCheck = new QCheckBox{tr("Random Rotation")};
@@ -1098,6 +1100,7 @@ void HotspotInspector::createGui(AppController& appController)
 
   m_applyButton = new QPushButton{tr("Apply Hotspot")};
   m_applyButton->setObjectName("HotspotInspector_ApplyButton");
+  m_applyButton->setMinimumWidth(0);
   m_applyButton->setToolTip(tr(
     "Fit the currently selected brush faces and Bezier patches to the selected hotspot "
     "sheet using its enabled (green) UV regions"));
@@ -1105,30 +1108,37 @@ void HotspotInspector::createGui(AppController& appController)
 
   m_nextIslandButton = new QPushButton{tr("Next Island")};
   m_nextIslandButton->setObjectName("HotspotInspector_NextIslandButton");
+  m_nextIslandButton->setMinimumWidth(0);
   m_nextIslandButton->setToolTip(
     tr("Cycle selected faces to the next enabled hotspot region (Shift+Click for previous)"));
 
   m_rerollButton = new QPushButton{tr("Re-roll")};
   m_rerollButton->setObjectName("HotspotInspector_RerollButton");
+  m_rerollButton->setMinimumWidth(0);
   m_rerollButton->setToolTip(tr("Pick a different matching region variation"));
 
   m_enableAllButton = new QPushButton{tr("Enable All")};
   m_enableAllButton->setObjectName("HotspotInspector_EnableAllButton");
+  m_enableAllButton->setMinimumWidth(0);
   m_enableAllButton->setToolTip(
     tr("Re-enable all UV regions turned off in this session for the active sheet"));
 
   m_releaseButton = new QPushButton{tr("Release UVs")};
   m_releaseButton->setObjectName("HotspotInspector_ReleaseButton");
+  m_releaseButton->setMinimumWidth(0);
   m_releaseButton->setToolTip(tr(
     "Reset selected hotspot-fitted faces back to regular UVs (keeps current material)"));
 
-  auto* actionsRow = new QHBoxLayout{};
+  auto* actionsRow = new QGridLayout{};
   actionsRow->setContentsMargins(0, 0, 0, 0);
-  actionsRow->setSpacing(LayoutConstants::NarrowHMargin);
-  actionsRow->addWidget(m_nextIslandButton);
-  actionsRow->addWidget(m_rerollButton);
-  actionsRow->addWidget(m_enableAllButton);
-  actionsRow->addWidget(m_releaseButton);
+  actionsRow->setHorizontalSpacing(LayoutConstants::NarrowHMargin);
+  actionsRow->setVerticalSpacing(LayoutConstants::NarrowVMargin);
+  actionsRow->addWidget(m_nextIslandButton, 0, 0);
+  actionsRow->addWidget(m_rerollButton, 0, 1);
+  actionsRow->addWidget(m_enableAllButton, 1, 0);
+  actionsRow->addWidget(m_releaseButton, 1, 1);
+  actionsRow->setColumnStretch(0, 1);
+  actionsRow->setColumnStretch(1, 1);
 
   const auto& session = m_document.map().hotspotSessionState();
 
@@ -1159,8 +1169,10 @@ void HotspotInspector::createGui(AppController& appController)
   optionsRow->addStretch(1);
 
   m_unmatchedLabel = new QLabel{};
+  m_unmatchedLabel->setWordWrap(true);
   setInfoStyle(m_unmatchedLabel);
   m_selectUnmatchedButton = new QPushButton{tr("Select")};
+  m_selectUnmatchedButton->setMinimumWidth(0);
   auto* unmatchedLayout = new QHBoxLayout{};
   unmatchedLayout->setContentsMargins(0, 0, 0, 0);
   unmatchedLayout->setSpacing(LayoutConstants::NarrowHMargin);

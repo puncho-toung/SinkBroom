@@ -3,5 +3,13 @@
     <file>opengl_buglist.json</file>
     <file>checkbox_tick.svg</file>
     <file>checkbox_dash.svg</file>
+    <file>checkbox_tick_dark.svg</file>
+    <file>checkbox_dash_dark.svg</file>
+    <file>arrow_down_royal.svg</file>
+    <file>arrow_up_royal.svg</file>
+    <file>arrow_down_goldnight.svg</file>
+    <file>arrow_up_goldnight.svg</file>
+    <file>arrow_down_emeralis.svg</file>
+    <file>arrow_up_emeralis.svg</file>
 </qresource>
 </RCC>

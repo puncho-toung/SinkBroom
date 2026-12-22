@@ -93,6 +93,8 @@
 #include "ui/ExtrudeTool.h"
 #include "ui/FaceTool.h"
 #include "ui/GeometryToolsPalette.h"
+#include "ui/EntityEditorRegistry.h"
+#include "ui/EntityEditorWindow.h"
 #include "ui/HotspotEditorRegistry.h"
 #include "ui/HotspotLibraryController.h"
 #include "ui/LightVolumeTool.h"
@@ -294,7 +296,7 @@ MapWindow::~MapWindow()
 
   // Search for a RenderView (QOpenGLWindow subclass) and make it current in order to
   // allow for calling OpenGL methods in destructors.
-  auto* renderView = m_mapView->findChild<RenderView*>();
+  auto renderView = QPointer<RenderView>{m_mapView ? m_mapView->findChild<RenderView*>() : nullptr};
   if (renderView)
   {
     renderView->makeCurrent();
@@ -389,6 +391,20 @@ MapWindow::~MapWindow()
     }
   }
 
+  auto entityEditorWindows = std::vector<QPointer<EntityEditorWindow>>{};
+  for (auto* win :
+       EntityEditorRegistry::instance().windowsForDocument(m_document.get()))
+  {
+    entityEditorWindows.emplace_back(win);
+  }
+  for (const auto& win : entityEditorWindows)
+  {
+    if (win)
+    {
+      delete win.data();
+    }
+  }
+
   auto mtrFileEditors = std::vector<QPointer<MtrFileEditor>>{};
   for (auto* editor : MtrFileEditor::editorsForDocument(m_document.get()))
   {
@@ -400,6 +416,13 @@ MapWindow::~MapWindow()
     {
       delete editor.data();
     }
+  }
+
+  // Deleting satellite windows with QOpenGLWidgets clears the current GL context;
+  // make this window's RenderView current again before deleting children.
+  if (renderView)
+  {
+    renderView->makeCurrent();
   }
 
   // Destroy the children first because they might still access document resources.
@@ -1610,6 +1633,21 @@ void MapWindow::closeEvent(QCloseEvent* event)
     textureDocWindows.emplace_back(win);
   }
   for (const auto& win : textureDocWindows)
+  {
+    if (win && !win->isClosing() && !win->close())
+    {
+      event->ignore();
+      return;
+    }
+  }
+
+  auto entityEditorWindows = std::vector<QPointer<EntityEditorWindow>>{};
+  for (auto* win :
+       EntityEditorRegistry::instance().windowsForDocument(m_document.get()))
+  {
+    entityEditorWindows.emplace_back(win);
+  }
+  for (const auto& win : entityEditorWindows)
   {
     if (win && !win->isClosing() && !win->close())
     {

@@ -80,6 +80,8 @@ void EntityBrowser::createGui(AppController& appController)
   browserPanel->setLayout(browserPanelSizer);
 
   m_sortOrderChoice = new QComboBox{};
+  m_sortOrderChoice->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_sortOrderChoice->setMinimumContentsLength(5);
   m_sortOrderChoice->addItem(
     tr("Name"), QVariant::fromValue(mdl::EntityDefinitionSortOrder::Name));
   m_sortOrderChoice->addItem(
@@ -94,6 +96,7 @@ void EntityBrowser::createGui(AppController& appController)
     });
 
   m_groupButton = new QPushButton{tr("Group")};
+  m_groupButton->setMinimumWidth(0);
   m_groupButton->setToolTip(tr("Group entity definitions by category"));
   m_groupButton->setCheckable(true);
   m_groupButton->setChecked(true);
@@ -102,6 +105,7 @@ void EntityBrowser::createGui(AppController& appController)
   });
 
   m_usedButton = new QPushButton{tr("Used")};
+  m_usedButton->setMinimumWidth(0);
   m_usedButton->setToolTip(tr("Only show entity definitions currently in use"));
   m_usedButton->setCheckable(true);
   connect(m_usedButton, &QAbstractButton::clicked, this, [&]() {

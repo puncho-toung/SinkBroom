@@ -26,7 +26,10 @@
 
 #include "ui/Tool.h"
 
+#include "vm/vec.h"
+
 #include <memory>
+#include <optional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -108,6 +111,9 @@ public: // event handling
 
   bool dragging() const;
   bool draggingNeedsPickResult() const;
+  bool dropping() const;
+  std::optional<vm::vec3d> activeDragPoint() const;
+  std::optional<vm::vec3d> activeDropPoint() const;
   void startMouseDrag(ToolChain& chain, const InputState& inputState);
   bool mouseDrag(const InputState& inputState);
   void endMouseDrag(const InputState& inputState);

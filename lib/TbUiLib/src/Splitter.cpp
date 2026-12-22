@@ -19,32 +19,76 @@
 
 #include "ui/Splitter.h"
 
-#include <QColor>
-#include <QDebug>
+#include <QEvent>
+#include <QMouseEvent>
+#include <QObject>
 #include <QPaintEvent>
 #include <QPainter>
+#include <QRectF>
+#include <QVariant>
 #include <QtSystemDetection>
 
-#include <algorithm>
-#include <cmath>
-#include <cstdlib>
+#include "ui/SinkChromeStyle.h"
 
 namespace tb::ui
 {
 namespace
 {
 
-QColor blendColors(const QColor& a, const QColor& b, const double t)
+constexpr auto SplitterPressedProperty = "_sinkSplitterPressed";
+
+class SplitterHandleInteractionFilter : public QObject
 {
-  const auto clamped = std::clamp(t, 0.0, 1.0);
-  const auto inv = 1.0 - clamped;
-  return QColor{
-    static_cast<int>(std::lround(a.red() * inv + b.red() * clamped)),
-    static_cast<int>(std::lround(a.green() * inv + b.green() * clamped)),
-    static_cast<int>(std::lround(a.blue() * inv + b.blue() * clamped)),
-    static_cast<int>(std::lround(a.alpha() * inv + b.alpha() * clamped)),
-  };
-}
+public:
+  explicit SplitterHandleInteractionFilter(QSplitterHandle* handle)
+    : QObject{handle}
+    , m_handle{handle}
+  {
+  }
+
+protected:
+  bool eventFilter(QObject* watched, QEvent* event) override
+  {
+    if (watched == m_handle && event)
+    {
+      switch (event->type())
+      {
+      case QEvent::HoverEnter:
+      case QEvent::HoverLeave:
+        m_handle->update();
+        break;
+      case QEvent::MouseButtonPress:
+        if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+        {
+          m_handle->setProperty(SplitterPressedProperty, true);
+          m_handle->update();
+        }
+        break;
+      case QEvent::MouseButtonRelease:
+        if (static_cast<QMouseEvent*>(event)->button() == Qt::LeftButton)
+        {
+          m_handle->setProperty(SplitterPressedProperty, false);
+          m_handle->update();
+        }
+        break;
+      case QEvent::UngrabMouse:
+      case QEvent::Hide:
+        if (m_handle->property(SplitterPressedProperty).toBool())
+        {
+          m_handle->setProperty(SplitterPressedProperty, false);
+          m_handle->update();
+        }
+        break;
+      default:
+        break;
+      }
+    }
+    return QObject::eventFilter(watched, event);
+  }
+
+private:
+  QSplitterHandle* m_handle;
+};
 
 } // namespace
 
@@ -53,6 +97,8 @@ SplitterHandle::SplitterHandle(
   : QSplitterHandle{orientation, parent}
   , m_drawKnob{drawKnob == DrawKnob::Yes}
 {
+  setAttribute(Qt::WA_Hover, true);
+  installEventFilter(new SplitterHandleInteractionFilter{this});
 }
 
 QSize SplitterHandle::sizeHint() const
@@ -60,30 +106,18 @@ QSize SplitterHandle::sizeHint() const
   return {6, 6};
 }
 
-void SplitterHandle::paintEvent(QPaintEvent* event)
+void SplitterHandle::paintEvent(QPaintEvent* /* event */)
 {
-  const auto rect = event->rect();
-
-  const auto windowColor = palette().color(QPalette::Window);
-  const auto midColor = palette().color(QPalette::Mid);
-  const auto midlightColor = palette().color(QPalette::Midlight);
-  const bool isDarkWithAccentMid =
-    windowColor.lightness() < 128 && midColor.lightness() > windowColor.lightness() + 35;
-
-  const auto barColor =
-    isDarkWithAccentMid ? blendColors(windowColor, midColor, 0.42) : midColor;
-  const auto knobColor =
-    isDarkWithAccentMid ? blendColors(windowColor, midlightColor, 0.65) : midlightColor;
-
   auto painter = QPainter{this};
-  painter.setPen(Qt::NoPen);
-  painter.fillRect(rect, QBrush{barColor});
-
-  if (m_drawKnob)
-  {
-    const auto knob = QRect{rect.center() - QPoint{20, 20}, QSize{40, 40}};
-    painter.fillRect(knob.intersected(rect.adjusted(+1, +1, -1, -1)), QBrush{knobColor});
-  }
+  const auto state = SurfaceState{
+    .enabled = isEnabled(),
+    .hovered = underMouse(),
+    .pressed = property(SplitterPressedProperty).toBool(),
+    .active = m_drawKnob,
+    .vertical = (orientation() == Qt::Horizontal),
+  };
+  SinkChromeStyle::drawSurface(
+    painter, QRectF{rect()}, SurfaceRole::SplitterHandle, state, this);
 }
 
 Splitter::Splitter(

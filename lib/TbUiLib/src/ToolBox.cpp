@@ -173,6 +173,21 @@ bool ToolBox::draggingNeedsPickResult() const
   return !m_gestureTracker || m_gestureTracker->needsPickResult();
 }
 
+bool ToolBox::dropping() const
+{
+  return m_dropTracker != nullptr;
+}
+
+std::optional<vm::vec3d> ToolBox::activeDragPoint() const
+{
+  return m_gestureTracker ? m_gestureTracker->activeDragPoint() : std::nullopt;
+}
+
+std::optional<vm::vec3d> ToolBox::activeDropPoint() const
+{
+  return m_dropTracker ? m_dropTracker->activeDropPoint() : std::nullopt;
+}
+
 void ToolBox::startMouseDrag(ToolChain& chain, const InputState& inputState)
 {
   if (m_enabled)

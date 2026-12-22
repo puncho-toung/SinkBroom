@@ -28,6 +28,7 @@ class QLabel;
 
 namespace tb::ui
 {
+class ElidedLabel;
 class MapDocument;
 
 class SingleSelectionListWidget : public QListWidget
@@ -55,7 +56,7 @@ private:
   MapDocument& m_document;
 
   SingleSelectionListWidget* m_builtin = nullptr;
-  QLabel* m_externalLabel = nullptr;
+  ElidedLabel* m_externalLabel = nullptr;
   QPushButton* m_browseExternal = nullptr;
   QPushButton* m_reloadExternal = nullptr;
 
