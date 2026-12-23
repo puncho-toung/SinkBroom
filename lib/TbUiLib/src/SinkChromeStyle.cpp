@@ -39,10 +39,13 @@
 #include <QPointF>
 #include <QPolygonF>
 #include <QRadialGradient>
+#include <QRegion>
 #include <QStyleOption>
 #include <QStyleOptionButton>
+#include <QStyleOptionComplex>
 #include <QStyleOptionDockWidget>
 #include <QStyleOptionFrame>
+#include <QStyleOptionGroupBox>
 #include <QStyleOptionHeader>
 #include <QStyleOptionTab>
 #include <QStyleOptionToolButton>
@@ -111,6 +114,51 @@ QColor withAlpha(QColor c, const int alpha)
   return c;
 }
 
+QColor specularHighlightColor(const ThemeSurfaceSpec& spec)
+{
+  if (!spec.isDark && spec.rimGlow.lightness() < 96)
+  {
+    return spec.paneInterior.lighter(108);
+  }
+  return spec.rimGlow;
+}
+
+QColor ornamentColorForFill(const ThemeSurfaceSpec& spec, const QColor& fillTop)
+{
+  if (contrastRatio(spec.rimGlow, fillTop) < 2.5)
+  {
+    return spec.textOnActiveBar;
+  }
+  return spec.rimGlow;
+}
+
+QPen ornamentPen(
+  const ThemeSurfaceSpec& spec, const QColor& ornamentCol, const double width)
+{
+  if (ornamentCol.lightness() < 96)
+  {
+    return QPen{Qt::NoPen};
+  }
+  auto pen =
+    QPen{spec.isDark ? QColor{0, 0, 0, 205} : QColor{0, 0, 0, 84}, width};
+  pen.setJoinStyle(Qt::BevelJoin);
+  return pen;
+}
+
+QColor ornamentFissureColor(const ThemeSurfaceSpec& spec, const QColor& ornamentCol)
+{
+  if (ornamentCol.lightness() < 96)
+  {
+    return withAlpha(spec.paneInterior, 240);
+  }
+  return spec.isDark ? QColor{0, 0, 0, 235} : QColor{15, 15, 15, 132};
+}
+
+QColor forgedOuterRimColor(const ThemeSurfaceSpec& spec)
+{
+  return spec.isDark ? QColor{0, 0, 0, 194} : QColor{18, 14, 15, 76};
+}
+
 QColor toolbarDividerColor(const QPalette& palette)
 {
   const auto window = palette.color(QPalette::Window);
@@ -127,8 +175,15 @@ ChromeShape readChromeShapePreference()
 {
   auto& prefs = PreferenceManager::instance();
   const auto& value = prefs.getPendingValue(Preferences::ChromeShape);
-  return value == Preferences::ChromeShapeBeveled ? ChromeShape::Beveled
-                                                  : ChromeShape::Standard;
+  if (value == Preferences::ChromeShapeBeveled)
+  {
+    return ChromeShape::Beveled;
+  }
+  if (value == Preferences::ChromeShapeCrescentSpire)
+  {
+    return ChromeShape::CrescentSpire;
+  }
+  return ChromeShape::Standard;
 }
 
 int readPaneOpacityPreference()
@@ -266,6 +321,444 @@ BeveledPanePaths beveledPaneFrame(const QRectF& rect, const double chamferPx)
   return result;
 }
 
+QPainterPath crescentRectPath(
+  const QRectF& rect,
+  const double requestedK,
+  const bool flatBottom = false,
+  const double waistOverride = -1.0)
+{
+  const auto r = snappedRect(rect);
+  const double k = std::min({requestedK, r.width() * 0.24, r.height() * 0.24});
+  const double step = std::max(2.0, k * 0.55);
+
+  if (k < 1.5 || r.width() < k * 3.0 || r.height() < step * 2.5)
+  {
+    return chamferedRect(rect, requestedK, true, true, !flatBottom, !flatBottom);
+  }
+
+  const double waist = waistOverride >= 0.0 ? std::min(waistOverride, r.width() * 0.12)
+                                            : std::min(1.5, r.width() * 0.12);
+
+  auto path = QPainterPath{};
+  path.moveTo(r.left() + k * 1.4, r.top());
+  path.lineTo(r.right() - k * 1.4, r.top());
+  path.quadTo(r.right() - step * 0.6, r.top(), r.right(), r.top() + step);
+  path.lineTo(r.right() - waist, r.top() + step);
+  if (flatBottom)
+  {
+    path.lineTo(r.right() - waist, r.bottom());
+    path.lineTo(r.left() + waist, r.bottom());
+  }
+  else
+  {
+    path.lineTo(r.right() - waist, r.bottom() - step);
+    path.lineTo(r.right(), r.bottom() - step);
+    path.quadTo(r.right() - step * 0.6, r.bottom(), r.right() - k * 1.4, r.bottom());
+    path.lineTo(r.left() + k * 1.4, r.bottom());
+    path.quadTo(r.left() + step * 0.6, r.bottom(), r.left(), r.bottom() - step);
+    path.lineTo(r.left() + waist, r.bottom() - step);
+  }
+  path.lineTo(r.left() + waist, r.top() + step);
+  path.lineTo(r.left(), r.top() + step);
+  path.quadTo(r.left() + step * 0.6, r.top(), r.left() + k * 1.4, r.top());
+  path.closeSubpath();
+  return path;
+}
+
+QPainterPath necroPanePath(const QRectF& rect, const double requestedK)
+{
+  const auto r = snappedRect(rect);
+  if (r.width() < 20.0 || r.height() < 20.0)
+  {
+    return crescentRectPath(rect, requestedK);
+  }
+
+  const double k =
+    std::min(clampedChamfer(r, requestedK), std::min(r.width(), r.height()) * 0.22);
+  if (k < 1.5)
+  {
+    return chamferedRect(rect, requestedK);
+  }
+
+  const double midX = r.center().x();
+  const double lead = std::min(k * 1.45, r.width() * 0.5 - 2.0);
+  const double spurY = std::min(k * 1.25, std::max(1.0, r.height() * 0.5 - 3.2));
+  const double waist = std::min(1.9, r.width() * 0.12);
+  constexpr double fissureHalf = 2.4;
+  constexpr double fissureDepth = 2.8;
+  const bool hasFissure = r.width() >= 96.0 && r.height() >= 36.0;
+
+  auto p = QPainterPath{};
+  p.moveTo(r.left() + lead, r.top());
+  if (hasFissure)
+  {
+    p.lineTo(midX - fissureHalf, r.top());
+    p.lineTo(midX, r.top() + fissureDepth);
+    p.lineTo(midX + fissureHalf, r.top());
+  }
+  p.lineTo(r.right() - lead, r.top());
+  p.quadTo(r.right() - k * 0.55, r.top() + k * 0.35, r.right(), r.top() + spurY);
+  p.lineTo(r.right() - waist, r.top() + spurY + 2.8);
+  p.lineTo(r.right() - waist, r.bottom() - spurY - 2.8);
+  p.lineTo(r.right(), r.bottom() - spurY);
+  p.quadTo(r.right() - k * 0.55, r.bottom() - k * 0.35, r.right() - lead, r.bottom());
+  if (hasFissure)
+  {
+    p.lineTo(midX + fissureHalf, r.bottom());
+    p.lineTo(midX, r.bottom() - fissureDepth);
+    p.lineTo(midX - fissureHalf, r.bottom());
+  }
+  p.lineTo(r.left() + lead, r.bottom());
+  p.quadTo(r.left() + k * 0.55, r.bottom() - k * 0.35, r.left(), r.bottom() - spurY);
+  p.lineTo(r.left() + waist, r.bottom() - spurY - 2.8);
+  p.lineTo(r.left() + waist, r.top() + spurY + 2.8);
+  p.lineTo(r.left(), r.top() + spurY);
+  p.quadTo(r.left() + k * 0.55, r.top() + k * 0.35, r.left() + lead, r.top());
+  p.closeSubpath();
+  return p;
+}
+
+QPainterPath necroHeaderCapPath(const QRectF& rect, const bool isTab)
+{
+  const auto r = snappedRect(rect);
+  if (r.width() < 36.0 || r.height() < 14.0)
+  {
+    return crescentRectPath(rect, 4.0, true);
+  }
+
+  const double midX = r.center().x();
+  const double drop = std::min(isTab ? 4.2 : 5.2, r.height() * 0.25);
+  const double maxWingSpan = r.width() * 0.5 - 7.5;
+  const double cleftHalf =
+    std::min(isTab ? 6.2 : 7.8, std::max(2.0, maxWingSpan - 4.0));
+  const double wingSpan = std::clamp(
+    std::min(r.width() * 0.34, isTab ? 34.0 : 78.0), cleftHalf + 4.0, maxWingSpan);
+  const double hornPull = std::min(11.0, wingSpan - cleftHalf);
+  const double innerPull = std::min(4.5, hornPull * 0.42);
+  const double spurDrop = std::min(drop + 4.4, r.height() - 3.0);
+  const double spurReturnY = std::min(spurDrop + 2.2, r.height() - 0.5);
+  const double cleftFloor = std::min(drop + 2.2, r.height() - 3.0);
+  const double fissureTip = std::min(drop + 4.0, r.height() - 1.0);
+
+  auto p = QPainterPath{};
+  p.moveTo(r.left(), r.bottom());
+  p.lineTo(r.left() + 1.5, r.top() + spurReturnY);
+  p.lineTo(r.left(), r.top() + spurDrop);
+  p.quadTo(r.left() + 2.2, r.top() + drop + 0.6, r.left() + 7.5, r.top() + drop);
+  p.lineTo(midX - wingSpan, r.top() + drop);
+  p.quadTo(
+    midX - cleftHalf - hornPull,
+    r.top() + drop,
+    midX - cleftHalf - 2.2,
+    r.top() + 1.6);
+  p.quadTo(
+    midX - cleftHalf - innerPull,
+    r.top() + drop + 0.6,
+    midX - cleftHalf,
+    r.top() + cleftFloor);
+  p.lineTo(midX - 1.2, r.top() + cleftFloor);
+  p.lineTo(midX, r.top() + fissureTip);
+  p.lineTo(midX + 1.2, r.top() + cleftFloor);
+  p.lineTo(midX + cleftHalf, r.top() + cleftFloor);
+  p.quadTo(
+    midX + cleftHalf + innerPull,
+    r.top() + drop + 0.6,
+    midX + cleftHalf + 2.2,
+    r.top() + 1.6);
+  p.quadTo(
+    midX + cleftHalf + hornPull, r.top() + drop, midX + wingSpan, r.top() + drop);
+  p.lineTo(r.right() - 7.5, r.top() + drop);
+  p.quadTo(r.right() - 2.2, r.top() + drop + 0.6, r.right(), r.top() + spurDrop);
+  p.lineTo(r.right() - 1.5, r.top() + spurReturnY);
+  p.lineTo(r.right(), r.bottom());
+  p.lineTo(r.left(), r.bottom());
+  p.closeSubpath();
+  return p;
+}
+
+void drawForgedOuterRim(
+  QPainter& painter,
+  const QRectF& clipRect,
+  const QPainterPath& path,
+  const ThemeSurfaceSpec& spec,
+  const double penWidth)
+{
+  painter.save();
+  painter.setClipRect(clipRect, Qt::IntersectClip);
+  auto pen = QPen{forgedOuterRimColor(spec), penWidth};
+  pen.setJoinStyle(Qt::BevelJoin);
+  painter.setPen(pen);
+  painter.setBrush(Qt::NoBrush);
+  painter.drawPath(path);
+  painter.restore();
+}
+
+void drawNecroHeaderCrest(
+  QPainter& painter,
+  const QRectF& r,
+  const bool isTab,
+  const ThemeSurfaceSpec& spec,
+  const QColor& fillTop)
+{
+  if (r.width() < 76.0 || r.height() < 22.0)
+  {
+    return;
+  }
+
+  const double baseScale = isTab ? 0.50 : 0.62;
+  const double s = std::min(baseScale, (r.height() - 13.0) / 14.0);
+  if (s < 0.35)
+  {
+    return;
+  }
+
+  const double midX = r.center().x();
+  const double baseY = r.top() + 6.8 * s + 0.5;
+  const double wingW = std::min(isTab ? 24.0 : 48.0, r.width() * 0.5 - 10.0 * s);
+
+  const auto ornamentCol = ornamentColorForFill(spec, fillTop);
+  const auto fissureCol = ornamentFissureColor(spec, ornamentCol);
+
+  painter.setPen(ornamentPen(spec, ornamentCol, 0.7));
+  painter.setBrush(ornamentCol);
+
+  for (const double dir : {-1.0, 1.0})
+  {
+    auto maskHalf = QPainterPath{};
+    maskHalf.moveTo(midX + dir * 0.75 * s, baseY - 6.6 * s);
+    maskHalf.cubicTo(
+      midX + dir * 5.2 * s,
+      baseY - 6.2 * s,
+      midX + dir * 6.4 * s,
+      baseY - 1.2 * s,
+      midX + dir * 4.4 * s,
+      baseY + 1.4 * s);
+    maskHalf.lineTo(midX + dir * 6.2 * s, baseY + 1.9 * s);
+    maskHalf.lineTo(midX + dir * 3.9 * s, baseY + 3.4 * s);
+    maskHalf.lineTo(midX + dir * 4.7 * s, baseY + 4.9 * s);
+    maskHalf.lineTo(midX + dir * 0.85 * s, baseY + 6.4 * s);
+    maskHalf.lineTo(midX + dir * 0.85 * s, baseY + 3.4 * s);
+    maskHalf.cubicTo(
+      midX + dir * 2.6 * s,
+      baseY + 2.4 * s,
+      midX + dir * 2.6 * s,
+      baseY - 0.2 * s,
+      midX + dir * 0.85 * s,
+      baseY - 1.0 * s);
+    maskHalf.cubicTo(
+      midX + dir * 3.6 * s,
+      baseY - 1.6 * s,
+      midX + dir * 3.6 * s,
+      baseY - 5.0 * s,
+      midX + dir * 0.75 * s,
+      baseY - 5.7 * s);
+    maskHalf.closeSubpath();
+    painter.drawPath(maskHalf);
+  }
+
+  if (wingW > 9.5 * s)
+  {
+    const auto wingCol =
+      withAlpha(ornamentCol, static_cast<int>(std::lround(ornamentCol.alpha() * 0.88)));
+    painter.setBrush(wingCol);
+    for (const double dir : {-1.0, 1.0})
+    {
+      auto wing = QPainterPath{};
+      wing.moveTo(midX + dir * 8.4 * s, baseY - 2.4 * s);
+      wing.quadTo(
+        midX + dir * 11.0 * s,
+        baseY + 0.5 * s,
+        midX + dir * wingW,
+        baseY + 0.2 * s);
+      wing.quadTo(
+        midX + dir * wingW * 0.55,
+        baseY - 1.6 * s,
+        midX + dir * 8.4 * s,
+        baseY - 2.4 * s);
+      wing.closeSubpath();
+      painter.drawPath(wing);
+    }
+  }
+
+  painter.setPen(QPen{fissureCol, 1.15 * s});
+  painter.setBrush(Qt::NoBrush);
+  painter.drawLine(QPointF{midX, baseY - 6.8 * s}, QPointF{midX, baseY + 6.8 * s});
+}
+
+void drawNecroGroupBoxFiligree(
+  QPainter& painter,
+  const QRectF& r,
+  const ThemeSurfaceSpec& spec,
+  const double shadingT)
+{
+  if (r.width() < 76.0 || r.height() < 56.0)
+  {
+    return;
+  }
+
+  const double x = r.left();
+  const double y = r.top();
+  const double right = r.right();
+  const double bottom = r.bottom();
+  const double midX = r.center().x();
+
+  const int fillAlpha =
+    static_cast<int>(std::lround(std::clamp(58.0 + 138.0 * shadingT, 58.0, 196.0)));
+  const auto fillCol = withAlpha(spec.rimGlow, fillAlpha);
+
+  // Skip any top bracket or center fang that intersects the QGroupBox title label hole
+  // so titles never slice a bracket into an asymmetric stub.
+  const auto labelHole = painter.hasClipping()
+                           ? QRegion{r.toAlignedRect()}.subtracted(painter.clipRegion())
+                           : QRegion{};
+  const bool drawUpperLeft =
+    !labelHole.intersects(QRectF{x, y, 27.0, 26.0}.toAlignedRect());
+  const bool drawUpperRight =
+    !labelHole.intersects(QRectF{right - 27.0, y, 27.0, 26.0}.toAlignedRect());
+  const bool drawTopFangs =
+    !labelHole.intersects(QRectF{midX - 4.0, y, 8.0, 9.0}.toAlignedRect());
+
+  painter.setPen(ornamentPen(spec, spec.rimGlow, 0.7));
+  painter.setBrush(fillCol);
+
+  // Upper left embracing barbed-crescent corner bracket with outward lateral thorn barb
+  if (drawUpperLeft)
+  {
+    auto p = QPainterPath{};
+    p.moveTo(x + 26.0, y + 3.2);
+    p.quadTo(x + 11.0, y + 3.8, x + 3.6, y + 10.0);
+    p.lineTo(x + 1.4, y + 11.4);
+    p.lineTo(x + 4.2, y + 14.5);
+    p.lineTo(x + 4.2, y + 25.0);
+    p.quadTo(x + 6.4, y + 13.5, x + 9.2, y + 9.8);
+    p.quadTo(x + 14.0, y + 6.4, x + 26.0, y + 3.2);
+    p.closeSubpath();
+    painter.drawPath(p);
+  }
+
+  // Upper right mirrored bracket
+  if (drawUpperRight)
+  {
+    auto p = QPainterPath{};
+    p.moveTo(right - 26.0, y + 3.2);
+    p.quadTo(right - 11.0, y + 3.8, right - 3.6, y + 10.0);
+    p.lineTo(right - 1.4, y + 11.4);
+    p.lineTo(right - 4.2, y + 14.5);
+    p.lineTo(right - 4.2, y + 25.0);
+    p.quadTo(right - 6.4, y + 13.5, right - 9.2, y + 9.8);
+    p.quadTo(right - 14.0, y + 6.4, right - 26.0, y + 3.2);
+    p.closeSubpath();
+    painter.drawPath(p);
+  }
+
+  painter.setPen(ornamentPen(spec, spec.rimGlow, 0.65));
+
+  // Lower left inward-curving scythe-hook corner bracket
+  {
+    auto p = QPainterPath{};
+    p.moveTo(x + 4.2, bottom - 22.0);
+    p.lineTo(x + 4.2, bottom - 12.0);
+    p.lineTo(x + 1.6, bottom - 9.8);
+    p.quadTo(x + 7.5, bottom - 4.2, x + 22.0, bottom - 3.5);
+    p.quadTo(x + 11.0, bottom - 7.5, x + 7.2, bottom - 13.5);
+    p.closeSubpath();
+    painter.drawPath(p);
+  }
+
+  // Lower right mirrored scythe-hook corner bracket
+  {
+    auto p = QPainterPath{};
+    p.moveTo(right - 4.2, bottom - 22.0);
+    p.lineTo(right - 4.2, bottom - 12.0);
+    p.lineTo(right - 1.6, bottom - 9.8);
+    p.quadTo(right - 7.5, bottom - 4.2, right - 22.0, bottom - 3.5);
+    p.quadTo(right - 11.0, bottom - 7.5, right - 7.2, bottom - 13.5);
+    p.closeSubpath();
+    painter.drawPath(p);
+  }
+
+  // Top-center and bottom-center miniature split-fissure twin-tick fangs
+  if (r.width() >= 96.0)
+  {
+    painter.setPen(Qt::NoPen);
+    for (const double dir : {-1.0, 1.0})
+    {
+      if (drawTopFangs)
+      {
+        auto topFang = QPainterPath{};
+        topFang.moveTo(midX + dir * 1.6, y + 1.5);
+        topFang.lineTo(midX + dir * 0.8, y + 7.5);
+        topFang.lineTo(midX + dir * 2.6, y + 4.2);
+        topFang.closeSubpath();
+        painter.drawPath(topFang);
+      }
+
+      auto botFang = QPainterPath{};
+      botFang.moveTo(midX + dir * 1.6, bottom - 1.5);
+      botFang.lineTo(midX + dir * 0.8, bottom - 7.5);
+      botFang.lineTo(midX + dir * 2.6, bottom - 4.2);
+      botFang.closeSubpath();
+      painter.drawPath(botFang);
+    }
+  }
+}
+
+void paintCrescentBackdropTileUnit(
+  QPainter& p,
+  const QColor& meshColor,
+  const QColor& rimColor,
+  const int alpha1,
+  const int alpha2)
+{
+  p.setRenderHint(QPainter::Antialiasing, true);
+  p.setBrush(Qt::NoBrush);
+
+  if (alpha1 > 0)
+  {
+    auto arcPath = QPainterPath{};
+    arcPath.moveTo(0.0, 18.0);
+    arcPath.quadTo(12.0, 10.0, 21.0, 15.0);
+    arcPath.moveTo(27.0, 15.0);
+    arcPath.quadTo(36.0, 10.0, 48.0, 18.0);
+    p.setPen(QPen{withAlpha(meshColor, alpha1), 1.0});
+    p.drawPath(arcPath);
+
+    p.setPen(QPen{withAlpha(meshColor, alpha1), 0.75});
+    p.drawLine(QPointF{20.0, 15.0}, QPointF{20.0, 27.0});
+    p.drawLine(QPointF{28.0, 15.0}, QPointF{28.0, 27.0});
+  }
+
+  if (alpha2 > 0)
+  {
+    p.setPen(QPen{withAlpha(rimColor, alpha2), 0.9});
+    p.drawLine(QPointF{24.0, 2.0}, QPointF{24.0, 34.0});
+  }
+}
+
+QPixmap renderCrescentBackdropTilePixmap(
+  const QColor& meshColor,
+  const QColor& rimColor,
+  const int alpha1,
+  const int alpha2,
+  const double dpr)
+{
+  constexpr double tileW = 48.0;
+  constexpr double tileH = 36.0;
+  auto tile = QPixmap{
+    std::max(1, static_cast<int>(std::lround(tileW * dpr))),
+    std::max(1, static_cast<int>(std::lround(tileH * dpr)))};
+  tile.setDevicePixelRatio(dpr);
+  tile.fill(Qt::transparent);
+
+  {
+    auto tp = QPainter{&tile};
+    const auto logicalSize = tile.deviceIndependentSize();
+    tp.scale(logicalSize.width() / tileW, logicalSize.height() / tileH);
+    paintCrescentBackdropTileUnit(tp, meshColor, rimColor, alpha1, alpha2);
+  }
+  return tile;
+}
+
 QLinearGradient makeShadedGradient(
   const QRectF& r,
   const GradientStopPair& stops,
@@ -318,7 +811,8 @@ void renderSurfaceDirectly(
   const ThemeSurfaceSpec& spec,
   const ChromeShape shape,
   const int paneOpacity,
-  const int shadingIntensity)
+  const int shadingIntensity,
+  std::vector<BackdropTileCacheEntry>* cachedBackdropTiles = nullptr)
 {
   if (rect.width() <= 0.5 || rect.height() <= 0.5)
   {
@@ -326,9 +820,11 @@ void renderSurfaceDirectly(
   }
 
   const bool isBeveled = (shape == ChromeShape::Beveled);
+  const bool isCrescentSpire = (shape == ChromeShape::CrescentSpire);
   const double shadingT = std::clamp(shadingIntensity, 0, 100) / 100.0;
   const int opacityAlpha =
     static_cast<int>(std::lround(255.0 * std::clamp(paneOpacity, 50, 100) / 100.0));
+  const auto specularCol = specularHighlightColor(spec);
 
   painter.save();
   painter.setRenderHint(QPainter::Antialiasing, true);
@@ -351,7 +847,7 @@ void renderSurfaceDirectly(
       const double radius = std::max(rect.width(), rect.height()) * 0.85;
       auto vignette = QRadialGradient{center, radius};
       vignette.setColorAt(
-        0.0, withAlpha(spec.rimGlow, static_cast<int>(std::lround(18.0 * shadingT))));
+        0.0, withAlpha(specularCol, static_cast<int>(std::lround(18.0 * shadingT))));
       vignette.setColorAt(0.55, QColor{0, 0, 0, 0});
       vignette.setColorAt(
         1.0,
@@ -361,47 +857,148 @@ void renderSurfaceDirectly(
       painter.fillRect(rect, vignette);
     }
 
-    if (isBeveled || paneOpacity < 100)
+    if (isCrescentSpire || isBeveled || paneOpacity < 100)
     {
       const double translucencyBoost =
         static_cast<double>(100 - std::clamp(paneOpacity, 50, 100)) / 50.0;
-      const double meshStrength =
-        std::clamp(0.28 + translucencyBoost * 0.55, 0.0, 1.0) * std::max(0.25, shadingT);
-      const int meshAlpha = static_cast<int>(std::lround(36.0 * meshStrength));
-      if (meshAlpha > 2)
+      const auto clipBounds =
+        painter.hasClipping() ? painter.clipBoundingRect().intersected(rect) : rect;
+
+      if (clipBounds.isValid() && !clipBounds.isEmpty())
       {
-        const auto clipBounds =
-          painter.hasClipping() ? painter.clipBoundingRect().intersected(rect) : rect;
-        if (clipBounds.isValid() && !clipBounds.isEmpty())
+        if (isCrescentSpire)
         {
-          painter.setRenderHint(QPainter::Antialiasing, false);
-          painter.setPen(QPen{withAlpha(spec.substrateMesh, meshAlpha), 1.0});
-          constexpr double step = 24.0;
-          const double xStart = std::floor(clipBounds.left() / step) * step;
-          for (double x = xStart; x <= clipBounds.right(); x += step)
+          const double meshStrength =
+            std::clamp(0.34 + translucencyBoost * 0.55, 0.0, 1.0)
+            * std::max(0.30, shadingT);
+          const int a1 = static_cast<int>(std::lround(66.0 * meshStrength));
+          const int a2 = static_cast<int>(std::lround(41.0 * meshStrength));
+          if (a1 > 2 || a2 > 2)
           {
-            painter.drawLine(QPointF{x, clipBounds.top()}, QPointF{x, clipBounds.bottom()});
+            constexpr double tileW = 48.0;
+            constexpr double tileH = 36.0;
+            if (QGuiApplication::instance() != nullptr)
+            {
+              const double dpr =
+                painter.device() ? painter.device()->devicePixelRatioF() : 1.0;
+              const auto dprBucket = static_cast<uint16_t>(
+                std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 1, 65535));
+              const auto tileKey = BackdropTileCacheKey{
+                .meshRgb = spec.substrateMesh.rgb(),
+                .rimRgb = spec.rimGlow.rgb(),
+                .alpha1 = static_cast<uint8_t>(std::clamp(a1, 0, 255)),
+                .alpha2 = static_cast<uint8_t>(std::clamp(a2, 0, 255)),
+                .dprBucket = dprBucket,
+              };
+
+              QPixmap localTile;
+              const QPixmap* tilePtr = nullptr;
+              if (cachedBackdropTiles)
+              {
+                for (auto it = cachedBackdropTiles->begin();
+                     it != cachedBackdropTiles->end();
+                     ++it)
+                {
+                  if (it->key == tileKey && !it->tile.isNull())
+                  {
+                    tilePtr = &it->tile;
+                    break;
+                  }
+                }
+                if (!tilePtr)
+                {
+                  if (cachedBackdropTiles->size() >= 4u)
+                  {
+                    cachedBackdropTiles->erase(cachedBackdropTiles->begin());
+                  }
+                  cachedBackdropTiles->push_back(BackdropTileCacheEntry{
+                    tileKey,
+                    renderCrescentBackdropTilePixmap(
+                      spec.substrateMesh, spec.rimGlow, a1, a2, dpr)});
+                  tilePtr = &cachedBackdropTiles->back().tile;
+                }
+              }
+              else
+              {
+                localTile = renderCrescentBackdropTilePixmap(
+                  spec.substrateMesh, spec.rimGlow, a1, a2, dpr);
+                tilePtr = &localTile;
+              }
+
+              const auto posMod = [](const double v, const double m) {
+                const double rem = std::fmod(v, m);
+                return rem < 0.0 ? rem + m : rem;
+              };
+              const auto tileLogical = tilePtr->deviceIndependentSize();
+              const auto tileOffset = QPointF{
+                posMod(clipBounds.left() - rect.left(), tileLogical.width()),
+                posMod(clipBounds.top() - rect.top(), tileLogical.height()),
+              };
+              painter.drawTiledPixmap(clipBounds, *tilePtr, tileOffset);
+            }
+            else
+            {
+              painter.save();
+              painter.setClipRect(clipBounds, Qt::IntersectClip);
+              const double xStart =
+                rect.left() + std::floor((clipBounds.left() - rect.left()) / tileW) * tileW;
+              const double yStart =
+                rect.top() + std::floor((clipBounds.top() - rect.top()) / tileH) * tileH;
+              for (double y = yStart; y <= clipBounds.bottom(); y += tileH)
+              {
+                for (double x = xStart; x <= clipBounds.right(); x += tileW)
+                {
+                  painter.save();
+                  painter.translate(x, y);
+                  paintCrescentBackdropTileUnit(
+                    painter, spec.substrateMesh, spec.rimGlow, a1, a2);
+                  painter.restore();
+                }
+              }
+              painter.restore();
+            }
           }
-          const double yStart = std::floor(clipBounds.top() / step) * step;
-          for (double y = yStart; y <= clipBounds.bottom(); y += step)
+        }
+        else
+        {
+          const double meshStrength =
+            std::clamp(0.28 + translucencyBoost * 0.55, 0.0, 1.0)
+            * std::max(0.25, shadingT);
+          const int meshAlpha = static_cast<int>(std::lround(36.0 * meshStrength));
+          if (meshAlpha > 2)
           {
-            painter.drawLine(QPointF{clipBounds.left(), y}, QPointF{clipBounds.right(), y});
-          }
-          if (isBeveled)
-          {
-            const int diagAlpha = std::max(2, meshAlpha / 2);
-            painter.setPen(QPen{withAlpha(spec.substrateMesh, diagAlpha), 1.0});
-            constexpr double diagStep = 48.0;
-            const double h = rect.height();
-            const double baseX = rect.left() - h;
-            const double minX = clipBounds.left() - (rect.bottom() - clipBounds.top());
-            const double maxX = clipBounds.right() - (rect.bottom() - clipBounds.bottom());
-            const double firstStep =
-              std::max(0.0, std::floor((minX - baseX) / diagStep));
-            for (double x = baseX + firstStep * diagStep; x <= maxX; x += diagStep)
+            painter.setRenderHint(QPainter::Antialiasing, false);
+            painter.setPen(QPen{withAlpha(spec.substrateMesh, meshAlpha), 1.0});
+            constexpr double step = 24.0;
+            const double xStart = std::floor(clipBounds.left() / step) * step;
+            for (double x = xStart; x <= clipBounds.right(); x += step)
             {
               painter.drawLine(
-                QPointF{x, rect.bottom()}, QPointF{x + h, rect.top()});
+                QPointF{x, clipBounds.top()}, QPointF{x, clipBounds.bottom()});
+            }
+            const double yStart = std::floor(clipBounds.top() / step) * step;
+            for (double y = yStart; y <= clipBounds.bottom(); y += step)
+            {
+              painter.drawLine(
+                QPointF{clipBounds.left(), y}, QPointF{clipBounds.right(), y});
+            }
+            if (isBeveled)
+            {
+              const int diagAlpha = std::max(2, meshAlpha / 2);
+              painter.setPen(QPen{withAlpha(spec.substrateMesh, diagAlpha), 1.0});
+              constexpr double diagStep = 48.0;
+              const double h = rect.height();
+              const double baseX = rect.left() - h;
+              const double minX = clipBounds.left() - (rect.bottom() - clipBounds.top());
+              const double maxX =
+                clipBounds.right() - (rect.bottom() - clipBounds.bottom());
+              const double firstStep =
+                std::max(0.0, std::floor((minX - baseX) / diagStep));
+              for (double x = baseX + firstStep * diagStep; x <= maxX; x += diagStep)
+              {
+                painter.drawLine(
+                  QPointF{x, rect.bottom()}, QPointF{x + h, rect.top()});
+              }
             }
           }
         }
@@ -451,7 +1048,45 @@ void renderSurfaceDirectly(
       }
     };
 
-    if (isBeveled)
+    if (isCrescentSpire)
+    {
+      const double k = role == SurfaceRole::GroupBox ? 7.0 : 6.0;
+      const bool isNarrowPanel =
+        role == SurfaceRole::Panel && (r.width() < 48.0 || r.height() < 48.0);
+      const auto outerPath =
+        isNarrowPanel
+          ? crescentRectPath(
+              rect,
+              5.0,
+              false,
+              (state.vertical && r.width() <= 40.0) ? 0.0 : -1.0)
+          : necroPanePath(rect, k);
+
+      drawForgedOuterRim(painter, rect, outerPath, spec, 2.8);
+      paintPanelFill(outerPath);
+
+      if (!isNarrowPanel && r.width() >= 48.0 && r.height() >= 48.0 && shadingT > 0.08)
+      {
+        const auto innerPath =
+          necroPanePath(rect.adjusted(3.2, 3.2, -3.2, -3.2), std::max(2.0, k - 2.0));
+        const int innerAlpha = static_cast<int>(std::lround(54.0 * shadingT + 18.0));
+        painter.setPen(QPen{withAlpha(spec.rimGlow, innerAlpha), 0.9});
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(innerPath);
+      }
+
+      if (role == SurfaceRole::GroupBox)
+      {
+        drawNecroGroupBoxFiligree(painter, r, spec, shadingT);
+      }
+
+      auto borderPen = QPen{borderColor, 1.1};
+      borderPen.setJoinStyle(Qt::MiterJoin);
+      painter.setPen(borderPen);
+      painter.setBrush(Qt::NoBrush);
+      painter.drawPath(outerPath);
+    }
+    else if (isBeveled)
     {
       const double chamferPx = role == SurfaceRole::GroupBox ? 7.0 : 6.0;
       const auto paths = beveledPaneFrame(rect, chamferPx);
@@ -469,7 +1104,7 @@ void renderSurfaceDirectly(
           paths.snappedOuter,
           paths.chamfer + 1.0,
           paths.chamfer + 1.0,
-          withAlpha(spec.rimGlow, static_cast<int>(std::lround(80.0 * shadingT))));
+          withAlpha(specularCol, static_cast<int>(std::lround(80.0 * shadingT))));
       }
 
       painter.setPen(QPen{borderColor, 1.0});
@@ -489,7 +1124,7 @@ void renderSurfaceDirectly(
           r,
           3.0,
           3.0,
-          withAlpha(spec.rimGlow, static_cast<int>(std::lround(46.0 * shadingT))));
+          withAlpha(specularCol, static_cast<int>(std::lround(46.0 * shadingT))));
       }
 
       painter.setPen(QPen{borderColor, 1.0});
@@ -513,16 +1148,23 @@ void renderSurfaceDirectly(
     }
     else if (isCheckedToolBtn)
     {
-      // Keep checked tool buttons dark/tinted rather than filling with bright activeBar
-      // so light monochrome toolbar icons maintain >= 4.5:1 contrast across all themes.
+      // Keep checked tool buttons lightly tinted on light themes (so dark monochrome
+      // icons maintain >= 4.5:1 contrast) and dark-tinted on dark themes (for light icons).
       auto depressedTop =
-        SinkChromeStyle::blendColors(spec.buttonHover.bottom, spec.activeBar.bottom, 0.22);
+        spec.isDark
+          ? SinkChromeStyle::blendColors(
+              spec.buttonHover.bottom, spec.activeBar.bottom, 0.22)
+          : SinkChromeStyle::blendColors(spec.paneInterior, spec.activeBar.top, 0.14);
       auto depressedBot =
-        SinkChromeStyle::blendColors(spec.buttonHover.top, spec.activeBar.bottom, 0.28);
+        spec.isDark
+          ? SinkChromeStyle::blendColors(spec.buttonHover.top, spec.activeBar.bottom, 0.28)
+          : SinkChromeStyle::blendColors(spec.paneInterior, spec.activeBar.top, 0.18);
       if (state.hovered)
       {
-        depressedTop = SinkChromeStyle::blendColors(depressedTop, spec.rimGlow, 0.08);
-        depressedBot = SinkChromeStyle::blendColors(depressedBot, spec.rimGlow, 0.08);
+        const auto hoverMix = spec.isDark ? spec.rimGlow : spec.activeBar.top;
+        const double hoverAmount = spec.isDark ? 0.08 : 0.05;
+        depressedTop = SinkChromeStyle::blendColors(depressedTop, hoverMix, hoverAmount);
+        depressedBot = SinkChromeStyle::blendColors(depressedBot, hoverMix, hoverAmount);
       }
       stops = {depressedTop, depressedBot};
     }
@@ -556,8 +1198,13 @@ void renderSurfaceDirectly(
     const auto fillGrad = makeShadedGradient(r, stops, shadingT, false, 255);
 
     QPainterPath shapePath;
-    const double chamferPx = role == SurfaceRole::ToolButton ? 4.0 : 5.0;
-    if (isBeveled)
+    const double chamferPx =
+      role == SurfaceRole::ToolButton ? (isCrescentSpire ? 4.5 : 4.0) : 5.0;
+    if (isCrescentSpire)
+    {
+      shapePath = crescentRectPath(rect, chamferPx, false);
+    }
+    else if (isBeveled)
     {
       shapePath = chamferedRect(rect, chamferPx);
     }
@@ -568,40 +1215,54 @@ void renderSurfaceDirectly(
 
     painter.fillPath(shapePath, fillGrad);
 
+    const double lineInset =
+      isCrescentSpire
+        ? std::min({chamferPx, r.width() * 0.24, r.height() * 0.24}) * 1.4 + 0.5
+        : (isBeveled ? clampedChamfer(r, chamferPx) + 1.0 : 3.0);
+
     if (state.enabled && shadingT > 0.08 && !state.pressed && !isCheckedToolBtn)
     {
-      const double inset = isBeveled ? clampedChamfer(r, chamferPx) + 1.0 : 3.0;
       const int sheenAlpha = static_cast<int>(
         std::lround((state.active ? 95.0 : (state.hovered ? 85.0 : 52.0)) * shadingT));
       drawTopSpecularLine(
-        painter, r, inset, inset, withAlpha(spec.rimGlow, sheenAlpha));
+        painter, r, lineInset, lineInset, withAlpha(specularCol, sheenAlpha));
     }
 
     if (isCheckedToolBtn)
     {
-      const double inset = isBeveled ? clampedChamfer(r, chamferPx) + 1.0 : 3.0;
-      if (r.width() > inset * 2.0 + 2.0)
+      if (r.width() > lineInset * 2.0 + 2.0)
       {
         painter.setPen(QPen{spec.activeBar.top, 2.0});
         painter.drawLine(
-          QPointF{r.left() + inset, r.bottom() - 1.5},
-          QPointF{r.right() - inset, r.bottom() - 1.5});
+          QPointF{r.left() + lineInset, r.bottom() - 1.5},
+          QPointF{r.right() - lineInset, r.bottom() - 1.5});
       }
     }
 
+    const double minInnerGlowExtent = isCrescentSpire ? 8.0 : 6.0;
     if (
-      isBeveled && state.enabled && (state.hovered || state.active) && shadingT > 0.15
-      && r.width() > 6.0 && r.height() > 6.0)
+      (isBeveled || isCrescentSpire) && state.enabled && (state.hovered || state.active)
+      && shadingT > 0.15 && r.width() > minInnerGlowExtent
+      && r.height() > minInnerGlowExtent)
     {
       const auto innerGlow =
-        chamferedRect(rect.adjusted(1.0, 1.0, -1.0, -1.0), std::max(0.0, chamferPx - 1.0));
+        isCrescentSpire
+          ? crescentRectPath(
+              rect.adjusted(1.0, 1.0, -1.0, -1.0), std::max(2.0, chamferPx - 1.0), false)
+          : chamferedRect(
+              rect.adjusted(1.0, 1.0, -1.0, -1.0), std::max(0.0, chamferPx - 1.0));
       painter.setPen(
         QPen{withAlpha(spec.rimGlow, static_cast<int>(std::lround(72.0 * shadingT))), 1.0});
       painter.setBrush(Qt::NoBrush);
       painter.drawPath(innerGlow);
     }
 
-    painter.setPen(QPen{borderColor, isCheckedToolBtn ? 1.5 : 1.0});
+    auto borderPen = QPen{borderColor, isCheckedToolBtn ? 1.5 : 1.0};
+    if (isCrescentSpire)
+    {
+      borderPen.setJoinStyle(Qt::MiterJoin);
+    }
+    painter.setPen(borderPen);
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(shapePath);
     break;
@@ -626,7 +1287,28 @@ void renderSurfaceDirectly(
                                : ((state.hovered || state.active) ? spec.borderHover
                                                                   : spec.borderRest);
 
-    if (isBeveled)
+    if (isCrescentSpire)
+    {
+      const bool useCrown =
+        (role == SurfaceRole::DockTitle) && !state.vertical && !state.plain;
+      const auto path =
+        useCrown ? necroHeaderCapPath(rect, false) : crescentRectPath(rect, 4.0, true);
+
+      drawForgedOuterRim(painter, rect, path, spec, 2.6);
+      painter.fillPath(path, fillGrad);
+
+      auto borderPen = QPen{borderColor, 1.1};
+      borderPen.setJoinStyle(Qt::MiterJoin);
+      painter.setPen(borderPen);
+      painter.setBrush(Qt::NoBrush);
+      painter.drawPath(path);
+
+      if (useCrown)
+      {
+        drawNecroHeaderCrest(painter, r, false, spec, stops.top);
+      }
+    }
+    else if (isBeveled)
     {
       const auto path = notchedHeaderBar(rect, 6.0);
       painter.fillPath(path, fillGrad);
@@ -636,7 +1318,7 @@ void renderSurfaceDirectly(
         const int sheenAlpha = static_cast<int>(std::lround(75.0 * shadingT));
         drawTopSpecularLine(
           painter, r, clampedChamfer(r, 6.0) + 1.0, r.width() * 0.25,
-          withAlpha(spec.rimGlow, sheenAlpha));
+          withAlpha(specularCol, sheenAlpha));
       }
 
       painter.setPen(QPen{borderColor, 1.0});
@@ -653,7 +1335,7 @@ void renderSurfaceDirectly(
           r,
           1.0,
           1.0,
-          withAlpha(spec.rimGlow, static_cast<int>(std::lround(45.0 * shadingT))));
+          withAlpha(specularCol, static_cast<int>(std::lround(45.0 * shadingT))));
       }
       painter.setPen(QPen{borderColor, 1.0});
       painter.drawLine(QPointF{r.left(), r.bottom()}, QPointF{r.right(), r.bottom()});
@@ -691,7 +1373,21 @@ void renderSurfaceDirectly(
                                                                  : spec.borderRest);
 
     QPainterPath path;
-    if (isBeveled)
+    if (isCrescentSpire)
+    {
+      if (isTabActive && !state.vertical)
+      {
+        path = necroHeaderCapPath(rect, true);
+        drawForgedOuterRim(painter, rect, path, spec, 2.4);
+      }
+      else
+      {
+        const double topInset =
+          isTabActive ? 0.0 : std::min(4.0, std::max(0.0, rect.height() - 14.0));
+        path = crescentRectPath(rect.adjusted(0.0, topInset, 0.0, 0.0), 4.5, true);
+      }
+    }
+    else if (isBeveled)
     {
       path = isTabActive ? notchedHeaderBar(rect, 5.0)
                          : chamferedRect(rect, 4.0, true, true, false, false);
@@ -709,11 +1405,23 @@ void renderSurfaceDirectly(
     }
 
     painter.fillPath(path, fillGrad);
-    painter.setPen(QPen{borderColor, 1.0});
+    auto borderPen = QPen{borderColor, (isCrescentSpire && isTabActive) ? 1.15 : 1.0};
+    if (isCrescentSpire)
+    {
+      borderPen.setJoinStyle(Qt::MiterJoin);
+    }
+    painter.setPen(borderPen);
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(path);
 
-    if (isTabActive && state.enabled)
+    if (isCrescentSpire)
+    {
+      if (isTabActive && state.enabled && !state.vertical)
+      {
+        drawNecroHeaderCrest(painter, r, true, spec, stops.top);
+      }
+    }
+    else if (isTabActive && state.enabled)
     {
       const double leftInset = isBeveled ? clampedChamfer(r, 5.0) : 2.0;
       const double rightInset = isBeveled ? std::max(4.0, r.width() * 0.22) : 2.0;
@@ -742,7 +1450,12 @@ void renderSurfaceDirectly(
                                                                   : spec.borderRest);
 
     QPainterPath path;
-    if (isBeveled)
+    if (isCrescentSpire)
+    {
+      path = crescentRectPath(rect, 5.0, false);
+      drawForgedOuterRim(painter, rect, path, spec, 2.4);
+    }
+    else if (isBeveled)
     {
       path = chamferedRect(rect, 5.0);
     }
@@ -761,9 +1474,39 @@ void renderSurfaceDirectly(
       painter.drawPath(path);
     }
 
-    painter.setPen(QPen{borderColor, 1.0});
+    auto borderPen = QPen{borderColor, 1.0};
+    if (isCrescentSpire)
+    {
+      borderPen.setJoinStyle(Qt::MiterJoin);
+    }
+    painter.setPen(borderPen);
     painter.setBrush(Qt::NoBrush);
     painter.drawPath(path);
+
+    if (isCrescentSpire && rect.height() >= 72.0 && r.width() >= 12.0)
+    {
+      const double cx = r.center().x();
+      const double capW = std::min(3.0, r.width() * 0.22);
+      const auto capFill = ornamentColorForFill(spec, stops.top);
+      painter.setPen(ornamentPen(spec, capFill, 0.6));
+      painter.setBrush(capFill);
+
+      auto topCap = QPainterPath{};
+      topCap.moveTo(cx, r.top() + 3.5);
+      topCap.lineTo(cx + capW, r.top() + 14.5);
+      topCap.lineTo(cx, r.top() + 17.5);
+      topCap.lineTo(cx - capW, r.top() + 14.5);
+      topCap.closeSubpath();
+      painter.drawPath(topCap);
+
+      auto botCap = QPainterPath{};
+      botCap.moveTo(cx, r.bottom() - 3.5);
+      botCap.lineTo(cx + capW, r.bottom() - 14.5);
+      botCap.lineTo(cx, r.bottom() - 17.5);
+      botCap.lineTo(cx - capW, r.bottom() - 14.5);
+      botCap.closeSubpath();
+      painter.drawPath(botCap);
+    }
     break;
   }
 
@@ -783,38 +1526,94 @@ void renderSurfaceDirectly(
           ? spec.rimGlow
           : SinkChromeStyle::blendColors(spec.borderRest, spec.rimGlow, 0.45 * shadingT);
 
-      auto gripRect = QRectF{};
-      if (isTall)
+      if (isCrescentSpire)
       {
-        const double gripH = std::min(40.0, std::max(8.0, rect.height() - 4.0));
-        const double gripW = std::max(2.0, rect.width() - 2.0);
-        gripRect = QRectF{
-          rect.center().x() - gripW * 0.5,
-          rect.center().y() - gripH * 0.5,
-          gripW,
-          gripH,
-        };
-      }
-      else
-      {
-        const double gripW = std::min(40.0, std::max(8.0, rect.width() - 4.0));
-        const double gripH = std::max(2.0, rect.height() - 2.0);
-        gripRect = QRectF{
-          rect.center().x() - gripW * 0.5,
-          rect.center().y() - gripH * 0.5,
-          gripW,
-          gripH,
-        };
-      }
+        const double majorExtent = isTall ? rect.height() : rect.width();
+        const double minorExtent = isTall ? rect.width() : rect.height();
+        if (majorExtent >= 14.0 && minorExtent >= 3.0)
+        {
+          const double halfLen = std::min(24.0, std::max(6.0, majorExtent * 0.5 - 2.0));
+          const double lenScale = halfLen / 24.0;
+          const double tineOuter = std::min(2.7, minorExtent * 0.5 - 0.3);
+          const double tineInner = std::min(1.8, tineOuter - 0.7);
+          const double spireHalfW = std::min(1.15, tineInner - 0.45);
+          const double drawSpireHalfW =
+            spireHalfW >= 0.45 ? spireHalfW : std::max(0.5, minorExtent * 0.24);
 
-      if (isBeveled && gripRect.width() >= 2.0 && gripRect.height() >= 2.0)
-      {
-        const auto gripPath = chamferedRect(gripRect, 2.0);
-        painter.fillPath(gripPath, knobColor);
+          painter.save();
+          painter.translate(rect.center());
+          if (!isTall)
+          {
+            painter.rotate(90.0);
+          }
+
+          painter.setPen(ornamentPen(spec, knobColor, 0.6));
+          painter.setBrush(knobColor);
+
+          auto spire = QPainterPath{};
+          spire.moveTo(0.0, -halfLen);
+          spire.lineTo(drawSpireHalfW, 0.0);
+          spire.lineTo(0.0, halfLen);
+          spire.lineTo(-drawSpireHalfW, 0.0);
+          spire.closeSubpath();
+          painter.drawPath(spire);
+
+          if (spireHalfW >= 0.45 && (tineOuter - tineInner) >= 0.45)
+          {
+            const auto tineFill =
+              withAlpha(knobColor, static_cast<int>(std::lround(knobColor.alpha() * 0.85)));
+            painter.setBrush(tineFill);
+            const double tineBotInner = tineInner + (tineOuter - tineInner) * 0.55;
+            for (const double dir : {-1.0, 1.0})
+            {
+              auto tine = QPainterPath{};
+              tine.moveTo(dir * tineOuter, -11.0 * lenScale);
+              tine.lineTo(dir * tineInner, -9.0 * lenScale);
+              tine.lineTo(dir * tineBotInner, 14.0 * lenScale);
+              tine.lineTo(dir * tineOuter, 14.0 * lenScale);
+              tine.closeSubpath();
+              painter.drawPath(tine);
+            }
+          }
+
+          painter.restore();
+        }
       }
       else
       {
-        painter.fillRect(gripRect, knobColor);
+        auto gripRect = QRectF{};
+        if (isTall)
+        {
+          const double gripH = std::min(40.0, std::max(8.0, rect.height() - 4.0));
+          const double gripW = std::max(2.0, rect.width() - 2.0);
+          gripRect = QRectF{
+            rect.center().x() - gripW * 0.5,
+            rect.center().y() - gripH * 0.5,
+            gripW,
+            gripH,
+          };
+        }
+        else
+        {
+          const double gripW = std::min(40.0, std::max(8.0, rect.width() - 4.0));
+          const double gripH = std::max(2.0, rect.height() - 2.0);
+          gripRect = QRectF{
+            rect.center().x() - gripW * 0.5,
+            rect.center().y() - gripH * 0.5,
+            gripW,
+            gripH,
+          };
+        }
+
+        if (isBeveled && gripRect.width() >= 2.0 && gripRect.height() >= 2.0)
+        {
+          const auto gripPath = chamferedRect(gripRect, 2.0);
+          painter.fillPath(gripPath, knobColor);
+        }
+        else
+        {
+          painter.fillRect(gripRect, knobColor);
+        }
       }
     }
     break;
@@ -836,7 +1635,7 @@ void renderSurfaceDirectly(
         r,
         0.0,
         0.0,
-        withAlpha(spec.rimGlow, static_cast<int>(std::lround(38.0 * shadingT))));
+        withAlpha(specularCol, static_cast<int>(std::lround(38.0 * shadingT))));
     }
     break;
   }
@@ -907,6 +1706,7 @@ SinkChromeStyle::SinkChromeStyle(const QString& key)
 SinkChromeStyle::~SinkChromeStyle()
 {
   m_tileCache.clear();
+  m_backdropTiles.clear();
   clearSpecCache();
   if (s_instance == this)
   {
@@ -1014,6 +1814,28 @@ ThemeSurfaceSpec SinkChromeStyle::specForTheme(
       .textMuted = QColor{0x9F, 0xB5, 0x95},
       .textDisabled = QColor{0x58, 0x6B, 0x53},
       .textOnActiveBar = QColor{0x0B, 0x16, 0x07},
+    };
+  }
+
+  if (canonical == Preferences::OssuaryTheme)
+  {
+    return ThemeSurfaceSpec{
+      .id = QStringLiteral("Ossuary"),
+      .isDark = false,
+      .substrateBase = QColor{0xCB, 0xC1, 0xAF},
+      .substrateMesh = QColor{0x6E, 0x64, 0x58},
+      .paneInterior = QColor{0xDA, 0xD2, 0xC2},
+      .frameBevel = {QColor{0xD6, 0xCD, 0xBD}, QColor{0xB9, 0xAF, 0x9C}},
+      .buttonRest = {QColor{0xD5, 0xCC, 0xBC}, QColor{0xBC, 0xB1, 0x9E}},
+      .buttonHover = {QColor{0xC8, 0xBC, 0xAF}, QColor{0xAE, 0xA0, 0x92}},
+      .activeBar = {QColor{0x8F, 0x22, 0x2C}, QColor{0x5E, 0x14, 0x1C}},
+      .borderRest = QColor{0x4A, 0x42, 0x3D},
+      .borderHover = QColor{0x18, 0x14, 0x16},
+      .rimGlow = QColor{0x1A, 0x15, 0x17},
+      .textPrimary = QColor{0x09, 0x07, 0x08},
+      .textMuted = QColor{0x21, 0x1C, 0x1B},
+      .textDisabled = QColor{0x2D, 0x27, 0x24},
+      .textOnActiveBar = QColor{0xF0, 0xE8, 0xD8},
     };
   }
 
@@ -1162,6 +1984,7 @@ void SinkChromeStyle::lockSessionTheme(std::optional<std::string> themeName)
   if (s_instance)
   {
     s_instance->m_tileCache.clear();
+    s_instance->m_backdropTiles.clear();
   }
 }
 
@@ -1172,6 +1995,7 @@ void SinkChromeStyle::applyPreferences()
   {
     s_instance->refreshCachedPreferences();
     s_instance->m_tileCache.clear();
+    s_instance->m_backdropTiles.clear();
   }
 
   if (!qApp)
@@ -1238,7 +2062,8 @@ void SinkChromeStyle::drawSurface(
     const int dprKey = std::clamp(static_cast<int>(std::lround(dpr * 100.0)), 1, 65535);
     const uint8_t stateBits = static_cast<uint8_t>(
       (state.enabled ? 1u : 0u) | (state.hovered ? 2u : 0u) | (state.pressed ? 4u : 0u)
-      | (state.active ? 8u : 0u) | (state.vertical ? 16u : 0u));
+      | (state.active ? 8u : 0u) | (state.vertical ? 16u : 0u)
+      | (state.plain ? 32u : 0u));
     const auto key = TileCacheKey{
       .role = static_cast<uint8_t>(role),
       .stateBits = stateBits,
@@ -1287,7 +2112,61 @@ void SinkChromeStyle::drawSurface(
     return;
   }
 
-  renderSurfaceDirectly(painter, rect, role, state, spec, shape, opacity, shading);
+  renderSurfaceDirectly(
+    painter,
+    rect,
+    role,
+    state,
+    spec,
+    shape,
+    opacity,
+    shading,
+    s_instance ? &s_instance->m_backdropTiles : nullptr);
+}
+
+void SinkChromeStyle::drawBladeExpandGlyph(
+  QPainter& painter,
+  const QPointF& center,
+  const double maxWidth,
+  const bool pointsRight,
+  const QColor& color,
+  const QPalette& fallbackPalette)
+{
+  const double s = std::clamp((maxWidth - 2.0) / 13.0, 0.55, 1.15);
+  const auto spec = activeSpec(fallbackPalette);
+
+  painter.save();
+  painter.setRenderHint(QPainter::Antialiasing, true);
+  painter.translate(center);
+  if (pointsRight)
+  {
+    painter.scale(-1.0, 1.0);
+  }
+
+  painter.setPen(ornamentPen(spec, color, 0.7));
+  painter.setBrush(color);
+
+  auto needle = QPainterPath{};
+  needle.moveTo(-6.5 * s, 0.0);
+  needle.lineTo(4.5 * s, -1.2 * s);
+  needle.lineTo(5.5 * s, 0.0);
+  needle.lineTo(4.5 * s, 1.2 * s);
+  needle.closeSubpath();
+  painter.drawPath(needle);
+
+  for (const double dir : {-1.0, 1.0})
+  {
+    auto horn = QPainterPath{};
+    horn.moveTo(4.0 * s, dir * 2.3 * s);
+    horn.lineTo(-2.5 * s, dir * 2.6 * s);
+    horn.lineTo(-0.5 * s, dir * 4.2 * s);
+    horn.quadTo(1.5 * s, dir * 7.5 * s, 5.5 * s, dir * 8.5 * s);
+    horn.quadTo(2.5 * s, dir * 5.2 * s, 4.0 * s, dir * 2.3 * s);
+    horn.closeSubpath();
+    painter.drawPath(horn);
+  }
+
+  painter.restore();
 }
 
 int SinkChromeStyle::styleHint(
@@ -1300,6 +2179,12 @@ int SinkChromeStyle::styleHint(
   {
     return 0;
   }
+  if (
+    hint == QStyle::SH_GroupBox_TextLabelVerticalAlignment
+    && activeShape() == ChromeShape::CrescentSpire)
+  {
+    return static_cast<int>(Qt::AlignTop);
+  }
   return QProxyStyle::styleHint(hint, option, widget, returnData);
 }
 
@@ -1311,6 +2196,36 @@ int SinkChromeStyle::pixelMetric(
     return 12;
   }
   return QProxyStyle::pixelMetric(metric, option, widget);
+}
+
+QRect SinkChromeStyle::subControlRect(
+  const ComplexControl cc,
+  const QStyleOptionComplex* opt,
+  const SubControl sc,
+  const QWidget* widget) const
+{
+  auto rect = QProxyStyle::subControlRect(cc, opt, sc, widget);
+  if (
+    cc == QStyle::CC_GroupBox && sc == QStyle::SC_GroupBoxLabel && opt != nullptr
+    && activeShape() == ChromeShape::CrescentSpire && opt->rect.width() >= 96
+    && !rect.isEmpty())
+  {
+    const auto* gbOpt = qstyleoption_cast<const QStyleOptionGroupBox*>(opt);
+    const bool isLeftAligned =
+      !gbOpt || ((gbOpt->textAlignment & (Qt::AlignHCenter | Qt::AlignRight)) == 0);
+    if (isLeftAligned && rect.left() < opt->rect.left() + 26)
+    {
+      const int maxShift =
+        std::max(0, opt->rect.right() - 28 - rect.right());
+      const int desiredShift = (opt->rect.left() + 26) - rect.left();
+      const int shift = std::min(desiredShift, maxShift);
+      if (shift > 0)
+      {
+        rect.translate(shift, 0);
+      }
+    }
+  }
+  return rect;
 }
 
 void SinkChromeStyle::drawPrimitive(
@@ -1623,10 +2538,17 @@ void SinkChromeStyle::drawControl(
     {
       painter->save();
       const auto rect = QRectF{option->rect};
-      painter->translate(rect.center());
-      painter->rotate(isWest ? -90.0 : 90.0);
-      const auto rotatedRect = QRectF{
-        -rect.height() * 0.5, -rect.width() * 0.5, rect.height(), rect.width()};
+      if (isWest)
+      {
+        painter->translate(rect.bottomLeft());
+        painter->rotate(-90.0);
+      }
+      else
+      {
+        painter->translate(rect.topRight());
+        painter->rotate(90.0);
+      }
+      const auto rotatedRect = QRectF{0.0, 0.0, rect.height(), rect.width()};
       drawSurface(*painter, rotatedRect, role, state, widget);
       painter->restore();
     }
@@ -1644,6 +2566,23 @@ void SinkChromeStyle::drawControl(
       const bool enabled = (opt.state & QStyle::State_Enabled) != 0;
       const bool selected = (opt.state & QStyle::State_Selected) != 0;
       const bool hovered = (opt.state & QStyle::State_MouseOver) != 0;
+      const bool isWest =
+        opt.shape == QTabBar::RoundedWest || opt.shape == QTabBar::TriangularWest;
+      const bool isEast =
+        opt.shape == QTabBar::RoundedEast || opt.shape == QTabBar::TriangularEast;
+      const bool isBottom =
+        opt.shape == QTabBar::RoundedSouth || opt.shape == QTabBar::TriangularSouth;
+      if (activeShape() == ChromeShape::CrescentSpire && !isWest && !isEast)
+      {
+        if (isBottom)
+        {
+          opt.rect.adjust(0, 0, 0, -2);
+        }
+        else
+        {
+          opt.rect.adjust(0, 2, 0, 0);
+        }
+      }
       const auto spec = activeSpec(opt.palette);
       const auto textColor =
         !enabled ? spec.textDisabled
@@ -1665,24 +2604,42 @@ void SinkChromeStyle::drawControl(
       const bool hovered = (dockOpt->state & QStyle::State_MouseOver) != 0;
       const bool active = (dockOpt->state & QStyle::State_Active) != 0;
       const bool vertical = dockOpt->verticalTitleBar;
+      const bool isCrescent = activeShape() == ChromeShape::CrescentSpire;
+
+      auto textRect =
+        subElementRect(QStyle::SE_DockWidgetTitleBarText, dockOpt, widget);
+      if (!textRect.isValid() || textRect.isEmpty())
+      {
+        textRect = dockOpt->rect.adjusted(6, 0, -6, 0);
+      }
+      if (isCrescent && !vertical)
+      {
+        textRect.adjust(0, 2, 0, 0);
+      }
+
+      QString elided;
+      bool suppressCrest = false;
+      if (!dockOpt->title.isEmpty() && !vertical)
+      {
+        elided = dockOpt->fontMetrics.elidedText(
+          dockOpt->title, Qt::ElideRight, std::max(0, textRect.width()));
+        if (isCrescent)
+        {
+          const int textEnd = textRect.left() + dockOpt->fontMetrics.horizontalAdvance(elided);
+          suppressCrest = textEnd > dockOpt->rect.center().x() - 8;
+        }
+      }
 
       drawSurface(
         *painter,
         QRectF{dockOpt->rect},
         SurfaceRole::DockTitle,
-        SurfaceState{enabled, hovered, false, active, vertical},
+        SurfaceState{enabled, hovered, false, active, vertical, suppressCrest},
         widget);
 
       if (!dockOpt->title.isEmpty())
       {
         const auto spec = activeSpec(dockOpt->palette);
-        auto textRect =
-          subElementRect(QStyle::SE_DockWidgetTitleBarText, dockOpt, widget);
-        if (!textRect.isValid() || textRect.isEmpty())
-        {
-          textRect = dockOpt->rect.adjusted(6, 0, -6, 0);
-        }
-
         painter->save();
         painter->setPen(enabled ? spec.textPrimary : spec.textDisabled);
         if (vertical)
@@ -1694,14 +2651,12 @@ void SinkChromeStyle::drawControl(
             -textRect.width() / 2,
             textRect.height(),
             textRect.width()};
-          const auto elided = dockOpt->fontMetrics.elidedText(
+          const auto verticalElided = dockOpt->fontMetrics.elidedText(
             dockOpt->title, Qt::ElideRight, std::max(0, rotatedRect.width()));
-          painter->drawText(rotatedRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
+          painter->drawText(rotatedRect, Qt::AlignVCenter | Qt::AlignLeft, verticalElided);
         }
         else
         {
-          const auto elided = dockOpt->fontMetrics.elidedText(
-            dockOpt->title, Qt::ElideRight, std::max(0, textRect.width()));
           painter->drawText(textRect, Qt::AlignVCenter | Qt::AlignLeft, elided);
         }
         painter->restore();

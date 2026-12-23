@@ -351,7 +351,7 @@ void EntityPropertyGrid::createGui()
     setDefaultEntityProperties(m_document.map(), mdl::SetDefaultPropertyMode::SetMissing);
   });
   setDefaultPropertiesMenu->addAction(tr("Set all default properties"), this, [&]() {
-    setDefaultEntityProperties(m_document.map(), mdl::SetDefaultPropertyMode::SetMissing);
+    setDefaultEntityProperties(m_document.map(), mdl::SetDefaultPropertyMode::SetAll);
   });
 
   m_setDefaultPropertiesButton =

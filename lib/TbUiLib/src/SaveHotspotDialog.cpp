@@ -114,9 +114,11 @@ void SaveHotspotDialog::createGui(const mdl::SaveHotspotOptions& initialOptions)
   m_descriptionEdit->setPlainText(QString::fromStdString(initialOptions.description));
   m_descriptionCounter = new QLabel{};
 
+  const bool lightSurface = palette().color(QPalette::Window).lightness() >= 128;
   m_errorLabel = new QLabel{};
   m_errorLabel->setWordWrap(true);
-  m_errorLabel->setStyleSheet("color: #d9534f;");
+  m_errorLabel->setStyleSheet(
+    lightSurface ? QStringLiteral("color: #9B1C26;") : QStringLiteral("color: #d9534f;"));
 
   auto* form = new QFormLayout{};
   form->addRow(tr("Name"), m_nameEdit);

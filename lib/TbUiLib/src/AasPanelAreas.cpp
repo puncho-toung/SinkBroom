@@ -27,6 +27,7 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLocale>
@@ -236,7 +237,11 @@ QString areaList(const std::vector<uint32_t>& areas)
 
 QString red(const QString& text)
 {
-  return QString{"<span style=\"color:#d04040\">%1</span>"}.arg(text);
+  const bool lightSurface =
+    QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+  const auto colorHex =
+    lightSurface ? QStringLiteral("#9B1C26") : QStringLiteral("#d04040");
+  return QStringLiteral("<span style=\"color:%1\">%2</span>").arg(colorHex, text);
 }
 
 // a plan over thousands of areas warns about many of them: the panel lists a few, the

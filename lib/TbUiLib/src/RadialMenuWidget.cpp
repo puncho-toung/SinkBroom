@@ -195,6 +195,46 @@ RadialMenuColors radialMenuColors(const QPalette& pal)
       && palAccent.lightness() > surface.lightness() + 35;
     accentBase = hasDistinctAccent ? palAccent : highlight.lighter(125);
   }
+  else if (palAccent.isValid() && palAccent.lightness() < 64)
+  {
+    // Custom light-surface / dark-ink theme (e.g. Ossuary): render the wheel in the
+    // theme's own dirty-bone surfaces so un-inverted dark SVG icons stay high-contrast.
+    const QColor base = pal.color(QPalette::Active, QPalette::Base);
+    surface = window;
+    deepSurface = (base.isValid() && base.lightness() >= 128) ? base : window.lighter(106);
+
+    const QColor rawText = pal.color(QPalette::Active, QPalette::WindowText);
+    text = (rawText.isValid() && rawText.lightness() < 100) ? rawText : QColor{22, 18, 20};
+
+    const QColor rawHighlightedText =
+      pal.color(QPalette::Active, QPalette::HighlightedText);
+    const QColor candidateText =
+      rawHighlightedText.isValid() ? rawHighlightedText : QColor{240, 232, 216};
+
+    if (
+      palHighlight.isValid()
+      && wcagContrastRatio(palHighlight, candidateText) >= 4.0)
+    {
+      highlight = palHighlight;
+      highlightedText = candidateText;
+    }
+    else
+    {
+      highlight = QColor{133, 31, 40};
+      highlightedText = QColor{240, 232, 216};
+    }
+
+    const QColor rawDisabled = pal.color(QPalette::Disabled, QPalette::WindowText);
+    disabledText = (rawDisabled.isValid() && rawDisabled != text)
+                     ? withAlpha(rawDisabled, 215)
+                     : withAlpha(text, 145);
+
+    const QColor mid = pal.color(QPalette::Active, QPalette::Mid);
+    borderBase = (mid.isValid() && mid.lightness() < surface.lightness() - 35)
+                   ? mid
+                   : blendColor(surface, text, 0.55);
+    accentBase = highlight;
+  }
   else
   {
     // Light System theme: keep a crisp dark-slate translucent overlay so the radial menu
@@ -281,9 +321,10 @@ QString buildSubmenuStyleSheet(const QPalette& pal)
            "}"
            "QMenu::item:checked {"
            "  background-color: %4;"
-           "  color: %5;"
+           "  color: %2;"
            "}"
-           "QMenu::item:selected {"
+           "QMenu::item:selected,"
+           "QMenu::item:checked:selected {"
            "  background-color: %6;"
            "  color: %5;"
            "}"

@@ -118,7 +118,8 @@ void IssueBrowserView::createGui()
   m_validatingLabel->setFont(font);
 
   auto palette = m_validatingLabel->palette();
-  palette.setColor(QPalette::WindowText, Qt::gray);
+  palette.setColor(
+    QPalette::WindowText, palette.color(QPalette::Disabled, QPalette::WindowText));
   m_validatingLabel->setPalette(palette);
 
   m_stackedLayout = new QStackedLayout{};
@@ -646,8 +647,8 @@ void IssueBrowserView::itemRightClicked(const QPoint& pos)
   const auto quickFixes = collectQuickFixes(selectedIndexes);
   if (!quickFixes.empty())
   {
-    auto* quickFixMenu = new QMenu{};
-    quickFixMenu->setTitle(tr("Fix"));
+    popupMenu->addSeparator();
+    auto* quickFixMenu = popupMenu->addMenu(tr("Fix"));
 
     for (const auto* quickFix : quickFixes)
     {
@@ -656,9 +657,6 @@ void IssueBrowserView::itemRightClicked(const QPoint& pos)
           applyQuickFix(*quickFix);
         });
     }
-
-    popupMenu->addSeparator();
-    popupMenu->addMenu(quickFixMenu);
   }
 
   // `pos` is in m_tableView->viewport() coordinates as per:

@@ -110,9 +110,6 @@ QWidget* ViewPreferencePane::createViewPreferences()
 {
   auto* viewBox = new QWidget{this};
 
-  auto* viewPrefsHeader = new QLabel{"Map Views"};
-  setEmphasizedStyle(viewPrefsHeader);
-
   m_themeCombo = new QComboBox{};
   m_themeCombo->addItems({
     QString::fromStdString(Preferences::SystemTheme),
@@ -120,6 +117,7 @@ QWidget* ViewPreferencePane::createViewPreferences()
     QString::fromStdString(Preferences::RoyalTheme),
     QString::fromStdString(Preferences::GoldnightTheme),
     QString::fromStdString(Preferences::EmeralisTheme),
+    QString::fromStdString(Preferences::OssuaryTheme),
   });
   auto* themeInfo = new QLabel{};
   themeInfo->setText(tr("Requires restart after changing"));
@@ -134,9 +132,11 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_chromeShapeCombo->addItems({
     QString::fromStdString(Preferences::ChromeShapeStandard),
     QString::fromStdString(Preferences::ChromeShapeBeveled),
+    QString::fromStdString(Preferences::ChromeShapeCrescentSpire),
   });
   m_chromeShapeCombo->setToolTip(
-    "Sets the UI chrome silhouette (Standard rectangular or Beveled chamfered/notched).");
+    "Sets the UI chrome silhouette (Standard rectangular, Beveled chamfered/notched, "
+    "or Crescent Spire gothic-arched).");
 
   m_paneOpacitySlider = new SliderWithLabel{50, 100};
   m_paneOpacitySlider->setMaximumWidth(400);
@@ -216,7 +216,8 @@ QWidget* ViewPreferencePane::createViewPreferences()
   m_rendererFontSizeCombo->addItems({"8",  "9",  "10", "11", "12", "13", "14", "15",
                                      "16", "17", "18", "19", "20", "22", "24", "26",
                                      "28", "32", "36", "40", "48", "56", "64", "72"});
-  m_rendererFontSizeCombo->setValidator(new QIntValidator{1, 96});
+  m_rendererFontSizeCombo->setValidator(
+    new QIntValidator{1, 96, m_rendererFontSizeCombo});
 
   m_autosaveMaxBackups = new QSpinBox{};
   m_autosaveMaxBackups->setRange(1, 500);

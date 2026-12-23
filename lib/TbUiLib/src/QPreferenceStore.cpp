@@ -26,9 +26,11 @@ namespace tb::ui
 {
 
 QPreferenceStore::QPreferenceStore(
-  QString preferenceFilePath, std::chrono::milliseconds saveDelay)
+  QString preferenceFilePath,
+  std::chrono::milliseconds saveDelay,
+  ErrorHandler errorHandler)
   : m_delegate{std::make_unique<QPreferenceStoreDelegate>(
-      std::move(preferenceFilePath), saveDelay)}
+      std::move(preferenceFilePath), saveDelay, std::move(errorHandler))}
 {
   m_notifierConnection +=
     m_delegate->preferencesWereReloadedNotifier.connect(preferencesWereReloadedNotifier);

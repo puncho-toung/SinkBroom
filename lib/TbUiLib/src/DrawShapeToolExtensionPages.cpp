@@ -260,7 +260,7 @@ DrawShapeToolCircularShapeExtensionPage::DrawShapeToolCircularShapeExtensionPage
   scalableCircleButton->setIconSize({24, 24});
   scalableCircleButton->setObjectName("toolButton_withBorder");
 
-  auto* radiusModeButtonGroup = new QButtonGroup{};
+  auto* radiusModeButtonGroup = new QButtonGroup{this};
   radiusModeButtonGroup->addButton(edgeAlignedCircleButton);
   radiusModeButtonGroup->addButton(vertexAlignedCircleButton);
   radiusModeButtonGroup->addButton(scalableCircleButton);

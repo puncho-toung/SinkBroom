@@ -24,6 +24,7 @@
 #include <QFrame>
 #include <QGroupBox>
 #include <QImage>
+#include <QLabel>
 #include <QMainWindow>
 #include <QPainter>
 #include <QPalette>
@@ -31,6 +32,7 @@
 #include <QStatusBar>
 #include <QStyle>
 #include <QStyleFactory>
+#include <QStyleHints>
 #include <QTabBar>
 #include <QTabWidget>
 #include <QToolButton>
@@ -41,7 +43,9 @@
 #include "prefs/Preferences.h"
 #include "ui/AppControllerFixture.h"
 #include "ui/CatchConfig.h"
+#include "ui/CollapsibleBlade.h"
 #include "ui/PreferenceDialog.h"
+#include "ui/QStyleUtils.h"
 #include "ui/SinkChromeStyle.h"
 #include "ui/Splitter.h"
 #include "ui/ThemePalettes.h"
@@ -113,6 +117,7 @@ public:
     : m_origStyleSheet{qApp->styleSheet()}
     , m_origPalette{qApp->palette()}
     , m_origStyleName{qApp->style() ? qApp->style()->name() : QString{}}
+    , m_origColorScheme{qApp->styleHints()->colorScheme()}
     , m_origTheme{PreferenceManager::instance().get(Preferences::Theme)}
     , m_origChromeShape{PreferenceManager::instance().get(Preferences::ChromeShape)}
     , m_origPaneOpacity{PreferenceManager::instance().get(Preferences::PaneOpacity)}
@@ -132,6 +137,7 @@ public:
     prefs.setAndSave(Preferences::ShadingIntensity, m_origShadingIntensity);
 
     qApp->setStyleSheet(QString{});
+    qApp->styleHints()->setColorScheme(m_origColorScheme);
     if (auto* restored = QStyleFactory::create(m_origStyleName))
     {
       qApp->setStyle(restored);
@@ -155,6 +161,7 @@ private:
   QString m_origStyleSheet;
   QPalette m_origPalette;
   QString m_origStyleName;
+  Qt::ColorScheme m_origColorScheme;
   std::string m_origTheme;
   std::string m_origChromeShape;
   int m_origPaneOpacity;
@@ -189,7 +196,7 @@ TEST_CASE("SinkChromeStyle")
     CHECK(SinkChromeStyle::instance() == secondStyle);
   }
 
-  SECTION("specForTheme produces valid specs for all 5 themes and preserves invariants")
+  SECTION("specForTheme produces valid specs for all 6 themes and preserves invariants")
   {
     // Royal
     const auto royal =
@@ -243,6 +250,57 @@ TEST_CASE("SinkChromeStyle")
       SinkChromeStyle::blendColors(emeralis.activeBar.top, emeralis.activeBar.bottom, 0.5);
     CHECK(contrastRatio(emeralis.textOnActiveBar, activeMid) >= 4.5);
 
+    // Ossuary: inverted dirty off-white bone light theme + obsidian ink + crimson active bar
+    const auto ossuary =
+      SinkChromeStyle::specForTheme(Preferences::OssuaryTheme, ossuaryPalette());
+    CHECK(ossuary.id == QStringLiteral("Ossuary"));
+    CHECK_FALSE(ossuary.isDark);
+    CHECK(ossuary.substrateBase.lightness() > 160);
+    CHECK(ossuary.substrateBase.lightness() < 235);
+    CHECK(ossuary.substrateBase.red() > ossuary.substrateBase.green());
+    CHECK(ossuary.substrateBase.green() > ossuary.substrateBase.blue());
+    CHECK(ossuary.paneInterior.lightness() > ossuary.substrateBase.lightness());
+    CHECK(ossuary.paneInterior.lightness() < 245);
+    CHECK(ossuary.textPrimary.lightness() < 20);
+    CHECK(ossuary.rimGlow.lightness() < 40);
+    CHECK(ossuary.activeBar.top.red() > ossuary.activeBar.top.green() * 2);
+    CHECK(ossuary.activeBar.top.red() > ossuary.activeBar.top.blue() * 2);
+    CHECK(ossuary.activeBar.bottom.red() > ossuary.activeBar.bottom.green() * 2);
+    CHECK(contrastRatio(ossuary.textPrimary, ossuary.paneInterior) >= 12.0);
+    CHECK(contrastRatio(ossuary.textPrimary, ossuary.substrateBase) >= 10.0);
+    CHECK(contrastRatio(ossuary.textPrimary, ossuary.frameBevel.bottom) >= 8.0);
+    CHECK(contrastRatio(ossuary.textPrimary, ossuary.buttonRest.bottom) >= 8.0);
+    CHECK(contrastRatio(ossuary.textMuted, ossuary.paneInterior) >= 9.0);
+    CHECK(contrastRatio(ossuary.textMuted, ossuary.frameBevel.bottom) >= 7.0);
+    CHECK(contrastRatio(ossuary.textDisabled, ossuary.substrateBase) >= 7.0);
+    CHECK(
+      contrastRatio(ossuaryPalette().color(QPalette::PlaceholderText), ossuary.paneInterior)
+      >= 7.5);
+    CHECK(
+      contrastRatio(
+        ossuaryPalette().color(QPalette::Inactive, QPalette::WindowText),
+        ossuaryPalette().color(QPalette::Inactive, QPalette::Window))
+      >= 8.5);
+    CHECK(
+      contrastRatio(
+        ossuaryPalette().color(QPalette::Disabled, QPalette::WindowText),
+        ossuaryPalette().color(QPalette::Disabled, QPalette::Window))
+      >= 6.0);
+    CHECK(
+      contrastRatio(ossuaryPalette().color(QPalette::Link), ossuary.paneInterior) >= 7.0);
+    CHECK(
+      contrastRatio(ossuaryPalette().color(QPalette::LinkVisited), ossuary.paneInterior)
+      >= 8.0);
+    CHECK(
+      ossuaryPalette().color(QPalette::Disabled, QPalette::Light)
+      == ossuaryPalette().color(QPalette::Disabled, QPalette::Window));
+    CHECK(contrastRatio(ossuary.rimGlow, ossuary.paneInterior) >= 4.5);
+    CHECK(contrastRatio(ossuary.textOnActiveBar, ossuary.activeBar.top.lighter(108)) >= 4.5);
+    // Checked ToolButton light-theme tint must keep dark monochrome icons (#3F3F3F) >= 4.5:1
+    const auto ossuaryCheckedFill =
+      SinkChromeStyle::blendColors(ossuary.paneInterior, ossuary.activeBar.top, 0.18);
+    CHECK(contrastRatio(QColor{0x3F, 0x3F, 0x3F}, ossuaryCheckedFill) >= 4.5);
+
     // Dark: derived from darkPalette() with valid Accent role
     const auto dkPalette = darkPalette();
     CHECK(dkPalette.color(QPalette::Active, QPalette::Accent).isValid());
@@ -276,17 +334,20 @@ TEST_CASE("SinkChromeStyle")
     CHECK(systemDark.isDark);
   }
 
-  SECTION("offscreen rendering across all 5 themes, Standard vs Beveled, and opacity/shading")
+  SECTION(
+    "offscreen rendering across all 6 themes, Standard vs Beveled vs CrescentSpire, and "
+    "opacity/shading")
   {
     qApp->setStyle(new SinkChromeStyle{QStringLiteral("Fusion")});
     REQUIRE(SinkChromeStyle::instance() != nullptr);
 
-    const auto themes = std::array<std::string, 5>{
+    const auto themes = std::array<std::string, 6>{
       Preferences::SystemTheme,
       Preferences::DarkTheme,
       Preferences::RoyalTheme,
       Preferences::GoldnightTheme,
       Preferences::EmeralisTheme,
+      Preferences::OssuaryTheme,
     };
 
     for (const auto& theme : themes)
@@ -382,6 +443,34 @@ TEST_CASE("SinkChromeStyle")
       const auto beveledImg = renderWidgetToImage(mainWindow);
       CHECK(hasNonZeroPixels(beveledImg));
       CHECK(standardImg != beveledImg);
+
+      // Render CrescentSpire (merged Crescent Spire + 3 Necro Sigil elements)
+      prefs.setAndSave(Preferences::ChromeShape, Preferences::ChromeShapeCrescentSpire);
+      prefs.setAndSave(Preferences::PaneOpacity, 70);
+      prefs.setAndSave(Preferences::ShadingIntensity, 90);
+      SinkChromeStyle::applyPreferences();
+      CHECK(SinkChromeStyle::activeShape() == ChromeShape::CrescentSpire);
+      CHECK(SinkChromeStyle::activePaneOpacity() == 70);
+      CHECK(SinkChromeStyle::activeShadingIntensity() == 90);
+
+      const auto crescentImg = renderWidgetToImage(mainWindow);
+      CHECK(hasNonZeroPixels(crescentImg));
+      CHECK(beveledImg != crescentImg);
+      CHECK(standardImg != crescentImg);
+
+      // Render Left & Right VerticalBladeStrip with identical title under CrescentSpire
+      // to verify directional chevron mirroring (not just title differences)
+      auto leftBlade = VerticalBladeStrip{QStringLiteral("Pane"), nullptr, BladeEdge::Left};
+      leftBlade.resize(24, 160);
+      const auto leftBladeImg = renderWidgetToImage(leftBlade);
+      CHECK(hasNonZeroPixels(leftBladeImg));
+
+      auto rightBlade =
+        VerticalBladeStrip{QStringLiteral("Pane"), nullptr, BladeEdge::Right};
+      rightBlade.resize(24, 160);
+      const auto rightBladeImg = renderWidgetToImage(rightBlade);
+      CHECK(hasNonZeroPixels(rightBladeImg));
+      CHECK(leftBladeImg != rightBladeImg);
     }
 
     // Verify PaneOpacity directly modulates alpha on translucent SurfaceRole::Panel
@@ -407,6 +496,91 @@ TEST_CASE("SinkChromeStyle")
     CHECK(alpha50 >= 120);
     CHECK(alpha50 <= 135);
     CHECK(alpha100 == 255);
+
+    // Small, narrow, and odd-size sweep across all 12 roles under Ossuary + CrescentSpire
+    prefs.setAndSave(Preferences::Theme, Preferences::OssuaryTheme);
+    prefs.setAndSave(Preferences::ChromeShape, Preferences::ChromeShapeCrescentSpire);
+    prefs.setAndSave(Preferences::PaneOpacity, 88);
+    prefs.setAndSave(Preferences::ShadingIntensity, 75);
+    SinkChromeStyle::applyPreferences();
+
+    const auto sweepRoles = std::array<SurfaceRole, 12>{
+      SurfaceRole::WindowBackdrop,
+      SurfaceRole::Panel,
+      SurfaceRole::GroupBox,
+      SurfaceRole::Button,
+      SurfaceRole::ToolButton,
+      SurfaceRole::HeaderBar,
+      SurfaceRole::TabActive,
+      SurfaceRole::TabInactive,
+      SurfaceRole::BladeStrip,
+      SurfaceRole::SplitterHandle,
+      SurfaceRole::DockTitle,
+      SurfaceRole::StatusBar,
+    };
+    const auto sweepSizes = std::array<QSize, 8>{
+      QSize{16, 16},
+      QSize{28, 24},
+      QSize{36, 22},
+      QSize{42, 24},
+      QSize{6, 40},
+      QSize{40, 6},
+      QSize{19, 60},
+      QSize{19, 120},
+    };
+    for (const auto& sz : sweepSizes)
+    {
+      for (const auto role : sweepRoles)
+      {
+        CAPTURE(sz.width(), sz.height(), static_cast<int>(role));
+        auto img = QImage{sz, QImage::Format_ARGB32_Premultiplied};
+        img.fill(Qt::transparent);
+        auto painter = QPainter{&img};
+        SinkChromeStyle::drawSurface(
+          painter,
+          QRectF{0.0, 0.0, static_cast<double>(sz.width()), static_cast<double>(sz.height())},
+          role,
+          SurfaceState{true, true, false, true, false});
+        painter.end();
+        CHECK(hasNonZeroPixels(img));
+      }
+    }
+
+    // Cached hit parity + uncached direct draw sanity on interactive roles
+    for (const auto role :
+         {SurfaceRole::Button,
+          SurfaceRole::ToolButton,
+          SurfaceRole::TabActive,
+          SurfaceRole::DockTitle,
+          SurfaceRole::SplitterHandle,
+          SurfaceRole::BladeStrip})
+    {
+      CAPTURE(static_cast<int>(role));
+      const int w = role == SurfaceRole::SplitterHandle ? 6 : 120;
+      const int h = role == SurfaceRole::BladeStrip ? 100 : 28;
+      auto firstImg = QImage{w, h, QImage::Format_ARGB32_Premultiplied};
+      firstImg.fill(Qt::transparent);
+      {
+        auto p = QPainter{&firstImg};
+        SinkChromeStyle::drawSurface(
+          p,
+          QRectF{0.0, 0.0, static_cast<double>(w), static_cast<double>(h)},
+          role,
+          SurfaceState{true, false, false, true, false});
+      }
+      auto cachedHitImg = QImage{w, h, QImage::Format_ARGB32_Premultiplied};
+      cachedHitImg.fill(Qt::transparent);
+      {
+        auto p = QPainter{&cachedHitImg};
+        SinkChromeStyle::drawSurface(
+          p,
+          QRectF{0.0, 0.0, static_cast<double>(w), static_cast<double>(h)},
+          role,
+          SurfaceState{true, false, false, true, false});
+      }
+      CHECK(hasNonZeroPixels(firstImg));
+      CHECK(firstImg == cachedHitImg);
+    }
   }
 
   SECTION("lockSessionTheme prevents live theme preference changes from mutating activeSpec")
@@ -471,12 +645,83 @@ TEST_CASE("SinkChromeStyle")
     QApplication::processEvents();
   }
 
+  SECTION(
+    "Ossuary startup order preserves dark ink on QLabel, QGroupBox, info and error labels "
+    "even after Windows Dark color scheme")
+  {
+    // Simulate Windows 11 Dark Mode being active before custom light theme startup
+    qApp->styleHints()->setColorScheme(Qt::ColorScheme::Dark);
+    qApp->setStyleSheet(QString{});
+
+    // Apply Main.cpp startup order: setColorScheme -> setStyle -> setPalette -> setStyleSheet
+    qApp->styleHints()->setColorScheme(Qt::ColorScheme::Light);
+    qApp->setStyle(new SinkChromeStyle{QStringLiteral("Fusion")});
+    const auto ossPal = ossuaryPalette();
+    qApp->setPalette(ossPal);
+    qApp->setStyleSheet(QStringLiteral(
+      "QLineEdit { background-color: #DAD2C2; color: #090708; }"
+      "QCheckBox { color: #090708; }"));
+
+    prefs.setAndSave(Preferences::Theme, Preferences::OssuaryTheme);
+    prefs.setAndSave(Preferences::PaneOpacity, 50);
+    prefs.setAndSave(Preferences::ShadingIntensity, 100);
+    SinkChromeStyle::applyPreferences();
+
+    auto host = QWidget{};
+    auto* layout = new QVBoxLayout{&host};
+    auto* label = new QLabel{QStringLiteral("Ossuary Label"), &host};
+    auto* infoLabel = new QLabel{QStringLiteral("Ossuary Info"), &host};
+    setInfoStyle(infoLabel);
+    auto* errorLabel = new QLabel{QStringLiteral("Ossuary Error"), &host};
+    setErrorStyle(errorLabel);
+    auto* groupBox = new QGroupBox{QStringLiteral("Ossuary Group"), &host};
+    layout->addWidget(label);
+    layout->addWidget(infoLabel);
+    layout->addWidget(errorLabel);
+    layout->addWidget(groupBox);
+    host.resize(260, 180);
+    host.show();
+    QApplication::processEvents();
+
+    const auto windowBg = ossPal.color(QPalette::Active, QPalette::Window);
+    const auto inactiveBg = ossPal.color(QPalette::Inactive, QPalette::Window);
+
+    CHECK(
+      label->palette().color(QPalette::Active, QPalette::WindowText)
+      == QColor{0x09, 0x07, 0x08});
+    CHECK(
+      label->palette().color(QPalette::Inactive, QPalette::WindowText)
+      == QColor{0x16, 0x12, 0x13});
+    CHECK(
+      contrastRatio(
+        label->palette().color(QPalette::Active, QPalette::WindowText), windowBg)
+      >= 10.0);
+    CHECK(
+      contrastRatio(
+        label->palette().color(QPalette::Inactive, QPalette::WindowText), inactiveBg)
+      >= 8.5);
+    CHECK(
+      contrastRatio(
+        groupBox->palette().color(QPalette::Active, QPalette::WindowText), windowBg)
+      >= 10.0);
+    CHECK(
+      contrastRatio(
+        infoLabel->palette().color(QPalette::Active, QPalette::WindowText), windowBg)
+      >= 7.0);
+    CHECK(
+      contrastRatio(
+        errorLabel->palette().color(QPalette::Active, QPalette::WindowText), windowBg)
+      >= 4.5);
+
+    const auto img = renderWidgetToImage(host);
+    CHECK(hasNonZeroPixels(img));
+  }
+
   SECTION("drawSurface works cleanly when SinkChromeStyle::instance() is nullptr")
   {
     qApp->setStyle(QStyleFactory::create(QStringLiteral("Fusion")));
     REQUIRE(SinkChromeStyle::instance() == nullptr);
 
-    prefs.setAndSave(Preferences::Theme, Preferences::EmeralisTheme);
     prefs.setAndSave(Preferences::PaneOpacity, 80);
     prefs.setAndSave(Preferences::ShadingIntensity, 75);
 
@@ -495,23 +740,29 @@ TEST_CASE("SinkChromeStyle")
       SurfaceRole::StatusBar,
     };
 
-    for (const auto& shapeName :
-         {Preferences::ChromeShapeStandard, Preferences::ChromeShapeBeveled})
+    for (const auto& themeName : {Preferences::EmeralisTheme, Preferences::OssuaryTheme})
     {
-      prefs.setAndSave(Preferences::ChromeShape, shapeName);
-      for (const auto role : roles)
+      prefs.setAndSave(Preferences::Theme, themeName);
+      for (const auto& shapeName :
+           {Preferences::ChromeShapeStandard,
+            Preferences::ChromeShapeBeveled,
+            Preferences::ChromeShapeCrescentSpire})
       {
-        CAPTURE(shapeName, static_cast<int>(role));
-        auto img = QImage{140, 48, QImage::Format_ARGB32_Premultiplied};
-        img.fill(Qt::transparent);
-        auto painter = QPainter{&img};
-        SinkChromeStyle::drawSurface(
-          painter,
-          QRectF{0.0, 0.0, 140.0, 48.0},
-          role,
-          SurfaceState{true, true, false, true, false});
-        painter.end();
-        CHECK(hasNonZeroPixels(img));
+        prefs.setAndSave(Preferences::ChromeShape, shapeName);
+        for (const auto role : roles)
+        {
+          CAPTURE(themeName, shapeName, static_cast<int>(role));
+          auto img = QImage{140, 48, QImage::Format_ARGB32_Premultiplied};
+          img.fill(Qt::transparent);
+          auto painter = QPainter{&img};
+          SinkChromeStyle::drawSurface(
+            painter,
+            QRectF{0.0, 0.0, 140.0, 48.0},
+            role,
+            SurfaceState{true, true, false, true, false});
+          painter.end();
+          CHECK(hasNonZeroPixels(img));
+        }
       }
     }
   }

@@ -197,7 +197,12 @@ QWidget* createRowWidget(const std::vector<std::pair<QWidget*, int>>& widgets)
 
 QString warningText(const QString& text)
 {
-  return QString{"<span style=\"color:#d08030\">%1</span>"}.arg(text.toHtmlEscaped());
+  const bool lightSurface =
+    QApplication::palette().color(QPalette::Window).lightness() >= 128;
+  const auto colorHex =
+    lightSurface ? QStringLiteral("#7A4C00") : QStringLiteral("#d08030");
+  return QStringLiteral("<span style=\"color:%1\">%2</span>")
+    .arg(colorHex, text.toHtmlEscaped());
 }
 
 } // namespace

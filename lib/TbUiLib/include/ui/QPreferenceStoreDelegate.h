@@ -20,8 +20,10 @@
 
 #pragma once
 
+#include <QDateTime>
 #include <QJsonValue>
 #include <QObject>
+#include <QPointer>
 #include <QString>
 
 #include "base/Color.h"
@@ -31,9 +33,11 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <vector>
 
 class QFileSystemWatcher;
+class QMessageBox;
 class QTimer;
 
 namespace tb::ui
@@ -62,13 +66,26 @@ private:
    * This gets set to true if there is a JSON parse error, so
    * we don't clobber the file if the user makes a mistake while editing it by hand.
    */
+public:
+  using ErrorHandler = std::function<void(const QString&)>;
+
+private:
   bool m_fileReadWriteDisabled = false;
+  bool m_cacheDirty = false;
+  bool m_isSaving = false;
+  bool m_destroying = false;
+  QDateTime m_lastSavedMtime;
+  qint64 m_lastSavedSize = -1;
+  QPointer<QMessageBox> m_activeErrorDialog;
+  ErrorHandler m_errorHandler;
 
 public:
   Notifier<const std::vector<std::filesystem::path>&> preferencesWereReloadedNotifier;
 
   explicit QPreferenceStoreDelegate(
-    QString preferenceFilePath, std::chrono::milliseconds saveDelay);
+    QString preferenceFilePath,
+    std::chrono::milliseconds saveDelay,
+    ErrorHandler errorHandler = {});
 
   ~QPreferenceStoreDelegate() override;
 
@@ -89,11 +106,16 @@ public:
   void save(const std::filesystem::path& path, const std::vector<KeySequence>& value);
 
 private:
+  void watchPreferenceFile();
+  void onFileChanged(const QString& changedPath);
   void loadCache();
   void triggerSaveChanges();
-  void saveChangesImmediately();
+  void saveChangesImmediately(bool retryTransientErrors = true);
+  void flushPendingChangesForShutdown();
 
+  void showTransientError(const QString& reason, const QString& suggestion);
   void showErrorAndDisableFileReadWrite(const QString& reason, const QString& suggestion);
+  void showErrorDialog(const QString& message);
 };
 
 } // namespace tb::ui

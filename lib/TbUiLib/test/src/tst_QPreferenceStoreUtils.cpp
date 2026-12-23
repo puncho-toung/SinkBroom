@@ -17,6 +17,8 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include <QLockFile>
+
 #include "TestEnvironment.h"
 #include "fs/TestEnvironment.h"
 #include "ui/CatchConfig.h"
@@ -155,6 +157,11 @@ TEST_CASE("QPreferenceStoreUtils")
 
       CHECK(writePreferencesToFile(path, preferenceValues).is_success());
       CHECK(readPreferencesFromFile(path) == ReadPreferencesResult{preferenceValues});
+
+      // Verify writePreferencesToFile explicitly released its lock file
+      auto lockFile = QLockFile{path + ".lck"};
+      CHECK(lockFile.tryLock(0));
+      lockFile.unlock();
     }
 
     SECTION("returns FileAccessError when the containing directory cannot be created")

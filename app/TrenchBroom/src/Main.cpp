@@ -46,6 +46,8 @@
 #include "ui/SystemPaths.h"
 #include "ui/ThemePalettes.h"
 
+#include "kd/invoke.h"
+
 using namespace tb;
 using namespace tb::ui;
 
@@ -80,6 +82,10 @@ bool loadStyleSheets()
     {
       themeSheet = "stylesheets/emeralis.qss";
     }
+    else if (theme == Preferences::OssuaryTheme)
+    {
+      themeSheet = "stylesheets/ossuary.qss";
+    }
 
     if (!themeSheet.empty())
     {
@@ -101,15 +107,17 @@ bool loadStyleSheets()
 
 void loadStyle(QApplication& app)
 {
-  // Apply SinkChromeStyle over Fusion for custom dark themes, or over the native
+  // Apply SinkChromeStyle over Fusion for custom themes, or over the native
   // system style for System theme. SinkChromeStyle suppresses Alt menu-bar navigation
-  // and paints variable-shaded / beveled chrome across all 5 themes.
+  // and paints variable-shaded / beveled / crescent-spire chrome across all 6 themes.
   const auto theme = Preferences::canonicalThemeName(pref(Preferences::Theme));
-  if (Preferences::isCustomDarkTheme(theme))
+  if (Preferences::isCustomTheme(theme))
   {
+    app.styleHints()->setColorScheme(
+      Preferences::isCustomDarkTheme(theme) ? Qt::ColorScheme::Dark
+                                            : Qt::ColorScheme::Light);
     app.setStyle(new SinkChromeStyle{QStringLiteral("Fusion")});
     app.setPalette(paletteForTheme(theme));
-    app.styleHints()->setColorScheme(Qt::ColorScheme::Dark);
   }
   else
   {
@@ -274,14 +282,18 @@ int main(int argc, char* argv[])
   // QFileSystemWatcher, which requires a QApplication instance
   auto app = QApplication{argc, argv};
 
-  // PreferenceManager is destroyed by TrenchBroomApp::~TrenchBroomApp()
+  // Ensure PreferenceManager (and its QPreferenceStoreDelegate / QFileSystemWatcher)
+  // is destroyed and flushed before QApplication tears down.
   PreferenceManager::createInstance(
     std::make_unique<QPreferenceStore>(pathAsQString(SystemPaths::preferenceFilePath())));
+  const auto destroyPreferenceManager =
+    kdl::invoke_later{[]() { PreferenceManager::destroyInstance(); }};
 
-  // Style sheets must be loaded before creating the app controller, or they won't apply
-  // to the welcome window, which the app controller creates
-  loadStyleSheets();
+  // Load the style (color scheme, SinkChromeStyle, palette) before style sheets so
+  // QStyleSheetStyle wraps SinkChromeStyle directly with the theme's final ColorScheme
+  // and palette active, before creating the app controller / welcome window.
   loadStyle(app);
+  loadStyleSheets();
 
   auto appController = createAppController();
   auto crashReporter = CrashReporter{*appController};

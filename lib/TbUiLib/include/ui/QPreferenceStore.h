@@ -27,6 +27,7 @@
 
 #include <chrono>
 #include <filesystem>
+#include <functional>
 #include <memory>
 
 namespace tb
@@ -47,9 +48,12 @@ private:
   NotifierConnection m_notifierConnection;
 
 public:
+  using ErrorHandler = std::function<void(const QString&)>;
+
   explicit QPreferenceStore(
     QString preferenceFilePath,
-    std::chrono::milliseconds saveDelay = std::chrono::milliseconds(500));
+    std::chrono::milliseconds saveDelay = std::chrono::milliseconds(500),
+    ErrorHandler errorHandler = {});
   ~QPreferenceStore() override;
 
   bool load(const std::filesystem::path& path, bool& value) override;

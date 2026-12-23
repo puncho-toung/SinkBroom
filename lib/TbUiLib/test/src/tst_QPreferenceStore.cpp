@@ -263,6 +263,173 @@ TEST_CASE("QPreferenceStore")
     CHECK(value == "fdsa");
   }
 
+  SECTION("self-save does not emit spurious reload and keeps watching subsequent external edits")
+  {
+    env.createFile(preferenceFilename, R"({
+  "some/path": "initial"
+}
+)");
+
+    auto preferenceStore = QPreferenceStore{pathAsQString(preferenceFilePath), 50ms};
+    auto preferencesWereReloaded = Observer<std::vector<std::filesystem::path>>{
+      preferenceStore.preferencesWereReloadedNotifier};
+
+    preferenceStore.save("some/path", "saved_locally"s);
+
+    REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+      return env.fileExists(preferenceFilename)
+             && env.loadFile(preferenceFilename).find("saved_locally")
+                  != std::string::npos;
+    }));
+
+    // Give the file system watcher time to deliver any queued notifications from our own
+    // atomic commit; no spurious reload notification should be emitted.
+    CHECK_FALSE(checkAndWaitUntil(std::chrono::steady_clock::now() + 250ms, [&]() {
+      return !preferencesWereReloaded.notifications.empty();
+    }));
+
+    // A subsequent external atomic edit must still be detected (watcher re-attached).
+    env.createFileAtomically(preferenceFilename, R"({
+  "some/path": "external_after_save"
+}
+)");
+
+    CHECK(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+      return !preferencesWereReloaded.notifications.empty();
+    }));
+
+    CHECK(
+      preferencesWereReloaded.notifications
+      == std::vector<std::vector<std::filesystem::path>>{{"some/path"}});
+
+    auto value = std::string{};
+    CHECK(preferenceStore.load("some/path", value));
+    CHECK(value == "external_after_save");
+  }
+
+  SECTION("creating preference file from scratch attaches watcher for later external edits")
+  {
+    REQUIRE_FALSE(env.fileExists(preferenceFilename));
+
+    auto preferenceStore = QPreferenceStore{pathAsQString(preferenceFilePath), 50ms};
+    auto preferencesWereReloaded = Observer<std::vector<std::filesystem::path>>{
+      preferenceStore.preferencesWereReloadedNotifier};
+
+    preferenceStore.save("some/path", "created"s);
+
+    REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+      return env.fileExists(preferenceFilename);
+    }));
+
+    CHECK_FALSE(checkAndWaitUntil(std::chrono::steady_clock::now() + 250ms, [&]() {
+      return !preferencesWereReloaded.notifications.empty();
+    }));
+
+    env.createFileAtomically(preferenceFilename, R"({
+  "some/path": "edited_externally"
+}
+)");
+
+    CHECK(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+      return !preferencesWereReloaded.notifications.empty();
+    }));
+
+    auto value = std::string{};
+    CHECK(preferenceStore.load("some/path", value));
+    CHECK(value == "edited_externally");
+  }
+
+  SECTION("pending save is not clobbered by external file change before save timer fires")
+  {
+    env.createFile(preferenceFilename, R"({
+  "some/path": "initial"
+}
+)");
+
+    auto preferenceStore = QPreferenceStore{pathAsQString(preferenceFilePath), 400ms};
+    auto preferencesWereReloaded = Observer<std::vector<std::filesystem::path>>{
+      preferenceStore.preferencesWereReloadedNotifier};
+
+    preferenceStore.save("some/path", "pending_local"s);
+
+    // Trigger an external file change while the save timer is active
+    env.createFileAtomically(preferenceFilename, R"({
+  "some/path": "stale_external"
+}
+)");
+
+    // Process events while save timer is still pending, then wait for save to flush
+    REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+      return env.loadFile(preferenceFilename).find("pending_local") != std::string::npos;
+    }));
+
+    auto value = std::string{};
+    CHECK(preferenceStore.load("some/path", value));
+    CHECK(value == "pending_local");
+    CHECK(preferencesWereReloaded.notifications.empty());
+  }
+
+  SECTION("transient file-access failure does not permanently disable subsequent saves")
+  {
+    // Cause initial loadCache() to encounter FileAccessError (directory at file path)
+    env.createDirectory(preferenceFilename);
+
+    auto reportedErrors = std::vector<QString>{};
+    {
+      auto preferenceStore = QPreferenceStore{
+        pathAsQString(preferenceFilePath), 10ms, [&](const QString& message) {
+          reportedErrors.push_back(message);
+        }};
+
+      // Initial loadCache() failed and reported the read error synchronously
+      REQUIRE(reportedErrors.size() == 1u);
+
+      // Trigger a failing save attempt while the blocker directory is still in place
+      preferenceStore.save("some/path", "first_attempt"s);
+      REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+        return reportedErrors.size() >= 2u;
+      }));
+
+      // Remove the transient blocker; dirty cache must flush cleanly on shutdown or next save
+      std::filesystem::remove(preferenceFilePath);
+      preferenceStore.save("some/path", "recovered"s);
+
+      REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+        return std::filesystem::is_regular_file(preferenceFilePath)
+               && env.loadFile(preferenceFilename).find("recovered") != std::string::npos;
+      }));
+
+      auto value = std::string{};
+      CHECK(preferenceStore.load("some/path", value));
+      CHECK(value == "recovered");
+      CHECK(reportedErrors.size() == 2u);
+    }
+
+    // Verify dirty cache after a failed save also flushes on store destruction once unblocked
+    std::filesystem::remove(preferenceFilePath);
+    env.createDirectory(preferenceFilename);
+    reportedErrors.clear();
+    {
+      auto preferenceStore = QPreferenceStore{
+        pathAsQString(preferenceFilePath), 10ms, [&](const QString& message) {
+          reportedErrors.push_back(message);
+        }};
+      REQUIRE(reportedErrors.size() == 1u);
+
+      preferenceStore.save("some/path", "flushed_on_destroy"s);
+      REQUIRE(checkAndWaitUntil(std::chrono::steady_clock::now() + 10s, [&]() {
+        return reportedErrors.size() >= 2u;
+      }));
+
+      // Unblock before destruction without calling save() again: dirty cache flushes in dtor
+      std::filesystem::remove(preferenceFilePath);
+    }
+
+    REQUIRE(std::filesystem::is_regular_file(preferenceFilePath));
+    CHECK(
+      env.loadFile(preferenceFilename).find("flushed_on_destroy") != std::string::npos);
+  }
+
   SECTION("lock file")
   {
     // ensure that a lock file can be created in a directory with non-ASCII characters

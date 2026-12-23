@@ -154,32 +154,55 @@ void VerticalBladeStrip::paintEvent(QPaintEvent*)
   const double cx = static_cast<double>(width()) * 0.5;
   const double cy = static_cast<double>(height()) * 0.5;
 
-  // Simple centered expand triangle pointing into the workspace
-  const double triHalfH = std::clamp(static_cast<double>(fm.height()) * 0.28, 3.5, 6.0);
-  const double triHalfW = triHalfH * 0.65;
-  auto tri = QPolygonF{};
-  if (m_edge == BladeEdge::Left)
+  const bool isCrescentSpire =
+    tb::ui::SinkChromeStyle::activeShape() == tb::ui::ChromeShape::CrescentSpire;
+  const auto hoverGlyphCol =
+    (std::abs(spec.rimGlow.lightness() - textCol.lightness()) < 30) ? spec.activeBar.top
+                                                                    : spec.rimGlow;
+  const auto triCol = (isEnabled() && m_hovered) ? hoverGlyphCol : textCol;
+  double glyphHalfH = std::clamp(static_cast<double>(fm.height()) * 0.28, 3.5, 6.0);
+
+  if (isCrescentSpire)
   {
-    tri << QPointF{cx - triHalfW, cy - triHalfH}
-        << QPointF{cx + triHalfW, cy}
-        << QPointF{cx - triHalfW, cy + triHalfH};
+    const double maxGlyphWidth = static_cast<double>(width()) - 4.0;
+    const double glyphScale = std::clamp((maxGlyphWidth - 2.0) / 13.0, 0.55, 1.15);
+    glyphHalfH = 8.5 * glyphScale;
+    tb::ui::SinkChromeStyle::drawBladeExpandGlyph(
+      painter,
+      QPointF{cx, cy},
+      maxGlyphWidth,
+      m_edge == BladeEdge::Left,
+      triCol,
+      palette());
   }
   else
   {
-    tri << QPointF{cx + triHalfW, cy - triHalfH}
-        << QPointF{cx - triHalfW, cy}
-        << QPointF{cx + triHalfW, cy + triHalfH};
+    // Simple centered expand triangle pointing into the workspace
+    const double triHalfW = glyphHalfH * 0.65;
+    auto tri = QPolygonF{};
+    if (m_edge == BladeEdge::Left)
+    {
+      tri << QPointF{cx - triHalfW, cy - glyphHalfH}
+          << QPointF{cx + triHalfW, cy}
+          << QPointF{cx - triHalfW, cy + glyphHalfH};
+    }
+    else
+    {
+      tri << QPointF{cx + triHalfW, cy - glyphHalfH}
+          << QPointF{cx - triHalfW, cy}
+          << QPointF{cx + triHalfW, cy + glyphHalfH};
+    }
+
+    painter.setPen(Qt::NoPen);
+    painter.setBrush(triCol);
+    painter.drawPolygon(tri);
   }
 
-  const auto triCol = (isEnabled() && m_hovered) ? spec.rimGlow : textCol;
-  painter.setPen(Qt::NoPen);
-  painter.setBrush(triCol);
-  painter.drawPolygon(tri);
-
-  // Vertical rotated pane label in the upper section clear of the centered triangle
-  constexpr double topMargin = 8.0;
-  constexpr double gapAboveTri = 10.0;
-  const double maxLabelSpan = std::floor((cy - triHalfH - gapAboveTri) - topMargin);
+  // Vertical rotated pane label in the upper section clear of the centered glyph
+  // and (under CrescentSpire) the top diamond spire end-cap
+  const double topMargin = (isCrescentSpire && height() >= 72) ? 22.0 : 8.0;
+  const double gapAboveTri = isCrescentSpire ? 12.0 : 10.0;
+  const double maxLabelSpan = std::floor((cy - glyphHalfH - gapAboveTri) - topMargin);
   if (maxLabelSpan >= static_cast<double>(fm.height()))
   {
     auto labelFont = font();

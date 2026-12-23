@@ -56,8 +56,10 @@ auto getForegroundBrush(const LogLevel level, const QPalette& palette)
     return QBrush{palette.color(QPalette::Normal, QPalette::Text)};
   case LogLevel::Warn:
     return QBrush{palette.color(QPalette::Active, QPalette::Text)};
-  case LogLevel::Error:
-    return QBrush{QColor{250, 30, 60}};
+  case LogLevel::Error: {
+    const bool lightBase = palette.color(QPalette::Base).lightness() >= 128;
+    return QBrush{lightBase ? QColor{155, 20, 32} : QColor{250, 30, 60}};
+  }
     switchDefault();
   }
 }

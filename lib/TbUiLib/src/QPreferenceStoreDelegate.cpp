@@ -20,6 +20,7 @@
 
 #include "ui/QPreferenceStoreDelegate.h"
 
+#include <QCoreApplication>
 #include <QDir>
 #include <QFileInfo>
 #include <QFileSystemWatcher>
@@ -38,6 +39,7 @@
 #include "ui/QPathUtils.h"
 
 #include "kd/ranges/to.h"
+#include "kd/set_temp.h"
 
 #include <ranges>
 #include <unordered_map>
@@ -89,10 +91,13 @@ std::vector<std::filesystem::path> changedKeysForMapDiff(
 } // namespace
 
 QPreferenceStoreDelegate::QPreferenceStoreDelegate(
-  QString preferenceFilePath, std::chrono::milliseconds saveDelay)
+  QString preferenceFilePath,
+  std::chrono::milliseconds saveDelay,
+  ErrorHandler errorHandler)
   : m_preferenceFilePath{std::move(preferenceFilePath)}
   , m_saveTimer{new QTimer{this}}
   , m_fileSystemWatcher{new QFileSystemWatcher{this}}
+  , m_errorHandler{std::move(errorHandler)}
 {
   m_saveTimer->setSingleShot(true);
   m_saveTimer->setInterval(saveDelay);
@@ -106,28 +111,31 @@ QPreferenceStoreDelegate::QPreferenceStoreDelegate(
     saveChangesImmediately();
   });
 
-  loadCache();
+  connect(
+    m_fileSystemWatcher,
+    &QFileSystemWatcher::fileChanged,
+    this,
+    &QPreferenceStoreDelegate::onFileChanged);
 
-  if (m_fileSystemWatcher->addPath(m_preferenceFilePath))
+  if (auto* app = QCoreApplication::instance())
   {
     connect(
-      m_fileSystemWatcher,
-      &QFileSystemWatcher::QFileSystemWatcher::fileChanged,
+      app,
+      &QCoreApplication::aboutToQuit,
       this,
-      [&]() {
-        qDebug() << "Loading preferences after file change";
-        loadCache();
-      });
+      &QPreferenceStoreDelegate::flushPendingChangesForShutdown);
   }
+
+  loadCache();
+  watchPreferenceFile();
 }
 
 QPreferenceStoreDelegate::~QPreferenceStoreDelegate()
 {
-  if (m_saveTimer->isActive())
-  {
-    m_saveTimer->stop();
-    saveChangesImmediately();
-  }
+  m_destroying = true;
+  flushPendingChangesForShutdown();
+  delete m_activeErrorDialog.data();
+  m_activeErrorDialog.clear();
 }
 
 bool QPreferenceStoreDelegate::load(const std::filesystem::path& path, bool& value)
@@ -308,6 +316,53 @@ void QPreferenceStoreDelegate::save(
   triggerSaveChanges();
 }
 
+void QPreferenceStoreDelegate::watchPreferenceFile()
+{
+  if (m_destroying || !m_fileSystemWatcher)
+  {
+    return;
+  }
+
+  if (
+    QFileInfo::exists(m_preferenceFilePath)
+    && !m_fileSystemWatcher->files().contains(m_preferenceFilePath))
+  {
+    m_fileSystemWatcher->addPath(m_preferenceFilePath);
+  }
+}
+
+void QPreferenceStoreDelegate::onFileChanged(const QString& /* changedPath */)
+{
+  if (m_fileReadWriteDisabled || m_isSaving || m_destroying)
+  {
+    return;
+  }
+
+  // Re-attach the watch if atomic replace (e.g. QSaveFile::commit) dropped the file path.
+  watchPreferenceFile();
+
+  // Do not let a stale/external fileChanged notification clobber unsaved in-memory edits.
+  if (m_saveTimer->isActive() || m_cacheDirty)
+  {
+    return;
+  }
+
+  // Ignore a single queued watcher notification echoing our own most recent save, then
+  // clear the stamp so any later same-size external write is never accidentally skipped.
+  const auto info = QFileInfo{m_preferenceFilePath};
+  if (
+    info.exists() && m_lastSavedSize >= 0 && m_lastSavedMtime.isValid()
+    && info.size() == m_lastSavedSize && info.lastModified() == m_lastSavedMtime)
+  {
+    m_lastSavedSize = -1;
+    m_lastSavedMtime = {};
+    return;
+  }
+
+  qDebug() << "Loading preferences after file change";
+  loadCache();
+}
+
 void QPreferenceStoreDelegate::loadCache()
 {
   if (m_fileReadWriteDisabled)
@@ -319,18 +374,23 @@ void QPreferenceStoreDelegate::loadCache()
 
   // Reload m_cache
   readPreferencesFromFile(m_preferenceFilePath)
-    | kdl::transform([&](auto valueCache) { m_cache = std::move(valueCache); })
+    | kdl::transform([&](auto valueCache) {
+        m_cache = std::move(valueCache);
+        m_cacheDirty = false;
+        m_lastSavedMtime = {};
+        m_lastSavedSize = -1;
+      })
     | kdl::transform_error(kdl::overload(
       [&](const PreferenceErrors::FileAccessError&) {
-        // This happens e.g. if you don't have read permissions for
-        // m_preferencesFilePath
-        showErrorAndDisableFileReadWrite(
+        // This happens e.g. if a transient sharing violation or permission issue prevents
+        // reading m_preferenceFilePath. Do not permanently brick future reads/writes.
+        showTransientError(
           tr("A file IO error occurred while attempting to read the preference file:"),
           tr("ensure the file is readable"));
       },
       [&](const PreferenceErrors::LockFileError&) {
-        // This happens if the lock file couldn't be acquired
-        showErrorAndDisableFileReadWrite(
+        // This happens if the lock file couldn't be acquired.
+        showTransientError(
           tr("Could not acquire lock file for reading the preference file:"),
           tr("check for stale lock files"));
       },
@@ -339,14 +399,24 @@ void QPreferenceStoreDelegate::loadCache()
           tr("A JSON parsing error occurred while reading the preference file:"),
           tr("fix the JSON, or backup and delete the file"));
       },
-      [&](const PreferenceErrors::NoFilePresent&) { m_cache = {}; }));
+      [&](const PreferenceErrors::NoFilePresent&) {
+        m_cache = {};
+        m_cacheDirty = false;
+        m_lastSavedMtime = {};
+        m_lastSavedSize = -1;
+      }));
 
   const auto changedPreferencePaths = changedKeysForMapDiff(previousCache, m_cache);
-  preferencesWereReloadedNotifier(changedPreferencePaths);
+  if (!changedPreferencePaths.empty())
+  {
+    preferencesWereReloadedNotifier(changedPreferencePaths);
+  }
 }
 
 void QPreferenceStoreDelegate::triggerSaveChanges()
 {
+  m_cacheDirty = true;
+
   if (m_saveTimer->isActive())
   {
     m_saveTimer->stop();
@@ -358,23 +428,71 @@ void QPreferenceStoreDelegate::triggerSaveChanges()
   }
 }
 
-void QPreferenceStoreDelegate::saveChangesImmediately()
+void QPreferenceStoreDelegate::flushPendingChangesForShutdown()
 {
-  writePreferencesToFile(m_preferenceFilePath, m_cache)
+  if ((m_saveTimer->isActive() || m_cacheDirty) && !m_fileReadWriteDisabled)
+  {
+    m_saveTimer->stop();
+    saveChangesImmediately(false);
+  }
+}
+
+void QPreferenceStoreDelegate::saveChangesImmediately(const bool retryTransientErrors)
+{
+  if (m_fileReadWriteDisabled)
+  {
+    return;
+  }
+
+  const auto savingGuard = kdl::set_temp{m_isSaving, true};
+
+  if (
+    m_fileSystemWatcher && m_fileSystemWatcher->files().contains(m_preferenceFilePath))
+  {
+    m_fileSystemWatcher->removePath(m_preferenceFilePath);
+  }
+
+  writePreferencesToFile(m_preferenceFilePath, m_cache, retryTransientErrors)
+    | kdl::transform([&]() {
+        m_cacheDirty = false;
+        const auto info = QFileInfo{m_preferenceFilePath};
+        if (info.exists())
+        {
+          m_lastSavedMtime = info.lastModified();
+          m_lastSavedSize = info.size();
+        }
+      })
     | kdl::transform_error(kdl::overload(
       [&](const PreferenceErrors::FileAccessError&) {
-        // This happens e.g. if you don't have read permissions for
-        // m_preferencesFilePath
-        showErrorAndDisableFileReadWrite(
+        // Transient sharing/access errors should not permanently disable saving for the
+        // rest of the session.
+        showTransientError(
           tr("A file IO error occurred while attempting to write the preference file:"),
           tr("ensure the file is writable"));
       },
       [&](const PreferenceErrors::LockFileError&) {
-        // This happens if the lock file couldn't be acquired
-        showErrorAndDisableFileReadWrite(
-          tr("Could not acquire lock file for reading the preference file:"),
+        // This happens if the lock file couldn't be acquired.
+        showTransientError(
+          tr("Could not acquire lock file for writing the preference file:"),
           tr("check for stale lock files"));
       }));
+
+  // Re-attach the watcher after atomic replace so subsequent external edits reload.
+  watchPreferenceFile();
+}
+
+void QPreferenceStoreDelegate::showTransientError(
+  const QString& reason, const QString& suggestion)
+{
+  const auto message =
+    tr(
+      "%1\n\n"
+      "%2\n\nPlease check the file (%3) and try again.")
+      .arg(reason)
+      .arg(m_preferenceFilePath)
+      .arg(suggestion);
+
+  showErrorDialog(message);
 }
 
 void QPreferenceStoreDelegate::showErrorAndDisableFileReadWrite(
@@ -391,10 +509,34 @@ void QPreferenceStoreDelegate::showErrorAndDisableFileReadWrite(
       .arg(m_preferenceFilePath)
       .arg(suggestion);
 
-  QTimer::singleShot(0, [=] {
-    auto dialog = QMessageBox(
-      QMessageBox::Icon::Critical, tr("TrenchBroom"), message, QMessageBox::Ok);
-    dialog.exec();
+  showErrorDialog(message);
+}
+
+void QPreferenceStoreDelegate::showErrorDialog(const QString& message)
+{
+  if (m_errorHandler)
+  {
+    m_errorHandler(message);
+    return;
+  }
+
+  if (m_destroying || QCoreApplication::closingDown())
+  {
+    return;
+  }
+
+  QTimer::singleShot(0, this, [this, message]() {
+    if (m_destroying || QCoreApplication::closingDown() || m_activeErrorDialog)
+    {
+      return;
+    }
+
+    auto* dialog = new QMessageBox{
+      QMessageBox::Icon::Critical, tr("TrenchBroom"), message, QMessageBox::Ok};
+    dialog->setAttribute(Qt::WA_DeleteOnClose);
+    dialog->setWindowModality(Qt::ApplicationModal);
+    m_activeErrorDialog = dialog;
+    dialog->open();
   });
 }
 

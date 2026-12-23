@@ -59,6 +59,7 @@
 #include "ui/MaterialAssemblerPreviewWidget.h"
 #include "ui/MaterialAssemblerPreviewWindow.h"
 #include "ui/QPathUtils.h"
+#include "ui/QStyleUtils.h"
 #include "ui/WidgetState.h"
 
 #include "kd/string_format.h"
@@ -574,7 +575,7 @@ void MaterialAssemblerWidget::createGui()
     });
 
     auto* infoLabel = new ElidedLabel{tr("(empty)"), Qt::ElideMiddle, rowWidget};
-    infoLabel->setStyleSheet("QLabel { color: #9ea6b2; }");
+    setInfoStyle(infoLabel);
 
     auto* loadBtn = new QPushButton{tr("Load..."), rowWidget};
     loadBtn->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
@@ -646,8 +647,11 @@ void MaterialAssemblerWidget::createGui()
   auto* noteLabel = new QLabel{
     tr("Adjustments bake into auto-named output copies on Save; original source files are never modified."),
     filterGroup};
+  const bool lightSurface = palette().color(QPalette::Window).lightness() >= 128;
   noteLabel->setWordWrap(true);
-  noteLabel->setStyleSheet("QLabel { color: #d8a956; font-size: 11px; }");
+  noteLabel->setStyleSheet(
+    lightSurface ? QStringLiteral("QLabel { color: #7A4C00; font-size: 11px; }")
+                 : QStringLiteral("QLabel { color: #d8a956; font-size: 11px; }"));
   filterLayout->addWidget(m_activeSlotLabel);
   filterLayout->addWidget(noteLabel);
 
@@ -758,7 +762,8 @@ void MaterialAssemblerWidget::createGui()
 
   m_channelSourceLabel = new QLabel{m_channelFilterPage};
   m_channelSourceLabel->setWordWrap(true);
-  m_channelSourceLabel->setStyleSheet("QLabel { color: #9ea6b2; font-size: 11px; }");
+  setInfoStyle(m_channelSourceLabel);
+  m_channelSourceLabel->setStyleSheet(QStringLiteral("QLabel { font-size: 11px; }"));
   chLayout->addWidget(m_channelSourceLabel);
 
   auto* chGrid = new QGridLayout{};
@@ -776,7 +781,8 @@ void MaterialAssemblerWidget::createGui()
   m_channelConstantControl = new FloatSliderSpinBox{0.0, 1.0, 0.05, 0.8, 2, m_channelFilterPage};
   m_channelConstantControl->spinBox()->setObjectName("MaterialAssembler_ChannelConstantSpin");
   m_channelByteLabel = new QLabel{tr("(204/255)"), m_channelFilterPage};
-  m_channelByteLabel->setStyleSheet("QLabel { color: #9ea6b2; font-size: 11px; }");
+  setInfoStyle(m_channelByteLabel);
+  m_channelByteLabel->setStyleSheet(QStringLiteral("QLabel { font-size: 11px; }"));
 
   auto* fixedRow = new QHBoxLayout{};
   fixedRow->setContentsMargins(0, 0, 0, 0);

@@ -1007,16 +1007,22 @@ TEST_CASE("RadialMenuConfig")
     CHECK(hoverAfterMove >= 0);
   }
 
-  SECTION("adapts painted wheel palette across Royal, Goldnight, Emeralis, and System themes")
+  SECTION("adapts painted wheel palette across Royal, Goldnight, Emeralis, Ossuary, and System themes")
   {
     CHECK(Preferences::RoyalTheme == "Royal");
     CHECK(Preferences::GoldnightTheme == "Goldnight");
     CHECK(Preferences::EmeralisTheme == "Emeralis");
+    CHECK(Preferences::OssuaryTheme == "Ossuary");
     CHECK(Preferences::canonicalThemeName("Black & Gold") == "Royal");
     CHECK(Preferences::isCustomDarkTheme("Royal"));
     CHECK(Preferences::isCustomDarkTheme("Goldnight"));
     CHECK(Preferences::isCustomDarkTheme("Emeralis"));
     CHECK(Preferences::isCustomDarkTheme("Black & Gold"));
+    CHECK_FALSE(Preferences::isCustomDarkTheme("Ossuary"));
+    CHECK(Preferences::isCustomTheme("Royal"));
+    CHECK(Preferences::isCustomTheme("Goldnight"));
+    CHECK(Preferences::isCustomTheme("Emeralis"));
+    CHECK(Preferences::isCustomTheme("Ossuary"));
 
     int directCount = 0;
     int disabledCount = 0;
@@ -1057,6 +1063,17 @@ TEST_CASE("RadialMenuConfig")
     CHECK(emeralisColor.alpha() > 180);
     CHECK(emeralisColor.green() > emeralisColor.red());
     CHECK(emeralisColor.green() > emeralisColor.blue());
+
+    // Ossuary inverted dirty off-white bone (light-dominant) + dried crimson highlight
+    const auto ossuaryPal = paletteForTheme(Preferences::OssuaryTheme);
+    CHECK(ossuaryPal.color(QPalette::Window).lightness() >= 128);
+    const auto ossuaryHighlight = ossuaryPal.color(QPalette::Highlight);
+    CHECK(ossuaryHighlight.red() > ossuaryHighlight.green());
+    CHECK(ossuaryHighlight.red() > ossuaryHighlight.blue());
+    const auto ossuaryColor = sampleSectorPixel(ossuaryPal);
+    CHECK(ossuaryColor.alpha() > 180);
+    CHECK(ossuaryColor.lightness() > 150);
+    CHECK(ossuaryColor.red() > ossuaryColor.blue());
 
     // System light palette -> cool dark-slate overlay
     auto lightPalette = QPalette{QColor{240, 240, 240}};

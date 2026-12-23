@@ -30,6 +30,7 @@ QPalette darkPalette();
 QPalette royalPalette();
 QPalette goldnightPalette();
 QPalette emeralisPalette();
+QPalette ossuaryPalette();
 QPalette paletteForTheme(const std::string& themeName);
 
 } // namespace tb::ui

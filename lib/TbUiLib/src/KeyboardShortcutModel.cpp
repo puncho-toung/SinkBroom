@@ -20,7 +20,9 @@
 #include "ui/KeyboardShortcutModel.h"
 
 #include <QBrush>
+#include <QGuiApplication>
 #include <QKeySequence>
+#include <QPalette>
 
 #include "base/Macros.h"
 #include "base/PreferenceManager.h"
@@ -135,7 +137,9 @@ QVariant KeyboardShortcutModel::data(const QModelIndex& index, const int role) c
 
   if (role == Qt::ForegroundRole && hasConflicts(index))
   {
-    return QBrush{Qt::red};
+    const bool lightBase =
+      QGuiApplication::palette().color(QPalette::Base).lightness() >= 128;
+    return QBrush{lightBase ? QColor{155, 20, 32} : QColor{Qt::red}};
   }
 
   if (role == ConflictRole)

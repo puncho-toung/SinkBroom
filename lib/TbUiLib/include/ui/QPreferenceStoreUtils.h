@@ -84,6 +84,8 @@ QByteArray writePreferencesToJson(const PreferenceValues& preferenceValues);
 
 ReadPreferencesResult readPreferencesFromFile(const QString& path);
 WritePreferencesResult writePreferencesToFile(
-  const QString& path, const PreferenceValues& preferenceValues);
+  const QString& path,
+  const PreferenceValues& preferenceValues,
+  bool retryTransientErrors = true);
 
 } // namespace tb::ui

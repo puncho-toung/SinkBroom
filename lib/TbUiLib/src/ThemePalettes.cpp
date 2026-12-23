@@ -285,6 +285,79 @@ QPalette emeralisPalette()
   return palette;
 }
 
+QPalette ossuaryPalette()
+{
+  // Inverted dirty off-white bone surfaces, deep obsidian ink outlines and text,
+  // and dried ceremonial crimson selections and accents.
+  const auto base = QColor{0xDA, 0xD2, 0xC2};
+  const auto alternateBase = QColor{0xD1, 0xC8, 0xB7};
+  const auto windowActive = QColor{0xCB, 0xC1, 0xAF};
+  const auto windowInactive = QColor{0xC2, 0xB8, 0xA6};
+  const auto windowDisabled = QColor{0xB8, 0xAE, 0x9D};
+  const auto button = QColor{0xC8, 0xBF, 0xAE};
+  const auto buttonDisabled = QColor{0xBD, 0xB3, 0xA2};
+  const auto textActive = QColor{0x09, 0x07, 0x08};
+  const auto textInactive = QColor{0x16, 0x12, 0x13};
+  const auto textDisabled = QColor{0x2D, 0x27, 0x24};
+
+  auto palette = QPalette{button};
+
+  palette.setColor(QPalette::Base, base);
+  palette.setColor(QPalette::AlternateBase, alternateBase);
+  palette.setColor(QPalette::ToolTipBase, QColor{0xE0, 0xD8, 0xC9});
+  palette.setColor(QPalette::ToolTipText, textActive);
+
+  palette.setColor(QPalette::Active, QPalette::Window, windowActive);
+  palette.setColor(QPalette::Inactive, QPalette::Window, windowInactive);
+  palette.setColor(QPalette::Disabled, QPalette::Window, windowDisabled);
+
+  palette.setColor(QPalette::Active, QPalette::Button, button);
+  palette.setColor(QPalette::Inactive, QPalette::Button, button);
+  palette.setColor(QPalette::Disabled, QPalette::Button, buttonDisabled);
+
+  palette.setColor(QPalette::Active, QPalette::Mid, QColor{0x4A, 0x42, 0x3D});
+  palette.setColor(QPalette::Inactive, QPalette::Mid, QColor{0x4A, 0x42, 0x3D});
+  palette.setColor(QPalette::Disabled, QPalette::Mid, QColor{0x8A, 0x80, 0x73});
+  palette.setColor(QPalette::Midlight, QColor{0x8C, 0x81, 0x71});
+
+  palette.setColor(QPalette::Active, QPalette::Light, QColor{0xE6, 0xDF, 0xD1});
+  palette.setColor(QPalette::Inactive, QPalette::Light, QColor{0xDD, 0xD5, 0xC6});
+  palette.setColor(QPalette::Disabled, QPalette::Light, windowDisabled);
+  palette.setColor(QPalette::Dark, QColor{0x33, 0x2D, 0x2A});
+  palette.setColor(QPalette::Shadow, QColor{0x18, 0x14, 0x16});
+
+  palette.setColor(QPalette::Active, QPalette::Highlight, QColor{0x85, 0x1F, 0x28});
+  palette.setColor(QPalette::Inactive, QPalette::Highlight, QColor{0x6A, 0x32, 0x37});
+  palette.setColor(QPalette::Disabled, QPalette::Highlight, QColor{0x8A, 0x6A, 0x6C});
+
+  palette.setColor(QPalette::Active, QPalette::Accent, QColor{0x18, 0x14, 0x16});
+  palette.setColor(QPalette::Inactive, QPalette::Accent, QColor{0x3B, 0x34, 0x31});
+  palette.setColor(QPalette::Disabled, QPalette::Accent, QColor{0x7A, 0x71, 0x68});
+
+  palette.setColor(QPalette::Link, QColor{0x68, 0x11, 0x19});
+  palette.setColor(QPalette::LinkVisited, QColor{0x48, 0x13, 0x19});
+  palette.setColor(QPalette::PlaceholderText, QColor{0x38, 0x31, 0x2D});
+
+  for (const auto role :
+       {QPalette::WindowText, QPalette::Text, QPalette::ButtonText})
+  {
+    palette.setColor(QPalette::Active, role, textActive);
+    palette.setColor(QPalette::Inactive, role, textInactive);
+    palette.setColor(QPalette::Disabled, role, textDisabled);
+  }
+  palette.setColor(QPalette::Active, QPalette::BrightText, QColor{0x05, 0x04, 0x04});
+  palette.setColor(QPalette::Inactive, QPalette::BrightText, QColor{0x12, 0x0E, 0x10});
+  palette.setColor(QPalette::Disabled, QPalette::BrightText, textDisabled);
+
+  palette.setColor(QPalette::Active, QPalette::HighlightedText, QColor{0xF0, 0xE8, 0xD8});
+  palette.setColor(
+    QPalette::Inactive, QPalette::HighlightedText, QColor{0xED, 0xE5, 0xD6});
+  palette.setColor(
+    QPalette::Disabled, QPalette::HighlightedText, QColor{0xC9, 0xBE, 0xB0});
+
+  return palette;
+}
+
 QPalette paletteForTheme(const std::string& themeName)
 {
   const auto canonical = Preferences::canonicalThemeName(themeName);
@@ -303,6 +376,10 @@ QPalette paletteForTheme(const std::string& themeName)
   if (canonical == Preferences::EmeralisTheme)
   {
     return emeralisPalette();
+  }
+  if (canonical == Preferences::OssuaryTheme)
+  {
+    return ossuaryPalette();
   }
   return QGuiApplication::palette();
 }

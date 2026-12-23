@@ -26,6 +26,7 @@
 #include <QFileInfo>
 #include <QFileSystemWatcher>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHeaderView>
 #include <QLabel>
@@ -2005,11 +2006,18 @@ QString AasPanel::edgeText()
   case mdl::AasSourceMatchStatus::NoEntity:
   case mdl::AasSourceMatchStatus::NoBrush:
   case mdl::AasSourceMatchStatus::Ambiguous:
-  case mdl::AasSourceMatchStatus::SideChanged:
-    lines << QString{"<span style=\"color:#d04040\">%1</span>"}.arg(
-      tr("The map changed since the compile: %1. Compile again to name the brush.")
-        .arg(escaped(match->reason)));
+  case mdl::AasSourceMatchStatus::SideChanged: {
+    const bool lightSurface =
+      QGuiApplication::palette().color(QPalette::Window).lightness() >= 128;
+    const auto colorHex =
+      lightSurface ? QStringLiteral("#9B1C26") : QStringLiteral("#d04040");
+    lines << QStringLiteral("<span style=\"color:%1\">%2</span>")
+               .arg(
+                 colorHex,
+                 tr("The map changed since the compile: %1. Compile again to name the brush.")
+                   .arg(escaped(match->reason)));
     break;
+  }
   }
   if (
     match->status == mdl::AasSourceMatchStatus::Matched && m_overlayTime

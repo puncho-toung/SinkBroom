@@ -97,8 +97,12 @@ QWidget* setHeaderStyle(QWidget* widget)
 QWidget* setErrorStyle(QWidget* widget)
 {
   auto palette = widget->palette();
-  palette.setColor(QPalette::Normal, QPalette::WindowText, Qt::red);
-  palette.setColor(QPalette::Normal, QPalette::Text, Qt::red);
+  const bool lightSurface = palette.color(QPalette::Window).lightness() >= 128;
+  const auto errorColor = lightSurface ? QColor{155, 20, 32} : QColor{Qt::red};
+  palette.setColor(QPalette::Active, QPalette::WindowText, errorColor);
+  palette.setColor(QPalette::Inactive, QPalette::WindowText, errorColor);
+  palette.setColor(QPalette::Active, QPalette::Text, errorColor);
+  palette.setColor(QPalette::Inactive, QPalette::Text, errorColor);
   widget->setPalette(palette);
   return widget;
 }

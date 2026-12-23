@@ -207,6 +207,10 @@ void PreferenceDialog::createGui()
   {
     connect(
       m_buttonBox->button(QDialogButtonBox::Ok), &QPushButton::clicked, this, [&]() {
+        if (!currentPane()->validate())
+        {
+          return;
+        }
         auto& prefs = PreferenceManager::instance();
         prefs.saveChanges();
         SinkChromeStyle::applyPreferences();
@@ -214,6 +218,10 @@ void PreferenceDialog::createGui()
       });
     connect(
       m_buttonBox->button(QDialogButtonBox::Apply), &QPushButton::clicked, this, [&]() {
+        if (!currentPane()->validate())
+        {
+          return;
+        }
         auto& prefs = PreferenceManager::instance();
         prefs.saveChanges();
         SinkChromeStyle::applyPreferences();

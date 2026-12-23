@@ -491,9 +491,12 @@ void HotspotSheetEditorWidget::createGui()
   rightLayout->addWidget(sheetGroup);
 
   // 4. Validation & Output Buttons (D28: two output buttons + 1 s completion pulse bar)
+  const bool lightSurface = palette().color(QPalette::Window).lightness() >= 128;
   m_validationLabel = new QLabel{};
   m_validationLabel->setWordWrap(true);
-  m_validationLabel->setStyleSheet("color: #e06c75; padding: 4px;");
+  m_validationLabel->setStyleSheet(
+    lightSurface ? QStringLiteral("color: #9B1C26; padding: 4px;")
+                 : QStringLiteral("color: #e06c75; padding: 4px;"));
   m_validationLabel->setVisible(false);
   rightLayout->addWidget(m_validationLabel);
 
@@ -523,9 +526,10 @@ void HotspotSheetEditorWidget::createGui()
     const double t = v.toDouble();
     const double pulse = std::sin(t * 3.14159265358979323846);
     const int alpha = static_cast<int>(120 + 135 * pulse);
-    m_bakePulseBar->setStyleSheet(QString{
-      "QProgressBar { border: 1px solid #3c763d; border-radius: 3px; text-align: center; }"
-      "QProgressBar::chunk { background-color: rgba(76, 175, 80, %1); }"}
+    m_bakePulseBar->setStyleSheet(QStringLiteral(
+      "QProgressBar { background-color: #1E261F; color: #F0F6F0; "
+      "border: 1px solid #3c763d; border-radius: 3px; text-align: center; }"
+      "QProgressBar::chunk { background-color: rgba(46, 125, 50, %1); }")
                                     .arg(alpha));
   });
   connect(m_bakePulseAnim, &QVariantAnimation::finished, this, [this]() {
@@ -1355,22 +1359,26 @@ void HotspotSheetEditorWidget::syncIslandPropertyFields()
     const auto sz = mat->texture()->sizef();
     const int tw = static_cast<int>(std::lround(sz.x()));
     const int th = static_cast<int>(std::lround(sz.y()));
+    const bool lightSurface = palette().color(QPalette::Window).lightness() >= 128;
     const auto fit = mdl::checkRegionImageFit(*first, tw, th);
     if (fit == mdl::HotspotRegionFit::ExceedsRegion)
     {
       m_islandFitLabel->setText(
         tr("Exceeds region (%1x%2 > %3x%4) — not resized").arg(tw).arg(th).arg(first->width).arg(first->height));
-      m_islandFitLabel->setStyleSheet("color: #e5c07b;");
+      m_islandFitLabel->setStyleSheet(
+        lightSurface ? QStringLiteral("color: #7A4C00;") : QStringLiteral("color: #e5c07b;"));
     }
     else if (fit == mdl::HotspotRegionFit::SmallerThanRegion)
     {
       m_islandFitLabel->setText(tr("Fits (%1x%2 inside %3x%4)").arg(tw).arg(th).arg(first->width).arg(first->height));
-      m_islandFitLabel->setStyleSheet("color: #98c379;");
+      m_islandFitLabel->setStyleSheet(
+        lightSurface ? QStringLiteral("color: #1B662A;") : QStringLiteral("color: #98c379;"));
     }
     else
     {
       m_islandFitLabel->setText(tr("Exact fit (%1x%2)").arg(tw).arg(th));
-      m_islandFitLabel->setStyleSheet("color: #98c379;");
+      m_islandFitLabel->setStyleSheet(
+        lightSurface ? QStringLiteral("color: #1B662A;") : QStringLiteral("color: #98c379;"));
     }
   }
   else

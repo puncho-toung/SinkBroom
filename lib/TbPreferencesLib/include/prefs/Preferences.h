@@ -50,11 +50,13 @@ inline const auto DarkTheme = std::string{"Dark"};
 inline const auto RoyalTheme = std::string{"Royal"};
 inline const auto GoldnightTheme = std::string{"Goldnight"};
 inline const auto EmeralisTheme = std::string{"Emeralis"};
+inline const auto OssuaryTheme = std::string{"Ossuary"};
 inline const auto LegacyBlackGoldTheme = std::string{"Black & Gold"};
 inline auto Theme = Preference<std::string>{"Theme", SystemTheme};
 
 inline const auto ChromeShapeStandard = std::string{"Standard"};
 inline const auto ChromeShapeBeveled = std::string{"Beveled"};
+inline const auto ChromeShapeCrescentSpire = std::string{"Crescent Spire"};
 inline auto ChromeShape = Preference<std::string>{"UI/Chrome shape", ChromeShapeStandard};
 inline auto PaneOpacity = Preference<int>{"UI/Pane opacity", 90};
 inline auto ShadingIntensity = Preference<int>{"UI/Shading intensity", 65};
@@ -69,6 +71,12 @@ inline bool isCustomDarkTheme(const std::string& theme)
   const auto canonical = canonicalThemeName(theme);
   return canonical == DarkTheme || canonical == RoyalTheme
          || canonical == GoldnightTheme || canonical == EmeralisTheme;
+}
+
+inline bool isCustomTheme(const std::string& theme)
+{
+  const auto canonical = canonicalThemeName(theme);
+  return isCustomDarkTheme(canonical) || canonical == OssuaryTheme;
 }
 
 inline auto ShowAxes = Preference<bool>{"render/Show axes", true};

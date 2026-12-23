@@ -23,6 +23,7 @@
 #include <QColor>
 #include <QPalette>
 #include <QPixmap>
+#include <QPointF>
 #include <QProxyStyle>
 #include <QRectF>
 #include <QString>
@@ -33,21 +34,24 @@
 #include <cstdint>
 #include <optional>
 #include <string>
+#include <vector>
 
 class QObject;
 class QPainter;
 class QStyle;
 class QStyleHintReturn;
 class QStyleOption;
+class QStyleOptionComplex;
 class QWidget;
 
 namespace tb::ui
 {
 
-enum class ChromeShape
+enum class ChromeShape : uint8_t
 {
   Standard,
   Beveled,
+  CrescentSpire,
 };
 
 enum class SurfaceRole
@@ -73,6 +77,7 @@ struct SurfaceState
   bool pressed = false;
   bool active = false;
   bool vertical = false;
+  bool plain = false;
 };
 
 struct GradientStopPair
@@ -118,6 +123,23 @@ struct TileCacheKey
   bool operator==(const TileCacheKey&) const = default;
 };
 
+struct BackdropTileCacheKey
+{
+  QRgb meshRgb = 0;
+  QRgb rimRgb = 0;
+  uint8_t alpha1 = 0;
+  uint8_t alpha2 = 0;
+  uint16_t dprBucket = 100;
+
+  bool operator==(const BackdropTileCacheKey&) const = default;
+};
+
+struct BackdropTileCacheEntry
+{
+  BackdropTileCacheKey key;
+  QPixmap tile;
+};
+
 size_t qHash(const TileCacheKey& key, size_t seed = 0) noexcept;
 
 class SinkChromeStyle : public QProxyStyle
@@ -145,6 +167,14 @@ public:
     const SurfaceState& state,
     const QWidget* widget = nullptr);
 
+  static void drawBladeExpandGlyph(
+    QPainter& painter,
+    const QPointF& center,
+    double maxWidth,
+    bool pointsRight,
+    const QColor& color,
+    const QPalette& fallbackPalette);
+
   static QColor blendColors(const QColor& a, const QColor& b, double t);
 
   int styleHint(
@@ -156,6 +186,12 @@ public:
   int pixelMetric(
     PixelMetric metric,
     const QStyleOption* option = nullptr,
+    const QWidget* widget = nullptr) const override;
+
+  QRect subControlRect(
+    ComplexControl cc,
+    const QStyleOptionComplex* opt,
+    SubControl sc,
     const QWidget* widget = nullptr) const override;
 
   void drawPrimitive(
@@ -179,6 +215,7 @@ private:
 
   QObject* m_backdropFilter = nullptr;
   mutable QCache<TileCacheKey, QPixmap> m_tileCache;
+  mutable std::vector<BackdropTileCacheEntry> m_backdropTiles;
   ChromeShape m_cachedShape = ChromeShape::Standard;
   int m_cachedPaneOpacity = 90;
   int m_cachedShadingIntensity = 65;

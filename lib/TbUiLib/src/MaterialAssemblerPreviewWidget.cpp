@@ -604,8 +604,17 @@ void MaterialAssemblerPreviewWidget::createGui()
   m_canvasArea->setAttribute(Qt::WA_NoSystemBackground, true);
 
   // Compact studio lighting controls (Light Angle + Light Intensity)
+  // Always sits over the dark studio preview viewport, so keep explicit high-contrast
+  // light label ink on the dark translucent overlay regardless of application theme.
+  // Scope the dark background strictly to the container ID so descendant spinboxes and
+  // the Reset tool button retain normal theme styling (readable under Ossuary).
   auto* lightPanel = new QWidget{this};
-  lightPanel->setStyleSheet("QWidget { background: rgba(28, 31, 37, 220); }");
+  lightPanel->setObjectName(QStringLiteral("MaterialAssemblerPreview_LightPanel"));
+  lightPanel->setAttribute(Qt::WA_StyledBackground, true);
+  lightPanel->setStyleSheet(
+    QStringLiteral(
+      "#MaterialAssemblerPreview_LightPanel { background: rgba(28, 31, 37, 220); }"
+      "#MaterialAssemblerPreview_LightPanel QLabel { color: #e2e6ec; background: transparent; }"));
   auto* lightGrid = new QGridLayout{lightPanel};
   lightGrid->setContentsMargins(6, 4, 6, 4);
   lightGrid->setHorizontalSpacing(6);
@@ -667,9 +676,11 @@ void MaterialAssemblerPreviewWidget::createGui()
   connect(m_lightIntensityControl, &FloatSliderSpinBox::sliderPressed, this, onLightPress);
   connect(m_lightIntensityControl, &FloatSliderSpinBox::sliderReleased, this, onLightRelease);
 
+  // Status label sits directly over paintEvent()'s dark studio viewport (rgb(22, 24, 28)).
   m_statusLabel = new QLabel{this};
   m_statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-  m_statusLabel->setStyleSheet("QLabel { color: #9ea6b2; font-size: 11px; padding: 2px 6px; }");
+  m_statusLabel->setStyleSheet(
+    QStringLiteral("QLabel { color: #c0c7d1; background: transparent; font-size: 11px; padding: 2px 6px; }"));
 
   m_resizeDebounce = new QTimer{this};
   m_resizeDebounce->setSingleShot(true);

@@ -34,13 +34,23 @@
 
 #include "kd/reflection_impl.h"
 
+#include <array>
+#include <chrono>
 #include <memory>
 #include <ostream>
+#include <thread>
 
 namespace tb::ui
 {
 namespace
 {
+
+constexpr auto TransientIoRetryDelays = std::array<std::chrono::milliseconds, 4>{
+  std::chrono::milliseconds{15},
+  std::chrono::milliseconds{30},
+  std::chrono::milliseconds{60},
+  std::chrono::milliseconds{120},
+};
 
 Result<
   std::unique_ptr<QLockFile>,
@@ -120,51 +130,85 @@ QByteArray writePreferencesToJson(const PreferenceValues& preferenceValues)
 ReadPreferencesResult readPreferencesFromFile(const QString& path)
 {
   return getLockFile(path) | kdl::and_then([&](auto lockFile) -> ReadPreferencesResult {
-           auto file = QFile{path};
-           if (!file.exists())
+           const auto info = QFileInfo{path};
+           if (!info.exists())
            {
+             lockFile->unlock();
              return PreferenceErrors::NoFilePresent{};
            }
-
-           if (!file.open(QIODevice::ReadOnly | QIODevice::Text))
+           if (info.isDir())
            {
+             lockFile->unlock();
              return PreferenceErrors::FileAccessError{};
            }
 
-           const auto contents = file.readAll();
+           for (size_t attempt = 0; attempt <= TransientIoRetryDelays.size(); ++attempt)
+           {
+             auto file = QFile{path};
+             if (!file.exists())
+             {
+               lockFile->unlock();
+               return PreferenceErrors::NoFilePresent{};
+             }
 
-           file.close();
+             if (file.open(QIODevice::ReadOnly | QIODevice::Text))
+             {
+               const auto contents = file.readAll();
+               file.close();
+               lockFile->unlock();
+               return parsePreferencesFromJson(contents);
+             }
+
+             if (attempt < TransientIoRetryDelays.size())
+             {
+               std::this_thread::sleep_for(TransientIoRetryDelays[attempt]);
+             }
+           }
+
            lockFile->unlock();
-
-           return parsePreferencesFromJson(contents);
+           return PreferenceErrors::FileAccessError{};
          });
 }
 
 
 WritePreferencesResult writePreferencesToFile(
-  const QString& path, const PreferenceValues& preferenceValues)
+  const QString& path,
+  const PreferenceValues& preferenceValues,
+  const bool retryTransientErrors)
 {
   const auto json = writePreferencesToJson(preferenceValues);
 
-  return getLockFile(path) | kdl::and_then([&](auto) -> WritePreferencesResult {
-           auto saveFile = QSaveFile{path};
-           if (!saveFile.open(QIODevice::WriteOnly))
+  return getLockFile(path) | kdl::and_then([&](auto lockFile) -> WritePreferencesResult {
+           if (QFileInfo{path}.isDir())
            {
+             lockFile->unlock();
              return PreferenceErrors::FileAccessError{};
            }
 
-           const auto written = saveFile.write(json);
-           if (written != static_cast<qint64>(json.size()))
+           const size_t maxRetryCount =
+             retryTransientErrors ? TransientIoRetryDelays.size() : 0u;
+           for (size_t attempt = 0; attempt <= maxRetryCount; ++attempt)
            {
-             return PreferenceErrors::FileAccessError{};
+             auto saveFile = QSaveFile{path};
+             if (saveFile.open(QIODevice::WriteOnly))
+             {
+               const auto written = saveFile.write(json);
+               if (written == static_cast<qint64>(json.size()) && saveFile.commit())
+               {
+                 lockFile->unlock();
+                 return kdl::void_success;
+               }
+               saveFile.cancelWriting();
+             }
+
+             if (attempt < maxRetryCount)
+             {
+               std::this_thread::sleep_for(TransientIoRetryDelays[attempt]);
+             }
            }
 
-           if (!saveFile.commit())
-           {
-             return PreferenceErrors::FileAccessError{};
-           }
-
-           return kdl::void_success;
+           lockFile->unlock();
+           return PreferenceErrors::FileAccessError{};
          });
 }
 

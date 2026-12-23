@@ -543,7 +543,8 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
     {"Hide faces", QString::fromStdString(Preferences::FaceRenderModeSkip)},
   };
 
-  m_renderModeRadioGroup = new QButtonGroup{};
+  // owned by the panel, which the next createGui deletes
+  m_renderModeRadioGroup = new QButtonGroup{panel};
   for (size_t i = 0; i < FaceRenderModes.size(); ++i)
   {
     const auto& [label, prefValue] = FaceRenderModes.at(i);
@@ -567,7 +568,8 @@ QWidget* ViewEditor::createRendererPanel(QWidget* parent)
     {"Hide entity links", QString::fromStdString(Preferences::EntityLinkModeNone)},
   };
 
-  m_entityLinkRadioGroup = new QButtonGroup{};
+  // owned by the panel, which the next createGui deletes
+  m_entityLinkRadioGroup = new QButtonGroup{panel};
   for (size_t i = 0; i < EntityLinkModes.size(); ++i)
   {
     const auto& [label, prefValue] = EntityLinkModes.at(i);
@@ -927,6 +929,7 @@ void ViewEditor::restoreDefaultsClicked()
   prefs.resetToDefault(Preferences::Show3DGridLattice);
   prefs.resetToDefault(Preferences::ShowPointEntities);
   prefs.resetToDefault(Preferences::ShowBrushes);
+  prefs.resetToDefault(Preferences::ShowPatches);
   prefs.resetToDefault(Preferences::ShowPatchCollision);
   prefs.resetToDefault(Preferences::EntityLinkMode);
   prefs.resetToDefault(Preferences::ShowLightVolumes);
