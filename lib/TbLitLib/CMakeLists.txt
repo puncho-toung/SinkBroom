@@ -1,9 +1,48 @@
 # The lit preview's renderer on NVRHI's Vulkan backend. It is Qt-free (D28) and built only
 # with TB_ENABLE_LIT_PREVIEW.
 
-# the engine's material parser, copied verbatim, behind a std-only facade (D12, D31)
+# the engine's material parser & geometry helpers behind a std-only facade (D12, D31)
 add_subdirectory(idtech)
 
+# Out-of-process Sink Render Bridge client & backend (Qt-free, Vulkan-free, NVRHI-free).
+add_library(TbLitBridgeLib STATIC)
+
+target_sources(TbLitBridgeLib
+  PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/bridge/client/sink_bridge_client.c
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/LitDepthReprojection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/SinkBridgeBackend.cpp
+
+  PUBLIC FILE_SET headers TYPE HEADERS
+    BASE_DIRS
+      ${CMAKE_CURRENT_SOURCE_DIR}/include
+      ${CMAKE_CURRENT_SOURCE_DIR}/bridge
+    FILES
+      ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sink_render_bridge.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sink_bridge_protocol.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/LitBackend.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/LitDepthReprojection.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/SinkBridgeBackend.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/Snapshot.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/Projection.h
+)
+
+set_source_files_properties(
+  ${CMAKE_CURRENT_SOURCE_DIR}/bridge/client/sink_bridge_client.c
+  PROPERTIES
+    SKIP_PRECOMPILE_HEADERS ON
+    COMPILE_OPTIONS "$<$<C_COMPILER_ID:MSVC>:/wd4996;/wd4100;/wd4244;/wd4267>"
+)
+
+target_link_libraries(TbLitBridgeLib
+  PRIVATE
+    CompilerConfig
+  PUBLIC
+    TbBaseLib
+    TbLitIdLib
+)
+
+if(TB_ENABLE_LIT_BESPOKE)
 add_library(TbLitLib STATIC)
 
 target_sources(TbLitLib
@@ -199,6 +238,7 @@ if(MSVC)
       $<$<CONFIG:Release>:/OPT:REF>
       $<$<CONFIG:Release>:/OPT:NOICF>
   )
+endif()
 endif()
 
 add_subdirectory(test)

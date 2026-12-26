@@ -19,13 +19,22 @@
 
 #include "ui/LitPreviewPanel.h"
 
+#include <QApplication>
 #include <QCheckBox>
 #include <QComboBox>
+#include <QFileSystemWatcher>
 #include <QHBoxLayout>
+#include <QHideEvent>
+#include <QImage>
 #include <QLabel>
+#include <QMetaObject>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
+#include <QResizeEvent>
 #include <QSettings>
+#include <QShowEvent>
+#include <QSignalBlocker>
 #include <QSlider>
 #include <QStackedLayout>
 #include <QTimer>
@@ -33,30 +42,44 @@
 #include <QWindow>
 
 #include "LitSessionGuard.h"
-#include "LitSessionHost.h"
+#include "LitViewportRegistry.h"
 #include "base/Logger.h"
 #include "base/Notifier.h"
 #include "base/PreferenceManager.h"
 #include "gl/Camera.h"
 #include "gl/PerspectiveCamera.h"
-#include "lit/GameContainerIndex.h"
-#include "lit/LitSession.h"
-#include "lit/MaterialService.h"
+#include "lit/LitBackend.h"
+#include "lit/SinkBridgeBackend.h"
 #include "mdl/GameConfig.h"
+#include "mdl/GameEngineConfig.h"
+#include "mdl/GameEngineProfile.h"
 #include "mdl/GameInfo.h"
 #include "mdl/Map.h"
-#include "ui/LitPreviewWindow.h"
+#include "mdl/Map_World.h"
+#include "prefs/Preferences.h"
+#include "ui/LitDocumentObserver.h"
 #include "ui/MapDocument.h"
 #include "ui/QPathUtils.h"
 #include "ui/SystemPaths.h"
 #include "ui/ViewConstants.h"
 #include "ui/WidgetState.h"
 
+#ifdef TB_ENABLE_LIT_BESPOKE
+#include "LitSessionHost.h"
+#include "lit/GameContainerIndex.h"
+#include "lit/LitSession.h"
+#include "lit/MaterialService.h"
+#include "ui/LitPreviewWindow.h"
+#endif
+
 #include "kd/result.h"
+#include "kd/string_compare.h"
 
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <array>
+#include <cmath>
 #include <filesystem>
 #include <utility>
 
@@ -67,24 +90,18 @@ namespace
 
 using namespace std::chrono_literals;
 
-// a Stop that arrives while the session host services the window system's messages is
-// retried this often, from the event loop
+#ifdef TB_ENABLE_LIT_BESPOKE
 constexpr auto DeferredStopInterval = 10ms;
+#endif
 
-// D53: the generation of the last session started in this process; GUI thread only
 auto lastGeneration = std::uint64_t{0};
 
-// D9 (LP2.3): how often the status line under the surface reads the session's state
 constexpr auto StatusInterval = 250ms;
+constexpr auto AssetWatcherDebounceMs = 150;
 
-// the status line's widget and its timer, children of the panel found by name
 constexpr auto StatusLabelName = "LitPreviewPanel_Status";
 constexpr auto StatusTimerName = "LitPreviewPanel_StatusTimer";
-// LP3.4 (D158): the debug-view choice beside the status line, its items in
-// lit::DebugView's order
 constexpr auto DebugViewName = "LitPreviewPanel_DebugView";
-// LP6.6 (C74, D182): the overrides' controls and their settings' suffixes; Force ambient
-// in steps of 0.05 (the director's reading (2))
 constexpr auto OverridesName = "LitPreviewPanel_Overrides";
 constexpr auto SsaoName = "LitPreviewPanel_Ssao";
 constexpr auto ProgressiveAaName = "LitPreviewPanel_ProgressiveAa";
@@ -94,36 +111,28 @@ constexpr auto CheckedSuffix = "Checked";
 constexpr auto ValueSuffix = "Value";
 constexpr auto ForceAmbientSteps = 20;
 
-// LP6.6 (C74): a test's settings file (setSettingsFileForTesting); GUI thread only
 std::optional<std::filesystem::path>& settingsFileForTesting()
 {
   static auto file = std::optional<std::filesystem::path>{};
   return file;
 }
 
-// Shared process-wide session guard (GUI thread only), used by both LitPreviewPanel
-// and MaterialAssemblerPreviewWidget.
 LitSessionGuard& sessionGuard()
 {
   return litSessionGuard();
 }
 
+#ifdef TB_ENABLE_LIT_BESPOKE
 bool environmentFlag(const char* name)
 {
   const auto value = qEnvironmentVariable(name).trimmed().toLower();
   return value == "1" || value == "true" || value == "yes";
 }
 
-/**
- * The options of a session, read once at Start: validation in Debug builds, and two
- * environment variables for tests and measurements: TB_LIT_FORCE_FIFO (1, true or yes)
- * and TB_LIT_FRAME_LOG (the frame log's absolute path, C16).
- */
 lit::SessionOptions sessionOptions(
   Logger& logger, const lit::EngineFrameOverrides& overrides)
 {
   auto options = lit::SessionOptions{};
-  // LP6.6 (C74, D182): the panel's overrides are the session's first ones
   options.ssaoForTesting = overrides.ssao;
   options.progressiveAaForTesting = overrides.progressiveAa;
   options.forceAmbientForTesting = overrides.forceAmbient;
@@ -133,7 +142,6 @@ lit::SessionOptions sessionOptions(
   options.forceFifo = environmentFlag("TB_LIT_FORCE_FIFO");
   if (const auto frameLog = qEnvironmentVariable("TB_LIT_FRAME_LOG"); !frameLog.isEmpty())
   {
-    // a relative path would depend on the working directory (review L3.16)
     if (const auto path = pathFromQString(frameLog); path.is_absolute())
     {
       options.frameLogPath = path;
@@ -147,14 +155,149 @@ lit::SessionOptions sessionOptions(
   return options;
 }
 
-// F1.17: a test run's process-wide default for the container index's folder (main thread)
 auto& defaultIndexFolderForTesting()
 {
   static auto folder = std::optional<std::filesystem::path>{};
   return folder;
 }
+#endif
+
+bool isDeclFileExtension(const std::filesystem::path& extLower)
+{
+  return extLower == ".mtr" || extLower == ".fx" || extLower == ".prt"
+         || extLower == ".skin" || extLower == ".def";
+}
+
+bool isImageFileExtension(const std::filesystem::path& extLower)
+{
+  return extLower == ".tga" || extLower == ".png" || extLower == ".dds"
+         || extLower == ".jpg" || extLower == ".jpeg" || extLower == ".exr";
+}
+
+std::string toLowerAscii(std::string s)
+{
+  for (char& ch : s)
+  {
+    if (ch >= 'A' && ch <= 'Z')
+    {
+      ch = static_cast<char>(ch - 'A' + 'a');
+    }
+  }
+  return s;
+}
+
+std::optional<std::string> makeVfsRelativePath(
+  const std::filesystem::path& filePath,
+  const std::vector<std::filesystem::path>& contentRoots)
+{
+  std::error_code ec;
+  for (const auto& root : contentRoots)
+  {
+    const auto rel = std::filesystem::relative(filePath, root, ec);
+    if (!ec && !rel.empty())
+    {
+      const auto str = rel.generic_string();
+      if (!str.starts_with(".."))
+      {
+        return str;
+      }
+    }
+  }
+  return std::nullopt;
+}
 
 } // namespace
+
+// Embedded RGBA8 preview canvas for when "3D Viewport" compositing is unchecked
+class LitPreviewPanel::BridgeCanvasWidget : public QWidget
+{
+public:
+  explicit BridgeCanvasWidget(QWidget* parent = nullptr)
+    : QWidget{parent}
+  {
+    setMinimumSize(160, 120);
+    setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
+    setAttribute(Qt::WA_OpaquePaintEvent);
+  }
+
+  void setBackend(std::shared_ptr<lit::SinkBridgeBackend> backend)
+  {
+    m_backend = std::move(backend);
+    if (m_backend && isVisible())
+    {
+      m_backend->setViewportVisible(true);
+    }
+    syncSizeToBackend();
+    update();
+  }
+
+  void syncSizeToBackend()
+  {
+    if (!m_backend || !isVisible())
+    {
+      return;
+    }
+    const auto r = devicePixelRatioF();
+    const auto w = static_cast<std::uint32_t>(
+      std::max(16L, std::lround(static_cast<double>(width()) * r)));
+    const auto h = static_cast<std::uint32_t>(
+      std::max(16L, std::lround(static_cast<double>(height()) * r)));
+    m_backend->setViewportSize(w, h);
+  }
+
+protected:
+  void paintEvent(QPaintEvent*) override
+  {
+    QPainter p{this};
+    p.fillRect(rect(), Qt::black);
+    if (!m_backend)
+    {
+      return;
+    }
+    m_backend->withLatestFrame([&](const lit::LitFrameView& frame) {
+      if (frame.width == 0 || frame.height == 0 || !frame.colorRgba)
+      {
+        return;
+      }
+      QImage img{
+        frame.colorRgba,
+        static_cast<int>(frame.width),
+        static_cast<int>(frame.height),
+        static_cast<qsizetype>(frame.colorPitch),
+        QImage::Format_RGBA8888};
+      p.setRenderHint(QPainter::SmoothPixmapTransform, true);
+      p.drawImage(rect(), img);
+    });
+  }
+
+  void resizeEvent(QResizeEvent* event) override
+  {
+    QWidget::resizeEvent(event);
+    syncSizeToBackend();
+  }
+
+  void showEvent(QShowEvent* event) override
+  {
+    QWidget::showEvent(event);
+    if (m_backend)
+    {
+      m_backend->setViewportVisible(true);
+      syncSizeToBackend();
+    }
+  }
+
+  void hideEvent(QHideEvent* event) override
+  {
+    if (m_backend)
+    {
+      m_backend->setViewportVisible(false);
+    }
+    QWidget::hideEvent(event);
+  }
+
+private:
+  std::shared_ptr<lit::SinkBridgeBackend> m_backend;
+};
 
 LitPreviewPanel::LitPreviewPanel(const SidebarContext& context, QWidget* parent)
   : SidebarPanel{parent}
@@ -186,7 +329,6 @@ std::vector<std::string> LitPreviewReport::problems() const
   {
     result.push_back(*frameLogError + ".");
   }
-  // review R.1: also a loss whose message never reached the panel
   if (deviceLost)
   {
     result.push_back("The GPU device was lost.");
@@ -204,15 +346,15 @@ std::vector<std::string> LitPreviewReport::problems() const
 
 LitPreviewPanel::~LitPreviewPanel()
 {
-  // the guard's notification of this teardown reaches the other panels only, and nothing
-  // here reads the document, which may be gone with the window
+  m_alive->store(false, std::memory_order_release);
   m_notifierConnection.disconnect();
+  stopBridgeSession({});
+#ifdef TB_ENABLE_LIT_BESPOKE
   if (const auto report = endSession())
   {
     sessionDidEndNotifier(*report);
   }
-  // also when the guard was claimed without a session, so that it never names a panel
-  // that is gone (review L2.13)
+#endif
   sessionGuard().release(this);
 }
 
@@ -233,20 +375,30 @@ std::filesystem::path LitPreviewPanel::iconPath() const
 
 void LitPreviewPanel::panelShown()
 {
-  // R5.26: another window's session may have stopped while this panel was out of sight
   updateStartPage();
-  // S31: what the document observer coalesced while the panel was hidden
+  if (m_bridgeObserver)
+  {
+    m_bridgeObserver->requestFlush();
+  }
+#ifdef TB_ENABLE_LIT_BESPOKE
   if (m_host)
   {
     m_host->panelShown();
   }
+#endif
 }
 
 void LitPreviewPanel::panelHidden()
 {
-  // a close by the user ends the session; a tab over the dock only hides the window,
-  // which stops the frames
+#ifdef TB_ENABLE_LIT_BESPOKE
   stopSession({});
+#endif
+  // Keep Sink Bridge alive when rendering directly into the 3D viewport so the user
+  // can collapse the sidebar while editing in the lit 3D viewport.
+  if (m_bridgeBackend && !(m_in3DViewportBox && m_in3DViewportBox->isChecked()))
+  {
+    stopBridgeSession({});
+  }
 }
 
 void LitPreviewPanel::setPrefabEditor(const bool prefabEditor)
@@ -254,7 +406,7 @@ void LitPreviewPanel::setPrefabEditor(const bool prefabEditor)
   m_prefabEditor = prefabEditor;
   if (m_prefabEditor)
   {
-    stopSession({});
+    stop();
   }
   else
   {
@@ -262,71 +414,101 @@ void LitPreviewPanel::setPrefabEditor(const bool prefabEditor)
   }
 }
 
+bool LitPreviewPanel::hasActiveSession() const
+{
+  if (m_bridgeBackend != nullptr)
+  {
+    return true;
+  }
+#ifdef TB_ENABLE_LIT_BESPOKE
+  return m_host != nullptr;
+#else
+  return false;
+#endif
+}
+
+std::vector<std::filesystem::path> LitPreviewPanel::perGameEngineCandidates() const
+{
+  std::vector<std::filesystem::path> candidates;
+  const auto& gameInfo = m_document.map().gameInfo();
+  const auto gamePath = m_document.map().gamePath();
+
+  // Prefer configured engine profiles residing inside the current game folder first,
+  // then any other configured engine profile for this game.
+  for (const auto& profile : gameInfo.gameEngineConfig.profiles)
+  {
+    if (!profile.path.empty() && profile.path.parent_path() == gamePath)
+    {
+      candidates.push_back(profile.path);
+    }
+  }
+  for (const auto& profile : gameInfo.gameEngineConfig.profiles)
+  {
+    if (!profile.path.empty() && profile.path.parent_path() != gamePath)
+    {
+      candidates.push_back(profile.path);
+    }
+  }
+  for (const auto& tool : gameInfo.gameConfig.compilationTools)
+  {
+    if (kdl::ci::str_is_equal(tool.name, "rbdoom3bfg"))
+    {
+      const auto toolPath = pref(tool.pathPreference);
+      if (!toolPath.empty())
+      {
+        candidates.push_back(toolPath);
+      }
+    }
+  }
+  return candidates;
+}
+
 void LitPreviewPanel::start()
 {
-  if (m_host || !unavailableReason().isEmpty())
+  if (hasActiveSession() || !unavailableReason().isEmpty())
   {
     return;
   }
 
-  // the host queues the session's messages to itself and passes them on while this panel
-  // owns it; the generation is checked again here (R5.17)
-  auto eventHandler = [this](
-                        const std::uint64_t generation,
-                        const lit::SessionEvent event,
-                        const std::string& message) {
-    sessionEventReceived(generation, event, message);
-  };
+  const auto gamePath = m_document.map().gamePath();
+  const auto discovery =
+    lit::discoverSinkBridgeInFolder(gamePath, perGameEngineCandidates());
 
-  // phase B starts from the last camera the 3D view reported
-  auto camera = [this]() -> std::optional<lit::CameraState> {
-    return m_lastCamera ? std::optional{*m_lastCamera} : std::nullopt;
-  };
-
-  // LP6.3 (C67 (a), A52, Q42): the container index outlives the hosts, persisted in the
-  // user-data folder (§3.12) unless a test gave a folder of its own
-  if (!m_containerIndex)
+  switch (discovery.status)
   {
-    // F1.17: a test run's process-wide default before the user-data folder
-    m_containerIndex = std::make_shared<lit::GameContainerIndex>(
-      m_containerIndexFolder ? *m_containerIndexFolder
-      : defaultIndexFolderForTesting()
-        ? *defaultIndexFolderForTesting()
-        : SystemPaths::userDataDirectory() / "lit-preview");
-  }
-
-  // C1: the material service reads the game the document's map belongs to; the host's
-  // document observer watches the document for the session
-  auto host = std::make_unique<LitSessionHost>(
-    sessionOptions(m_document.logger(), overrides()),
-    ++lastGeneration,
-    std::move(eventHandler),
-    std::move(camera),
-    m_document,
-    m_document.map().gamePath(),
-    m_containerIndex);
-  host->start(*m_surfacePage) | kdl::transform([&](QWidget* container) {
-    // above the status line, taking the page's height
-    static_cast<QVBoxLayout*>(m_surfacePage->layout())->insertWidget(0, container, 1);
-    m_host = std::move(host);
-    m_materialsVersion = 0;
-    m_stopReason.clear();
+  case lit::SinkBridgeDiscoveryStatus::Found:
+    startBridgeSession(discovery.exePath);
+    return;
+  case lit::SinkBridgeDiscoveryStatus::FoundWithoutHooks:
+    m_stopReason = tr(
+      "Found %1 in the game folder, but it does not have Sink Render Bridge hooks. "
+      "Deploy a bridge-enabled Sink / RBDoom3BFG build into the game folder.")
+                     .arg(pathAsQString(discovery.exePath.filename()));
     m_stopProblems.clear();
-    sessionGuard().claim(this, [this]() {
-      stopSession(tr("Stopped because Material Assembler took over the lit preview."));
-    });
-  }) | kdl::transform_error([&](const auto& e) {
-    host.reset();
-    m_stopReason = QString::fromStdString(e.msg);
-  });
-
-  // showing the surface page shows the window; its first expose runs phase B
-  updateStartPage();
+    updateStartPage();
+    return;
+  case lit::SinkBridgeDiscoveryStatus::NoGamePath:
+  case lit::SinkBridgeDiscoveryStatus::NotFound:
+#ifdef TB_ENABLE_LIT_BESPOKE
+    startBespokeSession();
+    return;
+#else
+    m_stopReason = tr(
+      "No Sink engine executable with render bridge hooks was found in the configured "
+      "game folder. Set your Game Path in Preferences -> Games.");
+    m_stopProblems.clear();
+    updateStartPage();
+    return;
+#endif
+  }
 }
 
 void LitPreviewPanel::stop()
 {
+  stopBridgeSession({});
+#ifdef TB_ENABLE_LIT_BESPOKE
   stopSession({});
+#endif
 }
 
 QString LitPreviewPanel::unavailableReason() const
@@ -346,46 +528,586 @@ QString LitPreviewPanel::unavailableReason() const
   return {};
 }
 
+void LitPreviewPanel::startBridgeSession(const std::filesystem::path& engineExePath)
+{
+  if (engineExePath.empty())
+  {
+    m_stopReason = tr("No Sink engine executable found in the configured game folder.");
+    updateStartPage();
+    return;
+  }
+
+  const auto gamePath = m_document.map().gamePath();
+  const auto mods = mdl::enabledMods(m_document.map());
+  const std::string fsGame = mods.empty() ? std::string{} : mods.back();
+
+  // Isolated savepath so the bridge NEVER overwrites the user's real D3BFGConfig.cfg
+  const auto saveDir = SystemPaths::userDataDirectory() / "sink-bridge-save";
+  std::error_code ec;
+  std::filesystem::create_directories(saveDir, ec);
+
+  lit::SinkBridgeConfig cfg{};
+  cfg.engineExePath = engineExePath;
+  cfg.basepath = gamePath;
+  cfg.fsGame = fsGame;
+  cfg.extraArgs = fmt::format(
+    "+set fs_savepath \"{}\" +set fs_resourceLoadPriority 0", saveDir.generic_string());
+  cfg.initialWidth = 640;
+  cfg.initialHeight = 360;
+  cfg.timeoutMs = 45000;
+
+  if (m_lastBridgeCamera)
+  {
+    const auto dpr = devicePixelRatioF();
+    const auto physW = static_cast<std::uint32_t>(
+      std::max(16L, std::lround(static_cast<double>(m_lastBridgeCamera->viewportWidthPx) * dpr)));
+    const auto physH = static_cast<std::uint32_t>(
+      std::max(16L, std::lround(static_cast<double>(m_lastBridgeCamera->viewportHeightPx) * dpr)));
+    cfg.initialWidth = std::clamp(physW, 64u, 4096u);
+    cfg.initialHeight = std::clamp(physH, 64u, 4096u);
+  }
+
+  m_bridgeGeneration = ++lastGeneration;
+  m_bridgeFxPlaying = true;
+  m_bridgeInitialCvarsApplied = false;
+  m_stopReason.clear();
+  m_stopProblems.clear();
+
+  auto backend = std::make_shared<lit::SinkBridgeBackend>(std::move(cfg));
+  if (m_lastBridgeCamera)
+  {
+    auto initCam = *m_lastBridgeCamera;
+    initCam.viewportWidthPx = cfg.initialWidth;
+    initCam.viewportHeightPx = cfg.initialHeight;
+    backend->setCamera(initCam);
+  }
+  backend->setFxPlaying(true);
+
+  const auto gen = m_bridgeGeneration;
+  const QPointer<LitPreviewPanel> self{this};
+  const auto alive = m_alive;
+
+  backend->setFrameReadyCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (!alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+            || self->m_bridgeGeneration != gen)
+        {
+          return;
+        }
+        if (self->m_in3DViewportBox && self->m_in3DViewportBox->isChecked())
+        {
+          LitViewportRegistry::instance().notifyFrameAvailable(&self->m_document);
+        }
+        else if (self->m_bridgeCanvas)
+        {
+          self->m_bridgeCanvas->update();
+        }
+      },
+      Qt::QueuedConnection);
+  });
+
+  backend->setReadyForSnapshotCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (!alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+            || self->m_bridgeGeneration != gen)
+        {
+          return;
+        }
+        if (self->m_bridgeObserver)
+        {
+          self->m_bridgeObserver->readyForSnapshot();
+        }
+      },
+      Qt::QueuedConnection);
+  });
+
+  backend->setStatusChangedCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (!alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+            || self->m_bridgeGeneration != gen)
+        {
+          return;
+        }
+        const auto st = self->m_bridgeBackend->status();
+        if (st.connected && !self->m_bridgeInitialCvarsApplied)
+        {
+          self->m_bridgeInitialCvarsApplied = true;
+          self->applyBridgeCvars();
+          if (self->m_bridgeObserver)
+          {
+            self->m_bridgeObserver->requestFlush();
+          }
+        }
+        else if (!st.starting && !st.connected && !st.lastError.empty())
+        {
+          const auto err = QString::fromStdString(st.lastError);
+          self->m_document.logger().error()
+            << "Sink Render Bridge: " << st.lastError;
+          self->stopBridgeSession(err);
+        }
+      },
+      Qt::QueuedConnection);
+  });
+
+  m_bridgeBackend = backend;
+
+  // Wire LitDocumentObserver to stream delta snapshots directly to SinkBridgeBackend
+  LitSnapshotTarget target;
+  target.shown = [this]() { return m_bridgeBackend != nullptr; };
+  target.slotFree = [this]() {
+    return m_bridgeBackend && m_bridgeBackend->snapshotSlotFree();
+  };
+  target.offer = [this](std::shared_ptr<const lit::Snapshot> snap) {
+    return m_bridgeBackend && m_bridgeBackend->offerSnapshot(std::move(snap));
+  };
+  target.reloadMaterials = [this]() {
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->reloadAllDecls(true);
+      m_bridgeBackend->reloadAllImages(true);
+    }
+  };
+  m_bridgeObserver =
+    std::make_unique<LitDocumentObserver>(m_document, m_bridgeGeneration, std::move(target));
+
+  // Connect live single-material & entity-def reload notifiers
+  m_bridgeMapConnection.disconnect();
+  auto& map = m_document.map();
+  m_bridgeMapConnection += map.singleMaterialReloadedNotifier.connect(
+    [this](const std::string& /* materialName */, const std::filesystem::path& relMtrPath) {
+      if (m_bridgeBackend && !relMtrPath.empty())
+      {
+        m_bridgeBackend->reloadDeclFile(relMtrPath.generic_string(), true);
+      }
+    });
+  m_bridgeMapConnection += map.entityDefinitionsDidChangeNotifier.connect([this]() {
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->reloadAllDecls(true);
+    }
+  });
+
+  setupAssetWatcher();
+
+  sessionGuard().claim(this, [this]() {
+    stopBridgeSession(tr("Stopped because Material Assembler took over the lit preview."));
+  });
+
+  if (m_fxPlayPauseBtn)
+  {
+    m_fxPlayPauseBtn->setText(tr("Pause FX"));
+  }
+
+  m_bridgeBackend->start();
+  updateBridgeDisplayMode();
+  updateStartPage();
+}
+
+void LitPreviewPanel::stopBridgeSession(QString reason)
+{
+  if (!m_bridgeBackend)
+  {
+    return;
+  }
+
+  m_bridgeMapConnection.disconnect();
+  teardownAssetWatcher();
+  m_bridgeObserver.reset();
+  LitViewportRegistry::instance().clearBackend(&m_document);
+  if (m_bridgeCanvas)
+  {
+    m_bridgeCanvas->setBackend(nullptr);
+  }
+
+  auto backend = std::move(m_bridgeBackend);
+  backend->setFrameReadyCallback({});
+  backend->setReadyForSnapshotCallback({});
+  backend->setStatusChangedCallback({});
+  backend->stop();
+  backend.reset();
+
+  m_bridgeInitialCvarsApplied = false;
+  sessionGuard().release(this);
+
+  if (!reason.isEmpty())
+  {
+    m_stopReason = std::move(reason);
+  }
+  else
+  {
+    m_stopReason.clear();
+  }
+  m_stopProblems.clear();
+  updateStartPage();
+}
+
+void LitPreviewPanel::applyBridgeCvars()
+{
+  if (!m_bridgeBackend)
+  {
+    return;
+  }
+  m_bridgeBackend->setCvar("r_useSSAO", m_ssaoBox->isChecked() ? "1" : "0");
+  const double amb =
+    static_cast<double>(m_forceAmbientSlider->value()) / static_cast<double>(ForceAmbientSteps);
+  m_bridgeBackend->setCvar("r_forceAmbient", fmt::format("{:.2f}", amb));
+  if (m_bloomBox)
+  {
+    m_bridgeBackend->setCvar("r_useBloom", m_bloomBox->isChecked() ? "1" : "0");
+  }
+  if (m_volFogBox)
+  {
+    m_bridgeBackend->setCvar(
+      "r_useVolumetricFog", m_volFogBox->isChecked() ? "1" : "0");
+  }
+  if (m_shadowsBox)
+  {
+    m_bridgeBackend->setCvar("r_shadows", m_shadowsBox->isChecked() ? "1" : "0");
+  }
+}
+
+void LitPreviewPanel::updateBridgeDisplayMode()
+{
+  const bool bridgeActive = (m_bridgeBackend != nullptr);
+  const bool in3D = m_in3DViewportBox && m_in3DViewportBox->isChecked();
+
+  if (m_bridgeControlsBar)
+  {
+    m_bridgeControlsBar->setVisible(bridgeActive);
+  }
+  if (m_bridgeCanvas)
+  {
+    m_bridgeCanvas->setBackend((bridgeActive && !in3D) ? m_bridgeBackend : nullptr);
+    m_bridgeCanvas->setVisible(bridgeActive && !in3D);
+  }
+  if (m_bridge3DInfoLabel)
+  {
+    m_bridge3DInfoLabel->setVisible(bridgeActive && in3D);
+  }
+  if (m_debugView)
+  {
+    m_debugView->setVisible(!bridgeActive);
+  }
+  if (m_progressiveAaBox)
+  {
+    m_progressiveAaBox->setVisible(!bridgeActive);
+  }
+
+  if (bridgeActive)
+  {
+    if (in3D)
+    {
+      LitViewportRegistry::instance().setBackend(&m_document, m_bridgeBackend);
+    }
+    else
+    {
+      LitViewportRegistry::instance().clearBackend(&m_document);
+      if (m_bridgeCanvas)
+      {
+        m_bridgeCanvas->syncSizeToBackend();
+      }
+      if (m_lastBridgeCamera)
+      {
+        lit::LitCamera embeddedCam = *m_lastBridgeCamera;
+        if (m_bridgeCanvas)
+        {
+          const auto r = m_bridgeCanvas->devicePixelRatioF();
+          embeddedCam.viewportWidthPx = static_cast<std::uint32_t>(
+            std::max(16L, std::lround(static_cast<double>(m_bridgeCanvas->width()) * r)));
+          embeddedCam.viewportHeightPx = static_cast<std::uint32_t>(
+            std::max(16L, std::lround(static_cast<double>(m_bridgeCanvas->height()) * r)));
+        }
+        m_bridgeBackend->setCamera(embeddedCam);
+      }
+    }
+  }
+  else
+  {
+    LitViewportRegistry::instance().clearBackend(&m_document);
+  }
+}
+
+void LitPreviewPanel::setupAssetWatcher()
+{
+  teardownAssetWatcher();
+
+  const auto gamePath = m_document.map().gamePath();
+  if (gamePath.empty())
+  {
+    return;
+  }
+
+  m_assetWatcher = new QFileSystemWatcher{this};
+  m_assetReloadTimer = new QTimer{this};
+  m_assetReloadTimer->setSingleShot(true);
+  m_assetReloadTimer->setInterval(AssetWatcherDebounceMs);
+
+  connect(m_assetReloadTimer, &QTimer::timeout, this, [this]() {
+    flushAssetWatcherReloads();
+  });
+  connect(
+    m_assetWatcher, &QFileSystemWatcher::fileChanged, this, [this](const QString& path) {
+      m_pendingChangedFiles.insert(path.toStdString());
+      if (m_assetReloadTimer)
+      {
+        m_assetReloadTimer->start();
+      }
+    });
+  connect(
+    m_assetWatcher,
+    &QFileSystemWatcher::directoryChanged,
+    this,
+    [this](const QString& /* dir */) {
+      m_pendingDirChanged = true;
+      if (m_assetReloadTimer)
+      {
+        m_assetReloadTimer->start();
+      }
+    });
+
+  std::vector<std::filesystem::path> roots;
+  roots.push_back(gamePath / "base");
+  for (const auto& mod : mdl::enabledMods(m_document.map()))
+  {
+    roots.push_back(gamePath / mod);
+  }
+
+  static constexpr std::array<const char*, 4> kSubdirs = {
+    "materials", "fx", "particles", "textures"};
+  std::error_code ec;
+  for (const auto& root : roots)
+  {
+    for (const char* sub : kSubdirs)
+    {
+      const auto dir = root / sub;
+      if (std::filesystem::is_directory(dir, ec) && !ec)
+      {
+        m_assetWatcher->addPath(pathAsQString(dir));
+        // Watch immediate child subdirectories (e.g. textures/<pack>) without deep crawl
+        for (const auto& entry : std::filesystem::directory_iterator(dir, ec))
+        {
+          if (ec)
+          {
+            break;
+          }
+          if (entry.is_directory(ec) && !ec)
+          {
+            m_assetWatcher->addPath(pathAsQString(entry.path()));
+          }
+        }
+      }
+    }
+  }
+}
+
+void LitPreviewPanel::teardownAssetWatcher()
+{
+  if (m_assetReloadTimer)
+  {
+    m_assetReloadTimer->stop();
+    m_assetReloadTimer->deleteLater();
+    m_assetReloadTimer = nullptr;
+  }
+  if (m_assetWatcher)
+  {
+    m_assetWatcher->deleteLater();
+    m_assetWatcher = nullptr;
+  }
+  m_pendingChangedFiles.clear();
+  m_pendingDirChanged = false;
+}
+
+void LitPreviewPanel::flushAssetWatcherReloads()
+{
+  if (!m_bridgeBackend)
+  {
+    m_pendingChangedFiles.clear();
+    m_pendingDirChanged = false;
+    return;
+  }
+
+  const auto gamePath = m_document.map().gamePath();
+  std::vector<std::filesystem::path> roots;
+  roots.push_back(gamePath / "base");
+  for (const auto& mod : mdl::enabledMods(m_document.map()))
+  {
+    roots.push_back(gamePath / mod);
+  }
+
+  bool reloadedAnyDecl = false;
+  bool reloadedAnyImage = false;
+  for (const auto& fileStr : m_pendingChangedFiles)
+  {
+    const auto p = std::filesystem::path{fileStr};
+    const auto extLower = std::filesystem::path{toLowerAscii(p.extension().string())};
+    if (const auto vfs = makeVfsRelativePath(p, roots))
+    {
+      if (isDeclFileExtension(extLower))
+      {
+        m_bridgeBackend->reloadDeclFile(*vfs, true);
+        reloadedAnyDecl = true;
+      }
+      else if (isImageFileExtension(extLower))
+      {
+        auto noExt = std::filesystem::path{*vfs};
+        noExt.replace_extension();
+        m_bridgeBackend->reloadImage(noExt.generic_string(), true);
+        reloadedAnyImage = true;
+      }
+    }
+  }
+
+  if (m_pendingDirChanged)
+  {
+    if (!reloadedAnyDecl)
+    {
+      m_bridgeBackend->reloadAllDecls(true);
+    }
+    if (!reloadedAnyImage)
+    {
+      m_bridgeBackend->reloadAllImages(true);
+    }
+  }
+
+  m_pendingChangedFiles.clear();
+  m_pendingDirChanged = false;
+}
+
+#ifdef TB_ENABLE_LIT_BESPOKE
+void LitPreviewPanel::startBespokeSession()
+{
+  auto eventHandler = [this](
+                        const std::uint64_t generation,
+                        const lit::SessionEvent event,
+                        const std::string& message) {
+    sessionEventReceived(generation, event, message);
+  };
+
+  auto camera = [this]() -> std::optional<lit::CameraState> {
+    return m_lastCamera ? std::optional{*m_lastCamera} : std::nullopt;
+  };
+
+  if (!m_containerIndex)
+  {
+    m_containerIndex = std::make_shared<lit::GameContainerIndex>(
+      m_containerIndexFolder ? *m_containerIndexFolder
+      : defaultIndexFolderForTesting()
+        ? *defaultIndexFolderForTesting()
+        : SystemPaths::userDataDirectory() / "lit-preview");
+  }
+
+  auto host = std::make_unique<LitSessionHost>(
+    sessionOptions(m_document.logger(), overrides()),
+    ++lastGeneration,
+    std::move(eventHandler),
+    std::move(camera),
+    m_document,
+    m_document.map().gamePath(),
+    m_containerIndex);
+  host->start(*m_surfacePage) | kdl::transform([&](QWidget* container) {
+    static_cast<QVBoxLayout*>(m_surfacePage->layout())->insertWidget(0, container, 1);
+    m_host = std::move(host);
+    m_materialsVersion = 0;
+    m_stopReason.clear();
+    m_stopProblems.clear();
+    sessionGuard().claim(this, [this]() {
+      stopSession(tr("Stopped because Material Assembler took over the lit preview."));
+    });
+  }) | kdl::transform_error([&](const auto& e) {
+    host.reset();
+    m_stopReason = QString::fromStdString(e.msg);
+  });
+
+  updateBridgeDisplayMode();
+  updateStartPage();
+}
+#endif
+
 lit::LitSession* LitPreviewPanel::sessionForTesting() const
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   return m_host ? m_host->session() : nullptr;
+#else
+  return nullptr;
+#endif
 }
 
 lit::MaterialService* LitPreviewPanel::materialsForTesting() const
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   return m_host ? m_host->materials() : nullptr;
+#else
+  return nullptr;
+#endif
 }
 
 std::uint64_t LitPreviewPanel::materialsVersionForTesting() const
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   return m_materialsVersion;
+#else
+  return 0;
+#endif
 }
 
 void LitPreviewPanel::setDefaultIndexFolderForTesting(
   std::optional<std::filesystem::path> folder)
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   defaultIndexFolderForTesting() = std::move(folder);
+#else
+  (void)folder;
+#endif
 }
 
 void LitPreviewPanel::setContainerIndexFolderForTesting(std::filesystem::path folder)
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   m_containerIndexFolder = std::move(folder);
   m_containerIndex.reset();
+#else
+  (void)folder;
+#endif
 }
 
 void LitPreviewPanel::dropContainerIndexMemoryForTesting()
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   if (m_containerIndex)
   {
     m_containerIndex->dropMemoryForTesting();
   }
+#endif
 }
 
 std::shared_ptr<lit::GameContainerIndex> LitPreviewPanel::containerIndexForTesting() const
 {
+#ifdef TB_ENABLE_LIT_BESPOKE
   return m_containerIndex;
+#else
+  return nullptr;
+#endif
 }
 
+#ifdef TB_ENABLE_LIT_BESPOKE
 lit::EngineFrameOverrides LitPreviewPanel::overrides() const
 {
   auto overrides = lit::EngineFrameOverrides{};
@@ -395,6 +1117,7 @@ lit::EngineFrameOverrides LitPreviewPanel::overrides() const
     float(m_forceAmbientSlider->value()) / float(ForceAmbientSteps);
   return overrides;
 }
+#endif
 
 void LitPreviewPanel::setSettingsFileForTesting(std::optional<std::filesystem::path> file)
 {
@@ -412,28 +1135,31 @@ std::unique_ptr<QSettings> LitPreviewPanel::settings()
 
 void LitPreviewPanel::restoreOverrides()
 {
-  // R4-1.13: absent keys are the engine's defaults (D21, Q25)
-  const auto defaults = lit::EngineFrameOverrides{};
+  const bool defaultSsao = true;
+  const bool defaultProgressiveAa = true;
+  const float defaultForceAmbient = 0.5f;
   const auto stored = settings();
   const auto blockSsao = QSignalBlocker{m_ssaoBox};
   const auto blockProgressiveAa = QSignalBlocker{m_progressiveAaBox};
   const auto blockForceAmbient = QSignalBlocker{m_forceAmbientSlider};
   m_ssaoBox->setChecked(
-    stored->value(widgetSettingsPath(m_ssaoBox, CheckedSuffix), defaults.ssao).toBool());
+    stored->value(widgetSettingsPath(m_ssaoBox, CheckedSuffix), defaultSsao).toBool());
   m_progressiveAaBox->setChecked(
     stored
       ->value(
-        widgetSettingsPath(m_progressiveAaBox, CheckedSuffix), defaults.progressiveAa)
+        widgetSettingsPath(m_progressiveAaBox, CheckedSuffix), defaultProgressiveAa)
       .toBool());
   m_forceAmbientSlider->setValue(std::clamp(
     stored
       ->value(
         widgetSettingsPath(m_forceAmbientSlider, ValueSuffix),
-        int(std::lround(defaults.forceAmbient * float(ForceAmbientSteps))))
+        int(std::lround(defaultForceAmbient * float(ForceAmbientSteps))))
       .toInt(),
     0,
     ForceAmbientSteps));
-  m_forceAmbientValue->setText(QString::number(double(overrides().forceAmbient), 'f', 2));
+  const double amb =
+    static_cast<double>(m_forceAmbientSlider->value()) / static_cast<double>(ForceAmbientSteps);
+  m_forceAmbientValue->setText(QString::number(amb, 'f', 2));
 }
 
 void LitPreviewPanel::overridesChanged()
@@ -445,12 +1171,20 @@ void LitPreviewPanel::overridesChanged()
     m_progressiveAaBox->isChecked());
   stored->setValue(
     widgetSettingsPath(m_forceAmbientSlider, ValueSuffix), m_forceAmbientSlider->value());
-  m_forceAmbientValue->setText(QString::number(double(overrides().forceAmbient), 'f', 2));
-  // a running session takes them at its next frame; one still to start at Start
+  const double amb =
+    static_cast<double>(m_forceAmbientSlider->value()) / static_cast<double>(ForceAmbientSteps);
+  m_forceAmbientValue->setText(QString::number(amb, 'f', 2));
+
+  if (m_bridgeBackend)
+  {
+    applyBridgeCvars();
+  }
+#ifdef TB_ENABLE_LIT_BESPOKE
   if (m_host)
   {
     m_host->setOverrides(overrides());
   }
+#endif
 }
 
 bool LitPreviewPanel::claimSessionForTesting(const LitPreviewPanel& panel)
@@ -465,8 +1199,6 @@ void LitPreviewPanel::releaseSessionForTesting(const LitPreviewPanel& panel)
 
 void LitPreviewPanel::createGui()
 {
-  // a click leaves the keyboard where it was, with the 3D view; disabling a button that
-  // had the focus would move it to the next widget in the tab chain (review L3.12)
   m_startButton = new QPushButton{tr("Start")};
   m_startButton->setObjectName("LitPreviewPanel_Start");
   m_startButton->setFocusPolicy(Qt::TabFocus);
@@ -478,8 +1210,18 @@ void LitPreviewPanel::createGui()
   connect(m_startButton, &QPushButton::clicked, this, &LitPreviewPanel::start);
   connect(m_stopButton, &QPushButton::clicked, this, &LitPreviewPanel::stop);
 
-  // Stop must be reachable while the surface page shows, so the buttons are outside the
-  // pages
+  m_in3DViewportBox = new QCheckBox{tr("3D Viewport")};
+  m_in3DViewportBox->setObjectName("LitPreviewPanel_In3DViewport");
+  m_in3DViewportBox->setFocusPolicy(Qt::TabFocus);
+  m_in3DViewportBox->setChecked(pref(Preferences::LitPreviewIn3DViewport));
+  m_in3DViewportBox->setToolTip(
+    tr("Composite Sink's live lit render directly into the main 3D viewport with grid and "
+       "gizmos"));
+  connect(m_in3DViewportBox, &QCheckBox::toggled, this, [this](const bool checked) {
+    PreferenceManager::instance().setAndSave(Preferences::LitPreviewIn3DViewport, checked);
+    updateBridgeDisplayMode();
+  });
+
   auto* buttonLayout = new QHBoxLayout{};
   buttonLayout->setContentsMargins(
     LayoutConstants::WideHMargin,
@@ -488,6 +1230,7 @@ void LitPreviewPanel::createGui()
     LayoutConstants::MediumVMargin);
   buttonLayout->addWidget(m_startButton);
   buttonLayout->addWidget(m_stopButton);
+  buttonLayout->addWidget(m_in3DViewportBox);
   buttonLayout->addStretch(1);
 
   m_messageLabel = new QLabel{};
@@ -501,9 +1244,6 @@ void LitPreviewPanel::createGui()
   m_startPage->setObjectName("LitPreviewPanel_StartPage");
   m_startPage->setLayout(startPageLayout);
 
-  // the window container of a running session, added by start(); a stacked page that is
-  // not current is hidden, and so is the contained window, which would otherwise stack
-  // over every widget (R-B10a)
   auto* surfacePageLayout = new QVBoxLayout{};
   surfacePageLayout->setContentsMargins(0, 0, 0, 0);
   m_surfacePage = new QWidget{};
@@ -511,11 +1251,130 @@ void LitPreviewPanel::createGui()
   m_surfacePage->setLayout(surfacePageLayout);
   m_surfacePage->setMinimumSize(160, 120);
 
-  // D9 (LP2.3): one line under the surface: the session's state (settled or drawing),
-  // the lit passes' counts, the VRAM and the disabled programs with their reasons;
-  // start() puts the window container above it. One line of a fixed height whose width
-  // is ignored: a new text never resizes the surface (which would draw frames); the
-  // tooltip holds the whole line
+  // Embedded canvas for Sink Bridge when "3D Viewport" is unchecked
+  m_bridgeCanvas = new BridgeCanvasWidget{m_surfacePage};
+  m_bridgeCanvas->setObjectName("LitPreviewPanel_BridgeCanvas");
+  m_bridgeCanvas->setVisible(false);
+  surfacePageLayout->addWidget(m_bridgeCanvas, 1);
+
+  m_bridge3DInfoLabel = new QLabel{
+    tr("Sink Render Bridge active in 3D Viewport.\n"
+       "Edit brushes, lights, FX, and textures directly in the 3D view.\n"
+       "Uncheck '3D Viewport' above to show an embedded preview here.")};
+  m_bridge3DInfoLabel->setObjectName("LitPreviewPanel_Bridge3DInfo");
+  m_bridge3DInfoLabel->setAlignment(Qt::AlignCenter);
+  m_bridge3DInfoLabel->setWordWrap(true);
+  m_bridge3DInfoLabel->setVisible(false);
+  surfacePageLayout->addWidget(m_bridge3DInfoLabel, 1);
+
+  // Live FX + Asset + CVar bar for Sink Bridge
+  m_fxPlayPauseBtn = new QPushButton{tr("Pause FX")};
+  m_fxPlayPauseBtn->setObjectName("LitPreviewPanel_FxPlayPause");
+  m_fxPlayPauseBtn->setFocusPolicy(Qt::TabFocus);
+  connect(m_fxPlayPauseBtn, &QPushButton::clicked, this, [this]() {
+    m_bridgeFxPlaying = !m_bridgeFxPlaying;
+    m_fxPlayPauseBtn->setText(m_bridgeFxPlaying ? tr("Pause FX") : tr("Play FX"));
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->setFxPlaying(m_bridgeFxPlaying);
+    }
+  });
+
+  m_fxRestartBtn = new QPushButton{tr("Restart FX")};
+  m_fxRestartBtn->setObjectName("LitPreviewPanel_FxRestart");
+  m_fxRestartBtn->setFocusPolicy(Qt::TabFocus);
+  connect(m_fxRestartBtn, &QPushButton::clicked, this, [this]() {
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->triggerAllFx();
+    }
+  });
+
+  m_fxSpeedCombo = new QComboBox{};
+  m_fxSpeedCombo->setObjectName("LitPreviewPanel_FxSpeed");
+  m_fxSpeedCombo->setFocusPolicy(Qt::TabFocus);
+  m_fxSpeedCombo->addItem("0.25x", 0.25);
+  m_fxSpeedCombo->addItem("0.5x", 0.5);
+  m_fxSpeedCombo->addItem("1x", 1.0);
+  m_fxSpeedCombo->addItem("2x", 2.0);
+  m_fxSpeedCombo->setCurrentIndex(2);
+  connect(m_fxSpeedCombo, &QComboBox::currentIndexChanged, this, [this](const int idx) {
+    if (m_bridgeBackend && idx >= 0)
+    {
+      m_bridgeBackend->setFxSpeed(m_fxSpeedCombo->itemData(idx).toFloat());
+    }
+  });
+
+  m_fxTimeLabel = new QLabel{"0.0s"};
+  m_fxTimeLabel->setObjectName("LitPreviewPanel_FxTime");
+
+  m_reloadAssetsBtn = new QPushButton{tr("Reload Assets")};
+  m_reloadAssetsBtn->setObjectName("LitPreviewPanel_ReloadAssets");
+  m_reloadAssetsBtn->setFocusPolicy(Qt::TabFocus);
+  m_reloadAssetsBtn->setToolTip(
+    tr("Reload all Sink materials, FX, particles, and textures from disk"));
+  connect(m_reloadAssetsBtn, &QPushButton::clicked, this, [this]() {
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->reloadAllDecls(true);
+      m_bridgeBackend->reloadAllImages(true);
+    }
+  });
+
+  m_bloomBox = new QCheckBox{tr("Bloom")};
+  m_bloomBox->setObjectName("LitPreviewPanel_Bloom");
+  m_bloomBox->setChecked(true);
+  m_bloomBox->setFocusPolicy(Qt::TabFocus);
+  connect(m_bloomBox, &QCheckBox::toggled, this, [this]() { applyBridgeCvars(); });
+
+  m_volFogBox = new QCheckBox{tr("Vol. Fog")};
+  m_volFogBox->setObjectName("LitPreviewPanel_VolFog");
+  m_volFogBox->setChecked(true);
+  m_volFogBox->setFocusPolicy(Qt::TabFocus);
+  connect(m_volFogBox, &QCheckBox::toggled, this, [this]() { applyBridgeCvars(); });
+
+  m_shadowsBox = new QCheckBox{tr("Shadows")};
+  m_shadowsBox->setObjectName("LitPreviewPanel_Shadows");
+  m_shadowsBox->setChecked(true);
+  m_shadowsBox->setFocusPolicy(Qt::TabFocus);
+  connect(m_shadowsBox, &QCheckBox::toggled, this, [this]() { applyBridgeCvars(); });
+
+  auto* fxRow = new QHBoxLayout{};
+  fxRow->setContentsMargins(0, 0, 0, 0);
+  fxRow->setSpacing(LayoutConstants::NarrowHMargin);
+  fxRow->addWidget(m_fxPlayPauseBtn);
+  fxRow->addWidget(m_fxRestartBtn);
+  fxRow->addWidget(m_fxSpeedCombo);
+  fxRow->addWidget(m_fxTimeLabel);
+  fxRow->addStretch(1);
+  fxRow->addWidget(m_reloadAssetsBtn);
+
+  auto* bridgeTogglesRow = new QHBoxLayout{};
+  bridgeTogglesRow->setContentsMargins(0, 0, 0, 0);
+  bridgeTogglesRow->setSpacing(LayoutConstants::MediumHMargin);
+  bridgeTogglesRow->addWidget(m_bloomBox);
+  bridgeTogglesRow->addWidget(m_volFogBox);
+  bridgeTogglesRow->addWidget(m_shadowsBox);
+  bridgeTogglesRow->addStretch(1);
+
+  auto* bridgeBarLayout = new QVBoxLayout{};
+  bridgeBarLayout->setContentsMargins(
+    LayoutConstants::WideHMargin,
+    LayoutConstants::NarrowVMargin,
+    LayoutConstants::WideHMargin,
+    LayoutConstants::NarrowVMargin);
+  bridgeBarLayout->setSpacing(LayoutConstants::NarrowVMargin);
+  bridgeBarLayout->addLayout(fxRow);
+  bridgeBarLayout->addLayout(bridgeTogglesRow);
+
+  m_bridgeControlsBar = new QWidget{};
+  m_bridgeControlsBar->setObjectName("LitPreviewPanel_BridgeControls");
+  m_bridgeControlsBar->setLayout(bridgeBarLayout);
+  m_bridgeControlsBar->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+  m_bridgeControlsBar->setVisible(false);
+  surfacePageLayout->addWidget(m_bridgeControlsBar);
+
+  // Status line + debug view combo (exact objectNames and heights preserved for tests)
   auto* statusLabel = new QLabel{};
   statusLabel->setObjectName(StatusLabelName);
   statusLabel->setWordWrap(false);
@@ -528,11 +1387,9 @@ void LitPreviewPanel::createGui()
   statusLabel->setFixedHeight(
     statusLabel->fontMetrics().height() + 2 * LayoutConstants::NarrowVMargin);
   statusLabel->setTextInteractionFlags(Qt::TextSelectableByMouse);
-  // LP3.4 (D158, R5.15): the shadow debug views, a combo box beside the line, of the
-  // line's height (the line's own height unchanged): no view by default, the atlas, or
-  // the atlas with its tiles tinted by age; the session takes the choice at once and the
-  // status timer hands it to a session started later
+
   auto* debugView = new QComboBox{};
+  m_debugView = debugView;
   debugView->setObjectName(DebugViewName);
   debugView->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
   debugView->setMinimumContentsLength(9);
@@ -543,6 +1400,8 @@ void LitPreviewPanel::createGui()
   debugView->setToolTip(tr("Draw a shadow debug view over the lit preview"));
   debugView->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
   debugView->setFixedHeight(statusLabel->maximumHeight());
+
+#ifdef TB_ENABLE_LIT_BESPOKE
   const auto chosenView = [debugView] {
     return lit::DebugView(std::clamp(debugView->currentIndex(), 0, 2));
   };
@@ -552,6 +1411,8 @@ void LitPreviewPanel::createGui()
       session->setDebugView(chosenView());
     }
   });
+#endif
+
   auto* statusLayout = new QHBoxLayout{};
   statusLayout->setContentsMargins(0, 0, 0, 0);
   statusLayout->setSpacing(0);
@@ -559,8 +1420,7 @@ void LitPreviewPanel::createGui()
   statusLayout->addWidget(debugView);
   surfacePageLayout->addLayout(statusLayout);
 
-  // LP6.6 (C74, D182, A57): the frame's three overrides in a row of their own under the
-  // status line, restored from the panel's settings, saved and applied at each change
+  // LP6.6 (C74): frame overrides row
   m_ssaoBox = new QCheckBox{tr("SSAO")};
   m_ssaoBox->setObjectName(SsaoName);
   m_ssaoBox->setToolTip(
@@ -585,7 +1445,6 @@ void LitPreviewPanel::createGui()
   for (auto* widget : std::initializer_list<QWidget*>{
          m_ssaoBox, m_progressiveAaBox, m_forceAmbientSlider})
   {
-    // a click leaves the keyboard with the 3D view (review L3.12)
     widget->setFocusPolicy(Qt::TabFocus);
   }
   auto* togglesRow = new QHBoxLayout{};
@@ -611,8 +1470,6 @@ void LitPreviewPanel::createGui()
   overridesLayout->setSpacing(LayoutConstants::NarrowVMargin);
   overridesLayout->addLayout(togglesRow);
   overridesLayout->addLayout(ambientRow);
-  // fixed height, as the status line: a value shown never resizes the surface (which
-  // would draw frames)
   auto* overridesRow = new QWidget{};
   overridesRow->setObjectName(OverridesName);
   overridesRow->setLayout(overridesLayout);
@@ -624,18 +1481,55 @@ void LitPreviewPanel::createGui()
   connect(m_progressiveAaBox, &QCheckBox::toggled, this, [this] { overridesChanged(); });
   connect(
     m_forceAmbientSlider, &QSlider::valueChanged, this, [this] { overridesChanged(); });
+
   auto* statusTimer = new QTimer{this};
   statusTimer->setObjectName(StatusTimerName);
   statusTimer->setInterval(StatusInterval);
-  connect(statusTimer, &QTimer::timeout, this, [this, statusLabel, chosenView] {
-    auto* session = m_host ? m_host->session() : nullptr;
-    // LP3.4 (D158): a session started after the choice draws it too
-    if (session && session->debugView() != chosenView())
+  connect(statusTimer, &QTimer::timeout, this, [this, statusLabel, debugView] {
+    if (m_bridgeBackend)
     {
-      session->setDebugView(chosenView());
+      const auto st = m_bridgeBackend->status();
+      QString text;
+      if (st.starting)
+      {
+        text = tr("Starting Sink Render Bridge...");
+      }
+      else if (st.connected)
+      {
+        const double gpuMs = static_cast<double>(st.lastGpuTimeUs) / 1000.0;
+        text = QString::fromStdString(fmt::format(
+          "Sink Bridge | {} | {}x{} | {:.1f} ms | {} draws, {} lights",
+          st.gpuName,
+          st.width,
+          st.height,
+          gpuMs,
+          st.lastNumDraws,
+          st.lastNumLights));
+      }
+      else if (!st.lastError.empty())
+      {
+        text = QString::fromStdString(st.lastError);
+      }
+      if (text != statusLabel->text())
+      {
+        statusLabel->setText(text);
+        statusLabel->setToolTip(text);
+      }
+      if (m_fxTimeLabel)
+      {
+        m_fxTimeLabel->setText(
+          QString::number(static_cast<double>(st.fxTimeMs) / 1000.0, 'f', 1) + "s");
+      }
+      return;
     }
-    // LP4.3 (D90, K8): the host's status adds the document's unsaved changes and its
-    // file's time, which the bake's stale notice reads
+
+#ifdef TB_ENABLE_LIT_BESPOKE
+    auto* session = m_host ? m_host->session() : nullptr;
+    const auto chosen = lit::DebugView(std::clamp(debugView->currentIndex(), 0, 2));
+    if (session && session->debugView() != chosen)
+    {
+      session->setDebugView(chosen);
+    }
     const auto status = session ? m_host->status() : lit::SessionStatus{};
     const auto programs =
       session ? session->programReport() : std::vector<lit::ProgramReport>{};
@@ -643,8 +1537,6 @@ void LitPreviewPanel::createGui()
                         ? QString::fromStdString(lit::sessionStatusLine(status, programs))
                       : m_host ? tr("starting")
                                : QString{};
-    // LP3.4 (D158, P3.25): the tooltip the whole line, and the unshadowed lights' names
-    // on a second line
     const auto tooltip =
       session ? QString::fromStdString(lit::sessionStatusTooltip(status, programs))
               : text;
@@ -656,6 +1548,10 @@ void LitPreviewPanel::createGui()
     {
       statusLabel->setToolTip(tooltip);
     }
+#else
+    (void)debugView;
+    statusLabel->clear();
+#endif
   });
 
   m_stack = new QStackedLayout{};
@@ -667,8 +1563,6 @@ void LitPreviewPanel::createGui()
   layout->addLayout(m_stack, 1);
   setLayout(layout);
 
-  // only now, so that the pages become the panel's children: a stack without a widget
-  // shows its first page as a window of its own
   m_stack->addWidget(m_startPage);
   m_stack->addWidget(m_surfacePage);
 }
@@ -678,12 +1572,14 @@ void LitPreviewPanel::connectObservers()
   m_notifierConnection +=
     sessionGuard().ownerDidChangeNotifier.connect([&] { updateStartPage(); });
 
-  // D41: the session's files and caches belong to the old document and game; a load may
-  // also switch the game in the same window
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([&] {
-    if (m_host)
+    if (hasActiveSession())
     {
-      stopSession(tr("A map was loaded. Press Start to preview it."));
+      const auto msg = tr("A map was loaded. Press Start to preview it.");
+      stopBridgeSession(msg);
+#ifdef TB_ENABLE_LIT_BESPOKE
+      stopSession(msg);
+#endif
     }
     else
     {
@@ -694,18 +1590,85 @@ void LitPreviewPanel::connectObservers()
   m_notifierConnection +=
     PreferenceManager::instance().preferenceDidChangeNotifier.connect(
       [&](const std::filesystem::path& path) {
-        if (m_host && path == m_document.map().gameInfo().gamePathPreference.path)
+        if (
+          hasActiveSession()
+          && path == m_document.map().gameInfo().gamePathPreference.path)
         {
-          stopSession(tr("The game path changed. Press Start to preview with it."));
+          const auto msg = tr("The game path changed. Press Start to preview with it.");
+          stopBridgeSession(msg);
+#ifdef TB_ENABLE_LIT_BESPOKE
+          stopSession(msg);
+#endif
+        }
+        else if (path == Preferences::LitPreviewIn3DViewport.path && m_in3DViewportBox)
+        {
+          const QSignalBlocker blocker{m_in3DViewportBox};
+          m_in3DViewportBox->setChecked(pref(Preferences::LitPreviewIn3DViewport));
+          updateBridgeDisplayMode();
         }
       });
+
+  m_notifierConnection += LitViewportRegistry::instance().toggleRequestedNotifier.connect(
+    [this](const MapDocument* doc) {
+      if (doc != &m_document)
+      {
+        return;
+      }
+      if (hasActiveSession())
+      {
+        stop();
+      }
+      else if (unavailableReason().isEmpty())
+      {
+        if (m_in3DViewportBox && !m_in3DViewportBox->isChecked())
+        {
+          m_in3DViewportBox->setChecked(true);
+        }
+        start();
+      }
+    });
 }
 
 void LitPreviewPanel::cameraDidChange(const gl::Camera& camera)
 {
-  // R4-2.18: the camera may be gone after this notification, so only its values are kept
   const auto& viewport = camera.viewport();
   const auto* perspectiveCamera = dynamic_cast<const gl::PerspectiveCamera*>(&camera);
+
+  if (!m_lastBridgeCamera)
+  {
+    m_lastBridgeCamera = std::make_unique<lit::LitCamera>();
+  }
+  m_lastBridgeCamera->position = camera.position();
+  m_lastBridgeCamera->direction = camera.direction();
+  m_lastBridgeCamera->right = camera.right();
+  m_lastBridgeCamera->up = camera.up();
+  m_lastBridgeCamera->zoomedFovDeg =
+    perspectiveCamera ? perspectiveCamera->zoomedFov() : 90.0f;
+  m_lastBridgeCamera->nearPlane = camera.nearPlane();
+  m_lastBridgeCamera->farPlane = camera.farPlane();
+  if (viewport.width > 0 && viewport.height > 0)
+  {
+    m_lastBridgeCamera->viewportWidthPx = static_cast<std::uint32_t>(viewport.width);
+    m_lastBridgeCamera->viewportHeightPx = static_cast<std::uint32_t>(viewport.height);
+  }
+
+  // Only push camera from here when rendering in the embedded sidebar canvas;
+  // when rendering in the 3D viewport, MapView3D pushes DPR-scaled camera directly.
+  if (m_bridgeBackend && !(m_in3DViewportBox && m_in3DViewportBox->isChecked()))
+  {
+    lit::LitCamera embeddedCam = *m_lastBridgeCamera;
+    if (m_bridgeCanvas)
+    {
+      const auto r = m_bridgeCanvas->devicePixelRatioF();
+      embeddedCam.viewportWidthPx = static_cast<std::uint32_t>(
+        std::max(16L, std::lround(static_cast<double>(m_bridgeCanvas->width()) * r)));
+      embeddedCam.viewportHeightPx = static_cast<std::uint32_t>(
+        std::max(16L, std::lround(static_cast<double>(m_bridgeCanvas->height()) * r)));
+    }
+    m_bridgeBackend->setCamera(embeddedCam);
+  }
+
+#ifdef TB_ENABLE_LIT_BESPOKE
   if (!m_lastCamera)
   {
     m_lastCamera = std::make_unique<lit::CameraState>();
@@ -719,19 +1682,19 @@ void LitPreviewPanel::cameraDidChange(const gl::Camera& camera)
     std::uint32_t(std::max(viewport.height, 0)),
   };
 
-  // R5.17: without a session nothing is passed on
   if (m_host)
   {
     m_host->setCamera(*m_lastCamera);
   }
+#endif
 }
 
+#ifdef TB_ENABLE_LIT_BESPOKE
 void LitPreviewPanel::sessionEventReceived(
   const std::uint64_t generation,
   const lit::SessionEvent event,
   const std::string& message)
 {
-  // R5.17, D53: a message of a stopped session, or of an earlier one, is dropped
   if (!m_host || m_host->generation() != generation)
   {
     return;
@@ -746,10 +1709,8 @@ void LitPreviewPanel::sessionEventReceived(
   case lit::SessionEvent::Parked:
   case lit::SessionEvent::SwapchainOutOfDate:
   case lit::SessionEvent::ReadyForSnapshot:
-    // the host handles these itself; ReadyForSnapshot goes to its document observer
     break;
   case lit::SessionEvent::MaterialsPublished:
-    // the latest table, which the readers of LP1b and LP1c take from here
     if (auto* materials = m_host->materials())
     {
       m_materialsVersion = materials->table()->version;
@@ -762,13 +1723,11 @@ void LitPreviewPanel::sessionEventReceived(
     logger.info() << "Lit preview materials: " << message;
     break;
   case lit::SessionEvent::MaterialWarning:
-    // R4-1.17: the copied parser's warnings, as the engine's console shows them
     logger.warn() << "Lit preview materials: " << message;
     break;
   case lit::SessionEvent::DeviceLost:
   case lit::SessionEvent::Error:
     logger.error() << "Lit preview: " << message;
-    // this runs inside the host's own event handler, which the teardown would delete
     deferStopSession(QString::fromStdString(message), generation);
     break;
   }
@@ -787,7 +1746,6 @@ void LitPreviewPanel::stopSession(
 {
   if (!m_host || (generation && m_host->generation() != *generation))
   {
-    // the session this stop was meant for is gone
     if (!generation)
     {
       updateStartPage();
@@ -797,8 +1755,6 @@ void LitPreviewPanel::stopSession(
 
   if (m_host->busy())
   {
-    // the host waits inside one of its own frames and services the window system, which
-    // brought this call here; it is torn down from the event loop instead
     QTimer::singleShot(
       DeferredStopInterval,
       this,
@@ -810,7 +1766,6 @@ void LitPreviewPanel::stopSession(
     return;
   }
 
-  // a panel deleted from a message serviced inside the teardown is not touched again
   const auto self = QPointer<LitPreviewPanel>{this};
   const auto report = endSession();
   if (!self)
@@ -847,7 +1802,6 @@ void LitPreviewPanel::stopSession(
 
 std::optional<LitPreviewReport> LitPreviewPanel::endSession()
 {
-  // R5.24: the session's document subscriptions end with its observer, in the teardown
   if (!m_host)
   {
     return std::nullopt;
@@ -856,14 +1810,11 @@ std::optional<LitPreviewReport> LitPreviewPanel::endSession()
   auto report = std::optional<LitPreviewReport>{};
   if (m_host->busy())
   {
-    // only from the destructor: the host ends itself once its wait is over
     m_host->abandon();
     static_cast<void>(m_host.release());
   }
   else
   {
-    // R5.17: from here on, every message of this session is dropped; the teardown reports
-    // what it finds here, synchronously
     auto host = std::move(m_host);
     const auto self = QPointer<LitPreviewPanel>{this};
     report = host->teardown();
@@ -876,30 +1827,31 @@ std::optional<LitPreviewReport> LitPreviewPanel::endSession()
   sessionGuard().release(this);
   return report;
 }
+#endif
 
 void LitPreviewPanel::updateStartPage()
 {
+  const bool active = hasActiveSession();
   const auto reason = unavailableReason();
-  m_startButton->setEnabled(!m_host && reason.isEmpty());
-  m_stopButton->setEnabled(m_host != nullptr);
+  m_startButton->setEnabled(!active && reason.isEmpty());
+  m_stopButton->setEnabled(active);
   const auto text = !reason.isEmpty() ? reason
                     : !m_stopReason.isEmpty()
                       ? m_stopReason
                       : tr("Press Start to see the map lit as the engine draws it.");
   m_messageLabel->setText(
-    m_host || m_stopProblems.isEmpty()
+    active || m_stopProblems.isEmpty()
       ? text
       : text + "\n" + tr("The last session did not stop cleanly: ") + m_stopProblems);
-  m_stack->setCurrentWidget(m_host ? m_surfacePage : m_startPage);
+  m_stack->setCurrentWidget(active ? m_surfacePage : m_startPage);
 
-  // D9 (LP2.3): the status line reads a running session only
   if (auto* statusTimer = findChild<QTimer*>(StatusTimerName))
   {
-    if (m_host && !statusTimer->isActive())
+    if (active && !statusTimer->isActive())
     {
       statusTimer->start();
     }
-    else if (!m_host)
+    else if (!active)
     {
       statusTimer->stop();
       if (auto* statusLabel = findChild<QLabel*>(StatusLabelName))

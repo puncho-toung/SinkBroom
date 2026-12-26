@@ -52,6 +52,7 @@ public:
   explicit ShaderManager(FindShaderFunc findShaderFunc);
 
   Result<void> loadProgram(Gl& gl, const ShaderConfig& config);
+  bool hasProgram(const ShaderConfig& config) const;
   ShaderProgram& program(const ShaderConfig& config);
   ShaderProgram* currentProgram();
 

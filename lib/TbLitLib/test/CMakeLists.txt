@@ -1,3 +1,23 @@
+add_executable(TbLitBridgeTest)
+EMBED_UTF8_MANIFEST(TbLitBridgeTest)
+
+target_sources(TbLitBridgeTest PRIVATE
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_LitDepthReprojection.cpp
+  ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_SinkBridgeBackend.cpp
+)
+
+target_link_libraries(TbLitBridgeTest
+  PRIVATE
+    CompilerConfig
+    PrecompileStdHeaders
+    Catch2::Catch2WithMain
+    TbLitBridgeLib
+)
+
+include(Catch)
+catch_discover_tests(TbLitBridgeTest)
+
+if(TB_ENABLE_LIT_BESPOKE)
 add_executable(TbLitLibTest)
 EMBED_UTF8_MANIFEST(TbLitLibTest)
 
@@ -117,3 +137,4 @@ add_custom_command(TARGET TbLitLibTest POST_BUILD
 
 include(Catch)
 catch_discover_tests(TbLitLibTest)
+endif()

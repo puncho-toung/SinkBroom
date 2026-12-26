@@ -25,20 +25,25 @@
 #include "base/NotifierConnection.h"
 #include "ui/SidebarPanel.h"
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <filesystem>
 #include <memory>
 #include <optional>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 class QCheckBox;
+class QComboBox;
+class QFileSystemWatcher;
 class QLabel;
 class QPushButton;
 class QSettings;
 class QSlider;
 class QStackedLayout;
+class QTimer;
 class QWidget;
 
 namespace tb::gl
@@ -51,13 +56,16 @@ namespace tb::lit
 struct CameraState;
 struct EngineFrameOverrides;
 class GameContainerIndex;
+struct LitCamera;
 class LitSession;
 class MaterialService;
+class SinkBridgeBackend;
 enum class SessionEvent;
 } // namespace tb::lit
 
 namespace tb::ui
 {
+class LitDocumentObserver;
 class LitSessionHost;
 class MapDocument;
 
@@ -95,37 +103,11 @@ struct LitPreviewReport
 };
 
 /**
- * The Lit Preview sidebar panel (§1, §3.1): the map lit as D3-Sink draws it, in a Vulkan
- * surface that follows the 3D view's camera. Nothing of the preview exists until Start,
- * and Stop, closing the panel or closing its window tears all of it down (C9, C18).
+ * The Lit Preview sidebar panel: drives either the out-of-process Sink Engine Render
+ * Bridge (exact game lighting, FX, and live texture/decl hot-reload directly inside
+ * MapView3D or an embedded panel canvas) or the legacy bespoke Vulkan/NVRHI skeleton.
  *
- * A row with Start and Stop sits above two pages: the Start page, one line of text that
- * says why Start is unavailable or why the last session stopped, and the surface page
- * that holds a running session's window container. Start is unavailable for a game
- * without an idTech 4 light editor, in a prefab editor, and while another window runs
- * the process's one session (D29).
- *
- * Opening the panel never starts a session. Closing it stops one; a panel tabbed behind
- * another dock only stops drawing, because its window is no longer exposed, and the
- * session's document changes coalesce until it is shown again. Loading a document and
- * changing the game path stop the session, whose files belong to the old game (D41); the
- * panel keeps only these two watches. Every other document subscription belongs to the
- * session's document observer (LitDocumentObserver, R5.24), made at Start and dropped at
- * Stop, which also reloads the material service when the material collections change.
- *
- * LP6.3 (C67 (a), A52, Q42): the panel keeps the game's container index (the .resources
- * tables and the .pk4 directories, lit/GameContainerIndex.h) across Stop, since the host
- * is made per Start, and hands it to each host's material service; it is made at the
- * first Start, persisted under SystemPaths::userDataDirectory() / "lit-preview" (§3.12),
- * so the first Start of a launch finds it too. Tests pass a folder of their own.
- *
- * LP6.6 (C74, D182, A57, R4-1.13, D17): a row under the status line holds the frame's
- * three overrides, SSAO and Progressive AA (check boxes) and Force ambient (a slider 0-1
- * in steps of 0.05 with its value): panel state in QSettings through widgetSettingsPath
- * (the prefab windows' own scope), restored when the panel is made, given to each Start's
- * session options and to a running session at each change (LitSessionHost::setOverrides,
- * stamped with the session's generation). Tests read and write a scratch settings file of
- * their own (setSettingsFileForTesting), never the user's.
+ * Opening the panel never starts a session or loads Vulkan.
  */
 class LitPreviewPanel : public SidebarPanel
 {
@@ -134,16 +116,35 @@ public:
   static constexpr auto PanelId = "LitPreview";
 
 private:
+  class BridgeCanvasWidget;
+
   MapDocument& m_document;
   bool m_prefabEditor = false;
 
   QPushButton* m_startButton = nullptr;
   QPushButton* m_stopButton = nullptr;
+  QCheckBox* m_in3DViewportBox = nullptr;
+  QComboBox* m_debugView = nullptr;
+
   QStackedLayout* m_stack = nullptr;
   QWidget* m_startPage = nullptr;
   QLabel* m_messageLabel = nullptr;
   QWidget* m_surfacePage = nullptr;
-  // LP6.6 (C74): the overrides' controls
+
+  // Sink Render Bridge surface controls (shown on surface page when bridge is active)
+  BridgeCanvasWidget* m_bridgeCanvas = nullptr;
+  QLabel* m_bridge3DInfoLabel = nullptr;
+  QWidget* m_bridgeControlsBar = nullptr;
+  QPushButton* m_fxPlayPauseBtn = nullptr;
+  QPushButton* m_fxRestartBtn = nullptr;
+  QComboBox* m_fxSpeedCombo = nullptr;
+  QLabel* m_fxTimeLabel = nullptr;
+  QPushButton* m_reloadAssetsBtn = nullptr;
+  QCheckBox* m_bloomBox = nullptr;
+  QCheckBox* m_volFogBox = nullptr;
+  QCheckBox* m_shadowsBox = nullptr;
+
+  // LP6.6 (C74): the overrides' controls (preserved for both bespoke & bridge CVars)
   QCheckBox* m_ssaoBox = nullptr;
   QCheckBox* m_progressiveAaBox = nullptr;
   QSlider* m_forceAmbientSlider = nullptr;
@@ -153,17 +154,30 @@ private:
   QString m_stopReason;
   // what the last session's teardown found wrong
   QString m_stopProblems;
-  // a copy of the last camera the 3D view reported, never the camera itself, so that
-  // phase B starts with it; the session host asks for it there
+
+  // Last camera reported by the 3D view (kept as plain values)
+  std::unique_ptr<lit::LitCamera> m_lastBridgeCamera;
+  std::shared_ptr<lit::SinkBridgeBackend> m_bridgeBackend;
+  std::unique_ptr<LitDocumentObserver> m_bridgeObserver;
+  std::uint64_t m_bridgeGeneration = 0;
+  bool m_bridgeFxPlaying = true;
+  bool m_bridgeInitialCvarsApplied = false;
+  std::shared_ptr<std::atomic<bool>> m_alive = std::make_shared<std::atomic<bool>>(true);
+
+  // Debounced live file watcher for .mtr, .fx, .prt, .skin, .def, and textures
+  QFileSystemWatcher* m_assetWatcher = nullptr;
+  QTimer* m_assetReloadTimer = nullptr;
+  std::unordered_set<std::string> m_pendingChangedFiles;
+  bool m_pendingDirChanged = false;
+  NotifierConnection m_bridgeMapConnection;
+
+#ifdef TB_ENABLE_LIT_BESPOKE
   std::unique_ptr<lit::CameraState> m_lastCamera;
   std::unique_ptr<LitSessionHost> m_host;
-  // the version of the last material table the session's service published, as the GUI
-  // thread saw it
   std::uint64_t m_materialsVersion = 0;
-  // LP6.3 (C67 (a)): made at the first Start, in the user-data folder's lit-preview
-  // folder unless a test gave its own
   std::shared_ptr<lit::GameContainerIndex> m_containerIndex;
   std::optional<std::filesystem::path> m_containerIndexFolder;
+#endif
 
   NotifierConnection m_notifierConnection;
 
@@ -181,88 +195,59 @@ public:
   void panelShown() override;
   void panelHidden() override;
 
-  /**
-   * The panel of a prefab editor offers no Start (D29); MapWindow calls this once after
-   * registering the panels, as it configures the prefab panel.
-   */
   void setPrefabEditor(bool prefabEditor);
 
-  /**
-   * Phase A of Start (§3.1, D46): the instance, the window and its container, then the
-   * surface page; phase B follows on the window's first expose. Does nothing while Start
-   * is unavailable or a session runs.
-   */
   void start();
-  // Runs the session's teardown and shows the Start page.
   void stop();
 
-  // Why Start is unavailable, or empty.
   QString unavailableReason() const;
 
-  // LP6.6 (C74): the overrides the controls hold now
+#ifdef TB_ENABLE_LIT_BESPOKE
   lit::EngineFrameOverrides overrides() const;
-  /**
-   * LP6.6 (C74, R4-1.13), GUI thread, tests: the panels' settings are read from and
-   * written to this INI file instead of the application's settings, from the next panel
-   * made on (and by every panel for its changes); nullopt for the application's again.
-   */
+#endif
   static void setSettingsFileForTesting(std::optional<std::filesystem::path> file);
 
-  // the running session once phase B has run, else null
   lit::LitSession* sessionForTesting() const;
-  // the running session's parse thread from phase A on, else null
   lit::MaterialService* materialsForTesting() const;
-  // the version of the last material table this panel was told of on the GUI thread
   std::uint64_t materialsVersionForTesting() const;
-  /**
-   * LP6.3 (C67 (a)): the container index persists in folder instead of the user-data
-   * folder's (no test writes there); a new index from the next Start on, its memory
-   * empty. Not while a session runs
-   */
   void setContainerIndexFolderForTesting(std::filesystem::path folder);
-  /**
-   * F1.17 (2026-11-05, DQ-18 (i)): the container index's folder of every panel without
-   * one of its own (setContainerIndexFolderForTesting), process-wide, instead of the
-   * user-data folder's: a test run's listener sets it before any test (nullopt: the
-   * user-data folder again). Tests only
-   */
   static void setDefaultIndexFolderForTesting(
     std::optional<std::filesystem::path> folder);
-  // LP6.3 (P8.18): the index's memory copy dropped, as at a new launch: the next Start
-  // reads the persisted file
   void dropContainerIndexMemoryForTesting();
-  // LP6.3: the container index, null before the first Start
   std::shared_ptr<lit::GameContainerIndex> containerIndexForTesting() const;
-  /**
-   * The process's one session is claimed by Start and released by the teardown or the
-   * panel's destructor, and every change updates the Start pages of all panels (D29,
-   * R5.26). Tests claim it for a panel without a GPU.
-   */
   static bool claimSessionForTesting(const LitPreviewPanel& panel);
   static void releaseSessionForTesting(const LitPreviewPanel& panel);
 
 private:
   void createGui();
   void connectObservers();
-  // LP6.6 (C74): the overrides' settings (the test file's or the application's), their
-  // restore and save, and a change handed to the running session
   static std::unique_ptr<QSettings> settings();
   void restoreOverrides();
   void overridesChanged();
 
   void cameraDidChange(const gl::Camera& camera);
+
+  // Sink Render Bridge backend lifecycle (zero-config per-game-folder discovery)
+  std::vector<std::filesystem::path> perGameEngineCandidates() const;
+  void startBridgeSession(const std::filesystem::path& engineExePath);
+  void stopBridgeSession(QString reason);
+  void applyBridgeCvars();
+  void updateBridgeDisplayMode();
+  void setupAssetWatcher();
+  void teardownAssetWatcher();
+  void flushAssetWatcherReloads();
+  bool hasActiveSession() const;
+
+#ifdef TB_ENABLE_LIT_BESPOKE
+  void startBespokeSession();
   void sessionEventReceived(
     std::uint64_t generation, lit::SessionEvent event, const std::string& message);
-
-  /**
-   * The teardown, then the Start page with the reason. With a generation, only that
-   * session is stopped: a stop that was deferred never ends a later one (review V.7).
-   */
   void stopSession(
     QString reason, std::optional<std::uint64_t> generation = std::nullopt);
-  // stopSession from the event loop, never inside the host's own call (review V.5)
   void deferStopSession(QString reason, std::uint64_t generation);
   std::optional<LitPreviewReport> endSession();
+#endif
+
   void updateStartPage();
 };
 

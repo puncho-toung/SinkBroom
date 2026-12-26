@@ -48,6 +48,11 @@ Result<void> ShaderManager::loadProgram(Gl& gl, const ShaderConfig& config)
          });
 }
 
+bool ShaderManager::hasProgram(const ShaderConfig& config) const
+{
+  return m_programs.contains(config.name);
+}
+
 ShaderProgram& ShaderManager::program(const ShaderConfig& config)
 {
   auto it = m_programs.find(config.name);

@@ -17,24 +17,26 @@ include(cmake/dependencies/tinyxml2.cmake)
 # is opt-in. Unset means off, as for the other TB_ENABLE_* switches; with it off, nothing of
 # it is fetched or built. NVRHI must come before find_package(Qt6) because it pins the
 # Vulkan headers that Qt picks up there.
-if(TB_ENABLE_LIT_PREVIEW)
-  message(STATUS "Enabling the lit preview")
+if(TB_ENABLE_LIT_PREVIEW AND TB_ENABLE_LIT_BESPOKE)
+  message(STATUS "Enabling the bespoke Vulkan/NVRHI lit preview skeleton")
   if(NOT WIN32)
     message(WARNING "The lit preview is only tested on Windows")
   endif()
   include(cmake/dependencies/nvrhi.cmake)
   include(cmake/dependencies/shadermake.cmake)
   include(cmake/dependencies/spirv-reflect.cmake)
+elseif(TB_ENABLE_LIT_PREVIEW)
+  message(STATUS "Enabling Sink Render Bridge lit preview (bespoke Vulkan skeleton disabled)")
 endif()
 
 # Find Qt and OpenGL
 find_package(OpenGL REQUIRED)
 find_package(Qt6 COMPONENTS Core Widgets OpenGL OpenGLWidgets Network Svg Test REQUIRED)
 
-# The lit preview's window is a Vulkan QWindow, which needs Qt's vulkan feature.
-if(TB_ENABLE_LIT_PREVIEW AND NOT QT_FEATURE_vulkan)
+# The bespoke lit preview's window is a Vulkan QWindow, which needs Qt's vulkan feature.
+if(TB_ENABLE_LIT_PREVIEW AND TB_ENABLE_LIT_BESPOKE AND NOT QT_FEATURE_vulkan)
   message(FATAL_ERROR
-    "TB_ENABLE_LIT_PREVIEW needs a Qt built with the vulkan feature, which this Qt lacks")
+    "TB_ENABLE_LIT_BESPOKE needs a Qt built with the vulkan feature, which this Qt lacks")
 endif()
 
 if(DEFINED Qt6_DIR)

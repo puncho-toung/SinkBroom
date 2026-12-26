@@ -1341,8 +1341,9 @@ void StateBrushRenderer::renderOpaqueAndStaticEdges(
   std::vector<gl::VertexTypes::P3::Vertex> static2DDefaultOutlines;
   std::vector<gl::VertexTypes::P3::Vertex> static2DLockedOutlines;
 
-  const auto showFaces = renderContext.showFaces();
-  const auto showEdges = renderContext.showEdges();
+  const auto litComposite = renderContext.litCompositeMode();
+  const auto showFaces = !litComposite && renderContext.showFaces();
+  const auto showEdges = !litComposite && renderContext.showEdges();
   const auto render3D = renderContext.render3D();
   const auto edgeFadeScale = render3D ? compute3DEdgeFadeScale(renderContext.camera()) : 1.0f;
   const auto camZoom = renderContext.camera().zoom();
@@ -1642,7 +1643,9 @@ void StateBrushRenderer::renderSelectedEdges(
 void StateBrushRenderer::renderTransparent(
   RenderContext& renderContext, RenderBatch& renderBatch)
 {
-  if (m_brushRecords.empty() || !renderContext.showFaces())
+  if (
+    m_brushRecords.empty() || !renderContext.showFaces()
+    || renderContext.litCompositeMode())
   {
     return;
   }

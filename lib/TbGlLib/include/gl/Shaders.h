@@ -186,4 +186,10 @@ inline const ShaderConfig UvViewShader = ShaderConfig{
   {"AlphaFunc.fragsh", "GridCommon.fragsh", "UvView.fragsh"},
 };
 
+inline const ShaderConfig LitCompositeShader = ShaderConfig{
+  "Lit Composite",
+  {"LitComposite.vertsh"},
+  {"LitComposite.fragsh"},
+};
+
 } // namespace tb::gl::Shaders

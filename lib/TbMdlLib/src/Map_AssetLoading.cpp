@@ -433,6 +433,7 @@ bool Map::tryReloadSingleMaterial(
   }
 
   m_selection.invalidateFaceSummary();
+  singleMaterialReloadedNotifier(materialName, relMtrPath);
   return true;
 }
 

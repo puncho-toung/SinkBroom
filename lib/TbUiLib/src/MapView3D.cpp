@@ -19,6 +19,11 @@
 
 #include "ui/MapView3D.h"
 
+#include <QHideEvent>
+#include <QMetaObject>
+#include <QOpenGLContext>
+#include <QShowEvent>
+
 #include "base/PreferenceManager.h"
 #include "gl/PerspectiveCamera.h"
 #include "mdl/BezierPatch.h"
@@ -83,6 +88,14 @@
 #include "ui/VertexTool.h"
 #include "ui/VertexToolController.h"
 
+#ifdef TB_ENABLE_LIT_PREVIEW
+#include "LitViewportRegistry.h"
+#include "lit/LitBackend.h"
+#include "ui/GlFunctions.h"
+#include "ui/GlQt.h"
+#include "ui/LitViewportOverlay.h"
+#endif
+
 #include "kd/contracts.h"
 #include "kd/set_temp.h"
 
@@ -105,12 +118,22 @@ MapView3D::MapView3D(
 
   m_camera->setFov(pref(Preferences::CameraFov));
 
+#ifdef TB_ENABLE_LIT_PREVIEW
+  m_litOverlay = std::make_unique<LitViewportOverlay>();
+  attachLitBackendFromRegistry();
+#endif
+
   mapViewBaseVirtualInit();
 }
 
 MapView3D::~MapView3D()
 {
   makeCurrent();
+#ifdef TB_ENABLE_LIT_PREVIEW
+  releaseLitOverlayResources();
+  m_litOverlay.reset();
+  m_litBackend.reset();
+#endif
   m_grid3DRenderer.reset();
 }
 
@@ -183,10 +206,100 @@ void MapView3D::connectObservers()
   auto& prefs = PreferenceManager::instance();
   m_notifierConnection +=
     prefs.preferenceDidChangeNotifier.connect(this, &MapView3D::preferenceDidChange);
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  auto& reg = LitViewportRegistry::instance();
+  m_notifierConnection += reg.backendChangedNotifier.connect([this](const MapDocument* doc) {
+    if (doc == &m_document)
+    {
+      attachLitBackendFromRegistry();
+      update();
+    }
+  });
+  m_notifierConnection += reg.frameAvailableNotifier.connect([this](const MapDocument* doc) {
+    if (doc == &m_document)
+    {
+      queueLitRepaint();
+    }
+  });
+#endif
 }
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+void MapView3D::attachLitBackendFromRegistry()
+{
+  m_litBackend = LitViewportRegistry::instance().backendFor(&m_document);
+  if (m_litBackend)
+  {
+    m_litBackend->setViewportVisible(isVisible());
+    syncLitCameraAndViewport();
+  }
+}
+
+void MapView3D::syncLitCameraAndViewport()
+{
+  if (!m_litBackend || !m_camera || !isVisible() || width() <= 0 || height() <= 0)
+  {
+    return;
+  }
+
+  const auto r = devicePixelRatioF();
+  const auto physW = static_cast<std::uint32_t>(
+    std::max(16L, std::lround(static_cast<double>(width()) * r)));
+  const auto physH = static_cast<std::uint32_t>(
+    std::max(16L, std::lround(static_cast<double>(height()) * r)));
+
+  lit::LitCamera cam{};
+  cam.position = m_camera->position();
+  cam.direction = m_camera->direction();
+  cam.right = m_camera->right();
+  cam.up = m_camera->up();
+  cam.zoomedFovDeg = m_camera->zoomedFov();
+  cam.nearPlane = m_camera->nearPlane();
+  cam.farPlane = m_camera->farPlane();
+  cam.viewportWidthPx = physW;
+  cam.viewportHeightPx = physH;
+
+  m_litBackend->setViewportSize(physW, physH);
+  m_litBackend->setCamera(cam);
+}
+
+void MapView3D::queueLitRepaint()
+{
+  if (!m_litRepaintQueued.exchange(true, std::memory_order_acq_rel))
+  {
+    QMetaObject::invokeMethod(
+      this,
+      [this]() {
+        m_litRepaintQueued.store(false, std::memory_order_release);
+        if (isVisible())
+        {
+          update();
+        }
+      },
+      Qt::QueuedConnection);
+  }
+}
+
+void MapView3D::releaseLitOverlayResources()
+{
+  if (!m_litOverlay)
+  {
+    return;
+  }
+  if (auto* ctx = context(); ctx && QOpenGLContext::currentContext() == ctx)
+  {
+    auto gl = GlQt{getGlFunctions("MapView3D::releaseLitOverlayResources", ctx)};
+    m_litOverlay->releaseGlResources(gl);
+  }
+}
+#endif
 
 void MapView3D::cameraDidChange(const gl::Camera& /* camera */)
 {
+#ifdef TB_ENABLE_LIT_PREVIEW
+  syncLitCameraAndViewport();
+#endif
   if (!isRendering() && !m_ignoreCameraChangeEvents)
   {
     // Don't refresh if the camera was changed during input processing or preRender!
@@ -238,10 +351,45 @@ void MapView3D::focusOutEvent(QFocusEvent* event)
   MapViewBase::focusOutEvent(event);
 }
 
+void MapView3D::showEvent(QShowEvent* event)
+{
+  MapViewBase::showEvent(event);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_litBackend)
+  {
+    m_litBackend->setViewportVisible(true);
+    syncLitCameraAndViewport();
+  }
+#endif
+}
+
+void MapView3D::hideEvent(QHideEvent* event)
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_litBackend)
+  {
+    m_litBackend->setViewportVisible(false);
+  }
+#endif
+  MapViewBase::hideEvent(event);
+}
+
 void MapView3D::initializeGL()
 {
   MapViewBase::initializeGL();
   setCompass(std::make_unique<render::Compass3D>());
+#ifdef TB_ENABLE_LIT_PREVIEW
+  disconnect(m_glContextDestroyedConn);
+  if (auto* ctx = context())
+  {
+    m_glContextDestroyedConn =
+      connect(ctx, &QOpenGLContext::aboutToBeDestroyed, this, [this]() {
+        makeCurrent();
+        releaseLitOverlayResources();
+        doneCurrent();
+      });
+  }
+#endif
 }
 
 void MapView3D::bindEvents()
@@ -281,6 +429,9 @@ void MapView3D::updateViewport(
   const int x, const int y, const int width, const int height)
 {
   m_camera->setViewport({x, y, width, height});
+#ifdef TB_ENABLE_LIT_PREVIEW
+  syncLitCameraAndViewport();
+#endif
 }
 
 vm::vec3d MapView3D::pasteObjectsDelta(
@@ -612,7 +763,34 @@ ActionContext::Type MapView3D::viewActionContext() const
 void MapView3D::preRender()
 {
   const auto ignoreCameraUpdates = kdl::set_temp{m_ignoreCameraChangeEvents};
+  const bool flyActive = m_flyModeHelper->anyKeyDown();
   m_flyModeHelper->pollAndUpdate();
+#ifdef TB_ENABLE_LIT_PREVIEW
+  // Camera and viewport changes are already pushed by cameraDidChange(), updateViewport(),
+  // and showEvent(); only poll here during active fly-mode movement to avoid a paint->render feedback loop.
+  if (flyActive)
+  {
+    syncLitCameraAndViewport();
+  }
+#endif
+}
+
+bool MapView3D::compositeLitBackdrop(render::RenderContext& renderContext)
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (!m_litBackend || !m_litOverlay || !m_litBackend->isRunning())
+  {
+    return false;
+  }
+  bool drew = false;
+  m_litBackend->withLatestFrame([&](const lit::LitFrameView& frame) {
+    drew = m_litOverlay->draw(renderContext, frame);
+  });
+  return drew;
+#else
+  unused(renderContext);
+  return false;
+#endif
 }
 
 render::RenderMode MapView3D::renderMode()

@@ -398,6 +398,10 @@ inline auto TopToolbarLayout = Preference<std::string>{"UI/Top toolbar layout", 
 inline auto ToolSidebarLayout = Preference<std::string>{"UI/Tool sidebar layout", ""};
 inline auto ToolSidebarLocked = Preference<bool>{"UI/Tool sidebar locked", false};
 
+// Sink Render Bridge / Lit Preview
+inline auto LitPreviewIn3DViewport =
+  Preference<bool>{"Lit preview/Render in 3D viewport", true};
+
 std::vector<Preference<Color>*> colorPreferences();
 
 std::vector<Preference<std::vector<KeySequence>>*> keyPreferences();

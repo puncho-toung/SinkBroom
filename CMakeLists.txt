@@ -40,6 +40,8 @@ set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 project(TrenchBroom C CXX)
 
+option(TB_ENABLE_LIT_BESPOKE "Build the legacy bespoke Vulkan/NVRHI lit preview skeleton" ON)
+
 include(CTest)
 
 # Configure CCache if available and requested

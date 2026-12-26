@@ -373,6 +373,7 @@ private: // implement RenderView interface
   void renderContents(gl::Gl& gl) override;
 
   virtual void preRender();
+  virtual bool compositeLitBackdrop(render::RenderContext& renderContext);
   virtual render::RenderMode renderMode() = 0;
 
   virtual void renderGrid(

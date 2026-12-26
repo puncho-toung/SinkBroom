@@ -235,6 +235,7 @@ public: // notification
 
   Notifier<> materialCollectionsWillChangeNotifier;
   Notifier<> materialCollectionsDidChangeNotifier;
+  Notifier<const std::string&, const std::filesystem::path&> singleMaterialReloadedNotifier;
 
   Notifier<> materialUsageCountsDidChangeNotifier;
 

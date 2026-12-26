@@ -270,6 +270,16 @@ void RenderContext::clearTintSelection()
   m_tintSelection = false;
 }
 
+bool RenderContext::litCompositeMode() const
+{
+  return m_litCompositeMode;
+}
+
+void RenderContext::setLitCompositeMode(const bool litCompositeMode)
+{
+  m_litCompositeMode = litCompositeMode;
+}
+
 bool RenderContext::showSelectionGuide() const
 {
   return m_showSelectionGuide == ShowSelectionGuide::Show

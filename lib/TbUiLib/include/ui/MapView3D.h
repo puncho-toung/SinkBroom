@@ -22,7 +22,9 @@
 #include "base/NotifierConnection.h"
 #include "ui/MapViewBase.h"
 
+#include <atomic>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <vector>
 
@@ -35,6 +37,11 @@ namespace gl
 class PerspectiveCamera;
 }
 
+namespace lit
+{
+class ILitBackend;
+}
+
 namespace render
 {
 class Grid3DRenderer;
@@ -43,6 +50,7 @@ class Grid3DRenderer;
 namespace ui
 {
 class FlyModeHelper;
+class LitViewportOverlay;
 
 class MapView3D : public MapViewBase
 {
@@ -52,6 +60,13 @@ private:
   std::unique_ptr<FlyModeHelper> m_flyModeHelper;
   std::unique_ptr<render::Grid3DRenderer> m_grid3DRenderer;
   bool m_ignoreCameraChangeEvents = false;
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  std::unique_ptr<LitViewportOverlay> m_litOverlay;
+  std::shared_ptr<lit::ILitBackend> m_litBackend;
+  std::atomic<bool> m_litRepaintQueued{false};
+  QMetaObject::Connection m_glContextDestroyedConn;
+#endif
 
   NotifierConnection m_notifierConnection;
 
@@ -69,12 +84,20 @@ private: // notification
   void connectObservers();
   void cameraDidChange(const gl::Camera& camera);
   void preferenceDidChange(const std::filesystem::path& path);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  void attachLitBackendFromRegistry();
+  void syncLitCameraAndViewport();
+  void queueLitRepaint();
+  void releaseLitOverlayResources();
+#endif
 
 protected: // QWidget overrides
   void keyPressEvent(QKeyEvent* event) override;
   void keyReleaseEvent(QKeyEvent* event) override;
   void focusInEvent(QFocusEvent* event) override;
   void focusOutEvent(QFocusEvent* event) override;
+  void showEvent(QShowEvent* event) override;
+  void hideEvent(QHideEvent* event) override;
 
 protected: // QOpenGLWidget overrides
   void initializeGL() override;
@@ -127,6 +150,7 @@ private: // implement MapViewBase interface
   ActionContext::Type viewActionContext() const override;
 
   void preRender() override;
+  bool compositeLitBackdrop(render::RenderContext& renderContext) override;
   render::RenderMode renderMode() override;
 
   void renderMap(

@@ -89,6 +89,7 @@ private:
   bool m_hideSelection = false;
   bool m_hideOccludedSelection = false;
   bool m_tintSelection = false;
+  bool m_litCompositeMode = false;
 
   ShowSelectionGuide m_showSelectionGuide = ShowSelectionGuide::Hide;
   vm::bbox3f m_softMapBounds;
@@ -170,6 +171,9 @@ public:
 
   bool tintSelection() const;
   void clearTintSelection();
+
+  bool litCompositeMode() const;
+  void setLitCompositeMode(bool litCompositeMode);
 
   bool showSelectionGuide() const;
   void setShowSelectionGuide();

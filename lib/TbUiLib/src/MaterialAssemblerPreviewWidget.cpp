@@ -54,7 +54,7 @@
 #include <mutex>
 #include <thread>
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
 #include <QVersionNumber>
 #include <QVulkanInstance>
 
@@ -251,7 +251,7 @@ inline Vec3 ggxLightContribution(
   return (diffuse + spec) * lightColor * ndotl;
 }
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
 
 constexpr const char* VirtualPreviewMtrPath = "materials/_tb_material_assembler.mtr";
 constexpr const char* VirtualPreviewMtrFile = "_tb_material_assembler.mtr";
@@ -500,7 +500,7 @@ std::shared_ptr<const lit::Snapshot> buildStudioSnapshot(
 
 } // namespace
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
 
 struct MaterialAssemblerPreviewWidget::EngineLitBackend
 {
@@ -536,7 +536,7 @@ MaterialAssemblerPreviewWidget::MaterialAssemblerPreviewWidget(
   setMinimumSize(260, 280);
   createGui();
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   m_notifierConnection +=
     litSessionGuard().ownerDidChangeNotifier.connect([this]() { updateStatusBadge(); });
 #endif
@@ -580,7 +580,7 @@ void MaterialAssemblerPreviewWidget::createGui()
   topBar->addWidget(m_quadBtn);
   topBar->addStretch(1);
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   m_engineLitBtn = new QPushButton{tr("Engine Lit"), this};
   m_engineLitBtn->setCheckable(true);
   m_engineLitBtn->setToolTip(
@@ -723,7 +723,7 @@ void MaterialAssemblerPreviewWidget::createGui()
     }
   });
   m_snapshotRetryTimer->setInterval(16);
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   connect(m_snapshotRetryTimer, &QTimer::timeout, this, [this]() {
     if (!m_engineBackend || !m_engineBackend->session)
     {
@@ -780,7 +780,7 @@ void MaterialAssemblerPreviewWidget::setShape(const MaterialPreviewShape shape)
   {
     m_quadBtn->setChecked(shape == MaterialPreviewShape::FlatQuad);
   }
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (m_engineBackend)
   {
     pushSceneAndCameraToEngineBackend(true, false);
@@ -813,7 +813,7 @@ void MaterialAssemblerPreviewWidget::setLightAngleDegrees(const float degrees)
     const auto block = QSignalBlocker{m_lightAngleControl};
     m_lightAngleControl->setValue(static_cast<double>(clamped));
   }
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (m_engineBackend)
   {
     pushSceneAndCameraToEngineBackend(false, true);
@@ -846,7 +846,7 @@ void MaterialAssemblerPreviewWidget::setLightIntensity(const float intensity)
     const auto block = QSignalBlocker{m_lightIntensityControl};
     m_lightIntensityControl->setValue(static_cast<double>(clamped));
   }
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (m_engineBackend)
   {
     pushSceneAndCameraToEngineBackend(false, true);
@@ -863,7 +863,7 @@ void MaterialAssemblerPreviewWidget::setLightIntensity(const float intensity)
 
 bool MaterialAssemblerPreviewWidget::isEngineLitActive() const
 {
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   return m_engineBackend && m_engineBackend->session != nullptr;
 #else
   return false;
@@ -936,7 +936,7 @@ void MaterialAssemblerPreviewWidget::updateMaterial(
   }
   m_presence = images.presence(spec);
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (m_engineBackend)
   {
     pushMaterialToEngineBackend(dirtyMask);
@@ -952,7 +952,7 @@ void MaterialAssemblerPreviewWidget::updateMaterial(
 
 void MaterialAssemblerPreviewWidget::startEngineLitPreview(const bool allowTakeover)
 {
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   m_wantEngineLit = true;
   if (m_engineBackend)
   {
@@ -1196,7 +1196,7 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
   {
     m_wantEngineLit = false;
   }
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (!m_engineBackend)
   {
     litSessionGuard().release(this);
@@ -1279,7 +1279,7 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
 #endif
 }
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
 
 void MaterialAssemblerPreviewWidget::pushMaterialToEngineBackend(const uint32_t dirtyMask)
 {
@@ -1449,7 +1449,7 @@ void MaterialAssemblerPreviewWidget::updateStatusBadge()
   {
     return;
   }
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   const bool active = isEngineLitActive();
   if (m_engineLitBtn)
   {
@@ -1827,7 +1827,7 @@ void MaterialAssemblerPreviewWidget::mouseMoveEvent(QMouseEvent* event)
     m_lastMousePos = event->pos();
     m_yawDeg += static_cast<float>(delta.x()) * 0.7f;
     m_pitchDeg = std::clamp(m_pitchDeg + static_cast<float>(delta.y()) * 0.5f, -80.0f, 80.0f);
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
     if (m_engineBackend)
     {
       pushSceneAndCameraToEngineBackend(false);
@@ -1866,7 +1866,7 @@ void MaterialAssemblerPreviewWidget::wheelEvent(QWheelEvent* event)
 {
   const float delta = static_cast<float>(event->angleDelta().y()) / 120.0f;
   m_distance = std::clamp(m_distance - delta * 18.0f, 110.0f, 420.0f);
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   if (m_engineBackend)
   {
     pushSceneAndCameraToEngineBackend(false);

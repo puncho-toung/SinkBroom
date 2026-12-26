@@ -1625,6 +1625,11 @@ void MapViewBase::renderContents(gl::Gl& gl)
   setupGL(renderContext);
   setRenderOptions(renderContext);
 
+  if (compositeLitBackdrop(renderContext))
+  {
+    renderContext.setLitCompositeMode(true);
+  }
+
   auto renderBatch = render::RenderBatch{vboManager()};
 
   renderGrid(renderContext, renderBatch);
@@ -1646,6 +1651,11 @@ void MapViewBase::renderContents(gl::Gl& gl)
 }
 
 void MapViewBase::preRender() {}
+
+bool MapViewBase::compositeLitBackdrop(render::RenderContext&)
+{
+  return false;
+}
 
 void MapViewBase::renderGrid(render::RenderContext&, render::RenderBatch&) {}
 

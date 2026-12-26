@@ -50,6 +50,9 @@ using GLchar = char;
 using GLintptr = std::intptr_t;
 using GLsizeiptr = std::intptr_t;
 
+#ifndef GL_ALWAYS
+#define GL_ALWAYS 0x0207
+#endif
 #ifndef GL_ARRAY_BUFFER
 #define GL_ARRAY_BUFFER 0x8892
 #endif
@@ -191,6 +194,9 @@ using GLsizeiptr = std::intptr_t;
 #ifndef GL_LUMINANCE
 #define GL_LUMINANCE 0x1909
 #endif
+#ifndef GL_LUMINANCE32F_ARB
+#define GL_LUMINANCE32F_ARB 0x8818
+#endif
 #ifndef GL_MODELVIEW
 #define GL_MODELVIEW 0x1700
 #endif
@@ -245,6 +251,12 @@ using GLsizeiptr = std::intptr_t;
 #ifndef GL_QUAD_STRIP
 #define GL_QUAD_STRIP 0x0008
 #endif
+#ifndef GL_R32F
+#define GL_R32F 0x822E
+#endif
+#ifndef GL_RED
+#define GL_RED 0x1903
+#endif
 #ifndef GL_RENDERER
 #define GL_RENDERER 0x1F01
 #endif
@@ -256,6 +268,9 @@ using GLsizeiptr = std::intptr_t;
 #endif
 #ifndef GL_RGBA
 #define GL_RGBA 0x1908
+#endif
+#ifndef GL_RGBA8
+#define GL_RGBA8 0x8058
 #endif
 #ifndef GL_SHORT
 #define GL_SHORT 0x1402

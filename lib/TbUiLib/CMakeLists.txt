@@ -531,34 +531,50 @@ target_link_libraries(TbUiLib
 )
 
 if(TB_ENABLE_LIT_PREVIEW)
-  # The lit preview's panel, its window and its session host exist only with the switch.
+  # The lit preview's panel, document observer, viewport overlay, and Sink bridge host.
   target_sources(TbUiLib
     PRIVATE
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitDocumentObserver.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitPreviewPanel.cpp
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitPreviewWindow.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionGuard.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionGuard.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.cpp
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.h
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSnapshotBuilder.cpp
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/ServiceSentMessages.cpp
-      ${CMAKE_CURRENT_SOURCE_DIR}/src/ServiceSentMessages.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportOverlay.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportRegistry.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportRegistry.h
 
     PUBLIC FILE_SET headers TYPE HEADERS
       BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
       FILES
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitDocumentObserver.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitPreviewPanel.h
-      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitPreviewWindow.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitSnapshotBuilder.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitViewportOverlay.h
   )
 
-  # TbLitLib's public definitions (VK_NO_PROTOTYPES, the dynamic dispatcher, NOMINMAX and
-  # NVRHI's VK_USE_PLATFORM_*) apply to every TbUiLib file. The switch's definition is
-  # public, so that the tests see it too.
-  target_link_libraries(TbUiLib PRIVATE TbLitLib)
+  target_link_libraries(TbUiLib PRIVATE TbLitBridgeLib)
   target_compile_definitions(TbUiLib PUBLIC TB_ENABLE_LIT_PREVIEW=1)
+
+  if(TB_ENABLE_LIT_BESPOKE)
+    target_sources(TbUiLib
+      PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/LitPreviewWindow.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/LitSessionHost.h
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ServiceSentMessages.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/src/ServiceSentMessages.h
+
+      PUBLIC FILE_SET headers TYPE HEADERS
+        BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include
+        FILES
+        ${CMAKE_CURRENT_SOURCE_DIR}/include/ui/LitPreviewWindow.h
+    )
+
+    # TbLitLib's public definitions (VK_NO_PROTOTYPES, the dynamic dispatcher, NOMINMAX and
+    # NVRHI's VK_USE_PLATFORM_*) apply to every TbUiLib file when bespoke skeleton is ON.
+    target_link_libraries(TbUiLib PRIVATE TbLitLib)
+    target_compile_definitions(TbUiLib PUBLIC TB_ENABLE_LIT_BESPOKE=1)
+  endif()
 endif()
 
 set_target_properties(TbUiLib PROPERTIES AUTOMOC TRUE)

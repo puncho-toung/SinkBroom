@@ -289,19 +289,30 @@ void MapRenderer::render(RenderContext& renderContext, RenderBatch& renderBatch)
   m_brushRenderer->setDragPreview(
     m_map.dragPreviewTransform(), m_map.editorContext().alignmentLock());
 
-  renderEntityDecals(renderContext, renderBatch);
+  const bool litComposite = renderContext.litCompositeMode();
+
+  if (!litComposite)
+  {
+    renderEntityDecals(renderContext, renderBatch);
+  }
   renderEntityLinks(renderContext, renderBatch);
   renderGroupLinks(renderContext, renderBatch);
 
-  m_brushRenderer->renderOpaqueAndStaticEdges(renderContext, renderBatch);
-  renderDefaultOpaque(renderContext, renderBatch);
-  renderLockedOpaque(renderContext, renderBatch);
+  if (!litComposite)
+  {
+    m_brushRenderer->renderOpaqueAndStaticEdges(renderContext, renderBatch);
+    renderDefaultOpaque(renderContext, renderBatch);
+    renderLockedOpaque(renderContext, renderBatch);
+  }
   renderSelectionOpaque(renderContext, renderBatch);
   m_brushRenderer->renderSelectedEdges(renderContext, renderBatch);
 
-  m_brushRenderer->renderTransparent(renderContext, renderBatch);
-  renderDefaultTransparent(renderContext, renderBatch);
-  renderLockedTransparent(renderContext, renderBatch);
+  if (!litComposite)
+  {
+    m_brushRenderer->renderTransparent(renderContext, renderBatch);
+    renderDefaultTransparent(renderContext, renderBatch);
+    renderLockedTransparent(renderContext, renderBatch);
+  }
   renderSelectionTransparent(renderContext, renderBatch);
 }
 

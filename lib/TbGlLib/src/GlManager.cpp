@@ -72,10 +72,13 @@ void initializeShaders(Gl& gl, ShaderManager& shaderManager)
     LinkArrowShader,
     TriangleShader,
     UvViewShader,
+    LitCompositeShader,
   };
 
   shaders | std::views::transform([&](const auto& shaderConfig) {
-    return shaderManager.loadProgram(gl, shaderConfig);
+    return shaderManager.hasProgram(shaderConfig)
+             ? Result<void>{}
+             : shaderManager.loadProgram(gl, shaderConfig);
   }) | kdl::fold
     | kdl::transform_error([&](const auto& e) { throw std::runtime_error{e.msg}; });
 }

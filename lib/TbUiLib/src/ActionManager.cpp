@@ -56,6 +56,10 @@
 #include "ui/StandardShortcut.h"
 #include "ui/VisportalCurtainsDialog.h"
 
+#ifdef TB_ENABLE_LIT_PREVIEW
+#include "LitViewportRegistry.h"
+#endif
+
 #include "kd/contracts.h"
 
 #include "vm/util.h"
@@ -2502,6 +2506,24 @@ void ActionManager::createViewMenu()
              && pref(Preferences::ShowLightVolumes) == Preferences::ShowLightVolumesAll;
     },
   }));
+#ifdef TB_ENABLE_LIT_PREVIEW
+  viewMenu.addItem(addAction(Action{
+    "Menu/View/Toggle Lit Viewport",
+    "Toggle Lit Viewport",
+    ActionContext::Any,
+    KeySequence{},
+    [](auto& context) {
+      LitViewportRegistry::instance().requestToggleLitViewport(
+        &context.mapWindow().document());
+    },
+    [](const auto& context) { return hasLightEditor(context); },
+    [](const auto& context) {
+      return context.hasDocument()
+             && LitViewportRegistry::instance().backendFor(&context.mapWindow().document())
+                  != nullptr;
+    },
+  }));
+#endif
 
   viewMenu.addSeparator();
   viewMenu.addItem(addAction(Action{

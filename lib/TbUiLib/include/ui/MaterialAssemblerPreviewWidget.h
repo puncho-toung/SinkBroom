@@ -165,7 +165,7 @@ private:
 
   NotifierConnection m_notifierConnection;
 
-#ifdef TB_ENABLE_LIT_PREVIEW
+#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
   struct EngineLitBackend;
   std::unique_ptr<EngineLitBackend> m_engineBackend;
   void pushMaterialToEngineBackend(uint32_t dirtyMask = DirtyAll);
