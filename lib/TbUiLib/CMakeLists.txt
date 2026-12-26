@@ -157,6 +157,8 @@ target_sources(TbUiLib
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerIO.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerPreviewWindow.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerSoftwareRenderer.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerSoftwareRenderer.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerWidget.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialAssemblerWidget_local.h
     ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialBrowser.cpp
@@ -542,6 +544,8 @@ if(TB_ENABLE_LIT_PREVIEW)
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportOverlay.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportRegistry.cpp
       ${CMAKE_CURRENT_SOURCE_DIR}/src/LitViewportRegistry.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/SinkBridgeDiscovery.cpp
+      ${CMAKE_CURRENT_SOURCE_DIR}/src/SinkBridgeDiscovery.h
 
     PUBLIC FILE_SET headers TYPE HEADERS
       BASE_DIRS ${CMAKE_CURRENT_SOURCE_DIR}/include

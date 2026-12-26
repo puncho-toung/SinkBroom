@@ -49,6 +49,7 @@
 #include "mdl/GameInfo.h"
 #include "mdl/HotspotLibrary.h"
 #include "mdl/Map.h"
+#include "mdl/Map_World.h"
 #include "ui/AppController.h"
 #include "ui/CollapsibleBlade.h"
 #include "ui/ElidedLabel.h"
@@ -61,6 +62,10 @@
 #include "ui/QPathUtils.h"
 #include "ui/QStyleUtils.h"
 #include "ui/WidgetState.h"
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+#include "SinkBridgeDiscovery.h"
+#endif
 
 #include "kd/string_format.h"
 
@@ -86,6 +91,26 @@ QDoubleSpinBox* makeFilterSpin(
   spin->setDecimals(2);
   spin->setValue(initial);
   return spin;
+}
+
+void syncPreviewBridgeContext(
+  MaterialAssemblerPreviewWidget* previewWidget, const mdl::Map& map)
+{
+  if (!previewWidget)
+  {
+    return;
+  }
+  auto ctx = MaterialPreviewBridgeContext{};
+  ctx.gamePath = map.gamePath();
+  const auto mods = mdl::enabledMods(map);
+  if (!mods.empty())
+  {
+    ctx.fsGame = mods.back();
+  }
+#ifdef TB_ENABLE_LIT_PREVIEW
+  ctx.engineCandidates = collectSinkBridgeEngineCandidates(map);
+#endif
+  previewWidget->setBridgeContext(std::move(ctx));
 }
 
 } // namespace
@@ -118,13 +143,11 @@ MaterialAssemblerWidget::MaterialAssemblerWidget(
 void MaterialAssemblerWidget::connectObservers()
 {
   m_notifierConnection += m_document.documentWasLoadedNotifier.connect([this]() {
-    if (m_previewWidget)
-    {
-      m_previewWidget->setGamePath(m_document.map().gamePath());
-    }
+    syncPreviewBridgeContext(m_previewWidget, m_document.map());
     refreshFolderList();
   });
   m_notifierConnection += m_document.modsDidChangeNotifier.connect([this]() {
+    syncPreviewBridgeContext(m_previewWidget, m_document.map());
     refreshFolderList();
   });
 }
@@ -226,8 +249,8 @@ void MaterialAssemblerWidget::setPreviewDocked(const bool docked)
     return;
   }
 
-  // Keep headless Vulkan LitSession alive across the entire dock/undock reparenting
-  // sequence, including previewDockedChanged() which shows/hides Window 2.
+  // Keep the Sink Render Bridge preview session warm across the entire dock/undock
+  // reparenting sequence, including previewDockedChanged() which shows/hides Window 2.
   struct ScopedReparentGuard
   {
     QPointer<MaterialAssemblerPreviewWidget> widget;
@@ -1160,6 +1183,7 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
 
   m_previewWidget = new MaterialAssemblerPreviewWidget{m_document.map().gamePath(), previewCol};
   m_previewWidget->setMinimumSize(320, 320);
+  syncPreviewBridgeContext(m_previewWidget, m_document.map());
 
   previewColLayout->addLayout(previewTopBar);
   previewColLayout->addWidget(m_previewWidget, 1);
@@ -1278,22 +1302,24 @@ QWidget* MaterialAssemblerWidget::createPreviewPane()
     m_sortCombo,
     qOverload<int>(&QComboBox::currentIndexChanged),
     this,
-    [bindKw](int) { bindKw(false); });
-  for (auto* cb : {m_twoSidedCheck, m_translucentCheck, m_alphaTestCheck})
+    [bindKw](int) { bindKw(true); });
+  for (auto* cb : {
+         m_twoSidedCheck,
+         m_translucentCheck,
+         m_alphaTestCheck,
+         m_polygonOffsetCheck,
+         m_noShadowsCheck,
+         m_noSelfShadowCheck})
   {
     connect(cb, &QCheckBox::toggled, this, [bindKw](bool) { bindKw(true); });
   }
-  for (auto* cb :
-       {m_polygonOffsetCheck, m_noShadowsCheck, m_noSelfShadowCheck, m_nonsolidCheck})
-  {
-    connect(cb, &QCheckBox::toggled, this, [bindKw](bool) { bindKw(false); });
-  }
+  connect(m_nonsolidCheck, &QCheckBox::toggled, this, [bindKw](bool) { bindKw(false); });
   connect(
     m_alphaTestSpin,
     qOverload<double>(&QDoubleSpinBox::valueChanged),
     this,
     [bindKw](double) { bindKw(true); });
-  connect(m_advancedText, &QPlainTextEdit::textChanged, this, [bindKw]() { bindKw(false); });
+  connect(m_advancedText, &QPlainTextEdit::textChanged, this, [bindKw]() { bindKw(true); });
 
   // 2. Live .mtr Preview (expands inside scrollable right column)
   auto* mtrGroup = new QGroupBox{tr("Generated .mtr Declaration"), scrollContent};

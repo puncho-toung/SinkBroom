@@ -19,6 +19,7 @@
 
 #pragma once
 
+#include <QPointer>
 #include <QString>
 #include <QUndoCommand>
 
@@ -69,7 +70,7 @@ inline uint32_t dirtyFlagForSlot(const mdl::MaterialComponentSlot slot)
 class FilterParamsUndoCommand : public QUndoCommand
 {
 private:
-  MaterialAssemblerWidget* m_widget;
+  QPointer<MaterialAssemblerWidget> m_widget;
   int m_mergeId;
   uint64_t m_epoch;
   std::array<img::ImageFilterParams, mdl::MaterialComponentSlotCount> m_beforeFilters;
@@ -119,10 +120,11 @@ public:
 
   void undo() override
   {
-    if (m_widget)
+    if (!m_widget)
     {
-      m_widget->restoreFilterSnapshot(m_beforeFilters, m_beforeChannels);
+      return;
     }
+    m_widget->restoreFilterSnapshot(m_beforeFilters, m_beforeChannels);
   }
 
   void redo() override
@@ -132,10 +134,11 @@ public:
       m_firstRedo = false;
       return;
     }
-    if (m_widget)
+    if (!m_widget)
     {
-      m_widget->restoreFilterSnapshot(m_afterFilters, m_afterChannels);
+      return;
     }
+    m_widget->restoreFilterSnapshot(m_afterFilters, m_afterChannels);
   }
 };
 

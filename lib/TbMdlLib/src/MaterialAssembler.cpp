@@ -1493,7 +1493,8 @@ std::optional<img::Image> resolveEffectiveRmaoImage(
   const img::Image* packedSrc = packedRaw;
   if (packedRaw->width != outW || packedRaw->height != outH)
   {
-    packedResized = img::resizeImageBilinear(*packedRaw, outW, outH);
+    packedResized =
+      img::resizeImageArea(*packedRaw, outW, outH, /*isNormalMap=*/false, /*isSrgb=*/false);
     packedSrc = &(*packedResized);
   }
 
@@ -1507,7 +1508,8 @@ std::optional<img::Image> resolveEffectiveRmaoImage(
     {
       return img;
     }
-    indivResized[slot] = img::resizeImageBilinear(*img, outW, outH);
+    indivResized[slot] =
+      img::resizeImageArea(*img, outW, outH, /*isNormalMap=*/false, /*isSrgb=*/false);
     return &(*indivResized[slot]);
   };
 

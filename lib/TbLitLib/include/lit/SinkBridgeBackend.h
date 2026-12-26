@@ -21,6 +21,7 @@
 
 #include "lit/LitBackend.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -123,6 +124,15 @@ public:
   void setFxSpeed(float speed) override;
   void triggerAllFx() override;
 
+  void setExposureStops(float exposureStops) override;
+  void setWantDepth(bool wantDepth) override;
+  void upsertCustomMesh(
+    std::uint64_t meshHandle,
+    std::vector<LitCustomSurface> surfaces,
+    vm::vec3f origin = vm::vec3f{0.0f, 0.0f, 0.0f},
+    std::array<float, 9> axis3x3 = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f}) override;
+  void destroyCustomMesh(std::uint64_t meshHandle) override;
+
   void setFrameReadyCallback(std::function<void()> cb) override;
   void setReadyForSnapshotCallback(std::function<void()> cb) override;
   void setStatusChangedCallback(std::function<void()> cb) override;
@@ -142,6 +152,8 @@ private:
       ReloadImage,
       ReloadAllImages,
       OverrideImage,
+      UpsertCustomMesh,
+      DestroyCustomMesh,
       TriggerAllFx,
     };
 
@@ -154,6 +166,10 @@ private:
     bool flag = false;
     std::optional<std::string> optText;
     std::vector<std::uint8_t> pixels;
+    std::uint64_t customHandle = 0;
+    std::vector<LitCustomSurface> surfaces;
+    vm::vec3f origin{0.0f, 0.0f, 0.0f};
+    std::array<float, 9> axis3x3{1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f};
   };
 
   struct FrameBufferSlot
@@ -198,6 +214,8 @@ private:
   bool m_fxPlaying = true;
   float m_fxSpeed = 1.0f;
   std::uint32_t m_fxTimeMs = 0;
+  float m_exposureStops = 0.0f;
+  bool m_wantDepth = true;
   bool m_renderDirty = true;
 
   LitBackendStatus m_status{};

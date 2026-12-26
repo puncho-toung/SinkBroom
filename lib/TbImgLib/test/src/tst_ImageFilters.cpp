@@ -615,4 +615,185 @@ TEST_CASE("ImageFilters.blurAndUnsharpMask")
   }
 }
 
+TEST_CASE("ImageFilters.resizeImageArea")
+{
+  SECTION("4x4 high-frequency checkerboard downscaled to 1x1 averages cleanly in linear and sRGB")
+  {
+    auto checker = Image{};
+    checker.width = 4u;
+    checker.height = 4u;
+    checker.alphaDomain = ImageAlphaDomain::Graduated;
+    checker.pixels.resize(4u * 4u * 4u);
+    for (size_t y = 0; y < 4u; ++y)
+    {
+      for (size_t x = 0; x < 4u; ++x)
+      {
+        const unsigned char v = ((x + y) % 2u == 0u) ? 0u : 255u;
+        const size_t o = (y * 4u + x) * 4u;
+        checker.pixels[o + 0] = v;
+        checker.pixels[o + 1] = v;
+        checker.pixels[o + 2] = v;
+        checker.pixels[o + 3] = v;
+      }
+    }
+
+    const auto lin = resizeImageArea(checker, 1u, 1u, /*isNormalMap=*/false, /*isSrgb=*/false);
+    REQUIRE(lin.width == 1u);
+    REQUIRE(lin.height == 1u);
+    REQUIRE(lin.pixels.size() == 4u);
+    CHECK(lin.alphaDomain == ImageAlphaDomain::Graduated);
+    CHECK(std::abs(static_cast<int>(lin.pixels[0]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(lin.pixels[1]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(lin.pixels[2]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(lin.pixels[3]) - 128) <= 1);
+
+    const auto srgb = resizeImageArea(checker, 1u, 1u, /*isNormalMap=*/false, /*isSrgb=*/true);
+    REQUIRE(srgb.width == 1u);
+    REQUIRE(srgb.height == 1u);
+    REQUIRE(srgb.pixels.size() == 4u);
+    CHECK(srgb.alphaDomain == ImageAlphaDomain::Graduated);
+    // 50% linear light encodes to ~188 in IEC 61966-2-1 sRGB; alpha remains linear (~128)
+    CHECK(std::abs(static_cast<int>(srgb.pixels[0]) - 188) <= 1);
+    CHECK(std::abs(static_cast<int>(srgb.pixels[1]) - 188) <= 1);
+    CHECK(std::abs(static_cast<int>(srgb.pixels[2]) - 188) <= 1);
+    CHECK(std::abs(static_cast<int>(srgb.pixels[3]) - 128) <= 1);
+  }
+
+  SECTION("normal map downscaling and upscaling preserve unit-length tangent normals")
+  {
+    auto norm = Image{};
+    norm.width = 8u;
+    norm.height = 8u;
+    norm.alphaDomain = ImageAlphaDomain::Opaque;
+    norm.pixels.resize(8u * 8u * 4u);
+    for (size_t y = 0; y < 8u; ++y)
+    {
+      for (size_t x = 0; x < 8u; ++x)
+      {
+        const size_t o = (y * 8u + x) * 4u;
+        // Alternate tilted +X and tilted +Y normals so raw linear average has |N| < 1
+        if ((x + y) % 2u == 0u)
+        {
+          norm.pixels[o + 0] = 230u;
+          norm.pixels[o + 1] = 128u;
+          norm.pixels[o + 2] = 204u;
+        }
+        else
+        {
+          norm.pixels[o + 0] = 128u;
+          norm.pixels[o + 1] = 230u;
+          norm.pixels[o + 2] = 204u;
+        }
+        norm.pixels[o + 3] = 255u;
+      }
+    }
+
+    const auto down = resizeImageArea(norm, 3u, 3u, /*isNormalMap=*/true, /*isSrgb=*/false);
+    REQUIRE(down.width == 3u);
+    REQUIRE(down.height == 3u);
+    CHECK(down.alphaDomain == ImageAlphaDomain::Opaque);
+    for (size_t i = 0; i < 9u; ++i)
+    {
+      const size_t o = i * 4u;
+      const float nx = static_cast<float>(down.pixels[o + 0]) / 255.0f * 2.0f - 1.0f;
+      const float ny = static_cast<float>(down.pixels[o + 1]) / 255.0f * 2.0f - 1.0f;
+      const float nz = static_cast<float>(down.pixels[o + 2]) / 255.0f * 2.0f - 1.0f;
+      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      CHECK(len == Catch::Approx(1.0f).margin(0.02f));
+      CHECK(nz > 0.0f);
+    }
+
+    // Degenerate cancelling normals sum to (0, 0, 0) and fall back to neutral (128, 128, 255)
+    auto cancel = Image{};
+    cancel.width = 2u;
+    cancel.height = 1u;
+    cancel.alphaDomain = ImageAlphaDomain::Opaque;
+    cancel.pixels = {
+      0u, 127u, 127u, 255u,
+      255u, 128u, 128u, 255u,
+    };
+    const auto neutral = resizeImageArea(cancel, 1u, 1u, /*isNormalMap=*/true, /*isSrgb=*/false);
+    REQUIRE(neutral.pixels.size() == 4u);
+    CHECK(std::abs(static_cast<int>(neutral.pixels[0]) - 128) <= 1);
+    CHECK(std::abs(static_cast<int>(neutral.pixels[1]) - 128) <= 1);
+    CHECK(neutral.pixels[2] == 255u);
+
+    // Upscaling path also renormalizes normals
+    const auto up = resizeImageArea(norm, 12u, 12u, /*isNormalMap=*/true, /*isSrgb=*/false);
+    REQUIRE(up.width == 12u);
+    REQUIRE(up.height == 12u);
+    for (size_t i = 0; i < 12u * 12u; ++i)
+    {
+      const size_t o = i * 4u;
+      const float nx = static_cast<float>(up.pixels[o + 0]) / 255.0f * 2.0f - 1.0f;
+      const float ny = static_cast<float>(up.pixels[o + 1]) / 255.0f * 2.0f - 1.0f;
+      const float nz = static_cast<float>(up.pixels[o + 2]) / 255.0f * 2.0f - 1.0f;
+      const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+      CHECK(len == Catch::Approx(1.0f).margin(0.02f));
+    }
+  }
+
+  SECTION("non-power-of-two, mixed-axis scale, identity, and invalid inputs")
+  {
+    const auto solid = makeSolidImage(15u, 9u, 73u, 149u, 211u, 190u);
+    const auto npot = resizeImageArea(solid, 5u, 4u, /*isNormalMap=*/false, /*isSrgb=*/false);
+    REQUIRE(npot.width == 5u);
+    REQUIRE(npot.height == 4u);
+    CHECK(npot.alphaDomain == solid.alphaDomain);
+    for (size_t i = 0; i < 5u * 4u; ++i)
+    {
+      const size_t o = i * 4u;
+      CHECK(npot.pixels[o + 0] == 73u);
+      CHECK(npot.pixels[o + 1] == 149u);
+      CHECK(npot.pixels[o + 2] == 211u);
+      CHECK(npot.pixels[o + 3] == 190u);
+    }
+
+    // Single-axis downscale + other-axis upscale (both orientations)
+    const auto wideToTall = resizeImageArea(makeSolidImage(12u, 4u, 40u, 120u, 200u, 255u), 3u, 8u);
+    REQUIRE(wideToTall.width == 3u);
+    REQUIRE(wideToTall.height == 8u);
+    CHECK(wideToTall.pixels[0] == 40u);
+    CHECK(wideToTall.pixels[1] == 120u);
+    CHECK(wideToTall.pixels[2] == 200u);
+
+    const auto tallToWide = resizeImageArea(makeSolidImage(4u, 12u, 55u, 135u, 215u, 255u), 8u, 3u);
+    REQUIRE(tallToWide.width == 8u);
+    REQUIRE(tallToWide.height == 3u);
+    CHECK(tallToWide.pixels[0] == 55u);
+    CHECK(tallToWide.pixels[1] == 135u);
+    CHECK(tallToWide.pixels[2] == 215u);
+
+    // Identity size returns exact copy
+    const auto same = resizeImageArea(solid, 15u, 9u);
+    CHECK(same == solid);
+
+    // Zero / invalid inputs return empty Image
+    CHECK(resizeImageArea(solid, 0u, 4u).pixels.empty());
+    CHECK(resizeImageArea(solid, 4u, 0u).pixels.empty());
+    CHECK(resizeImageArea(Image{}, 4u, 4u).pixels.empty());
+  }
+
+  SECTION("sRGB upscaling interpolates in linear light rather than encoded sRGB")
+  {
+    // 2x1 black-to-white edge upscaled to 4x1:
+    // Encoded bilinear midpoint (0.25/0.75 taps -> 64 and 191);
+    // Linear-light sRGB midpoint lifts shadow tap (0.25 linear -> ~137 sRGB) and
+    // highlight tap (0.75 linear -> ~224 sRGB).
+    auto edge = Image{};
+    edge.width = 2u;
+    edge.height = 1u;
+    edge.alphaDomain = ImageAlphaDomain::Opaque;
+    edge.pixels = {0u, 0u, 0u, 255u, 255u, 255u, 255u, 255u};
+
+    const auto upLinear = resizeImageArea(edge, 4u, 1u, /*isNormalMap=*/false, /*isSrgb=*/false);
+    const auto upSrgb = resizeImageArea(edge, 4u, 1u, /*isNormalMap=*/false, /*isSrgb=*/true);
+    REQUIRE(upLinear.width == 4u);
+    REQUIRE(upSrgb.width == 4u);
+    // Interior pixels x=1 and x=2 are strictly brighter in linear-light sRGB upscaling
+    CHECK(upSrgb.pixels[1 * 4 + 0] > upLinear.pixels[1 * 4 + 0] + 40);
+    CHECK(upSrgb.pixels[2 * 4 + 0] > upLinear.pixels[2 * 4 + 0] + 20);
+  }
+}
+
 } // namespace tb::img

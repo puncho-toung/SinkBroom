@@ -43,6 +43,7 @@
 #include <QTabWidget>
 #include <QTimer>
 #include <QUndoStack>
+#include <QWheelEvent>
 #include <QWidget>
 
 #include "SidebarTestUtils.h"
@@ -93,9 +94,11 @@
 #include "ui/TextureDocWindow.h"
 
 #include <chrono>
+#include <cmath>
 #include <filesystem>
 #include <fstream>
 #include <thread>
+#include <tuple>
 
 #include <catch2/catch_approx.hpp>
 
@@ -1629,7 +1632,9 @@ TEST_CASE("TextureDoc.perfOptimizationRegressions")
     }
     for (auto* btn : ma->findChildren<QPushButton*>())
     {
-      if (btn->isCheckable() && btn->text().contains("Normal"))
+      const auto* eliding = qobject_cast<ElidingPushButton*>(btn);
+      const QString label = eliding ? eliding->fullText() : btn->text();
+      if (btn->isCheckable() && label.contains("Normal"))
       {
         normalSelectBtn = btn;
         break;
@@ -1748,6 +1753,479 @@ TEST_CASE("TextureDoc.perfOptimizationRegressions")
 
     auto ec = std::error_code{};
     std::filesystem::remove_all(tempDir, ec);
+  }
+}
+
+TEST_CASE("MaterialAssemblerPreview.polishAndAntiAliasing")
+{
+  auto makeImg = [](const size_t w, const size_t h, auto fn) {
+    auto im = img::Image{
+      w, h, std::vector<unsigned char>(w * h * 4u, 255u), img::ImageAlphaDomain::Opaque};
+    for (size_t y = 0; y < h; ++y)
+    {
+      for (size_t x = 0; x < w; ++x)
+      {
+        const auto [r, g, b] = fn(x, y);
+        const size_t o = (y * w + x) * 4u;
+        im.pixels[o + 0] = r;
+        im.pixels[o + 1] = g;
+        im.pixels[o + 2] = b;
+        im.pixels[o + 3] = 255u;
+      }
+    }
+    return im;
+  };
+
+  auto findCanvasRect = [](const MaterialAssemblerPreviewWidget& preview) -> QRect {
+    QRect best;
+    int bestArea = 0;
+    for (const auto* child :
+         preview.findChildren<QWidget*>(QString{}, Qt::FindDirectChildrenOnly))
+    {
+      if (!child->isVisibleTo(&preview))
+      {
+        continue;
+      }
+      const QRect g = child->geometry();
+      const int area = g.width() * g.height();
+      if (area > bestArea)
+      {
+        bestArea = area;
+        best = g;
+      }
+    }
+    return best.isValid() ? best : preview.rect();
+  };
+
+  auto toImageRect = [](const MaterialAssemblerPreviewWidget& preview, const QImage& grab, const QRect& logicalRect) -> QRect {
+    const double sx = static_cast<double>(grab.width()) / std::max(1, preview.width());
+    const double sy = static_cast<double>(grab.height()) / std::max(1, preview.height());
+    return QRect{
+      static_cast<int>(std::lround(logicalRect.left() * sx)),
+      static_cast<int>(std::lround(logicalRect.top() * sy)),
+      static_cast<int>(std::lround(logicalRect.width() * sx)),
+      static_cast<int>(std::lround(logicalRect.height() * sy))}
+      .intersected(grab.rect());
+  };
+
+  SECTION("all 4 preview shapes render non-empty frames with consistent vertical normal-map relief")
+  {
+    auto preview = MaterialAssemblerPreviewWidget{std::filesystem::path{}};
+    preview.setAutoStartBridge(false);
+    preview.resize(400, 520);
+    preview.show();
+    QApplication::processEvents();
+
+    auto spec = mdl::MaterialAssemblerSpec{};
+    spec.name = "all_shapes_norm";
+    auto images = mdl::MaterialAssemblerImages{};
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(64, 64, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{180, 180, 180};
+      }));
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::Normal,
+      makeImg(64, 64, [](size_t, size_t y) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{
+          128, y < 32 ? 32 : 224, 220};
+      }));
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::Roughness,
+      makeImg(64, 64, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{220, 220, 220};
+      }));
+
+    for (const auto shape : {
+           MaterialPreviewShape::Sphere,
+           MaterialPreviewShape::RoundedCube,
+           MaterialPreviewShape::Cylinder,
+           MaterialPreviewShape::FlatQuad})
+    {
+      preview.setShape(shape);
+      CHECK(preview.shape() == shape);
+      preview.updateMaterial(spec, images);
+
+      const QImage grab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+      REQUIRE_FALSE(grab.isNull());
+      const QSize frameSize = preview.lastRenderedFrameSize();
+      CHECK(frameSize.width() > 0);
+      CHECK(frameSize.height() > 0);
+
+      const QRect imgCanvas = toImageRect(preview, grab, findCanvasRect(preview));
+      const int cx = imgCanvas.center().x();
+      const int cy = imgCanvas.center().y();
+      // At the default +18 deg camera pitch, the front equator (z = 0, v = 0.5) of
+      // volumetric shapes (Sphere/RoundedCube/Cylinder) projects below cy (~cy + h/8).
+      // Sample cleanly above (v < 0.5) and below (v > 0.5) the equator on all 4 shapes.
+      const int topOffset = std::max(14, imgCanvas.height() / 10);
+      const int botOffset = std::max(36, imgCanvas.height() / 5);
+      auto avgLuma = [&](const int yCenter) {
+        double sum = 0.0;
+        int cnt = 0;
+        for (int dy = -6; dy <= 6; ++dy)
+        {
+          for (int dx = -6; dx <= 6; ++dx)
+          {
+            const QColor c = grab.pixelColor(cx + dx, yCenter + dy);
+            sum += 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF();
+            ++cnt;
+          }
+        }
+        return sum / static_cast<double>(cnt);
+      };
+      const double diff = avgLuma(cy - topOffset) - avgLuma(cy + botOffset);
+      CHECK(diff > 0.01);
+    }
+
+    // FlatQuad twoSided back face (orbit ~180 deg behind quad) must preserve vertical normal relief
+    spec.keywords.twoSided = true;
+    preview.setShape(MaterialPreviewShape::FlatQuad);
+    preview.updateMaterial(spec, images);
+    const QRect logicalCanvas = findCanvasRect(preview);
+    const QPointF startPt{
+      static_cast<qreal>(logicalCanvas.left()) + 20.0,
+      static_cast<qreal>(logicalCanvas.center().y())};
+    const QPointF endPt{startPt.x() + 260.0, startPt.y()};
+    QMouseEvent pressEv{
+      QEvent::MouseButtonPress, startPt, startPt, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+    QMouseEvent moveEv{
+      QEvent::MouseMove, endPt, endPt, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+    QMouseEvent relEv{
+      QEvent::MouseButtonRelease, endPt, endPt, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+    QApplication::sendEvent(&preview, &pressEv);
+    QApplication::sendEvent(&preview, &moveEv);
+    QApplication::sendEvent(&preview, &relEv);
+
+    const QImage backGrab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+    const QRect backCanvas = toImageRect(preview, backGrab, findCanvasRect(preview));
+    const int bcx = backCanvas.center().x();
+    const int bcy = backCanvas.center().y();
+    const int boff = std::max(14, backCanvas.height() / 8);
+    auto avgBackLuma = [&](const int yCenter) {
+      double sum = 0.0;
+      int cnt = 0;
+      for (int dy = -6; dy <= 6; ++dy)
+      {
+        for (int dx = -6; dx <= 6; ++dx)
+        {
+          const QColor c = backGrab.pixelColor(bcx + dx, yCenter + dy);
+          sum += 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF();
+          ++cnt;
+        }
+      }
+      return sum / static_cast<double>(cnt);
+    };
+    CHECK((avgBackLuma(bcy - boff) - avgBackLuma(bcy + boff)) > 0.01);
+  }
+
+  SECTION("settled Software PBR preview is anti-aliased and renders non-square beyond 512px cap")
+  {
+    auto preview = MaterialAssemblerPreviewWidget{std::filesystem::path{}};
+    preview.setAutoStartBridge(false);
+    preview.resize(720, 560);
+    preview.show();
+    QApplication::processEvents();
+
+    auto spec = mdl::MaterialAssemblerSpec{};
+    spec.name = "aa_sphere";
+    auto images = mdl::MaterialAssemblerImages{};
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(32, 32, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{255, 255, 255};
+      }));
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::Emissive,
+      makeImg(32, 32, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{240, 240, 240};
+      }));
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::Roughness,
+      makeImg(32, 32, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{220, 220, 220};
+      }));
+
+    preview.setShape(MaterialPreviewShape::Sphere);
+    preview.setInteractiveDrag(false);
+    preview.updateMaterial(spec, images);
+    QApplication::processEvents();
+
+    CHECK(preview.isSoftwareAntialiased());
+    const QSize frameSize = preview.lastRenderedFrameSize();
+    CHECK(frameSize.width() > 512);
+    CHECK(frameSize.width() != frameSize.height());
+
+    const QImage grab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+    const QRect imgCanvas = toImageRect(preview, grab, findCanvasRect(preview));
+    REQUIRE(imgCanvas.width() > 100);
+    REQUIRE(imgCanvas.height() > 100);
+
+    auto pixelLuma = [&](const int x, const int y) -> double {
+      const QColor c = grab.pixelColor(x, y);
+      return 0.299 * c.red() + 0.587 * c.green() + 0.114 * c.blue();
+    };
+
+    const double bgLuma = pixelLuma(imgCanvas.left() + 4, imgCanvas.top() + 4);
+    const double fgLuma = pixelLuma(imgCanvas.center().x(), imgCanvas.center().y());
+    REQUIRE(fgLuma > bgLuma + 80.0);
+
+    // Scan silhouette crossings across a central band and verify smooth intermediate AA pixels
+    int intermediateEdgePixels = 0;
+    const int yLo = std::max(imgCanvas.top() + 2, imgCanvas.center().y() - 24);
+    const int yHi = std::min(imgCanvas.bottom() - 2, imgCanvas.center().y() + 24);
+    for (int y = yLo; y <= yHi; ++y)
+    {
+      for (int x = imgCanvas.left() + 2; x <= imgCanvas.right() - 2; ++x)
+      {
+        const double l = pixelLuma(x, y);
+        if (l > bgLuma + 15.0 && l < fgLuma - 15.0)
+        {
+          const double lLeft = pixelLuma(x - 1, y);
+          const double lRight = pixelLuma(x + 1, y);
+          if (lLeft <= bgLuma + 15.0 || lRight <= bgLuma + 15.0)
+          {
+            ++intermediateEdgePixels;
+          }
+        }
+      }
+    }
+    CHECK(intermediateEdgePixels >= 8);
+
+    preview.hide();
+  }
+
+  SECTION("UV tiling scales and lighting presets update rendered output cleanly")
+  {
+    auto preview = MaterialAssemblerPreviewWidget{std::filesystem::path{}};
+    preview.setAutoStartBridge(false);
+    preview.resize(380, 480);
+
+    auto spec = mdl::MaterialAssemblerSpec{};
+    spec.name = "uv_and_presets";
+    auto images = mdl::MaterialAssemblerImages{};
+    // High-contrast vertical stripes so 1x, 2x, 4x tiling produce clearly distinct images
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(64, 64, [](size_t x, size_t) {
+        const unsigned char v = (x < 32) ? 235u : 25u;
+        return std::tuple<unsigned char, unsigned char, unsigned char>{v, v, v};
+      }));
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::Roughness,
+      makeImg(64, 64, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{200, 200, 200};
+      }));
+
+    preview.setShape(MaterialPreviewShape::FlatQuad);
+    preview.setUvScale(1.0f);
+    CHECK(preview.uvScale() == Catch::Approx(1.0f));
+    preview.updateMaterial(spec, images);
+    const QImage uv1 = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+
+    preview.setUvScale(2.0f);
+    CHECK(preview.uvScale() == Catch::Approx(2.0f));
+    const QImage uv2 = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+
+    preview.setUvScale(4.0f);
+    CHECK(preview.uvScale() == Catch::Approx(4.0f));
+    const QImage uv4 = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+
+    CHECK(uv1 != uv2);
+    CHECK(uv2 != uv4);
+
+    // Uniform mid-grey diffuse sphere to compare lighting presets
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(32, 32, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{190, 190, 190};
+      }));
+    preview.setShape(MaterialPreviewShape::Sphere);
+    preview.setUvScale(1.0f);
+    preview.updateMaterial(spec, images);
+
+    auto measureCenterLuma = [&](const MaterialPreviewLightingPreset preset) {
+      preview.setLightingPreset(preset);
+      CHECK(preview.lightingPreset() == preset);
+      const QImage grab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+      REQUIRE_FALSE(grab.isNull());
+      const QRect imgCanvas = toImageRect(preview, grab, findCanvasRect(preview));
+      const int cx = imgCanvas.center().x();
+      const int cy = imgCanvas.center().y();
+      double sum = 0.0;
+      int cnt = 0;
+      for (int dy = -12; dy <= 12; ++dy)
+      {
+        for (int dx = -12; dx <= 12; ++dx)
+        {
+          const QColor c = grab.pixelColor(cx + dx, cy + dy);
+          sum += 0.299 * c.redF() + 0.587 * c.greenF() + 0.114 * c.blueF();
+          ++cnt;
+        }
+      }
+      return sum / static_cast<double>(cnt);
+    };
+
+    const double threePointLuma = measureCenterLuma(MaterialPreviewLightingPreset::ThreePoint);
+    const double sunlightLuma = measureCenterLuma(MaterialPreviewLightingPreset::Sunlight);
+    const double softboxLuma = measureCenterLuma(MaterialPreviewLightingPreset::Softbox);
+    const double darkEmissiveLuma = measureCenterLuma(MaterialPreviewLightingPreset::DarkEmissive);
+
+    CHECK(sunlightLuma > 0.0);
+    CHECK(softboxLuma > 0.0);
+    CHECK(darkEmissiveLuma < threePointLuma - 0.02);
+  }
+
+  SECTION("input bounds ignore toolbar drags, RMB adjusts light angle/elevation, resetCamera restores view")
+  {
+    auto preview = MaterialAssemblerPreviewWidget{std::filesystem::path{}};
+    preview.setAutoStartBridge(false);
+    preview.resize(420, 520);
+    preview.show();
+    QApplication::processEvents();
+
+    auto spec = mdl::MaterialAssemblerSpec{};
+    spec.name = "input_bounds";
+    auto images = mdl::MaterialAssemblerImages{};
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(64, 64, [](size_t x, size_t) {
+        return (x < 32)
+                 ? std::tuple<unsigned char, unsigned char, unsigned char>{220, 40, 40}
+                 : std::tuple<unsigned char, unsigned char, unsigned char>{40, 60, 220};
+      }));
+    preview.setShape(MaterialPreviewShape::RoundedCube);
+    preview.updateMaterial(spec, images);
+    const QImage initialGrab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+
+    const float initAngle = preview.lightAngleDegrees();
+    const float initElev = preview.lightElevationDegrees();
+
+    // LMB, RMB, and wheel events on top toolbar (y = 8, outside canvas) must NOT alter light or camera
+    const QPointF toolbarStart{100.0, 8.0};
+    const QPointF toolbarEnd{180.0, 8.0};
+    {
+      QMouseEvent p{QEvent::MouseButtonPress, toolbarStart, toolbarStart, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+      QMouseEvent m{QEvent::MouseMove, toolbarEnd, toolbarEnd, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+      QMouseEvent r{QEvent::MouseButtonRelease, toolbarEnd, toolbarEnd, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+      QApplication::sendEvent(&preview, &p);
+      QApplication::sendEvent(&preview, &m);
+      QApplication::sendEvent(&preview, &r);
+    }
+    {
+      QMouseEvent p{QEvent::MouseButtonPress, toolbarStart, toolbarStart, Qt::RightButton, Qt::RightButton, Qt::NoModifier};
+      QMouseEvent m{QEvent::MouseMove, QPointF{180.0, 48.0}, QPointF{180.0, 48.0}, Qt::NoButton, Qt::RightButton, Qt::NoModifier};
+      QMouseEvent r{QEvent::MouseButtonRelease, QPointF{180.0, 48.0}, QPointF{180.0, 48.0}, Qt::RightButton, Qt::NoButton, Qt::NoModifier};
+      QApplication::sendEvent(&preview, &p);
+      QApplication::sendEvent(&preview, &m);
+      QApplication::sendEvent(&preview, &r);
+    }
+    {
+      QWheelEvent w{
+        toolbarStart, toolbarStart, QPoint{}, QPoint{0, 120}, Qt::NoButton, Qt::NoModifier, Qt::ScrollUpdate, false};
+      QApplication::sendEvent(&preview, &w);
+    }
+    CHECK(preview.lightAngleDegrees() == Catch::Approx(initAngle));
+    CHECK(preview.lightElevationDegrees() == Catch::Approx(initElev));
+
+    const QRect canvasRect = findCanvasRect(preview);
+    const QPointF canvasCenter = QPointF{canvasRect.center()};
+
+    // LMB orbit inside canvas changes view, and resetCamera() restores default view cleanly
+    {
+      const QPointF orbitEnd = canvasCenter + QPointF{80.0, 40.0};
+      QMouseEvent p{QEvent::MouseButtonPress, canvasCenter, canvasCenter, Qt::LeftButton, Qt::LeftButton, Qt::NoModifier};
+      QMouseEvent m{QEvent::MouseMove, orbitEnd, orbitEnd, Qt::NoButton, Qt::LeftButton, Qt::NoModifier};
+      QMouseEvent r{QEvent::MouseButtonRelease, orbitEnd, orbitEnd, Qt::LeftButton, Qt::NoButton, Qt::NoModifier};
+      QApplication::sendEvent(&preview, &p);
+      QApplication::sendEvent(&preview, &m);
+      QApplication::sendEvent(&preview, &r);
+    }
+    const QImage orbitedGrab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+    CHECK(orbitedGrab != initialGrab);
+
+    preview.resetCamera();
+    const QImage resetGrab = preview.grab().toImage().convertToFormat(QImage::Format_RGBA8888);
+    CHECK(resetGrab == initialGrab);
+
+    // RMB drag inside canvas updates both lightAngleDegrees() and lightElevationDegrees()
+    {
+      const QPointF rmbEnd = canvasCenter + QPointF{60.0, -40.0};
+      QMouseEvent p{QEvent::MouseButtonPress, canvasCenter, canvasCenter, Qt::RightButton, Qt::RightButton, Qt::NoModifier};
+      QMouseEvent m{QEvent::MouseMove, rmbEnd, rmbEnd, Qt::NoButton, Qt::RightButton, Qt::NoModifier};
+      QMouseEvent r{QEvent::MouseButtonRelease, rmbEnd, rmbEnd, Qt::RightButton, Qt::NoButton, Qt::NoModifier};
+      QApplication::sendEvent(&preview, &p);
+      QApplication::sendEvent(&preview, &m);
+      QApplication::sendEvent(&preview, &r);
+    }
+    CHECK(std::abs(preview.lightAngleDegrees() - initAngle) > 1.0f);
+    CHECK(std::abs(preview.lightElevationDegrees() - initElev) > 1.0f);
+
+    preview.hide();
+  }
+
+  SECTION("editing MaterialAssembler_AdvancedText updates generated .mtr preview and schedules preview update")
+  {
+    auto fixture = SidebarContextFixture{};
+    const auto context = fixture.context();
+
+    auto ma = MaterialAssemblerWidget{context.appController, context.document};
+    auto* nameEdit = ma.findChild<QLineEdit*>("MaterialAssembler_NameEdit");
+    auto* advText = ma.findChild<QPlainTextEdit*>("MaterialAssembler_AdvancedText");
+    auto* mtrPreview = ma.findChild<QPlainTextEdit*>("MaterialAssembler_MtrPreview");
+    REQUIRE(nameEdit != nullptr);
+    REQUIRE(advText != nullptr);
+    REQUIRE(mtrPreview != nullptr);
+
+    nameEdit->setText("adv_stage_test");
+    ma.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(16, 16, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{150, 150, 150};
+      }));
+
+    advText->setPlainText("qer_nocarve\n");
+    CHECK(ma.spec().keywords.advancedRawText.find("qer_nocarve") != std::string::npos);
+
+    // Wait for the 50ms debounced preview update (triggered by bindKw(true)) to fire
+    QEventLoop loop;
+    QTimer::singleShot(120, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    CHECK(ma.generatedMtrText().find("qer_nocarve") != std::string::npos);
+    CHECK(mtrPreview->toPlainText().contains("qer_nocarve"));
+    REQUIRE(ma.previewWidget() != nullptr);
+    CHECK(ma.previewWidget()->lastRenderedFrameSize().width() > 0);
+    CHECK(ma.previewWidget()->lastRenderedFrameSize().height() > 0);
+  }
+
+  SECTION("rapid construct, update, setBridgeContext, and destroy with missing game path is crash-free")
+  {
+    const auto missingPath =
+      std::filesystem::temp_directory_path() / "tb_nonexistent_sink_bridge_game_dir_99999";
+
+    auto spec = mdl::MaterialAssemblerSpec{};
+    spec.name = "rapid_lifecycle";
+    auto images = mdl::MaterialAssemblerImages{};
+    images.setSlotImage(
+      mdl::MaterialComponentSlot::BaseColor,
+      makeImg(16, 16, [](size_t, size_t) {
+        return std::tuple<unsigned char, unsigned char, unsigned char>{120, 160, 200};
+      }));
+
+    for (int i = 0; i < 5; ++i)
+    {
+      auto preview = MaterialAssemblerPreviewWidget{missingPath};
+      auto ctx = MaterialPreviewBridgeContext{};
+      ctx.gamePath = missingPath;
+      ctx.fsGame = "base";
+      ctx.engineCandidates = {missingPath / "RBDoom3BFG.exe"};
+      preview.setBridgeContext(std::move(ctx));
+      preview.resize(360, 360);
+      preview.updateMaterial(spec, images);
+      CHECK_FALSE(preview.isUsingSinkBridge());
+    }
+    QApplication::processEvents();
   }
 }
 

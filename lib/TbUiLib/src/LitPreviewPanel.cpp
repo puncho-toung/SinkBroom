@@ -43,6 +43,7 @@
 
 #include "LitSessionGuard.h"
 #include "LitViewportRegistry.h"
+#include "SinkBridgeDiscovery.h"
 #include "base/Logger.h"
 #include "base/Notifier.h"
 #include "base/PreferenceManager.h"
@@ -429,38 +430,7 @@ bool LitPreviewPanel::hasActiveSession() const
 
 std::vector<std::filesystem::path> LitPreviewPanel::perGameEngineCandidates() const
 {
-  std::vector<std::filesystem::path> candidates;
-  const auto& gameInfo = m_document.map().gameInfo();
-  const auto gamePath = m_document.map().gamePath();
-
-  // Prefer configured engine profiles residing inside the current game folder first,
-  // then any other configured engine profile for this game.
-  for (const auto& profile : gameInfo.gameEngineConfig.profiles)
-  {
-    if (!profile.path.empty() && profile.path.parent_path() == gamePath)
-    {
-      candidates.push_back(profile.path);
-    }
-  }
-  for (const auto& profile : gameInfo.gameEngineConfig.profiles)
-  {
-    if (!profile.path.empty() && profile.path.parent_path() != gamePath)
-    {
-      candidates.push_back(profile.path);
-    }
-  }
-  for (const auto& tool : gameInfo.gameConfig.compilationTools)
-  {
-    if (kdl::ci::str_is_equal(tool.name, "rbdoom3bfg"))
-    {
-      const auto toolPath = pref(tool.pathPreference);
-      if (!toolPath.empty())
-      {
-        candidates.push_back(toolPath);
-      }
-    }
-  }
-  return candidates;
+  return collectSinkBridgeEngineCandidates(m_document.map());
 }
 
 void LitPreviewPanel::start()

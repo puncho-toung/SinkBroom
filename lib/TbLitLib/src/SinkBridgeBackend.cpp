@@ -51,6 +51,7 @@ constexpr double kWorldChunkSize = 512.0;
 constexpr srb_handle_t kHandleWorldChunkBase = 0x1000000000000000ull;
 constexpr srb_handle_t kHandleEntityMeshBase = 0x2000000000000000ull;
 constexpr srb_handle_t kHandleObjectBase = 0x3000000000000000ull;
+constexpr srb_handle_t kHandleCustomMeshBase = 0x4000000000000000ull;
 
 std::string toLowerAscii(const std::string_view s)
 {
@@ -507,6 +508,7 @@ public:
     m_activeEntityMeshes.clear();
     m_activeObjects.clear();
     m_activeFxHandles.clear();
+    m_customMeshHandles.clear();
     m_worldspawnId = NoPreviewId;
     m_nextChunkId = 1;
     m_currentVfsMapName = sceneName.empty() ? std::string{"sinkbroom_live"} : sceneName;
@@ -524,6 +526,129 @@ public:
     }
     // Handle 0 restarts all active FX instances, FX volumes, and particle entities in Sink.
     srb_fx_trigger(ctx, 0u, timeMs);
+  }
+
+  void upsertCustomMesh(
+    srb_context_t* ctx,
+    const std::uint64_t customHandle,
+    const std::vector<LitCustomSurface>& surfaces,
+    const vm::vec3f& origin,
+    const std::array<float, 9>& axis3x3)
+  {
+    if (!ctx)
+    {
+      return;
+    }
+    const srb_handle_t wireHandle =
+      kHandleCustomMeshBase | (customHandle & 0x0FFFFFFFFFFFFFFFull);
+
+    std::vector<std::string> matNames;
+    std::vector<std::vector<srb_vertex_t>> vertStorage;
+    std::vector<const std::vector<std::uint32_t>*> indexStorage;
+    std::vector<std::uint32_t> flagsStorage;
+    matNames.reserve(surfaces.size());
+    vertStorage.reserve(surfaces.size());
+    indexStorage.reserve(surfaces.size());
+    flagsStorage.reserve(surfaces.size());
+
+    for (const auto& surf : surfaces)
+    {
+      if (surf.vertices.empty() || surf.indices.size() < 3u)
+      {
+        continue;
+      }
+
+      matNames.push_back(normalizeBridgeMaterialName(surf.materialName));
+
+      std::vector<srb_vertex_t> verts;
+      verts.reserve(surf.vertices.size());
+      for (const auto& sv : surf.vertices)
+      {
+        srb_vertex_t dv{};
+        dv.pos[0] = sv.pos.x();
+        dv.pos[1] = sv.pos.y();
+        dv.pos[2] = sv.pos.z();
+        dv.uv[0] = sv.uv.x();
+        dv.uv[1] = sv.uv.y();
+        dv.normal[0] = sv.normal.x();
+        dv.normal[1] = sv.normal.y();
+        dv.normal[2] = sv.normal.z();
+        dv.tangent[0] = sv.tangent.x();
+        dv.tangent[1] = sv.tangent.y();
+        dv.tangent[2] = sv.tangent.z();
+        dv.tangent[3] = sv.tangent.w();
+        dv.color[0] = sv.color[0];
+        dv.color[1] = sv.color[1];
+        dv.color[2] = sv.color[2];
+        dv.color[3] = sv.color[3];
+        verts.push_back(dv);
+      }
+      vertStorage.push_back(std::move(verts));
+      indexStorage.push_back(&surf.indices);
+
+      std::uint32_t vflags = 0u;
+      if (surf.hasNormal)
+      {
+        vflags |= SRB_VFLAG_HAS_NORMAL;
+      }
+      if (surf.hasTangent)
+      {
+        vflags |= SRB_VFLAG_HAS_TANGENT;
+      }
+      if (surf.hasColor)
+      {
+        vflags |= SRB_VFLAG_HAS_COLOR;
+      }
+      if (surf.texelUv)
+      {
+        vflags |= SRB_VFLAG_TEXEL_UV;
+      }
+      flagsStorage.push_back(vflags);
+    }
+
+    if (matNames.empty())
+    {
+      if (m_customMeshHandles.erase(wireHandle) > 0)
+      {
+        srb_mesh_destroy(ctx, wireHandle);
+      }
+      return;
+    }
+
+    std::vector<srb_surface_desc_t> srbSurfs;
+    srbSurfs.reserve(matNames.size());
+    for (std::size_t i = 0; i < matNames.size(); ++i)
+    {
+      srb_surface_desc_t sd{};
+      sd.material_name = matNames[i].c_str();
+      sd.verts = vertStorage[i].data();
+      sd.num_verts = static_cast<std::uint32_t>(vertStorage[i].size());
+      sd.indices = indexStorage[i]->data();
+      sd.num_indices = static_cast<std::uint32_t>(indexStorage[i]->size());
+      sd.vertex_flags = flagsStorage[i];
+      srbSurfs.push_back(sd);
+    }
+
+    const float org[3] = {origin.x(), origin.y(), origin.z()};
+    srb_mesh_upsert(
+      ctx,
+      wireHandle,
+      srbSurfs.data(),
+      static_cast<std::uint32_t>(srbSurfs.size()),
+      org,
+      axis3x3.data(),
+      0u);
+    m_customMeshHandles.insert(wireHandle);
+  }
+
+  void destroyCustomMesh(srb_context_t* ctx, const std::uint64_t customHandle)
+  {
+    const srb_handle_t wireHandle =
+      kHandleCustomMeshBase | (customHandle & 0x0FFFFFFFFFFFFFFFull);
+    if (m_customMeshHandles.erase(wireHandle) > 0 && ctx)
+    {
+      srb_mesh_destroy(ctx, wireHandle);
+    }
   }
 
   bool ingestSnapshot(srb_context_t* ctx, const Snapshot& snap)
@@ -1306,6 +1431,7 @@ private:
   std::unordered_set<srb_handle_t> m_activeEntityMeshes;
   std::unordered_set<srb_handle_t> m_activeObjects;
   std::unordered_set<srb_handle_t> m_activeFxHandles;
+  std::unordered_set<srb_handle_t> m_customMeshHandles;
 };
 
 } // namespace
@@ -1741,6 +1867,9 @@ void SinkBridgeBackend::setCvar(std::string name, std::string value)
   cmd.value = std::move(value);
   {
     std::lock_guard lock{m_mutex};
+    std::erase_if(m_commands, [&](const PendingCommand& existing) {
+      return existing.kind == PendingCommand::Kind::SetCvar && existing.name == cmd.name;
+    });
     m_commands.push_back(std::move(cmd));
     m_renderDirty = true;
     ++m_wakeups;
@@ -1789,6 +1918,11 @@ void SinkBridgeBackend::overrideDeclText(
   cmd.optText = std::move(textUtf8);
   {
     std::lock_guard lock{m_mutex};
+    std::erase_if(m_commands, [&](const PendingCommand& existing) {
+      return existing.kind == PendingCommand::Kind::OverrideDecl
+             && existing.declType == cmd.declType
+             && existing.name == cmd.name;
+    });
     m_commands.push_back(std::move(cmd));
     m_renderDirty = true;
     ++m_wakeups;
@@ -1839,6 +1973,10 @@ void SinkBridgeBackend::overrideImageRgba8(
   cmd.pixels = std::move(rgba8);
   {
     std::lock_guard lock{m_mutex};
+    std::erase_if(m_commands, [&](const PendingCommand& existing) {
+      return existing.kind == PendingCommand::Kind::OverrideImage
+             && existing.name == cmd.name;
+    });
     m_commands.push_back(std::move(cmd));
     m_renderDirty = true;
     ++m_wakeups;
@@ -1880,6 +2018,85 @@ void SinkBridgeBackend::triggerAllFx()
     std::lock_guard lock{m_mutex};
     m_fxTimeMs = 0;
     m_status.fxTimeMs = 0;
+    std::erase_if(m_commands, [](const PendingCommand& existing) {
+      return existing.kind == PendingCommand::Kind::TriggerAllFx;
+    });
+    m_commands.push_back(std::move(cmd));
+    m_renderDirty = true;
+    ++m_wakeups;
+  }
+  m_cv.notify_one();
+}
+
+void SinkBridgeBackend::setExposureStops(const float exposureStops)
+{
+  const float safeStops = std::isfinite(exposureStops) ? exposureStops : 0.0f;
+  {
+    std::lock_guard lock{m_mutex};
+    if (std::abs(safeStops - m_exposureStops) <= 1e-4f)
+    {
+      return;
+    }
+    m_exposureStops = safeStops;
+    m_renderDirty = true;
+    ++m_wakeups;
+  }
+  m_cv.notify_one();
+}
+
+void SinkBridgeBackend::setWantDepth(const bool wantDepth)
+{
+  {
+    std::lock_guard lock{m_mutex};
+    if (m_wantDepth == wantDepth)
+    {
+      return;
+    }
+    m_wantDepth = wantDepth;
+    m_renderDirty = true;
+    ++m_wakeups;
+  }
+  m_cv.notify_one();
+}
+
+void SinkBridgeBackend::upsertCustomMesh(
+  const std::uint64_t meshHandle,
+  std::vector<LitCustomSurface> surfaces,
+  const vm::vec3f origin,
+  const std::array<float, 9> axis3x3)
+{
+  PendingCommand cmd;
+  cmd.kind = PendingCommand::Kind::UpsertCustomMesh;
+  cmd.customHandle = meshHandle;
+  cmd.surfaces = std::move(surfaces);
+  cmd.origin = origin;
+  cmd.axis3x3 = axis3x3;
+  {
+    std::lock_guard lock{m_mutex};
+    std::erase_if(m_commands, [&](const PendingCommand& existing) {
+      return (existing.kind == PendingCommand::Kind::UpsertCustomMesh
+              || existing.kind == PendingCommand::Kind::DestroyCustomMesh)
+             && existing.customHandle == cmd.customHandle;
+    });
+    m_commands.push_back(std::move(cmd));
+    m_renderDirty = true;
+    ++m_wakeups;
+  }
+  m_cv.notify_one();
+}
+
+void SinkBridgeBackend::destroyCustomMesh(const std::uint64_t meshHandle)
+{
+  PendingCommand cmd;
+  cmd.kind = PendingCommand::Kind::DestroyCustomMesh;
+  cmd.customHandle = meshHandle;
+  {
+    std::lock_guard lock{m_mutex};
+    std::erase_if(m_commands, [&](const PendingCommand& existing) {
+      return (existing.kind == PendingCommand::Kind::UpsertCustomMesh
+              || existing.kind == PendingCommand::Kind::DestroyCustomMesh)
+             && existing.customHandle == cmd.customHandle;
+    });
     m_commands.push_back(std::move(cmd));
     m_renderDirty = true;
     ++m_wakeups;
@@ -2076,6 +2293,8 @@ void SinkBridgeBackend::workerMain()
     bool visible = true;
     bool fxPlaying = true;
     float fxSpeed = 1.0f;
+    float exposureStops = 0.0f;
+    bool wantDepth = true;
     std::uint32_t desiredW = currentWidth;
     std::uint32_t desiredH = currentHeight;
 
@@ -2133,6 +2352,8 @@ void SinkBridgeBackend::workerMain()
       visible = m_viewportVisible;
       fxPlaying = m_fxPlaying;
       fxSpeed = m_fxSpeed;
+      exposureStops = m_exposureStops;
+      wantDepth = m_wantDepth;
       desiredW = m_desiredWidth;
       desiredH = m_desiredHeight;
       doResize = isResizeReady();
@@ -2144,9 +2365,9 @@ void SinkBridgeBackend::workerMain()
       m_renderDirty = false;
     }
 
-    // Apply queued CVar / decl / image commands BEFORE snapshot ingestion so live
-    // material or image overrides are active when srb_mesh_upsert resolves materials.
-    bool triggerFxRequested = false;
+    // Phase 1 (BEFORE snapshot ingestion):
+    // 1a. Execute CVar & decl commands first (preserving order) so newly referenced
+    //     materials/images are allocated before image overrides are pushed.
     for (const auto& cmd : cmds)
     {
       switch (cmd.kind)
@@ -2176,6 +2397,16 @@ void SinkBridgeBackend::workerMain()
             ctx, static_cast<srb_decl_type_t>(cmd.declType), cmd.name.c_str(), nullptr, 0u);
         }
         break;
+      default:
+        break;
+      }
+    }
+
+    // 1b. Execute image reload & live RGBA8 override commands (preserving order).
+    for (const auto& cmd : cmds)
+    {
+      switch (cmd.kind)
+      {
       case PendingCommand::Kind::ReloadImage:
         srb_reload_image(ctx, cmd.name.c_str(), cmd.flag ? 1 : 0);
         break;
@@ -2190,13 +2421,12 @@ void SinkBridgeBackend::workerMain()
           cmd.height,
           cmd.pixels.empty() ? nullptr : cmd.pixels.data());
         break;
-      case PendingCommand::Kind::TriggerAllFx:
-        triggerFxRequested = true;
+      default:
         break;
       }
     }
 
-    // Release GUI snapshot slot immediately so edits can coalesce during upload
+    // Phase 2: Release GUI snapshot slot immediately & ingest scene snapshot.
     if (snap)
     {
       {
@@ -2219,10 +2449,25 @@ void SinkBridgeBackend::workerMain()
       scene.ingestSnapshot(ctx, *snap);
     }
 
-    if (triggerFxRequested)
+    // Phase 3 (AFTER snapshot ingestion): custom mesh upserts/destroys and FX triggers.
+    for (const auto& cmd : cmds)
     {
-      fxAccumMs = 0.0;
-      scene.triggerAllFx(ctx, 0u);
+      switch (cmd.kind)
+      {
+      case PendingCommand::Kind::UpsertCustomMesh:
+        scene.upsertCustomMesh(
+          ctx, cmd.customHandle, cmd.surfaces, cmd.origin, cmd.axis3x3);
+        break;
+      case PendingCommand::Kind::DestroyCustomMesh:
+        scene.destroyCustomMesh(ctx, cmd.customHandle);
+        break;
+      case PendingCommand::Kind::TriggerAllFx:
+        fxAccumMs = 0.0;
+        scene.triggerAllFx(ctx, 0u);
+        break;
+      default:
+        break;
+      }
     }
 
     auto handleDisconnect = [&](const char* fallbackMsg) {
@@ -2294,12 +2539,13 @@ void SinkBridgeBackend::workerMain()
     srbCam.fov_x_deg = fov.fovXDeg;
     srbCam.fov_y_deg = fov.fovYDeg;
     srbCam.z_near = std::clamp(cam.nearPlane, 0.1f, 3.0f);
-    srbCam.exposure_stops = 0.0f;
+    srbCam.exposure_stops = exposureStops;
     srbCam.time_ms = fxTimeMs;
     srbCam.rdflags = SRB_RDF_MAINVIEW;
 
     srb_frame_desc_t frame{};
-    const srb_result_t r = srb_render_frame(ctx, &srbCam, SRB_FRAME_WANT_DEPTH, &frame);
+    const std::uint32_t frameFlags = wantDepth ? SRB_FRAME_WANT_DEPTH : 0u;
+    const srb_result_t r = srb_render_frame(ctx, &srbCam, frameFlags, &frame);
     if (r != SRB_OK)
     {
       if (r == SRB_ERR_DISCONNECTED || !srb_is_connected(ctx))

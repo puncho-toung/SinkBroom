@@ -11,6 +11,7 @@ target_sources(TbLitBridgeLib
   PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/bridge/client/sink_bridge_client.c
     ${CMAKE_CURRENT_SOURCE_DIR}/src/LitDepthReprojection.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/MaterialPreviewScene.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/SinkBridgeBackend.cpp
 
   PUBLIC FILE_SET headers TYPE HEADERS
@@ -22,6 +23,7 @@ target_sources(TbLitBridgeLib
       ${CMAKE_CURRENT_SOURCE_DIR}/bridge/sink_bridge_protocol.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/LitBackend.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/LitDepthReprojection.h
+      ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/MaterialPreviewScene.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/SinkBridgeBackend.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/Snapshot.h
       ${CMAKE_CURRENT_SOURCE_DIR}/include/lit/Projection.h

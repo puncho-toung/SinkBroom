@@ -23,6 +23,7 @@
 
 #include "vm/vec.h"
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
 #include <functional>
@@ -99,6 +100,26 @@ struct SinkBridgeConfig
   std::uint32_t timeoutMs = 45000;
 };
 
+struct LitCustomVertex
+{
+  vm::vec3f pos{0.0f, 0.0f, 0.0f};
+  vm::vec2f uv{0.0f, 0.0f};
+  vm::vec3f normal{0.0f, 0.0f, 1.0f};
+  vm::vec4f tangent{1.0f, 0.0f, 0.0f, 1.0f};
+  std::array<std::uint8_t, 4> color{255u, 255u, 255u, 255u};
+};
+
+struct LitCustomSurface
+{
+  std::string materialName;
+  std::vector<LitCustomVertex> vertices;
+  std::vector<std::uint32_t> indices;
+  bool hasNormal = true;
+  bool hasTangent = true;
+  bool hasColor = false;
+  bool texelUv = false;
+};
+
 /**
  * Qt-free, GPU-SDK-free backend contract for driving an external or embedded lit
  * renderer from TrenchBroom's delta Snapshot stream.
@@ -137,6 +158,17 @@ public:
   virtual void setFxPlaying(bool playing) = 0;
   virtual void setFxSpeed(float speed) = 0;
   virtual void triggerAllFx() = 0;
+
+  virtual void setExposureStops(float /*exposureStops*/) {}
+  virtual void setWantDepth(bool /*wantDepth*/) {}
+  virtual void upsertCustomMesh(
+    std::uint64_t /*meshHandle*/,
+    std::vector<LitCustomSurface> /*surfaces*/,
+    vm::vec3f /*origin*/ = vm::vec3f{0.0f, 0.0f, 0.0f},
+    std::array<float, 9> /*axis3x3*/ = {1.0f, 0.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f, 0.0f, 1.0f})
+  {
+  }
+  virtual void destroyCustomMesh(std::uint64_t /*meshHandle*/) {}
 
   virtual void setFrameReadyCallback(std::function<void()> cb) = 0;
   virtual void setReadyForSnapshotCallback(std::function<void()> cb) = 0;

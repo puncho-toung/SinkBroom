@@ -114,6 +114,25 @@ Image applyImageFilters(
 Image resizeImageBilinear(const Image& source, size_t targetWidth, size_t targetHeight);
 
 /**
+ * Resizes a canonical RGBA8 image to `targetWidth x targetHeight` using an anti-aliased
+ * separable area/box filter when downscaling (or bilinear interpolation along any
+ * upscaling axis).
+ *
+ * When `isSrgb` is true (and `isNormalMap` is false), RGB channels are converted to
+ * linear light via IEC 61966-2-1 sRGB before filtering and encoded back to sRGB; alpha
+ * remains linear.
+ * When `isNormalMap` is true, RGB channels are unpacked to tangent-space `[-1, 1]`
+ * vectors, filtered linearly, and renormalized to unit length before packing back to
+ * `[0, 255]`; alpha is filtered linearly.
+ */
+Image resizeImageArea(
+  const Image& source,
+  size_t targetWidth,
+  size_t targetHeight,
+  bool isNormalMap = false,
+  bool isSrgb = false);
+
+/**
  * Extracts a single channel (`0=R, 1=G, 2=B, 3=A, -1=Rec.709 Luma`) into an opaque
  * grayscale RGBA8 image (R=G=B=value, A=255).
  */

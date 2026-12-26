@@ -60,7 +60,8 @@ constexpr size_t MaxPreviewProxyDim = 1024u;
 constexpr size_t MaxThumbProxyDim = 64u;
 constexpr size_t MaxBakeUndoBytes = 256u * 1024u * 1024u;
 
-img::Image downscaleProxyImage(const img::Image& src, const size_t maxDim)
+img::Image downscaleProxyImage(
+  const img::Image& src, const size_t maxDim, const mdl::MaterialComponentSlot slot)
 {
   if (src.width <= maxDim && src.height <= maxDim)
   {
@@ -73,15 +74,22 @@ img::Image downscaleProxyImage(const img::Image& src, const size_t maxDim)
     1u, static_cast<size_t>(std::lround(static_cast<double>(src.width) * scale)));
   const size_t nh = std::max<size_t>(
     1u, static_cast<size_t>(std::lround(static_cast<double>(src.height) * scale)));
-  return img::resizeImageBilinear(src, nw, nh);
+  const bool isNormal = (slot == mdl::MaterialComponentSlot::Normal);
+  const bool isSrgb =
+    (slot == mdl::MaterialComponentSlot::BaseColor
+     || slot == mdl::MaterialComponentSlot::Emissive
+     || slot == mdl::MaterialComponentSlot::LegacySpecular);
+  return img::resizeImageArea(src, nw, nh, isNormal, isSrgb);
 }
 
-QPixmap makeThumbPixmap(const img::Image& image)
+QPixmap makeThumbPixmap(const img::Image& image, const double dpr)
 {
   if (image.width == 0 || image.height == 0 || image.pixels.size() < image.width * image.height * 4)
   {
     return {};
   }
+  const double clampedDpr = std::clamp(dpr, 1.0, 4.0);
+  const int physSide = std::max(26, static_cast<int>(std::lround(26.0 * clampedDpr)));
   const auto qimg = QImage{
     image.pixels.data(),
     static_cast<int>(image.width),
@@ -89,10 +97,10 @@ QPixmap makeThumbPixmap(const img::Image& image)
     static_cast<int>(image.width * 4),
     QImage::Format_RGBA8888};
   const auto scaled =
-    (qimg.width() > 26 || qimg.height() > 26)
-      ? qimg.scaled(26, 26, Qt::KeepAspectRatio, Qt::SmoothTransformation)
-      : qimg;
-  return QPixmap::fromImage(scaled);
+    qimg.scaled(physSide, physSide, Qt::KeepAspectRatio, Qt::SmoothTransformation);
+  auto pixmap = QPixmap::fromImage(scaled);
+  pixmap.setDevicePixelRatio(clampedDpr);
+  return pixmap;
 }
 
 QString channelSemanticHint(const mdl::RmaoChannel ch)
@@ -255,7 +263,7 @@ void MaterialAssemblerWidget::syncSlotRow(const mdl::MaterialComponentSlot slot)
       mdl::resolveFilteredSlotImage(thumbSpec, m_thumbSourceImages, slot);
     if (filteredThumb.has_value() && filteredThumb->width > 0 && filteredThumb->height > 0)
     {
-      row.thumbLabel->setPixmap(makeThumbPixmap(*filteredThumb));
+      row.thumbLabel->setPixmap(makeThumbPixmap(*filteredThumb, devicePixelRatioF()));
     }
     else
     {
@@ -299,20 +307,24 @@ void MaterialAssemblerWidget::syncRmaoThumbnailsFromEffective(
     return;
   }
 
-  // Downscale effective RMAO once to 26x26 before extracting channel thumbnails (avoids 4x 4K extractions).
+  // Downscale effective RMAO once to HiDPI thumbnail size before extracting channel thumbnails (avoids 4x 4K extractions).
+  const double dpr = std::clamp(devicePixelRatioF(), 1.0, 4.0);
+  const size_t physSide =
+    static_cast<size_t>(std::max(26, static_cast<int>(std::lround(26.0 * dpr))));
   const auto thumbRmao =
-    (effectiveRmao->width > 26u || effectiveRmao->height > 26u)
-      ? img::resizeImageBilinear(*effectiveRmao, 26u, 26u)
+    (effectiveRmao->width > physSide || effectiveRmao->height > physSide)
+      ? img::resizeImageArea(
+          *effectiveRmao, physSide, physSide, /*isNormalMap=*/false, /*isSrgb=*/false)
       : *effectiveRmao;
 
   // Update packed row thumbnail if a packed image is loaded
   if (m_images.hasSlot(mdl::MaterialComponentSlot::RmaoPacked))
   {
     auto& row = m_slotRows[slotIdx(mdl::MaterialComponentSlot::RmaoPacked)];
-    row.thumbLabel->setPixmap(makeThumbPixmap(thumbRmao));
+    row.thumbLabel->setPixmap(makeThumbPixmap(thumbRmao, dpr));
   }
 
-  // Update individual channel thumbnails from the downscaled 26x26 RMAO thumbnail
+  // Update individual channel thumbnails from the downscaled RMAO thumbnail
   constexpr std::array<std::pair<mdl::MaterialComponentSlot, int>, 4> chMap = {{
     {mdl::MaterialComponentSlot::Roughness, 0},
     {mdl::MaterialComponentSlot::Metallic, 1},
@@ -329,7 +341,7 @@ void MaterialAssemblerWidget::syncRmaoThumbnailsFromEffective(
     {
       auto& row = m_slotRows[slotIdx(slot)];
       const auto gray = img::extractImageChannelGrayscale(thumbRmao, chIdx);
-      row.thumbLabel->setPixmap(makeThumbPixmap(gray));
+      row.thumbLabel->setPixmap(makeThumbPixmap(gray, dpr));
     }
   }
 }
@@ -982,8 +994,10 @@ void MaterialAssemblerWidget::syncSlotProxies(const mdl::MaterialComponentSlot s
   const auto& nativeOpt = m_images.slotImages[slotIdx(slot)];
   if (nativeOpt.has_value() && nativeOpt->width > 0 && nativeOpt->height > 0)
   {
-    m_previewSourceImages.setSlotImage(slot, downscaleProxyImage(*nativeOpt, MaxPreviewProxyDim));
-    m_thumbSourceImages.setSlotImage(slot, downscaleProxyImage(*nativeOpt, MaxThumbProxyDim));
+    m_previewSourceImages.setSlotImage(
+      slot, downscaleProxyImage(*nativeOpt, MaxPreviewProxyDim, slot));
+    m_thumbSourceImages.setSlotImage(
+      slot, downscaleProxyImage(*nativeOpt, MaxThumbProxyDim, slot));
   }
   else
   {

@@ -19,9 +19,14 @@
 
 #include "ui/MaterialAssemblerPreviewWidget.h"
 
+#include "MaterialAssemblerSoftwareRenderer.h"
+
+#include <QComboBox>
 #include <QDoubleSpinBox>
+#include <QEvent>
 #include <QGridLayout>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QLabel>
 #include <QMetaObject>
 #include <QMouseEvent>
@@ -32,42 +37,30 @@
 #include <QShowEvent>
 #include <QSignalBlocker>
 #include <QSlider>
-#include <QThreadPool>
 #include <QTimer>
 #include <QToolButton>
 #include <QVBoxLayout>
 #include <QWheelEvent>
 
-#include "img/ImageFilters.h"
 #include "ui/FloatSliderSpinBox.h"
 
-#include "vm/vec.h"
-
 #include <algorithm>
-#include <array>
-#include <atomic>
-#include <chrono>
 #include <cmath>
-#include <condition_variable>
-#include <cstring>
-#include <latch>
-#include <mutex>
-#include <thread>
+#include <cstdint>
+#include <utility>
 
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-#include <QVersionNumber>
-#include <QVulkanInstance>
+#ifdef TB_ENABLE_LIT_PREVIEW
+#include <QApplication>
 
-#include "LitSessionGuard.h"
-#include "lit/FeedHost.h"
-#include "lit/FeedScene.h"
-#include "lit/GameDeclSource.h"
-#include "lit/ImageOverride.h"
-#include "lit/LitSession.h"
-#include "lit/MaterialDecls.h"
-#include "lit/MaterialService.h"
+#include "img/ImageFilters.h"
+#include "lit/MaterialPreviewScene.h"
+#include "lit/SinkBridgeBackend.h"
+#include "sink_render_bridge.h"
+#include "ui/QPathUtils.h"
+#include "ui/SystemPaths.h"
 
-#include "kd/string_compare.h"
+#include <cctype>
+#include <fmt/format.h>
 #endif
 
 namespace tb::ui
@@ -75,471 +68,105 @@ namespace tb::ui
 namespace
 {
 
-constexpr int SoftwarePreviewSize = 240;
-constexpr int EnginePreviewSize = 384;
-constexpr size_t MaxPreviewTextureDim = 1024;
-constexpr float Pi = 3.14159265358979323846f;
+constexpr float DefaultYawDeg = -32.0f;
+constexpr float DefaultPitchDeg = 18.0f;
+constexpr float DefaultDistance = 220.0f;
 
-struct Vec3
+constexpr int SoftwareMinMaxDim = 256;
+constexpr int SoftwareMaxDim = 1024;
+constexpr int SoftwareMinAxisDim = 128;
+constexpr int SoftwareInteractiveMaxDim = 192;
+
+float wrapDegrees180(float deg)
 {
-  float x = 0.0f;
-  float y = 0.0f;
-  float z = 0.0f;
-
-  Vec3 operator+(const Vec3& o) const { return {x + o.x, y + o.y, z + o.z}; }
-  Vec3 operator-(const Vec3& o) const { return {x - o.x, y - o.y, z - o.z}; }
-  Vec3 operator*(const float s) const { return {x * s, y * s, z * s}; }
-  Vec3 operator*(const Vec3& o) const { return {x * o.x, y * o.y, z * o.z}; }
-};
-
-inline Vec3 rotateZ(const Vec3& v, const float degrees)
-{
-  const float rad = degrees * (Pi / 180.0f);
-  const float c = std::cos(rad);
-  const float s = std::sin(rad);
-  return {v.x * c - v.y * s, v.x * s + v.y * c, v.z};
-}
-
-inline float dot3(const Vec3& a, const Vec3& b)
-{
-  return a.x * b.x + a.y * b.y + a.z * b.z;
-}
-
-inline Vec3 cross3(const Vec3& a, const Vec3& b)
-{
-  return {
-    a.y * b.z - a.z * b.y,
-    a.z * b.x - a.x * b.z,
-    a.x * b.y - a.y * b.x,
-  };
-}
-
-inline Vec3 normalize3(const Vec3& v)
-{
-  const float len = std::sqrt(dot3(v, v));
-  if (len <= 1e-6f)
+  while (deg > 180.0f)
   {
-    return {0.0f, 0.0f, 1.0f};
+    deg -= 360.0f;
   }
-  return v * (1.0f / len);
-}
-
-inline const std::array<float, 256>& srgbByteToLinearLut()
-{
-  static const auto lut = []() {
-    auto t = std::array<float, 256>{};
-    for (size_t i = 0; i < 256; ++i)
-    {
-      t[i] = std::pow(static_cast<float>(i) / 255.0f, 2.2f);
-    }
-    return t;
-  }();
-  return lut;
-}
-
-inline const std::array<unsigned char, 4096>& filmicMappedToSrgbByteLut()
-{
-  static const auto lut = []() {
-    auto t = std::array<unsigned char, 4096>{};
-    for (size_t i = 0; i < 4096; ++i)
-    {
-      const float mapped = static_cast<float>(i) / 4095.0f;
-      const float srgb = std::clamp(std::pow(mapped, 1.0f / 2.2f), 0.0f, 1.0f) * 255.0f;
-      t[i] = static_cast<unsigned char>(std::lround(srgb));
-    }
-    return t;
-  }();
-  return lut;
-}
-
-inline std::array<unsigned char, 4> sampleNearestBytes(
-  const img::Image& image, const float u, const float v)
-{
-  const float fu = u - std::floor(u);
-  const float fv = v - std::floor(v);
-  const size_t px = std::min(
-    static_cast<size_t>(fu * static_cast<float>(image.width)), image.width - 1);
-  const size_t py = std::min(
-    static_cast<size_t>(fv * static_cast<float>(image.height)), image.height - 1);
-  const size_t off = (py * image.width + px) * 4;
-  return {
-    image.pixels[off + 0],
-    image.pixels[off + 1],
-    image.pixels[off + 2],
-    image.pixels[off + 3],
-  };
-}
-
-inline Vec3 srgbToLinear(const Vec3& c)
-{
-  const auto& lut = srgbByteToLinearLut();
-  return {
-    lut[static_cast<size_t>(std::clamp(c.x, 0.0f, 1.0f) * 255.0f + 0.5f)],
-    lut[static_cast<size_t>(std::clamp(c.y, 0.0f, 1.0f) * 255.0f + 0.5f)],
-    lut[static_cast<size_t>(std::clamp(c.z, 0.0f, 1.0f) * 255.0f + 0.5f)],
-  };
-}
-
-inline unsigned char linearToSrgbByteFast(const float v)
-{
-  if (v <= 0.0f)
+  while (deg < -180.0f)
   {
-    return 0u;
+    deg += 360.0f;
   }
-  const float mapped = v / (1.0f + v);
-  const size_t idx =
-    std::min<size_t>(4095u, static_cast<size_t>(mapped * 4095.0f + 0.5f));
-  return filmicMappedToSrgbByteLut()[idx];
+  return deg;
 }
 
-inline Vec3 ggxLightContribution(
-  const Vec3& N,
-  const Vec3& V,
-  const Vec3& L,
-  const Vec3& lightColor,
-  const Vec3& albedoLinear,
-  const float roughness,
-  const float metallic,
-  const Vec3& f0Override,
-  const bool isLegacySpec)
-{
-  const float ndotl = std::max(dot3(N, L), 0.0f);
-  if (ndotl <= 0.0f)
-  {
-    return {0.0f, 0.0f, 0.0f};
-  }
-  const float ndotv = std::max(dot3(N, V), 1e-4f);
-  const Vec3 H = normalize3(L + V);
-  const float ndoth = std::max(dot3(N, H), 0.0f);
-  const float vdoth = std::max(dot3(V, H), 0.0f);
-
-  const float a = std::max(roughness * roughness, 0.02f);
-  const float a2 = a * a;
-  const float denom = ndoth * ndoth * (a2 - 1.0f) + 1.0f;
-  const float D = a2 / (Pi * denom * denom + 1e-6f);
-
-  const float k = (roughness + 1.0f) * (roughness + 1.0f) * 0.125f;
-  const float gV = ndotv / (ndotv * (1.0f - k) + k);
-  const float gL = ndotl / (ndotl * (1.0f - k) + k);
-  const float G = gV * gL;
-
-  const Vec3 f0 = isLegacySpec
-                    ? f0Override
-                    : Vec3{
-                        0.04f + (albedoLinear.x - 0.04f) * metallic,
-                        0.04f + (albedoLinear.y - 0.04f) * metallic,
-                        0.04f + (albedoLinear.z - 0.04f) * metallic,
-                      };
-  const float oneMinusVdotH = 1.0f - vdoth;
-  const float om2 = oneMinusVdotH * oneMinusVdotH;
-  const float fresnelPow = om2 * om2 * oneMinusVdotH;
-  const Vec3 F = {
-    f0.x + (1.0f - f0.x) * fresnelPow,
-    f0.y + (1.0f - f0.y) * fresnelPow,
-    f0.z + (1.0f - f0.z) * fresnelPow,
-  };
-
-  const Vec3 spec = F * ((D * G) / std::max(4.0f * ndotv * ndotl, 1e-4f));
-  const Vec3 kD = isLegacySpec
-                    ? Vec3{1.0f - F.x, 1.0f - F.y, 1.0f - F.z}
-                    : Vec3{
-                        (1.0f - F.x) * (1.0f - metallic),
-                        (1.0f - F.y) * (1.0f - metallic),
-                        (1.0f - F.z) * (1.0f - metallic),
-                      };
-  const Vec3 diffuse = (albedoLinear * kD) * (1.0f / Pi);
-  return (diffuse + spec) * lightColor * ndotl;
-}
-
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-
-constexpr const char* VirtualPreviewMtrPath = "materials/_tb_material_assembler.mtr";
-constexpr const char* VirtualPreviewMtrFile = "_tb_material_assembler.mtr";
+#ifdef TB_ENABLE_LIT_PREVIEW
+// Equivalent 4:3 horizontal FOV for an exact 45 deg vertical FOV under computeSinkFov():
+// 2 * atan((4/3) * tan(22.5 deg)) ~= 57.8224 deg, matching Software PBR's 45 deg vertical FOV.
+constexpr float PreviewBridgeFov43Deg = 57.8224f;
+constexpr int BridgeHiddenTeardownMs = 45000;
 constexpr const char* VirtualPreviewDeclName = "textures/_tb_ma/preview";
-constexpr const char* VirtualPreviewMapMat = "_tb_ma/preview";
-constexpr const char* VirtualBackdropMapMat = "_tb_ma/backdrop";
+constexpr std::uint64_t PreviewMeshHandle = 1u;
+constexpr size_t MaxBridgeTextureDim = 2048u;
+constexpr int BridgeMinDim = 128;
+constexpr int BridgeMaxDim = 2048;
 
-/**
- * Wraps an optional GameDeclSource to inject a virtual preview .mtr declaration
- * without writing any files into the game folder (C8).
- */
-class OverlayDeclSource : public lit::DeclSource
+bool advancedRawTextDeclaresStage(const std::string& raw)
 {
-public:
-  OverlayDeclSource(std::unique_ptr<lit::DeclSource> inner, std::string virtualText)
-    : m_inner{std::move(inner)}
-    , m_virtualText{std::move(virtualText)}
+  if (raw.find('{') != std::string::npos)
   {
+    return true;
   }
-
-  std::vector<std::string> listFiles(
-    const std::string& folder, const std::string& extension) override
+  std::string lower;
+  lower.reserve(raw.size());
+  for (const unsigned char ch : raw)
   {
-    auto files = m_inner ? m_inner->listFiles(folder, extension)
-                         : std::vector<std::string>{};
-    if (kdl::ci::str_is_equal(folder, "materials") && kdl::ci::str_is_equal(extension, ".mtr"))
-    {
-      files.emplace_back(VirtualPreviewMtrFile);
-    }
-    return files;
+    lower.push_back(static_cast<char>(std::tolower(ch)));
   }
-
-  std::optional<std::string> readFile(
-    const std::string& path, std::int64_t* timestamp) override
-  {
-    if (kdl::ci::str_is_equal(path, VirtualPreviewMtrPath))
-    {
-      if (timestamp)
-      {
-        *timestamp = 1;
-      }
-      return m_virtualText;
-    }
-    return m_inner ? m_inner->readFile(path, timestamp) : std::nullopt;
-  }
-
-  lit::GameFileProbe probe(const std::string& path) override
-  {
-    if (kdl::ci::str_is_equal(path, VirtualPreviewMtrPath))
-    {
-      auto p = lit::GameFileProbe{};
-      p.kind = lit::GameFileProbe::Kind::Loose;
-      p.time = 1;
-      p.size = m_virtualText.size();
-      return p;
-    }
-    return m_inner ? m_inner->probe(path) : lit::GameFileProbe{};
-  }
-
-  std::optional<std::string> readGameFile(
-    const std::string& path, lit::GameFileProbe* found) override
-  {
-    return m_inner ? m_inner->readGameFile(path, found) : std::nullopt;
-  }
-
-  std::optional<std::string> readGameFileHead(
-    const std::string& path, std::size_t maxBytes, lit::GameFileProbe* found) override
-  {
-    return m_inner ? m_inner->readGameFileHead(path, maxBytes, found) : std::nullopt;
-  }
-
-  std::optional<std::string> gameRelativePath(const std::string& filePath) const override
-  {
-    return m_inner ? m_inner->gameRelativePath(filePath) : std::nullopt;
-  }
-
-  bool usingResourceFiles() const override
-  {
-    return m_inner ? m_inner->usingResourceFiles() : false;
-  }
-
-  std::vector<lit::DeclFileTime> looseFileTimes(
-    const std::string& folder, const std::string& extension) const override
-  {
-    return m_inner ? m_inner->looseFileTimes(folder, extension)
-                   : std::vector<lit::DeclFileTime>{};
-  }
-
-  std::vector<std::string> takeWarnings() override
-  {
-    return m_inner ? m_inner->takeWarnings() : std::vector<std::string>{};
-  }
-
-  void closeFiles() override
-  {
-    if (m_inner)
-    {
-      m_inner->closeFiles();
-    }
-  }
-
-  void looseFilesMayHaveChanged() override
-  {
-    if (m_inner)
-    {
-      m_inner->looseFilesMayHaveChanged();
-    }
-  }
-
-  bool changedWhileRead() const override
-  {
-    return m_inner ? m_inner->changedWhileRead() : false;
-  }
-
-  std::size_t containerCount() const override
-  {
-    return m_inner ? m_inner->containerCount() : 0u;
-  }
-
-  lit::ContainerTablesOrigin containerTablesOrigin() const override
-  {
-    return m_inner ? m_inner->containerTablesOrigin() : lit::ContainerTablesOrigin{};
-  }
-
-private:
-  std::unique_ptr<lit::DeclSource> m_inner;
-  std::string m_virtualText;
-};
-
-lit::ImageOverride makePreviewOverride(const img::Image& src)
-{
-  img::Image fitted = src;
-  if (fitted.width > MaxPreviewTextureDim || fitted.height > MaxPreviewTextureDim)
-  {
-    const double scale = std::min(
-      static_cast<double>(MaxPreviewTextureDim) / static_cast<double>(fitted.width),
-      static_cast<double>(MaxPreviewTextureDim) / static_cast<double>(fitted.height));
-    const size_t nw = std::max<size_t>(1u, static_cast<size_t>(std::lround(fitted.width * scale)));
-    const size_t nh = std::max<size_t>(1u, static_cast<size_t>(std::lround(fitted.height * scale)));
-    fitted = img::resizeImageBilinear(fitted, nw, nh);
-  }
-
-  auto raw = lit::RawImagePixels{};
-  raw.width = static_cast<int>(fitted.width);
-  raw.height = static_cast<int>(fitted.height);
-  raw.faces = 1;
-  raw.format = lit::ImagePixelFormat::RGBA8;
-  raw.bytes.assign(fitted.pixels.begin(), fitted.pixels.end());
-
-  auto ov = lit::ImageOverride{};
-  ov.image = std::move(raw);
-  ov.editorSize = lit::EditorImageSize{
-    static_cast<int>(src.width),
-    static_cast<int>(src.height),
-    lit::EditorImageSize::State::Ready,
-    {}};
-  return ov;
+  return lower.find("basecolormap") != std::string::npos
+         || lower.find("diffusemap") != std::string::npos
+         || lower.find("map ") != std::string::npos
+         || lower.find("map\t") != std::string::npos
+         || lower.find("blend ") != std::string::npos
+         || lower.find("blend\t") != std::string::npos;
 }
 
-constexpr lit::PreviewId SphereNodeId = 2;
-constexpr lit::PreviewId QuadNodeId = 3;
+std::atomic<std::uint64_t> g_nextBridgeGeneration{1};
 
-void addStudioLights(
-  lit::Snapshot& snap, const float lightAngleDeg, const float lightIntensity)
+lit::MaterialPreviewGeometryKind toLitGeometryKind(const MaterialPreviewShape shape)
 {
-  const float intensity = std::clamp(lightIntensity, 0.0f, 4.0f);
-  const auto rotPos = [&](const double x, const double y, const double z) {
-    const double rad = static_cast<double>(lightAngleDeg) * (static_cast<double>(Pi) / 180.0);
-    const double c = std::cos(rad);
-    const double s = std::sin(rad);
-    return vm::vec3d{x * c - y * s, x * s + y * c, z};
-  };
-  lit::feed::pointLight(
-    snap,
-    10,
-    rotPos(140.0, -160.0, 140.0),
-    520.0,
-    vm::vec3f{1.0f * intensity, 0.96f * intensity, 0.90f * intensity});
-  lit::feed::pointLight(
-    snap,
-    11,
-    rotPos(-160.0, -120.0, 40.0),
-    480.0,
-    vm::vec3f{0.45f * intensity, 0.55f * intensity, 0.72f * intensity});
-  lit::feed::pointLight(
-    snap,
-    12,
-    rotPos(40.0, 180.0, 130.0),
-    500.0,
-    vm::vec3f{0.75f * intensity, 0.80f * intensity, 0.92f * intensity});
+  switch (shape)
+  {
+  case MaterialPreviewShape::Sphere:
+    return lit::MaterialPreviewGeometryKind::Sphere;
+  case MaterialPreviewShape::RoundedCube:
+    return lit::MaterialPreviewGeometryKind::RoundedCube;
+  case MaterialPreviewShape::Cylinder:
+    return lit::MaterialPreviewGeometryKind::Cylinder;
+  case MaterialPreviewShape::FlatQuad:
+    return lit::MaterialPreviewGeometryKind::FlatQuad;
+  }
+  return lit::MaterialPreviewGeometryKind::Sphere;
 }
 
-std::shared_ptr<const lit::Snapshot> buildStudioSnapshot(
-  const MaterialPreviewShape shape,
-  const std::uint64_t generation,
-  const std::uint64_t seq,
-  const bool initial,
-  const std::optional<lit::PreviewId> previousGeomNodeId,
-  const bool includeGeometry,
-  const bool includeLights,
-  const float lightAngleDeg,
-  const float lightIntensity)
+lit::StudioLightPreset toLitLightPreset(const MaterialPreviewLightingPreset preset)
 {
-  auto snap = std::make_shared<lit::Snapshot>();
-  snap->generation = generation;
-  snap->sequence = seq;
-
-  if (initial)
+  switch (preset)
   {
-    lit::feed::worldspawn(*snap, 1);
+  case MaterialPreviewLightingPreset::ThreePoint:
+    return lit::StudioLightPreset::ThreePoint;
+  case MaterialPreviewLightingPreset::Sunlight:
+    return lit::StudioLightPreset::Sunlight;
+  case MaterialPreviewLightingPreset::Softbox:
+    return lit::StudioLightPreset::Softbox;
+  case MaterialPreviewLightingPreset::DarkEmissive:
+    return lit::StudioLightPreset::DarkEmissive;
   }
-  if (initial || includeLights)
-  {
-    addStudioLights(*snap, lightAngleDeg, lightIntensity);
-  }
-  if (includeGeometry)
-  {
-    if (!initial && previousGeomNodeId.has_value())
-    {
-      snap->removed.push_back(*previousGeomNodeId);
-    }
-    if (shape == MaterialPreviewShape::Sphere)
-    {
-      static_cast<void>(lit::feed::patchDef3Sphere(
-        *snap, 1, SphereNodeId, vm::vec3d{0.0, 0.0, 0.0}, 64.0, VirtualPreviewMapMat, 12, 12));
-    }
-    else
-    {
-      static_cast<void>(lit::feed::quadBrush(
-        *snap,
-        1,
-        QuadNodeId,
-        vm::vec3d{0.0, 0.0, 0.0},
-        vm::vec3d{0.0, -1.0, 0.0},
-        64.0,
-        VirtualPreviewMapMat,
-        VirtualBackdropMapMat,
-        0.5));
-    }
-  }
-
-  return snap;
+  return lit::StudioLightPreset::ThreePoint;
 }
-
-#endif // TB_ENABLE_LIT_PREVIEW
+#endif
 
 } // namespace
-
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-
-struct MaterialAssemblerPreviewWidget::EngineLitBackend
-{
-  std::unique_ptr<QVulkanInstance> instance;
-  bool dispatcherInitialised = false;
-  std::shared_ptr<lit::feed::GuardedListener> listener;
-  std::unique_ptr<lit::MaterialService> materials;
-  std::unique_ptr<lit::LitSession> session;
-  std::uint64_t generation = 1;
-  std::uint64_t snapshotSeq = 0;
-  bool hasInitialSnapshot = false;
-  bool dirtyGeom = false;
-  bool dirtyLights = false;
-  int snapshotRetryCount = 0;
-  std::optional<lit::PreviewId> activeGeomNodeId;
-  std::string lastMtrBody;
-
-  std::mutex mutex;
-  std::condition_variable cv;
-  bool stopWorker = false;
-  bool dirty = false;
-  std::thread worker;
-  std::string lastError;
-};
-
-#endif
 
 MaterialAssemblerPreviewWidget::MaterialAssemblerPreviewWidget(
   std::filesystem::path gamePath, QWidget* parent)
   : QWidget{parent}
   , m_gamePath{std::move(gamePath)}
+  , m_softwareRenderer{std::make_unique<MaterialAssemblerSoftwareRenderer>()}
 {
+  m_bridgeContext.gamePath = m_gamePath;
   setMinimumSize(260, 280);
   createGui();
-
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  m_notifierConnection +=
-    litSessionGuard().ownerDidChangeNotifier.connect([this]() { updateStatusBadge(); });
-#endif
 
   renderSoftwarePreview();
   updateStatusBadge();
@@ -547,44 +174,118 @@ MaterialAssemblerPreviewWidget::MaterialAssemblerPreviewWidget(
 
 MaterialAssemblerPreviewWidget::~MaterialAssemblerPreviewWidget()
 {
-  m_notifierConnection.disconnect();
-  stopEngineLitInternal(true, true);
-  if (m_softwareRenderPool)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  m_alive->store(false, std::memory_order_release);
+#endif
+  if (m_resizeDebounce)
   {
-    m_softwareRenderPool->waitForDone();
-    m_softwareRenderPool.reset();
+    m_resizeDebounce->stop();
   }
+  if (m_snapshotRetryTimer)
+  {
+    m_snapshotRetryTimer->stop();
+  }
+  if (m_wheelRenderDebounce)
+  {
+    m_wheelRenderDebounce->stop();
+  }
+  if (m_wheelSettleTimer)
+  {
+    m_wheelSettleTimer->stop();
+  }
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_hiddenTeardownTimer)
+  {
+    m_hiddenTeardownTimer->stop();
+  }
+#endif
+  stopEngineLitInternal(true, true);
 }
 
 void MaterialAssemblerPreviewWidget::createGui()
 {
-  auto* topBar = new QHBoxLayout{};
-  topBar->setContentsMargins(4, 4, 4, 4);
-  topBar->setSpacing(4);
+  auto* topBarWidget = new QWidget{this};
+  topBarWidget->setMinimumWidth(0);
+  topBarWidget->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
+  auto* topBar = new QHBoxLayout{topBarWidget};
+  topBar->setContentsMargins(4, 3, 4, 3);
+  topBar->setSpacing(3);
 
-  m_sphereBtn = new QPushButton{tr("Sphere"), this};
-  m_sphereBtn->setCheckable(true);
-  m_sphereBtn->setChecked(true);
-  m_quadBtn = new QPushButton{tr("Flat Quad"), this};
-  m_quadBtn->setCheckable(true);
-  m_quadBtn->setChecked(false);
+  const auto makeShapeBtn = [&](const QString& label, const MaterialPreviewShape s) {
+    auto* btn = new QPushButton{label, topBarWidget};
+    btn->setCheckable(true);
+    btn->setChecked(s == m_shape);
+    btn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+    btn->setStyleSheet(QStringLiteral("QPushButton { padding: 2px 6px; min-width: 0px; }"));
+    connect(btn, &QPushButton::clicked, this, [this, s]() { setShape(s); });
+    return btn;
+  };
 
-  connect(m_sphereBtn, &QPushButton::clicked, this, [this]() {
-    setShape(MaterialPreviewShape::Sphere);
-  });
-  connect(m_quadBtn, &QPushButton::clicked, this, [this]() {
-    setShape(MaterialPreviewShape::FlatQuad);
-  });
+  m_sphereBtn = makeShapeBtn(tr("Sphere"), MaterialPreviewShape::Sphere);
+  m_cubeBtn = makeShapeBtn(tr("Cube"), MaterialPreviewShape::RoundedCube);
+  m_cylinderBtn = makeShapeBtn(tr("Cylinder"), MaterialPreviewShape::Cylinder);
+  m_quadBtn = makeShapeBtn(tr("Flat Quad"), MaterialPreviewShape::FlatQuad);
+
+  m_uvScaleCombo = new QComboBox{topBarWidget};
+  m_uvScaleCombo->setObjectName(QStringLiteral("MaterialAssemblerPreview_UvScaleCombo"));
+  m_uvScaleCombo->addItem(tr("1x"), 1.0);
+  m_uvScaleCombo->addItem(tr("2x"), 2.0);
+  m_uvScaleCombo->addItem(tr("4x"), 4.0);
+  m_uvScaleCombo->setToolTip(tr("Texture UV tiling scale"));
+  m_uvScaleCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+  connect(
+    m_uvScaleCombo,
+    qOverload<int>(&QComboBox::currentIndexChanged),
+    this,
+    [this](const int idx) {
+      if (idx >= 0 && m_uvScaleCombo)
+      {
+        setUvScale(static_cast<float>(m_uvScaleCombo->itemData(idx).toDouble()));
+      }
+    });
+
+  m_resetCameraBtn = new QPushButton{tr("Reset"), topBarWidget};
+  m_resetCameraBtn->setObjectName(QStringLiteral("MaterialAssemblerPreview_ResetCameraButton"));
+  m_resetCameraBtn->setToolTip(tr("Reset camera orbit and zoom (or double-click canvas)"));
+  m_resetCameraBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+  m_resetCameraBtn->setStyleSheet(
+    QStringLiteral("QPushButton { padding: 2px 6px; min-width: 0px; }"));
+  connect(m_resetCameraBtn, &QPushButton::clicked, this, [this]() { resetCamera(); });
 
   topBar->addWidget(m_sphereBtn);
+  topBar->addWidget(m_cubeBtn);
+  topBar->addWidget(m_cylinderBtn);
   topBar->addWidget(m_quadBtn);
+  topBar->addWidget(m_uvScaleCombo);
+  topBar->addWidget(m_resetCameraBtn);
   topBar->addStretch(1);
 
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  m_engineLitBtn = new QPushButton{tr("Engine Lit"), this};
+#ifdef TB_ENABLE_LIT_PREVIEW
+  m_animateBtn = new QPushButton{tr("Animate"), topBarWidget};
+  m_animateBtn->setObjectName(QStringLiteral("MaterialAssemblerPreview_AnimateButton"));
+  m_animateBtn->setCheckable(true);
+  m_animateBtn->setChecked(false);
+  m_animateBtn->setToolTip(tr("Advance engine time for animated material stages"));
+  m_animateBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+  m_animateBtn->setStyleSheet(
+    QStringLiteral("QPushButton { padding: 2px 6px; min-width: 0px; }"));
+  connect(m_animateBtn, &QPushButton::clicked, this, [this](const bool checked) {
+    m_animateShaders = checked;
+    if (m_bridgeBackend)
+    {
+      m_bridgeBackend->setFxPlaying(m_animateShaders);
+    }
+  });
+  topBar->addWidget(m_animateBtn);
+
+  m_engineLitBtn = new QPushButton{tr("Sink Bridge"), topBarWidget};
+  m_engineLitBtn->setObjectName(QStringLiteral("MaterialAssemblerPreview_SinkBridgeButton"));
   m_engineLitBtn->setCheckable(true);
   m_engineLitBtn->setToolTip(
-    tr("Toggle RBDOOM-3-BFG engine-parity lit preview (uses the process's single Vulkan session)"));
+    tr("Toggle live Sink Render Bridge engine-parity preview (4x MSAA, native HiDPI)"));
+  m_engineLitBtn->setSizePolicy(QSizePolicy::Minimum, QSizePolicy::Fixed);
+  m_engineLitBtn->setStyleSheet(
+    QStringLiteral("QPushButton { padding: 2px 6px; min-width: 0px; }"));
   connect(m_engineLitBtn, &QPushButton::clicked, this, [this](const bool checked) {
     if (checked)
     {
@@ -600,62 +301,118 @@ void MaterialAssemblerPreviewWidget::createGui()
 
   m_canvasArea = new QWidget{this};
   m_canvasArea->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-  m_canvasArea->setAttribute(Qt::WA_TransparentForMouseEvents, true);
   m_canvasArea->setAttribute(Qt::WA_NoSystemBackground, true);
+  m_canvasArea->setCursor(Qt::OpenHandCursor);
 
-  // Compact studio lighting controls (Light Angle + Light Intensity)
-  // Always sits over the dark studio preview viewport, so keep explicit high-contrast
-  // light label ink on the dark translucent overlay regardless of application theme.
-  // Scope the dark background strictly to the container ID so descendant spinboxes and
-  // the Reset tool button retain normal theme styling (readable under Ossuary).
+  // Compact 2-row studio lighting controls panel sitting over the dark viewport.
+  // Scope dark background strictly to the container ID so descendant controls retain
+  // readable theme styling across all palettes (including Ossuary).
   auto* lightPanel = new QWidget{this};
   lightPanel->setObjectName(QStringLiteral("MaterialAssemblerPreview_LightPanel"));
+  lightPanel->setMinimumWidth(0);
+  lightPanel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   lightPanel->setAttribute(Qt::WA_StyledBackground, true);
   lightPanel->setStyleSheet(
     QStringLiteral(
       "#MaterialAssemblerPreview_LightPanel { background: rgba(28, 31, 37, 220); }"
       "#MaterialAssemblerPreview_LightPanel QLabel { color: #e2e6ec; background: transparent; }"));
   auto* lightGrid = new QGridLayout{lightPanel};
-  lightGrid->setContentsMargins(6, 4, 6, 4);
+  lightGrid->setContentsMargins(6, 3, 6, 3);
   lightGrid->setHorizontalSpacing(6);
   lightGrid->setVerticalSpacing(2);
+
+  m_lightPresetCombo = new QComboBox{lightPanel};
+  m_lightPresetCombo->setObjectName(
+    QStringLiteral("MaterialAssemblerPreview_LightingPresetCombo"));
+  m_lightPresetCombo->addItem(
+    tr("Studio 3-Point"), static_cast<int>(MaterialPreviewLightingPreset::ThreePoint));
+  m_lightPresetCombo->addItem(
+    tr("Sunlight"), static_cast<int>(MaterialPreviewLightingPreset::Sunlight));
+  m_lightPresetCombo->addItem(
+    tr("Softbox"), static_cast<int>(MaterialPreviewLightingPreset::Softbox));
+  m_lightPresetCombo->addItem(
+    tr("Dark / Emissive"), static_cast<int>(MaterialPreviewLightingPreset::DarkEmissive));
+  m_lightPresetCombo->setToolTip(tr("Select studio lighting rig preset"));
+  m_lightPresetCombo->setMinimumContentsLength(6);
+  m_lightPresetCombo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+  m_lightPresetCombo->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+  connect(
+    m_lightPresetCombo,
+    qOverload<int>(&QComboBox::currentIndexChanged),
+    this,
+    [this](const int idx) {
+      if (idx >= 0 && m_lightPresetCombo)
+      {
+        setLightingPreset(
+          static_cast<MaterialPreviewLightingPreset>(m_lightPresetCombo->itemData(idx).toInt()));
+      }
+    });
 
   m_lightAngleControl = new FloatSliderSpinBox{-180.0, 180.0, 1.0, 0.0, 0, lightPanel};
   m_lightAngleControl->setSuffix(QString::fromUtf8("\u00B0"));
   m_lightAngleControl->setControlToolTip(
-    tr("Rotate the preview studio light rig around the material (-180\u00B0 to +180\u00B0)"));
+    tr("Rotate the preview studio light rig azimuth (-180\u00B0 to +180\u00B0; or RMB drag)"));
   m_lightAngleControl->slider()->setObjectName("MaterialAssemblerPreview_LightAngleSlider");
+  m_lightAngleControl->slider()->setMinimumWidth(32);
   m_lightAngleControl->spinBox()->setObjectName("MaterialAssemblerPreview_LightAngleSpin");
+  m_lightAngleControl->spinBox()->setFixedWidth(56);
+
+  m_lightElevationControl = new FloatSliderSpinBox{-60.0, 80.0, 1.0, 0.0, 0, lightPanel};
+  m_lightElevationControl->setSuffix(QString::fromUtf8("\u00B0"));
+  m_lightElevationControl->setControlToolTip(
+    tr("Tilt studio light rig elevation (-60\u00B0 to +80\u00B0; or RMB drag vertically)"));
+  m_lightElevationControl->slider()->setObjectName("MaterialAssemblerPreview_LightElevationSlider");
+  m_lightElevationControl->slider()->setMinimumWidth(32);
+  m_lightElevationControl->spinBox()->setObjectName("MaterialAssemblerPreview_LightElevationSpin");
+  m_lightElevationControl->spinBox()->setFixedWidth(56);
 
   m_lightIntensityControl = new FloatSliderSpinBox{0.0, 4.0, 0.05, 1.0, 2, lightPanel};
   m_lightIntensityControl->setSuffix(tr("x"));
   m_lightIntensityControl->setControlToolTip(
     tr("Scale studio light intensity (0.00x = dark for inspecting Emissive maps)"));
   m_lightIntensityControl->slider()->setObjectName("MaterialAssemblerPreview_LightIntensitySlider");
+  m_lightIntensityControl->slider()->setMinimumWidth(32);
   m_lightIntensityControl->spinBox()->setObjectName("MaterialAssemblerPreview_LightIntensitySpin");
+  m_lightIntensityControl->spinBox()->setFixedWidth(56);
 
   auto* resetLightBtn = new QToolButton{lightPanel};
   resetLightBtn->setText(tr("Reset"));
-  resetLightBtn->setToolTip(tr("Reset lighting angle (0\u00B0) and intensity (1.00x)"));
+  resetLightBtn->setToolTip(
+    tr("Reset lighting preset (Studio 3-Point), angle (0\u00B0), elevation (0\u00B0), and intensity (1.00x)"));
   connect(resetLightBtn, &QToolButton::clicked, this, [this]() {
+    setLightingPreset(MaterialPreviewLightingPreset::ThreePoint);
     setLightAngleDegrees(0.0f);
+    setLightElevationDegrees(0.0f);
     setLightIntensity(1.0f);
   });
 
-  auto* angleLbl = new QLabel{tr("Light Angle:"), lightPanel};
-  auto* intensityLbl = new QLabel{tr("Light Intensity:"), lightPanel};
-  lightGrid->addWidget(angleLbl, 0, 0);
-  lightGrid->addWidget(m_lightAngleControl, 0, 1);
-  lightGrid->addWidget(resetLightBtn, 0, 2, 2, 1, Qt::AlignVCenter);
-  lightGrid->addWidget(intensityLbl, 1, 0);
-  lightGrid->addWidget(m_lightIntensityControl, 1, 1);
+  auto* presetLbl = new QLabel{tr("Preset:"), lightPanel};
+  auto* angleLbl = new QLabel{tr("Angle:"), lightPanel};
+  auto* elevLbl = new QLabel{tr("Elevation:"), lightPanel};
+  auto* intensityLbl = new QLabel{tr("Intensity:"), lightPanel};
+
+  lightGrid->addWidget(presetLbl, 0, 0);
+  lightGrid->addWidget(m_lightPresetCombo, 0, 1);
+  lightGrid->addWidget(angleLbl, 0, 2);
+  lightGrid->addWidget(m_lightAngleControl, 0, 3);
+  lightGrid->addWidget(resetLightBtn, 0, 4, 2, 1, Qt::AlignVCenter);
+  lightGrid->addWidget(elevLbl, 1, 0);
+  lightGrid->addWidget(m_lightElevationControl, 1, 1);
+  lightGrid->addWidget(intensityLbl, 1, 2);
+  lightGrid->addWidget(m_lightIntensityControl, 1, 3);
   lightGrid->setColumnStretch(1, 1);
+  lightGrid->setColumnStretch(3, 1);
 
   connect(
     m_lightAngleControl,
     &FloatSliderSpinBox::valueChanged,
     this,
     [this](const double val) { setLightAngleDegrees(static_cast<float>(val)); });
+  connect(
+    m_lightElevationControl,
+    &FloatSliderSpinBox::valueChanged,
+    this,
+    [this](const double val) { setLightElevationDegrees(static_cast<float>(val)); });
   connect(
     m_lightIntensityControl,
     &FloatSliderSpinBox::valueChanged,
@@ -665,31 +422,31 @@ void MaterialAssemblerPreviewWidget::createGui()
   const auto onLightPress = [this]() { m_lightDragging = true; };
   const auto onLightRelease = [this]() {
     m_lightDragging = false;
-    if (!isEngineLitActive() && m_lastSoftwareSize < desiredSoftwarePreviewSize())
-    {
-      renderSoftwarePreview();
-      update();
-    }
+    onInteractionSettled();
   };
   connect(m_lightAngleControl, &FloatSliderSpinBox::sliderPressed, this, onLightPress);
   connect(m_lightAngleControl, &FloatSliderSpinBox::sliderReleased, this, onLightRelease);
+  connect(m_lightElevationControl, &FloatSliderSpinBox::sliderPressed, this, onLightPress);
+  connect(m_lightElevationControl, &FloatSliderSpinBox::sliderReleased, this, onLightRelease);
   connect(m_lightIntensityControl, &FloatSliderSpinBox::sliderPressed, this, onLightPress);
   connect(m_lightIntensityControl, &FloatSliderSpinBox::sliderReleased, this, onLightRelease);
 
-  // Status label sits directly over paintEvent()'s dark studio viewport (rgb(22, 24, 28)).
+  // Status label sits directly over paintEvent()'s dark studio viewport (#16181c).
   m_statusLabel = new QLabel{this};
   m_statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+  m_statusLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
   m_statusLabel->setStyleSheet(
-    QStringLiteral("QLabel { color: #c0c7d1; background: transparent; font-size: 11px; padding: 2px 6px; }"));
+    QStringLiteral(
+      "QLabel { color: #c0c7d1; background: transparent; font-size: 11px; padding: 2px 6px; }"));
 
   m_resizeDebounce = new QTimer{this};
   m_resizeDebounce->setSingleShot(true);
-  m_resizeDebounce->setInterval(100);
+  m_resizeDebounce->setInterval(90);
   connect(m_resizeDebounce, &QTimer::timeout, this, [this]() {
-    if (!isEngineLitActive())
+    if (!isUsingSinkBridge())
     {
-      const int target = desiredSoftwarePreviewSize();
-      if (target != m_lastSoftwareSize)
+      const QSize target = desiredSoftwarePreviewDimensions();
+      if (target != m_lastSoftwareFrameSize || !m_lastSoftwareAntialiased)
       {
         renderSoftwarePreview();
         update();
@@ -699,12 +456,21 @@ void MaterialAssemblerPreviewWidget::createGui()
 
   m_snapshotRetryTimer = new QTimer{this};
   m_snapshotRetryTimer->setSingleShot(true);
+  m_snapshotRetryTimer->setInterval(16);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  connect(m_snapshotRetryTimer, &QTimer::timeout, this, [this]() {
+    if (m_bridgeBackend && m_bridgeInitialSynced && m_bridgePendingSnapshot)
+    {
+      pushStudioSnapshotToBridge(false);
+    }
+  });
+#endif
 
   m_wheelRenderDebounce = new QTimer{this};
   m_wheelRenderDebounce->setSingleShot(true);
   m_wheelRenderDebounce->setInterval(16);
   connect(m_wheelRenderDebounce, &QTimer::timeout, this, [this]() {
-    if (!isEngineLitActive())
+    if (!isUsingSinkBridge())
     {
       renderSoftwarePreview();
       update();
@@ -716,36 +482,19 @@ void MaterialAssemblerPreviewWidget::createGui()
   m_wheelSettleTimer->setInterval(120);
   connect(m_wheelSettleTimer, &QTimer::timeout, this, [this]() {
     m_wheelZooming = false;
-    if (!isEngineLitActive() && m_lastSoftwareSize < desiredSoftwarePreviewSize())
-    {
-      renderSoftwarePreview();
-      update();
-    }
+    onInteractionSettled();
   });
-  m_snapshotRetryTimer->setInterval(16);
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  connect(m_snapshotRetryTimer, &QTimer::timeout, this, [this]() {
-    if (!m_engineBackend || !m_engineBackend->session)
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  m_hiddenTeardownTimer = new QTimer{this};
+  m_hiddenTeardownTimer->setSingleShot(true);
+  m_hiddenTeardownTimer->setInterval(BridgeHiddenTeardownMs);
+  connect(m_hiddenTeardownTimer, &QTimer::timeout, this, [this]() {
+    if (!isVisible() && !m_reparenting && m_bridgeBackend)
     {
-      return;
-    }
-    if (!m_engineBackend->dirtyGeom && !m_engineBackend->dirtyLights)
-    {
-      m_engineBackend->snapshotRetryCount = 0;
-      return;
-    }
-    if (flushPendingStudioSnapshot())
-    {
-      m_engineBackend->snapshotRetryCount = 0;
-      {
-        auto lock = std::scoped_lock{m_engineBackend->mutex};
-        m_engineBackend->dirty = true;
-      }
-      m_engineBackend->cv.notify_one();
-    }
-    else if (++m_engineBackend->snapshotRetryCount < 60)
-    {
-      m_snapshotRetryTimer->start();
+      // Release Sink subprocess + VRAM when hidden for an extended period while
+      // keeping m_userStoppedBridge false so showEvent seamlessly restarts it.
+      stopEngineLitInternal(false, true);
     }
   });
 #endif
@@ -753,11 +502,31 @@ void MaterialAssemblerPreviewWidget::createGui()
   auto* layout = new QVBoxLayout{};
   layout->setContentsMargins(0, 0, 0, 0);
   layout->setSpacing(0);
-  layout->addLayout(topBar);
+  layout->addWidget(topBarWidget);
   layout->addWidget(m_canvasArea, 1);
   layout->addWidget(lightPanel);
   layout->addWidget(m_statusLabel);
   setLayout(layout);
+}
+
+void MaterialAssemblerPreviewWidget::updateShapeButtons()
+{
+  if (m_sphereBtn)
+  {
+    m_sphereBtn->setChecked(m_shape == MaterialPreviewShape::Sphere);
+  }
+  if (m_cubeBtn)
+  {
+    m_cubeBtn->setChecked(m_shape == MaterialPreviewShape::RoundedCube);
+  }
+  if (m_cylinderBtn)
+  {
+    m_cylinderBtn->setChecked(m_shape == MaterialPreviewShape::Cylinder);
+  }
+  if (m_quadBtn)
+  {
+    m_quadBtn->setChecked(m_shape == MaterialPreviewShape::FlatQuad);
+  }
 }
 
 MaterialPreviewShape MaterialAssemblerPreviewWidget::shape() const
@@ -772,26 +541,17 @@ void MaterialAssemblerPreviewWidget::setShape(const MaterialPreviewShape shape)
     return;
   }
   m_shape = shape;
-  if (m_sphereBtn)
+  updateShapeButtons();
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
   {
-    m_sphereBtn->setChecked(shape == MaterialPreviewShape::Sphere);
+    pushPreviewMeshToBridge();
   }
-  if (m_quadBtn)
-  {
-    m_quadBtn->setChecked(shape == MaterialPreviewShape::FlatQuad);
-  }
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (m_engineBackend)
-  {
-    pushSceneAndCameraToEngineBackend(true, false);
-  }
-  else
+#endif
+  if (!isUsingSinkBridge())
   {
     renderSoftwarePreview();
   }
-#else
-  renderSoftwarePreview();
-#endif
   update();
 }
 
@@ -813,18 +573,47 @@ void MaterialAssemblerPreviewWidget::setLightAngleDegrees(const float degrees)
     const auto block = QSignalBlocker{m_lightAngleControl};
     m_lightAngleControl->setValue(static_cast<double>(clamped));
   }
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (m_engineBackend)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
   {
-    pushSceneAndCameraToEngineBackend(false, true);
+    pushStudioSnapshotToBridge(false);
   }
-  else
+#endif
+  if (!isUsingSinkBridge())
   {
     renderSoftwarePreview();
   }
-#else
-  renderSoftwarePreview();
+  update();
+}
+
+float MaterialAssemblerPreviewWidget::lightElevationDegrees() const
+{
+  return m_lightElevationDeg;
+}
+
+void MaterialAssemblerPreviewWidget::setLightElevationDegrees(const float degrees)
+{
+  const float clamped = std::clamp(degrees, -60.0f, 80.0f);
+  if (std::abs(clamped - m_lightElevationDeg) < 1e-4f)
+  {
+    return;
+  }
+  m_lightElevationDeg = clamped;
+  if (m_lightElevationControl)
+  {
+    const auto block = QSignalBlocker{m_lightElevationControl};
+    m_lightElevationControl->setValue(static_cast<double>(clamped));
+  }
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
+  {
+    pushStudioSnapshotToBridge(false);
+  }
 #endif
+  if (!isUsingSinkBridge())
+  {
+    renderSoftwarePreview();
+  }
   update();
 }
 
@@ -846,33 +635,198 @@ void MaterialAssemblerPreviewWidget::setLightIntensity(const float intensity)
     const auto block = QSignalBlocker{m_lightIntensityControl};
     m_lightIntensityControl->setValue(static_cast<double>(clamped));
   }
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (m_engineBackend)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
   {
-    pushSceneAndCameraToEngineBackend(false, true);
+    pushStudioSnapshotToBridge(false);
   }
-  else
+#endif
+  if (!isUsingSinkBridge())
   {
     renderSoftwarePreview();
   }
-#else
-  renderSoftwarePreview();
+  update();
+}
+
+MaterialPreviewLightingPreset MaterialAssemblerPreviewWidget::lightingPreset() const
+{
+  return m_lightingPreset;
+}
+
+void MaterialAssemblerPreviewWidget::setLightingPreset(
+  const MaterialPreviewLightingPreset preset)
+{
+  if (m_lightingPreset == preset)
+  {
+    return;
+  }
+  m_lightingPreset = preset;
+  if (m_lightPresetCombo)
+  {
+    const auto block = QSignalBlocker{m_lightPresetCombo};
+    const int idx = m_lightPresetCombo->findData(static_cast<int>(preset));
+    if (idx >= 0)
+    {
+      m_lightPresetCombo->setCurrentIndex(idx);
+    }
+  }
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
+  {
+    m_bridgeBackend->setCvar(
+      "r_forceAmbient",
+      m_lightingPreset == MaterialPreviewLightingPreset::DarkEmissive ? "0.04" : "0.25");
+    pushStudioSnapshotToBridge(false);
+  }
 #endif
+  if (!isUsingSinkBridge())
+  {
+    renderSoftwarePreview();
+  }
+  update();
+}
+
+float MaterialAssemblerPreviewWidget::uvScale() const
+{
+  return m_uvScale;
+}
+
+void MaterialAssemblerPreviewWidget::setUvScale(const float scale)
+{
+  const float clamped = std::clamp(scale, 0.25f, 16.0f);
+  if (std::abs(clamped - m_uvScale) < 1e-4f)
+  {
+    return;
+  }
+  m_uvScale = clamped;
+  if (m_uvScaleCombo)
+  {
+    const auto block = QSignalBlocker{m_uvScaleCombo};
+    for (int i = 0; i < m_uvScaleCombo->count(); ++i)
+    {
+      if (std::abs(static_cast<float>(m_uvScaleCombo->itemData(i).toDouble()) - clamped) < 1e-3f)
+      {
+        m_uvScaleCombo->setCurrentIndex(i);
+        break;
+      }
+    }
+  }
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
+  {
+    pushPreviewMeshToBridge();
+  }
+#endif
+  if (!isUsingSinkBridge())
+  {
+    renderSoftwarePreview();
+  }
+  update();
+}
+
+void MaterialAssemblerPreviewWidget::resetCamera()
+{
+  m_yawDeg = DefaultYawDeg;
+  m_pitchDeg = DefaultPitchDeg;
+  m_distance = DefaultDistance;
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend)
+  {
+    pushCameraToBridge();
+  }
+#endif
+  if (!isUsingSinkBridge())
+  {
+    renderSoftwarePreview();
+  }
   update();
 }
 
 bool MaterialAssemblerPreviewWidget::isEngineLitActive() const
 {
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  return m_engineBackend && m_engineBackend->session != nullptr;
+#ifdef TB_ENABLE_LIT_PREVIEW
+  return m_bridgeBackend != nullptr && m_bridgeConnected;
 #else
   return false;
 #endif
 }
 
+bool MaterialAssemblerPreviewWidget::isUsingSinkBridge() const
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  return m_bridgeBackend != nullptr && m_bridgeConnected && m_bridgeHasFrame;
+#else
+  return false;
+#endif
+}
+
+QSize MaterialAssemblerPreviewWidget::lastRenderedFrameSize() const
+{
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (isUsingSinkBridge() && m_lastBridgeFrameSize.isValid())
+  {
+    return m_lastBridgeFrameSize;
+  }
+#endif
+  return m_lastSoftwareFrameSize;
+}
+
+bool MaterialAssemblerPreviewWidget::isSoftwareAntialiased() const
+{
+  return m_lastSoftwareAntialiased;
+}
+
+void MaterialAssemblerPreviewWidget::setAutoStartBridge(const bool enabled)
+{
+  m_autoStartBridge = enabled;
+}
+
 void MaterialAssemblerPreviewWidget::setGamePath(std::filesystem::path gamePath)
 {
-  m_gamePath = std::move(gamePath);
+  auto ctx = m_bridgeContext;
+  ctx.gamePath = std::move(gamePath);
+  setBridgeContext(std::move(ctx));
+}
+
+void MaterialAssemblerPreviewWidget::setBridgeContext(
+  MaterialPreviewBridgeContext context)
+{
+  const bool gamePathChanged = (context.gamePath != m_bridgeContext.gamePath);
+  const bool fsGameChanged = (context.fsGame != m_bridgeContext.fsGame);
+
+  m_bridgeContext = std::move(context);
+  m_gamePath = m_bridgeContext.gamePath;
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (gamePathChanged || fsGameChanged)
+  {
+    m_bridgeAutoStartSuppressed = false;
+  }
+  if (m_bridgeBackend && (gamePathChanged || fsGameChanged))
+  {
+    const bool shouldRestart = !m_bridgeContext.gamePath.empty() && isVisible();
+    stopEngineLitInternal(false, false);
+    if (shouldRestart)
+    {
+      startEngineLitPreview(false);
+    }
+  }
+  else if (
+    !m_bridgeBackend && isVisible() && m_autoStartBridge && !m_userStoppedBridge
+    && !m_bridgeAutoStartSuppressed && !m_bridgeContext.gamePath.empty())
+  {
+    const auto discovery = lit::discoverSinkBridgeInFolder(
+      m_bridgeContext.gamePath, m_bridgeContext.engineCandidates);
+    if (discovery.status == lit::SinkBridgeDiscoveryStatus::Found)
+    {
+      startEngineLitWithExecutable(discovery.exePath);
+    }
+  }
+#else
+  (void)gamePathChanged;
+  (void)fsGameChanged;
+#endif
+
   updateStatusBadge();
 }
 
@@ -886,6 +840,26 @@ bool MaterialAssemblerPreviewWidget::isReparenting() const
   return m_reparenting;
 }
 
+bool MaterialAssemblerPreviewWidget::isInteracting() const
+{
+  return m_dragging || m_lightDragging || m_lightViewportDragging || m_interactiveDrag
+         || m_wheelZooming;
+}
+
+void MaterialAssemblerPreviewWidget::onInteractionSettled()
+{
+  if (isInteracting() || isUsingSinkBridge())
+  {
+    return;
+  }
+  const QSize settledSize = desiredSoftwarePreviewDimensions();
+  if (!m_lastSoftwareAntialiased || m_lastSoftwareFrameSize != settledSize)
+  {
+    renderSoftwarePreview();
+    update();
+  }
+}
+
 void MaterialAssemblerPreviewWidget::setInteractiveDrag(const bool dragging)
 {
   if (m_interactiveDrag == dragging)
@@ -893,12 +867,9 @@ void MaterialAssemblerPreviewWidget::setInteractiveDrag(const bool dragging)
     return;
   }
   m_interactiveDrag = dragging;
-  if (
-    !m_interactiveDrag && !isEngineLitActive()
-    && m_lastSoftwareSize < desiredSoftwarePreviewSize())
+  if (!m_interactiveDrag)
   {
-    renderSoftwarePreview();
-    update();
+    onInteractionSettled();
   }
 }
 
@@ -913,37 +884,42 @@ void MaterialAssemblerPreviewWidget::updateMaterial(
   {
     m_baseColor =
       mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::BaseColor);
+    m_softwareMipDirtyMask |= DirtyBaseColor;
   }
   if ((dirtyMask & DirtyNormal) != 0u)
   {
     m_normal =
       mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Normal);
+    m_softwareMipDirtyMask |= DirtyNormal;
   }
   if ((dirtyMask & DirtyRmao) != 0u)
   {
     m_rmao = precomputedRmao.has_value() ? precomputedRmao
                                          : mdl::resolveEffectiveRmaoImage(spec, images);
+    m_softwareMipDirtyMask |= DirtyRmao;
   }
   if ((dirtyMask & DirtyEmissive) != 0u)
   {
     m_emissive =
       mdl::resolveFilteredSlotImage(spec, images, mdl::MaterialComponentSlot::Emissive);
+    m_softwareMipDirtyMask |= DirtyEmissive;
   }
   if ((dirtyMask & DirtyLegacySpec) != 0u)
   {
     m_legacySpecular = mdl::resolveFilteredSlotImage(
       spec, images, mdl::MaterialComponentSlot::LegacySpecular);
+    m_softwareMipDirtyMask |= DirtyLegacySpec;
   }
   m_presence = images.presence(spec);
 
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (m_engineBackend)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeInitialSynced)
   {
-    pushMaterialToEngineBackend(dirtyMask);
+    pushMaterialToBridge(dirtyMask);
   }
 #endif
 
-  if (!isEngineLitActive())
+  if (!isUsingSinkBridge())
   {
     renderSoftwarePreview();
   }
@@ -952,241 +928,213 @@ void MaterialAssemblerPreviewWidget::updateMaterial(
 
 void MaterialAssemblerPreviewWidget::startEngineLitPreview(const bool allowTakeover)
 {
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  m_wantEngineLit = true;
-  if (m_engineBackend)
+  (void)allowTakeover;
+#ifdef TB_ENABLE_LIT_PREVIEW
+  m_userStoppedBridge = false;
+  m_bridgeAutoStartSuppressed = false;
+  if (m_bridgeBackend)
   {
     return;
   }
 
-  if (litSessionGuard().owner() && litSessionGuard().owner() != this)
+  const auto discovery = lit::discoverSinkBridgeInFolder(
+    m_bridgeContext.gamePath, m_bridgeContext.engineCandidates);
+  switch (discovery.status)
   {
-    if (!allowTakeover || !litSessionGuard().requestYield(this))
-    {
-      updateStatusBadge();
-      return;
-    }
-  }
-
-  if (!litSessionGuard().claim(this, [this]() { stopEngineLitPreview(); }))
-  {
+  case lit::SinkBridgeDiscoveryStatus::Found:
+    startEngineLitWithExecutable(discovery.exePath);
+    return;
+  case lit::SinkBridgeDiscoveryStatus::FoundWithoutHooks:
+    m_wantEngineLit = false;
+    m_bridgeStatusDetail = tr(
+      "Found %1 in the game folder, but it does not have Sink Render Bridge hooks")
+                             .arg(pathAsQString(discovery.exePath.filename()));
+    updateStatusBadge();
+    return;
+  case lit::SinkBridgeDiscoveryStatus::NoGamePath:
+    m_wantEngineLit = false;
+    m_bridgeStatusDetail = tr("No game path configured for Sink Render Bridge");
+    updateStatusBadge();
+    return;
+  case lit::SinkBridgeDiscoveryStatus::NotFound:
+    m_wantEngineLit = false;
+    m_bridgeStatusDetail =
+      tr("No bridge-enabled Sink engine executable found in the configured game folder");
     updateStatusBadge();
     return;
   }
-
-  auto backend = std::make_unique<EngineLitBackend>();
-  backend->instance = std::make_unique<QVulkanInstance>();
-  if (backend->instance->supportedApiVersion() < QVersionNumber{1, 2})
-  {
-    m_wantEngineLit = false;
-    litSessionGuard().release(this);
-    m_statusLabel->setText(tr("Software PBR (Vulkan 1.2 unavailable)"));
-    if (m_engineLitBtn)
-    {
-      m_engineLitBtn->setChecked(false);
-    }
-    return;
-  }
-
-  backend->instance->setApiVersion(QVersionNumber{1, 2});
-  backend->instance->setFlags(QVulkanInstance::NoDebugOutputRedirect);
-  if (!backend->instance->create())
-  {
-    m_wantEngineLit = false;
-    litSessionGuard().release(this);
-    m_statusLabel->setText(tr("Software PBR (Vulkan instance failed)"));
-    if (m_engineLitBtn)
-    {
-      m_engineLitBtn->setChecked(false);
-    }
-    return;
-  }
-
-  auto handles = lit::InstanceHandles{};
-  handles.instance = backend->instance->vkInstance();
-  handles.getInstanceProcAddr = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
-    backend->instance->getInstanceProcAddr("vkGetInstanceProcAddr"));
-  for (const auto& ext : backend->instance->extensions())
-  {
-    handles.enabledExtensions.push_back(ext.toStdString());
-  }
-
-  if (!lit::initInstanceDispatcher(handles))
-  {
-    m_wantEngineLit = false;
-    backend->instance.reset();
-    litSessionGuard().release(this);
-    m_statusLabel->setText(tr("Software PBR (Vulkan dispatcher busy)"));
-    if (m_engineLitBtn)
-    {
-      m_engineLitBtn->setChecked(false);
-    }
-    return;
-  }
-  backend->dispatcherInitialised = true;
-
-  // Virtual material declarations injected in-memory (C8: zero writes to game dir)
-  const std::string virtualDeclText =
-    std::string{VirtualPreviewDeclName} + "\n"
-    "{\n"
-    "  qer_editorimage _white\n"
-    "  basecolormap _white\n"
-    "}\n\n"
-    "textures/_tb_ma/backdrop\n"
-    "{\n"
-    "  qer_editorimage _black\n"
-    "  {\n"
-    "    blend diffusemap\n"
-    "    map _black\n"
-    "  }\n"
-    "}\n";
-
-  backend->listener = std::make_shared<lit::feed::GuardedListener>();
-
-  auto matOpts = lit::MaterialServiceOptions{};
-  matOpts.makeSource = [gamePath = m_gamePath, virtualDeclText](
-                         const std::atomic<bool>& cancel) {
-    std::unique_ptr<lit::DeclSource> inner;
-    if (!gamePath.empty())
-    {
-      inner = std::make_unique<lit::GameDeclSource>(gamePath, &cancel);
-    }
-    return std::unique_ptr<lit::DeclSource>{
-      std::make_unique<OverlayDeclSource>(std::move(inner), virtualDeclText)};
-  };
-  matOpts.parseAll = true;
-  matOpts.listener = lit::feed::GuardedListener::listener(backend->listener);
-  auto matRes = lit::MaterialService::create(std::move(matOpts));
-  if (matRes.is_error())
-  {
-    m_wantEngineLit = false;
-    backend->instance.reset();
-    static_cast<void>(lit::resetDispatcher());
-    litSessionGuard().release(this);
-    m_statusLabel->setText(tr("Software PBR (Material service unavailable)"));
-    if (m_engineLitBtn)
-    {
-      m_engineLitBtn->setChecked(false);
-    }
-    return;
-  }
-  backend->materials = std::move(matRes).value();
-
-  auto sessOpts = lit::SessionOptions{};
-  sessOpts.gamePath = m_gamePath;
-  static std::atomic<std::uint64_t> nextGen{1000};
-  backend->generation = nextGen.fetch_add(1);
-
-  auto selfForEvents = QPointer<MaterialAssemblerPreviewWidget>{this};
-  auto sessionRes = lit::LitSession::create(
-    handles,
-    VK_NULL_HANDLE,
-    static_cast<std::uint32_t>(EnginePreviewSize),
-    static_cast<std::uint32_t>(EnginePreviewSize),
-    std::move(sessOpts),
-    [selfForEvents](const lit::SessionEvent ev, std::string, const std::uint64_t) {
-      if (ev == lit::SessionEvent::ReadyForSnapshot && selfForEvents)
-      {
-        QMetaObject::invokeMethod(
-          selfForEvents,
-          [selfForEvents]() {
-            if (selfForEvents && selfForEvents->flushPendingStudioSnapshot())
-            {
-              {
-                auto lock = std::scoped_lock{selfForEvents->m_engineBackend->mutex};
-                selfForEvents->m_engineBackend->dirty = true;
-              }
-              selfForEvents->m_engineBackend->cv.notify_one();
-            }
-          },
-          Qt::QueuedConnection);
-      }
-    },
-    backend->generation,
-    backend->materials.get());
-
-  if (sessionRes.is_error())
-  {
-    m_wantEngineLit = false;
-    backend->listener->detach();
-    backend->materials->requestStop();
-    backend->instance.reset();
-    static_cast<void>(lit::resetDispatcher());
-    backend->materials->join();
-    backend->materials.reset();
-    litSessionGuard().release(this);
-    m_statusLabel->setText(tr("Software PBR (Engine Lit unavailable)"));
-    if (m_engineLitBtn)
-    {
-      m_engineLitBtn->setChecked(false);
-    }
-    return;
-  }
-
-  backend->session = std::move(sessionRes).value();
-  backend->listener->attach(backend->session.get());
-  backend->session->setExposed(true);
-
-  m_engineBackend = std::move(backend);
-  pushMaterialToEngineBackend();
-  pushSceneAndCameraToEngineBackend(true, true);
-
-  // Start background readback worker so GUI thread never blocks on GPU frames
-  auto self = QPointer<MaterialAssemblerPreviewWidget>{this};
-  auto* be = m_engineBackend.get();
-  be->worker = std::thread{[be, self]() {
-    while (true)
-    {
-      {
-        auto lock = std::unique_lock{be->mutex};
-        be->cv.wait(lock, [&]() { return be->stopWorker || be->dirty; });
-        if (be->stopWorker)
-        {
-          break;
-        }
-        be->dirty = false;
-      }
-
-      auto imgRes = be->session->readbackLdr(std::chrono::milliseconds{2500});
-      if (imgRes.is_success())
-      {
-        const auto& ldr = imgRes.value();
-        if (ldr.width > 0 && ldr.height > 0 && ldr.rgba.size() >= ldr.width * ldr.height * 4)
-        {
-          auto qimg = QImage{
-            static_cast<int>(ldr.width), static_cast<int>(ldr.height), QImage::Format_RGBA8888};
-          for (std::uint32_t y = 0; y < ldr.height; ++y)
-          {
-            std::memcpy(
-              qimg.scanLine(static_cast<int>(y)),
-              ldr.rgba.data() + y * ldr.width * 4,
-              ldr.width * 4);
-          }
-          QMetaObject::invokeMethod(
-            self,
-            [self, frame = std::move(qimg)]() mutable {
-              if (!self || !self->isEngineLitActive())
-              {
-                return;
-              }
-              self->m_displayImage = std::move(frame);
-              self->update();
-            },
-            Qt::QueuedConnection);
-        }
-      }
-    }
-  }};
-
-  updateStatusBadge();
-#else
-  (void)allowTakeover;
 #endif
 }
 
+#ifdef TB_ENABLE_LIT_PREVIEW
+void MaterialAssemblerPreviewWidget::startEngineLitWithExecutable(
+  const std::filesystem::path& exePath)
+{
+  if (m_bridgeBackend || exePath.empty())
+  {
+    return;
+  }
+
+  // Isolated savepath so Material Assembler never touches the user's real D3BFGConfig.cfg
+  // or collides with the main LitPreviewPanel bridge instance.
+  const auto saveDir = SystemPaths::userDataDirectory() / "sink-bridge-save-matasm";
+  std::error_code ec;
+  std::filesystem::create_directories(saveDir, ec);
+
+  const QSize physSize = desiredBridgePhysicalSize();
+
+  lit::SinkBridgeConfig cfg{};
+  cfg.engineExePath = exePath;
+  cfg.basepath = m_bridgeContext.gamePath;
+  cfg.fsGame = m_bridgeContext.fsGame;
+  cfg.extraArgs = fmt::format(
+    "+set fs_savepath \"{}\" +set fs_resourceLoadPriority 0", saveDir.generic_string());
+  cfg.initialWidth = static_cast<std::uint32_t>(physSize.width());
+  cfg.initialHeight = static_cast<std::uint32_t>(physSize.height());
+  cfg.timeoutMs = 45000;
+
+  m_bridgeGeneration = g_nextBridgeGeneration.fetch_add(1);
+  m_bridgeSnapshotSeq = 0;
+  m_bridgeConnected = false;
+  m_bridgeHasFrame = false;
+  m_bridgeInitialSynced = false;
+  m_bridgePendingSnapshot = false;
+  m_lastBridgeDispAlpha.reset();
+  m_lastBridgeMtrText.clear();
+  m_lastBridgeFrameSize = {};
+  m_bridgeStatusDetail.clear();
+  m_wantEngineLit = true;
+
+  auto backend = std::make_shared<lit::SinkBridgeBackend>(std::move(cfg));
+  backend->setWantDepth(false);
+  backend->setFxPlaying(m_animateShaders);
+  // Keep viewport rendering paused until initial CVars, material, lights, and mesh are pushed
+  // so the first displayed frame is never an empty black frame.
+  backend->setViewportVisible(false);
+  backend->setCamera(lit::buildOrbitCamera(
+    m_yawDeg,
+    m_pitchDeg,
+    m_distance,
+    PreviewBridgeFov43Deg,
+    static_cast<std::uint32_t>(physSize.width()),
+    static_cast<std::uint32_t>(physSize.height())));
+
+  const auto gen = m_bridgeGeneration;
+  const QPointer<MaterialAssemblerPreviewWidget> self{this};
+  const auto alive = m_alive;
+
+  backend->setFrameReadyCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (
+          !alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+          || self->m_bridgeGeneration != gen || !self->m_bridgeInitialSynced)
+        {
+          return;
+        }
+        const bool firstFrame = !self->m_bridgeHasFrame;
+        QSize frameSize;
+        self->m_bridgeBackend->withLatestFrame([&](const lit::LitFrameView& frame) {
+          if (frame.width > 0 && frame.height > 0 && frame.colorRgba)
+          {
+            frameSize = QSize{
+              static_cast<int>(frame.width), static_cast<int>(frame.height)};
+          }
+        });
+        if (frameSize.isValid())
+        {
+          self->m_bridgeHasFrame = true;
+          const bool sizeChanged = (frameSize != self->m_lastBridgeFrameSize);
+          self->m_lastBridgeFrameSize = frameSize;
+          if (firstFrame || sizeChanged)
+          {
+            self->updateStatusBadge();
+          }
+        }
+        self->update();
+      },
+      Qt::QueuedConnection);
+  });
+
+  backend->setReadyForSnapshotCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (
+          !alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+          || self->m_bridgeGeneration != gen)
+        {
+          return;
+        }
+        if (self->m_bridgePendingSnapshot && self->m_bridgeInitialSynced)
+        {
+          self->pushStudioSnapshotToBridge(false);
+        }
+      },
+      Qt::QueuedConnection);
+  });
+
+  backend->setStatusChangedCallback([self, gen, alive]() {
+    if (!alive->load(std::memory_order_acquire) || !qApp)
+    {
+      return;
+    }
+    QMetaObject::invokeMethod(
+      qApp,
+      [self, gen, alive]() {
+        if (
+          !alive->load(std::memory_order_acquire) || !self || !self->m_bridgeBackend
+          || self->m_bridgeGeneration != gen)
+        {
+          return;
+        }
+        const auto st = self->m_bridgeBackend->status();
+        if (st.connected && !self->m_bridgeInitialSynced)
+        {
+          self->m_bridgeConnected = true;
+          self->m_bridgeInitialSynced = true;
+          self->applyBridgeStudioCvars();
+          self->pushMaterialToBridge(DirtyAll);
+          self->pushStudioSnapshotToBridge(true);
+          self->pushPreviewMeshToBridge();
+          self->pushCameraToBridge();
+          self->m_bridgeBackend->setViewportVisible(self->isVisible());
+          self->updateStatusBadge();
+        }
+        else if (!st.starting && !st.connected && !st.lastError.empty())
+        {
+          self->m_bridgeAutoStartSuppressed = true;
+          self->m_bridgeStatusDetail = QString::fromStdString(st.lastError);
+          self->stopEngineLitInternal(true, false);
+        }
+        else
+        {
+          self->m_bridgeConnected = st.connected;
+          self->updateStatusBadge();
+        }
+      },
+      Qt::QueuedConnection);
+  });
+
+  m_bridgeBackend = std::move(backend);
+  m_bridgeBackend->start();
+  updateStatusBadge();
+}
+#endif
+
 void MaterialAssemblerPreviewWidget::stopEngineLitPreview()
 {
-  stopEngineLitInternal(true);
+  m_userStoppedBridge = true;
+  stopEngineLitInternal(true, false);
 }
 
 void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
@@ -1196,75 +1144,34 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
   {
     m_wantEngineLit = false;
   }
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (!m_engineBackend)
-  {
-    litSessionGuard().release(this);
-    if (!skipSoftwareFallback)
-    {
-      updateStatusBadge();
-    }
-    return;
-  }
-
   if (m_snapshotRetryTimer)
   {
     m_snapshotRetryTimer->stop();
   }
-  auto backend = std::move(m_engineBackend);
 
-  // Teardown order per FEED.md §8:
-  // 1. Detach guarded listener so no tableChanged() calls reach session during teardown
-  if (backend->listener)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_hiddenTeardownTimer)
   {
-    backend->listener->detach();
+    m_hiddenTeardownTimer->stop();
   }
+  auto backend = std::move(m_bridgeBackend);
+  m_bridgeConnected = false;
+  m_bridgeHasFrame = false;
+  m_bridgeInitialSynced = false;
+  m_bridgePendingSnapshot = false;
+  m_lastBridgeDispAlpha.reset();
+  m_lastBridgeMtrText.clear();
+  m_lastBridgeFrameSize = {};
 
-  // 2. Wake & join readback worker (requestStop wakes any blocked readbackLdr immediately)
+  if (backend)
   {
-    auto lock = std::scoped_lock{backend->mutex};
-    backend->stopWorker = true;
-  }
-  backend->cv.notify_all();
-  if (backend->session)
-  {
-    backend->session->requestStop();
-  }
-  if (backend->worker.joinable())
-  {
-    backend->worker.join();
-  }
-
-  // 3. Request parse thread stop before stopping session
-  if (backend->materials)
-  {
-    backend->materials->requestStop();
+    backend->setFrameReadyCallback({});
+    backend->setReadyForSnapshotCallback({});
+    backend->setStatusChangedCallback({});
+    backend->stop();
+    backend.reset();
   }
 
-  // 4. Stop render thread, release GPU objects, destroy VkDevice, drop session
-  if (backend->session)
-  {
-    backend->session->stopRenderThread();
-    backend->session->releaseGpuObjects();
-    backend->session->destroyVkDevice();
-    backend->session.reset();
-  }
-
-  // 5. Destroy QVulkanInstance, then reset Vulkan dispatcher
-  backend->instance.reset();
-  if (backend->dispatcherInitialised)
-  {
-    static_cast<void>(lit::resetDispatcher());
-  }
-
-  // 6. Last: destroy MaterialService registry on its parse thread and join it
-  if (backend->materials)
-  {
-    backend->materials->join();
-    backend->materials.reset();
-  }
-
-  litSessionGuard().release(this);
   if (!skipSoftwareFallback)
   {
     if (isVisible())
@@ -1279,166 +1186,255 @@ void MaterialAssemblerPreviewWidget::stopEngineLitInternal(
 #endif
 }
 
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
+#ifdef TB_ENABLE_LIT_PREVIEW
 
-void MaterialAssemblerPreviewWidget::pushMaterialToEngineBackend(const uint32_t dirtyMask)
+QSize MaterialAssemblerPreviewWidget::desiredBridgePhysicalSize() const
 {
-  if (!m_engineBackend || !m_engineBackend->materials)
+  const QRect canvas = canvasLogicalRect();
+  if (canvas.width() <= 4 || canvas.height() <= 4)
+  {
+    return QSize{512, 512};
+  }
+  const double dpr = std::max(1.0, devicePixelRatioF());
+  double w = static_cast<double>(canvas.width()) * dpr;
+  double h = static_cast<double>(canvas.height()) * dpr;
+  const double maxSide = std::max(w, h);
+  if (maxSide > static_cast<double>(BridgeMaxDim))
+  {
+    const double scale = static_cast<double>(BridgeMaxDim) / maxSide;
+    w *= scale;
+    h *= scale;
+  }
+  const int physW = std::clamp(static_cast<int>(std::lround(w)), BridgeMinDim, BridgeMaxDim);
+  const int physH = std::clamp(static_cast<int>(std::lround(h)), BridgeMinDim, BridgeMaxDim);
+  return QSize{physW, physH};
+}
+
+void MaterialAssemblerPreviewWidget::applyBridgeStudioCvars()
+{
+  if (!m_bridgeBackend)
   {
     return;
   }
-  auto* mats = m_engineBackend->materials.get();
-  const uint32_t effectiveMask = m_engineBackend->lastMtrBody.empty() ? DirtyAll : dirtyMask;
+  m_bridgeBackend->setCvar("r_antiAliasing", "4");
+  m_bridgeBackend->setCvar("r_msaa", "4");
+  m_bridgeBackend->setCvar("r_filmGrain", "0");
+  m_bridgeBackend->setCvar("r_useSSAO", "1");
+  m_bridgeBackend->setCvar("r_bloom", "1");
+  m_bridgeBackend->setCvar("r_volumetricFog", "0");
+  m_bridgeBackend->setCvar("r_skipShadows", "0");
+  m_bridgeBackend->setCvar(
+    "r_forceAmbient",
+    m_lightingPreset == MaterialPreviewLightingPreset::DarkEmissive ? "0.04" : "0.25");
+}
 
-  auto setOrClear = [&](const std::string& name, const std::optional<img::Image>& img) {
-    if (img.has_value() && img->width > 0 && img->height > 0)
+void MaterialAssemblerPreviewWidget::pushMaterialToBridge(const uint32_t dirtyMask)
+{
+  if (!m_bridgeBackend || !m_bridgeInitialSynced)
+  {
+    return;
+  }
+
+  std::string fullDecl =
+    mdl::generateMaterialMtrText(m_spec, m_presence, VirtualPreviewDeclName);
+  // Ensure empty / normal-only / RMAO-only / keyword-only materials still render a shaded
+  // neutral grey studio surface instead of an unlit/invisible surface in Sink.
+  if (
+    !m_presence.hasBaseColor && !m_presence.hasEmissive
+    && !advancedRawTextDeclaresStage(m_spec.keywords.advancedRawText))
+  {
+    const char* stageBlend =
+      (m_spec.workflow == mdl::MaterialWorkflowMode::LegacySpecular) ? "diffusemap"
+                                                                     : "basecolormap";
+    const auto bracePos = fullDecl.rfind('}');
+    if (bracePos != std::string::npos)
     {
-      static_cast<void>(mats->setImageOverride(name, makePreviewOverride(*img)));
+      fullDecl.insert(
+        bracePos,
+        fmt::format("  {{\n    blend {}\n    map _white\n    rgb 0.55\n  }}\n", stageBlend));
+    }
+  }
+
+  const bool forceAll = m_lastBridgeMtrText.empty();
+  const bool declChanged = (forceAll || fullDecl != m_lastBridgeMtrText);
+  const uint32_t effectiveMask = forceAll ? DirtyAll : dirtyMask;
+
+  // Send the virtual material decl FIRST so Sink creates/rebinds the virtual image slots
+  // before we push RGBA8 image overrides.
+  if (declChanged)
+  {
+    m_lastBridgeMtrText = fullDecl;
+    m_bridgeBackend->overrideDeclText(SRB_DECL_MATERIAL, VirtualPreviewDeclName, fullDecl);
+    // Re-upsert preview mesh if decl changed after initial sync (recovers cleanly if the
+    // user previously typed `nodraw` or a 0-stage decl that caused Sink to drop the mesh).
+    if (!forceAll)
+    {
+      pushPreviewMeshToBridge();
+    }
+  }
+
+  const auto uploadOrRevert = [&](
+                                const std::string& imageName,
+                                const std::optional<img::Image>& optImg,
+                                const bool isNormalMap,
+                                const bool isSrgb) {
+    if (
+      optImg.has_value() && optImg->width > 0 && optImg->height > 0
+      && optImg->pixels.size() >= optImg->width * optImg->height * 4u)
+    {
+      if (optImg->width > MaxBridgeTextureDim || optImg->height > MaxBridgeTextureDim)
+      {
+        const double scale = std::min(
+          static_cast<double>(MaxBridgeTextureDim) / static_cast<double>(optImg->width),
+          static_cast<double>(MaxBridgeTextureDim) / static_cast<double>(optImg->height));
+        const size_t nw = std::max<size_t>(
+          1u, static_cast<size_t>(std::lround(static_cast<double>(optImg->width) * scale)));
+        const size_t nh = std::max<size_t>(
+          1u, static_cast<size_t>(std::lround(static_cast<double>(optImg->height) * scale)));
+        img::Image fitted = img::resizeImageArea(*optImg, nw, nh, isNormalMap, isSrgb);
+        const size_t byteCount = fitted.width * fitted.height * 4u;
+        fitted.pixels.resize(byteCount);
+        m_bridgeBackend->overrideImageRgba8(
+          imageName,
+          static_cast<std::uint32_t>(fitted.width),
+          static_cast<std::uint32_t>(fitted.height),
+          std::move(fitted.pixels));
+      }
+      else
+      {
+        const size_t byteCount = optImg->width * optImg->height * 4u;
+        std::vector<std::uint8_t> rgba(
+          optImg->pixels.begin(),
+          optImg->pixels.begin() + static_cast<std::ptrdiff_t>(byteCount));
+        m_bridgeBackend->overrideImageRgba8(
+          imageName,
+          static_cast<std::uint32_t>(optImg->width),
+          static_cast<std::uint32_t>(optImg->height),
+          std::move(rgba));
+      }
     }
     else
     {
-      mats->clearImageOverride(name);
+      m_bridgeBackend->overrideImageRgba8(imageName, 0u, 0u, {});
     }
   };
 
   if ((effectiveMask & DirtyBaseColor) != 0u)
   {
-    setOrClear(VirtualPreviewDeclName, m_baseColor);
+    uploadOrRevert(VirtualPreviewDeclName, m_baseColor, false, true);
   }
   if ((effectiveMask & DirtyNormal) != 0u)
   {
-    setOrClear(std::string{VirtualPreviewDeclName} + "_local", m_normal);
+    uploadOrRevert(std::string{VirtualPreviewDeclName} + "_local", m_normal, true, false);
   }
   if ((effectiveMask & DirtyRmao) != 0u)
   {
     const auto rmaoName =
       std::string{VirtualPreviewDeclName}
       + std::string{mdl::rmaoSuffix(m_spec.includeDisplacementAlpha)};
-    const auto inactiveRmaoName =
-      std::string{VirtualPreviewDeclName}
-      + std::string{mdl::rmaoSuffix(!m_spec.includeDisplacementAlpha)};
-    mats->clearImageOverride(inactiveRmaoName);
-    setOrClear(rmaoName, m_rmao);
+    if (forceAll || m_lastBridgeDispAlpha != m_spec.includeDisplacementAlpha)
+    {
+      const auto inactiveRmaoName =
+        std::string{VirtualPreviewDeclName}
+        + std::string{mdl::rmaoSuffix(!m_spec.includeDisplacementAlpha)};
+      m_bridgeBackend->overrideImageRgba8(inactiveRmaoName, 0u, 0u, {});
+      m_lastBridgeDispAlpha = m_spec.includeDisplacementAlpha;
+    }
+    uploadOrRevert(rmaoName, m_rmao, false, false);
   }
   if ((effectiveMask & DirtyEmissive) != 0u)
   {
-    setOrClear(std::string{VirtualPreviewDeclName} + "_glow", m_emissive);
+    uploadOrRevert(std::string{VirtualPreviewDeclName} + "_glow", m_emissive, false, true);
   }
   if ((effectiveMask & DirtyLegacySpec) != 0u)
   {
-    setOrClear(std::string{VirtualPreviewDeclName} + "_s", m_legacySpecular);
+    uploadOrRevert(std::string{VirtualPreviewDeclName} + "_s", m_legacySpecular, false, true);
   }
-
-  const auto body =
-    mdl::generateMaterialMtrBody(m_spec, m_presence, VirtualPreviewDeclName);
-  if (body != m_engineBackend->lastMtrBody)
-  {
-    m_engineBackend->lastMtrBody = body;
-    static_cast<void>(mats->reparseMaterial(VirtualPreviewDeclName, body));
-  }
-
-  {
-    auto lock = std::scoped_lock{m_engineBackend->mutex};
-    m_engineBackend->dirty = true;
-  }
-  m_engineBackend->cv.notify_one();
 }
 
-bool MaterialAssemblerPreviewWidget::flushPendingStudioSnapshot()
+void MaterialAssemblerPreviewWidget::pushStudioSnapshotToBridge(const bool initial)
 {
-  if (!m_engineBackend || !m_engineBackend->session)
-  {
-    return false;
-  }
-  const bool initial = !m_engineBackend->hasInitialSnapshot;
-  const lit::PreviewId nextNodeId =
-    (m_shape == MaterialPreviewShape::Sphere) ? SphereNodeId : QuadNodeId;
-  const bool needGeom =
-    initial || (m_engineBackend->dirtyGeom && m_engineBackend->activeGeomNodeId != nextNodeId);
-  const bool needLights = initial || m_engineBackend->dirtyLights;
-  if (!needGeom && !needLights)
-  {
-    return false;
-  }
-
-  auto snap = buildStudioSnapshot(
-    m_shape,
-    m_engineBackend->generation,
-    m_engineBackend->snapshotSeq + 1,
-    initial,
-    m_engineBackend->activeGeomNodeId,
-    needGeom,
-    needLights,
-    m_lightAngleDeg,
-    m_lightIntensity);
-
-  if (m_engineBackend->session->offerSnapshot(snap))
-  {
-    ++m_engineBackend->snapshotSeq;
-    m_engineBackend->hasInitialSnapshot = true;
-    if (needGeom)
-    {
-      m_engineBackend->activeGeomNodeId = nextNodeId;
-      m_engineBackend->dirtyGeom = false;
-    }
-    if (needLights)
-    {
-      m_engineBackend->dirtyLights = false;
-    }
-    return true;
-  }
-  return false;
-}
-
-void MaterialAssemblerPreviewWidget::pushSceneAndCameraToEngineBackend(
-  const bool rebuildScene, const bool rebuildLights)
-{
-  if (!m_engineBackend || !m_engineBackend->session)
+  if (!m_bridgeBackend || !m_bridgeInitialSynced)
   {
     return;
   }
-  if (rebuildScene)
+
+  if (!initial && !m_bridgeBackend->snapshotSlotFree())
   {
-    m_engineBackend->dirtyGeom = true;
-  }
-  if (rebuildLights)
-  {
-    m_engineBackend->dirtyLights = true;
-  }
-  if (m_engineBackend->dirtyGeom || m_engineBackend->dirtyLights)
-  {
-    if (!flushPendingStudioSnapshot())
+    m_bridgePendingSnapshot = true;
+    if (m_snapshotRetryTimer && !m_snapshotRetryTimer->isActive())
     {
-      m_engineBackend->snapshotRetryCount = 0;
-      if (m_snapshotRetryTimer && !m_snapshotRetryTimer->isActive())
-      {
-        m_snapshotRetryTimer->start();
-      }
+      m_snapshotRetryTimer->start();
     }
-    else if (m_snapshotRetryTimer)
+    return;
+  }
+
+  const lit::StudioLightRigParams lightParams{
+    toLitLightPreset(m_lightingPreset),
+    m_lightAngleDeg,
+    m_lightElevationDeg,
+    m_lightIntensity,
+  };
+  auto snap = lit::buildMaterialStudioSnapshot(
+    m_bridgeGeneration, m_bridgeSnapshotSeq + 1, initial, lightParams);
+
+  if (m_bridgeBackend->offerSnapshot(std::move(snap)))
+  {
+    ++m_bridgeSnapshotSeq;
+    m_bridgePendingSnapshot = false;
+    if (m_snapshotRetryTimer)
     {
       m_snapshotRetryTimer->stop();
     }
   }
-
-  const float yawRad = m_yawDeg * (Pi / 180.0f);
-  const float pitchRad = m_pitchDeg * (Pi / 180.0f);
-  const float cp = std::cos(pitchRad);
-  const auto eye = vm::vec3f{
-    m_distance * cp * std::sin(yawRad),
-    -m_distance * cp * std::cos(yawRad),
-    m_distance * std::sin(pitchRad),
-  };
-  auto cam = lit::feed::cameraLookingAt(eye, vm::vec3f{0.0f, 0.0f, 0.0f}, 45.0f);
-  cam.viewportWidth = static_cast<std::uint32_t>(EnginePreviewSize);
-  cam.viewportHeight = static_cast<std::uint32_t>(EnginePreviewSize);
-  m_engineBackend->session->setCamera(cam);
-
+  else
   {
-    auto lock = std::scoped_lock{m_engineBackend->mutex};
-    m_engineBackend->dirty = true;
+    m_bridgePendingSnapshot = true;
+    if (m_snapshotRetryTimer && !m_snapshotRetryTimer->isActive())
+    {
+      m_snapshotRetryTimer->start();
+    }
   }
-  m_engineBackend->cv.notify_one();
+}
+
+void MaterialAssemblerPreviewWidget::pushPreviewMeshToBridge()
+{
+  if (!m_bridgeBackend || !m_bridgeInitialSynced)
+  {
+    return;
+  }
+  auto surfaces = lit::buildMaterialPreviewMesh(
+    toLitGeometryKind(m_shape), VirtualPreviewDeclName, m_uvScale);
+  m_bridgeBackend->upsertCustomMesh(PreviewMeshHandle, std::move(surfaces));
+}
+
+void MaterialAssemblerPreviewWidget::pushCameraToBridge()
+{
+  if (!m_bridgeBackend)
+  {
+    return;
+  }
+  const QSize physSize = desiredBridgePhysicalSize();
+  m_bridgeBackend->setCamera(lit::buildOrbitCamera(
+    m_yawDeg,
+    m_pitchDeg,
+    m_distance,
+    PreviewBridgeFov43Deg,
+    static_cast<std::uint32_t>(physSize.width()),
+    static_cast<std::uint32_t>(physSize.height())));
+}
+
+void MaterialAssemblerPreviewWidget::syncBridgeViewportSize()
+{
+  if (!m_bridgeBackend || !isVisible())
+  {
+    return;
+  }
+  const QSize physSize = desiredBridgePhysicalSize();
+  m_bridgeBackend->setViewportSize(
+    static_cast<std::uint32_t>(physSize.width()),
+    static_cast<std::uint32_t>(physSize.height()));
+  pushCameraToBridge();
 }
 
 #endif // TB_ENABLE_LIT_PREVIEW
@@ -1449,330 +1445,199 @@ void MaterialAssemblerPreviewWidget::updateStatusBadge()
   {
     return;
   }
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  const bool active = isEngineLitActive();
+
+  const QString controlsHint =
+    tr("LMB orbit \u00B7 RMB light \u00B7 Wheel zoom \u00B7 Dbl-click reset");
+
+#ifdef TB_ENABLE_LIT_PREVIEW
   if (m_engineLitBtn)
   {
-    m_engineLitBtn->setChecked(active);
+    const auto block = QSignalBlocker{m_engineLitBtn};
+    m_engineLitBtn->setChecked(m_bridgeBackend != nullptr);
+    if (!m_bridgeStatusDetail.isEmpty() && !m_bridgeBackend)
+    {
+      m_engineLitBtn->setToolTip(
+        tr("Toggle Sink Render Bridge (%1)").arg(m_bridgeStatusDetail));
+    }
+    else
+    {
+      m_engineLitBtn->setToolTip(
+        tr("Toggle live Sink Render Bridge engine-parity preview (4x MSAA, native HiDPI)"));
+    }
   }
-  if (active)
+
+  if (m_bridgeBackend && m_bridgeConnected && m_bridgeHasFrame)
   {
-    m_statusLabel->setText(tr("Engine Lit (RBDOOM-3-BFG) — Drag to orbit, wheel to zoom"));
+    const auto st = m_bridgeBackend->status();
+    const QString gpu = st.gpuName.empty() ? tr("Vulkan") : QString::fromStdString(st.gpuName);
+    const QSize sz = m_lastBridgeFrameSize.isValid()
+                       ? m_lastBridgeFrameSize
+                       : QSize{static_cast<int>(st.width), static_cast<int>(st.height)};
+    const QString text =
+      tr("Sink Bridge \u00B7 %1 \u00B7 4x MSAA \u00B7 %2\u00D7%3   |   %4")
+        .arg(gpu)
+        .arg(sz.width())
+        .arg(sz.height())
+        .arg(controlsHint);
+    m_statusLabel->setText(text);
+    m_statusLabel->setToolTip(text);
+    return;
   }
-  else if (litSessionGuard().owner() && litSessionGuard().owner() != this)
+
+  if (m_bridgeBackend)
   {
-    m_statusLabel->setText(
-      tr("Software PBR (Lit Preview panel active — click Engine Lit to take over)"));
+    const QString text =
+      tr("Connecting to Sink Bridge\u2026 (Software PBR)   |   %1").arg(controlsHint);
+    m_statusLabel->setText(text);
+    m_statusLabel->setToolTip(text);
+    return;
+  }
+#endif
+
+  const QSize swSz = m_lastSoftwareFrameSize.isValid()
+                       ? m_lastSoftwareFrameSize
+                       : QSize{m_lastSoftwareSize, m_lastSoftwareSize};
+  const QString aaMode = m_lastSoftwareAntialiased ? tr("4x RGSS") : tr("Interactive");
+  const QString text =
+    tr("Software PBR \u00B7 %1 \u00B7 %2\u00D7%3   |   %4")
+      .arg(aaMode)
+      .arg(swSz.width())
+      .arg(swSz.height())
+      .arg(controlsHint);
+  m_statusLabel->setText(text);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (!m_bridgeStatusDetail.isEmpty())
+  {
+    m_statusLabel->setToolTip(
+      tr("%1\nSink Bridge: %2").arg(text, m_bridgeStatusDetail));
   }
   else
   {
-    m_statusLabel->setText(
-      tr("Software PBR — Click 'Engine Lit' for RBDOOM shader parity"));
+    m_statusLabel->setToolTip(text);
   }
 #else
-  m_statusLabel->setText(tr("Software PBR — Drag to orbit, wheel to zoom"));
+  m_statusLabel->setToolTip(text);
 #endif
 }
 
-int MaterialAssemblerPreviewWidget::desiredSoftwarePreviewSize() const
+QRect MaterialAssemblerPreviewWidget::canvasLogicalRect() const
 {
-  const QRect avail =
-    (m_canvasArea && m_canvasArea->width() > 4 && m_canvasArea->height() > 4)
-      ? m_canvasArea->geometry().adjusted(4, 2, -4, -2)
-      : rect().adjusted(4, 34, -4, -84);
-  const int side = std::min(std::max(0, avail.width()), std::max(0, avail.height()));
-  if (side <= 0)
+  if (m_canvasArea && m_canvasArea->width() > 4 && m_canvasArea->height() > 4)
   {
-    return SoftwarePreviewSize;
+    return m_canvasArea->geometry();
   }
-  const int scaled = static_cast<int>(std::lround(static_cast<double>(side) * devicePixelRatioF()));
-  return std::clamp(scaled, SoftwarePreviewSize, 512);
+  return rect().adjusted(4, 32, -4, -76);
+}
+
+QSize MaterialAssemblerPreviewWidget::desiredSoftwarePreviewDimensions() const
+{
+  const QRect canvas = canvasLogicalRect();
+  if (canvas.width() <= 4 || canvas.height() <= 4)
+  {
+    return QSize{SoftwareMinMaxDim, SoftwareMinMaxDim};
+  }
+  const double dpr = std::max(1.0, devicePixelRatioF());
+  double w = static_cast<double>(canvas.width()) * dpr;
+  double h = static_cast<double>(canvas.height()) * dpr;
+  const double maxDim = std::max(w, h);
+  if (maxDim > static_cast<double>(SoftwareMaxDim))
+  {
+    const double scale = static_cast<double>(SoftwareMaxDim) / maxDim;
+    w *= scale;
+    h *= scale;
+  }
+  else if (maxDim < static_cast<double>(SoftwareMinMaxDim))
+  {
+    const double scale = static_cast<double>(SoftwareMinMaxDim) / maxDim;
+    w *= scale;
+    h *= scale;
+  }
+  const int outW =
+    std::clamp(static_cast<int>(std::lround(w)), SoftwareMinAxisDim, SoftwareMaxDim);
+  const int outH =
+    std::clamp(static_cast<int>(std::lround(h)), SoftwareMinAxisDim, SoftwareMaxDim);
+  return QSize{outW, outH};
+}
+
+void MaterialAssemblerPreviewWidget::syncSoftwareRendererMips()
+{
+  if (!m_softwareRenderer || m_softwareMipDirtyMask == 0u)
+  {
+    return;
+  }
+  if ((m_softwareMipDirtyMask & DirtyBaseColor) != 0u)
+  {
+    m_softwareRenderer->setBaseColor(m_baseColor);
+  }
+  if ((m_softwareMipDirtyMask & DirtyNormal) != 0u)
+  {
+    m_softwareRenderer->setNormal(m_normal);
+  }
+  if ((m_softwareMipDirtyMask & DirtyRmao) != 0u)
+  {
+    m_softwareRenderer->setRmao(m_rmao);
+  }
+  if ((m_softwareMipDirtyMask & DirtyEmissive) != 0u)
+  {
+    m_softwareRenderer->setEmissive(m_emissive);
+  }
+  if ((m_softwareMipDirtyMask & DirtyLegacySpec) != 0u)
+  {
+    m_softwareRenderer->setLegacySpecular(m_legacySpecular);
+  }
+  m_softwareMipDirtyMask = 0u;
 }
 
 void MaterialAssemblerPreviewWidget::renderSoftwarePreview()
 {
-  if (isEngineLitActive())
+  if (isUsingSinkBridge() || !m_softwareRenderer)
   {
     return;
   }
 
-  const int fullSize = desiredSoftwarePreviewSize();
-  const int size =
-    (m_dragging || m_lightDragging || m_interactiveDrag || m_wheelZooming)
-      ? std::min(fullSize, 192)
-      : fullSize;
-  m_lastSoftwareSize = size;
-  auto imgOut = QImage{size, size, QImage::Format_RGBA8888};
+  syncSoftwareRendererMips();
 
-  // Ensure LUTs are initialized once on the calling thread before spawning workers
-  const auto& srgbLut = srgbByteToLinearLut();
-  (void)filmicMappedToSrgbByteLut();
-
-  const float yawRad = m_yawDeg * (Pi / 180.0f);
-  const float pitchRad = m_pitchDeg * (Pi / 180.0f);
-  const float cp = std::cos(pitchRad);
-
-  const Vec3 eye = {
-    m_distance * cp * std::sin(yawRad),
-    -m_distance * cp * std::cos(yawRad),
-    m_distance * std::sin(pitchRad),
-  };
-  const Vec3 fwd = normalize3(Vec3{0.0f, 0.0f, 0.0f} - eye);
-  const Vec3 right = normalize3(cross3(fwd, Vec3{0.0f, 0.0f, 1.0f}));
-  const Vec3 up = normalize3(cross3(right, fwd));
-  const float tanHalfFov = std::tan(22.5f * (Pi / 180.0f));
-
-  // Adjustable 3-point studio light rig (matches EngineLitBackend)
-  struct StudioLight
+  const bool interactive = isInteracting();
+  QSize targetSize = desiredSoftwarePreviewDimensions();
+  if (interactive)
   {
-    Vec3 dir;
-    Vec3 color;
-  };
-  const float intensity = std::clamp(m_lightIntensity, 0.0f, 4.0f);
-  const std::array<StudioLight, 3> lights = {{
-    {normalize3(rotateZ({140.0f, -160.0f, 140.0f}, m_lightAngleDeg)),
-     Vec3{2.4f, 2.30f, 2.15f} * intensity},
-    {normalize3(rotateZ({-160.0f, -120.0f, 40.0f}, m_lightAngleDeg)),
-     Vec3{0.65f, 0.80f, 1.05f} * intensity},
-    {normalize3(rotateZ({40.0f, 180.0f, 130.0f}, m_lightAngleDeg)),
-     Vec3{1.15f, 1.22f, 1.40f} * intensity},
-  }};
-
-  const bool isLegacy = (m_spec.workflow == mdl::MaterialWorkflowMode::LegacySpecular);
-  const float radius = 64.0f;
-  const float sphereC = dot3(eye, eye) - radius * radius;
-  const float invSize = 1.0f / static_cast<float>(size);
-  const float invTwoPi = 1.0f / (2.0f * Pi);
-  const float invPi = 1.0f / Pi;
-  const float invTwoRadius = 1.0f / (2.0f * radius);
-  constexpr float Inv255 = 1.0f / 255.0f;
-
-  const bool hasValidBase = m_baseColor.has_value() && m_baseColor->width > 0
-                            && m_baseColor->height > 0
-                            && m_baseColor->pixels.size()
-                                 >= m_baseColor->width * m_baseColor->height * 4;
-  const bool hasValidNormal = m_normal.has_value() && m_normal->width > 0
-                              && m_normal->height > 0
-                              && m_normal->pixels.size()
-                                   >= m_normal->width * m_normal->height * 4;
-  const bool hasValidRmao = !isLegacy && m_rmao.has_value() && m_rmao->width > 0
-                            && m_rmao->height > 0
-                            && m_rmao->pixels.size() >= m_rmao->width * m_rmao->height * 4;
-  const bool hasValidSpec = isLegacy && m_legacySpecular.has_value()
-                            && m_legacySpecular->width > 0 && m_legacySpecular->height > 0
-                            && m_legacySpecular->pixels.size()
-                                 >= m_legacySpecular->width * m_legacySpecular->height * 4;
-  const bool hasValidEmissive = m_emissive.has_value() && m_emissive->width > 0
-                                && m_emissive->height > 0
-                                && m_emissive->pixels.size()
-                                     >= m_emissive->width * m_emissive->height * 4;
-  const Vec3 fallbackAlbedoLin = srgbToLinear({0.55f, 0.55f, 0.58f});
-  const float alphaThresh = static_cast<float>(m_spec.keywords.alphaTestThreshold);
-
-  auto* const baseBits = imgOut.bits();
-  const qsizetype stride = imgOut.bytesPerLine();
-
-  const auto renderRows = [&](const int yBegin, const int yEnd) {
-    for (int py = yBegin; py < yEnd; ++py)
+    const int maxDim = std::max(targetSize.width(), targetSize.height());
+    if (maxDim > SoftwareInteractiveMaxDim)
     {
-      auto* row = baseBits + static_cast<qsizetype>(py) * stride;
-      const float ndcY = 1.0f - 2.0f * (static_cast<float>(py) + 0.5f) * invSize;
-      const Vec3 rowBaseDir = fwd + up * (ndcY * tanHalfFov);
-      const float bgGrad = 0.09f + 0.07f * (1.0f - static_cast<float>(py) * invSize);
-      const Vec3 bgColor = {bgGrad, bgGrad * 1.04f, bgGrad * 1.12f};
-
-      for (int px = 0; px < size; ++px)
-      {
-        const float ndcX = 2.0f * (static_cast<float>(px) + 0.5f) * invSize - 1.0f;
-        const Vec3 rayDir = normalize3(rowBaseDir + right * (ndcX * tanHalfFov));
-
-        bool hit = false;
-        Vec3 hitPos{};
-        Vec3 geomN{};
-        Vec3 tangent{};
-        Vec3 bitangent{};
-        float u = 0.0f;
-        float v = 0.0f;
-
-        if (m_shape == MaterialPreviewShape::Sphere)
-        {
-          const float b = dot3(eye, rayDir);
-          const float disc = b * b - sphereC;
-          if (disc >= 0.0f)
-          {
-            const float t = -b - std::sqrt(disc);
-            if (t > 0.0f)
-            {
-              hit = true;
-              hitPos = eye + rayDir * t;
-              geomN = hitPos * (1.0f / radius);
-              const float phi = std::atan2(geomN.y, geomN.x);
-              const float theta = std::acos(std::clamp(geomN.z, -1.0f, 1.0f));
-              u = (phi * invTwoPi + 0.5f) * 2.0f;
-              v = theta * invPi;
-              const float rxy = std::hypot(geomN.x, geomN.y);
-              tangent = (rxy > 1e-5f) ? Vec3{-geomN.y / rxy, geomN.x / rxy, 0.0f}
-                                      : Vec3{1.0f, 0.0f, 0.0f};
-              bitangent = normalize3(cross3(tangent, geomN));
-            }
-          }
-        }
-        else
-        {
-          // Flat Quad in plane y = 0, x in [-64, 64], z in [-64, 64], facing -Y
-          if (std::abs(rayDir.y) > 1e-5f)
-          {
-            const float t = -eye.y / rayDir.y;
-            if (t > 0.0f)
-            {
-              const Vec3 p = eye + rayDir * t;
-              if (std::abs(p.x) <= radius && std::abs(p.z) <= radius)
-              {
-                if (rayDir.y > 0.0f || m_spec.keywords.twoSided)
-                {
-                  hit = true;
-                  hitPos = p;
-                  geomN =
-                    (rayDir.y > 0.0f) ? Vec3{0.0f, -1.0f, 0.0f} : Vec3{0.0f, 1.0f, 0.0f};
-                  tangent = {1.0f, 0.0f, 0.0f};
-                  bitangent = {0.0f, 0.0f, -1.0f};
-                  u = (p.x + radius) * invTwoRadius;
-                  v = 1.0f - (p.z + radius) * invTwoRadius;
-                }
-              }
-            }
-          }
-        }
-
-        Vec3 finalColor = bgColor;
-
-        if (hit)
-        {
-          Vec3 albedoLin = fallbackAlbedoLin;
-          float baseAlpha = 1.0f;
-          if (hasValidBase)
-          {
-            const auto b = sampleNearestBytes(*m_baseColor, u, v);
-            albedoLin = {srgbLut[b[0]], srgbLut[b[1]], srgbLut[b[2]]};
-            baseAlpha = static_cast<float>(b[3]) * Inv255;
-          }
-          const bool discarded = m_spec.keywords.alphaTest && baseAlpha < alphaThresh;
-          if (!discarded)
-          {
-            Vec3 N = geomN;
-            if (hasValidNormal)
-            {
-              const auto nb = sampleNearestBytes(*m_normal, u, v);
-              const float nx = static_cast<float>(nb[0]) * (2.0f * Inv255) - 1.0f;
-              const float ny = static_cast<float>(nb[1]) * (2.0f * Inv255) - 1.0f;
-              const float nz =
-                std::max(static_cast<float>(nb[2]) * (2.0f * Inv255) - 1.0f, 0.05f);
-              N = normalize3(tangent * nx + bitangent * ny + geomN * nz);
-            }
-
-            float roughness = 0.72f;
-            float metallic = 0.0f;
-            float ao = 1.0f;
-            Vec3 f0Override = {0.04f, 0.04f, 0.04f};
-            if (hasValidRmao)
-            {
-              const auto rb = sampleNearestBytes(*m_rmao, u, v);
-              roughness = std::clamp(static_cast<float>(rb[0]) * Inv255, 0.04f, 1.0f);
-              metallic = static_cast<float>(rb[1]) * Inv255;
-              ao = static_cast<float>(rb[2]) * Inv255;
-            }
-            else if (hasValidSpec)
-            {
-              const auto sb = sampleNearestBytes(*m_legacySpecular, u, v);
-              f0Override = {srgbLut[sb[0]], srgbLut[sb[1]], srgbLut[sb[2]]};
-              const float specLum =
-                (0.2126f * static_cast<float>(sb[0]) + 0.7152f * static_cast<float>(sb[1])
-                 + 0.0722f * static_cast<float>(sb[2]))
-                * Inv255;
-              roughness = std::clamp(1.0f - specLum * 0.75f, 0.12f, 0.92f);
-            }
-
-            const Vec3 V = normalize3(eye - hitPos);
-            Vec3 lit = albedoLin * (0.08f * intensity * ao);
-            for (const auto& light : lights)
-            {
-              lit = lit
-                    + ggxLightContribution(
-                        N,
-                        V,
-                        light.dir,
-                        light.color,
-                        albedoLin,
-                        roughness,
-                        metallic,
-                        f0Override,
-                        isLegacy)
-                        * ao;
-            }
-
-            if (hasValidEmissive)
-            {
-              const auto eb = sampleNearestBytes(*m_emissive, u, v);
-              lit = lit + Vec3{srgbLut[eb[0]], srgbLut[eb[1]], srgbLut[eb[2]]} * 1.6f;
-            }
-
-            if (m_spec.keywords.translucent)
-            {
-              const float alpha = std::clamp(baseAlpha * 0.65f, 0.15f, 0.85f);
-              finalColor = lit * alpha + bgColor * (1.0f - alpha);
-            }
-            else
-            {
-              finalColor = lit;
-            }
-          }
-        }
-
-        row[px * 4 + 0] = linearToSrgbByteFast(finalColor.x);
-        row[px * 4 + 1] = linearToSrgbByteFast(finalColor.y);
-        row[px * 4 + 2] = linearToSrgbByteFast(finalColor.z);
-        row[px * 4 + 3] = 255;
-      }
+      const double scale =
+        static_cast<double>(SoftwareInteractiveMaxDim) / static_cast<double>(maxDim);
+      targetSize.setWidth(std::max(
+        64, static_cast<int>(std::lround(static_cast<double>(targetSize.width()) * scale))));
+      targetSize.setHeight(std::max(
+        64, static_cast<int>(std::lround(static_cast<double>(targetSize.height()) * scale))));
     }
-  };
-
-  const int maxThreads = std::clamp(QThread::idealThreadCount(), 1, 8);
-  const int numBands = (size >= 128 && maxThreads > 1) ? std::min(maxThreads, size / 32) : 1;
-  if (numBands <= 1)
-  {
-    renderRows(0, size);
-  }
-  else
-  {
-    if (!m_softwareRenderPool)
-    {
-      m_softwareRenderPool = std::make_unique<QThreadPool>();
-      m_softwareRenderPool->setMaxThreadCount(maxThreads);
-    }
-    auto* pool = m_softwareRenderPool.get();
-    std::latch done{numBands - 1};
-    const int bandH = (size + numBands - 1) / numBands;
-    for (int b = 0; b < numBands - 1; ++b)
-    {
-      const int y0 = b * bandH;
-      const int y1 = std::min(size, y0 + bandH);
-      pool->start([&renderRows, &done, y0, y1]() {
-        if (y0 < y1)
-        {
-          renderRows(y0, y1);
-        }
-        done.count_down();
-      });
-    }
-    const int lastY0 = (numBands - 1) * bandH;
-    if (lastY0 < size)
-    {
-      renderRows(lastY0, size);
-    }
-    done.wait();
   }
 
-  m_displayImage = std::move(imgOut);
+  m_lastSoftwareFrameSize = targetSize;
+  m_lastSoftwareSize = std::max(targetSize.width(), targetSize.height());
+  m_lastSoftwareAntialiased = !interactive;
+
+  SoftwarePreviewRenderParams params{};
+  params.widthPx = targetSize.width();
+  params.heightPx = targetSize.height();
+  params.shape = m_shape;
+  params.lightingPreset = m_lightingPreset;
+  params.yawDeg = m_yawDeg;
+  params.pitchDeg = m_pitchDeg;
+  params.distance = m_distance;
+  params.lightAzimuthDeg = m_lightAngleDeg;
+  params.lightElevationDeg = m_lightElevationDeg;
+  params.lightIntensity = m_lightIntensity;
+  params.uvScale = m_uvScale;
+  params.interactive = interactive;
+  params.workflow = m_spec.workflow;
+  params.twoSided = m_spec.keywords.twoSided;
+  params.translucent = m_spec.keywords.translucent;
+  params.alphaTest = m_spec.keywords.alphaTest;
+  params.alphaTestThreshold = static_cast<float>(m_spec.keywords.alphaTestThreshold);
+
+  m_displayImage = m_softwareRenderer->render(params);
+  updateStatusBadge();
 }
 
 void MaterialAssemblerPreviewWidget::paintEvent(QPaintEvent*)
@@ -1780,101 +1645,275 @@ void MaterialAssemblerPreviewWidget::paintEvent(QPaintEvent*)
   QPainter painter{this};
   painter.fillRect(rect(), QColor{22, 24, 28});
 
-  const QRect avail =
-    (m_canvasArea && m_canvasArea->width() > 4 && m_canvasArea->height() > 4)
-      ? m_canvasArea->geometry().adjusted(4, 2, -4, -2)
-      : rect().adjusted(4, 34, -4, -84);
-  if (avail.width() > 4 && avail.height() > 4 && !m_displayImage.isNull())
+  const QRect canvas = canvasLogicalRect();
+  if (canvas.width() <= 4 || canvas.height() <= 4)
   {
-    const int side = std::min(avail.width(), avail.height());
-    const QRect target{
-      avail.center().x() - side / 2,
-      avail.center().y() - side / 2,
-      side,
-      side,
-    };
+    return;
+  }
+
+  const double dpr = std::max(1.0, devicePixelRatioF());
+  const int expectedPhysW =
+    static_cast<int>(std::lround(static_cast<double>(canvas.width()) * dpr));
+  const int expectedPhysH =
+    static_cast<int>(std::lround(static_cast<double>(canvas.height()) * dpr));
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend && m_bridgeConnected && m_bridgeHasFrame)
+  {
+    bool paintedBridge = false;
+    m_bridgeBackend->withLatestFrame([&](const lit::LitFrameView& frame) {
+      if (frame.width == 0 || frame.height == 0 || !frame.colorRgba)
+      {
+        return;
+      }
+      QImage img{
+        frame.colorRgba,
+        static_cast<int>(frame.width),
+        static_cast<int>(frame.height),
+        static_cast<qsizetype>(frame.colorPitch),
+        QImage::Format_RGBA8888};
+      if (
+        static_cast<int>(frame.width) == expectedPhysW
+        && static_cast<int>(frame.height) == expectedPhysH)
+      {
+        img.setDevicePixelRatio(dpr);
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+        painter.drawImage(canvas.topLeft(), img);
+      }
+      else
+      {
+        painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
+        painter.drawImage(canvas, img);
+      }
+      paintedBridge = true;
+    });
+    if (paintedBridge)
+    {
+      return;
+    }
+  }
+#endif
+
+  if (m_displayImage.isNull())
+  {
+    return;
+  }
+
+  if (
+    m_displayImage.width() == expectedPhysW && m_displayImage.height() == expectedPhysH)
+  {
+    QImage crisp = m_displayImage;
+    crisp.setDevicePixelRatio(dpr);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform, false);
+    painter.drawImage(canvas.topLeft(), crisp);
+  }
+  else
+  {
     painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    painter.drawImage(target, m_displayImage);
+    painter.drawImage(canvas, m_displayImage);
   }
 }
 
 void MaterialAssemblerPreviewWidget::resizeEvent(QResizeEvent* event)
 {
   QWidget::resizeEvent(event);
-  if (m_resizeDebounce && !isEngineLitActive())
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend)
+  {
+    syncBridgeViewportSize();
+  }
+#endif
+  if (m_resizeDebounce && !isUsingSinkBridge())
   {
     m_resizeDebounce->start();
   }
 }
 
+bool MaterialAssemblerPreviewWidget::event(QEvent* event)
+{
+  const bool handled = QWidget::event(event);
+  if (
+    event
+    && (event->type() == QEvent::DevicePixelRatioChange
+        || event->type() == QEvent::ScreenChangeInternal))
+  {
+#ifdef TB_ENABLE_LIT_PREVIEW
+    if (m_bridgeBackend)
+    {
+      syncBridgeViewportSize();
+    }
+#endif
+    if (m_resizeDebounce && !isUsingSinkBridge())
+    {
+      m_resizeDebounce->start();
+    }
+  }
+  return handled;
+}
+
 void MaterialAssemblerPreviewWidget::mousePressEvent(QMouseEvent* event)
 {
-  if (event->button() == Qt::LeftButton)
+  const QPoint pos = event->position().toPoint();
+  if (canvasLogicalRect().contains(pos))
   {
-    m_dragging = true;
-    m_lastMousePos = event->pos();
-    event->accept();
-    return;
+    if (event->button() == Qt::LeftButton)
+    {
+      m_dragging = true;
+      m_lastMousePos = pos;
+      setCursor(Qt::ClosedHandCursor);
+      if (m_canvasArea)
+      {
+        m_canvasArea->setCursor(Qt::ClosedHandCursor);
+      }
+      event->accept();
+      return;
+    }
+    if (event->button() == Qt::RightButton)
+    {
+      m_lightViewportDragging = true;
+      m_lastMousePos = pos;
+      setCursor(Qt::ClosedHandCursor);
+      if (m_canvasArea)
+      {
+        m_canvasArea->setCursor(Qt::ClosedHandCursor);
+      }
+      event->accept();
+      return;
+    }
   }
   QWidget::mousePressEvent(event);
 }
 
 void MaterialAssemblerPreviewWidget::mouseMoveEvent(QMouseEvent* event)
 {
+  const QPoint pos = event->position().toPoint();
   if (m_dragging)
   {
-    const QPoint delta = event->pos() - m_lastMousePos;
-    m_lastMousePos = event->pos();
+    const QPoint delta = pos - m_lastMousePos;
+    m_lastMousePos = pos;
     m_yawDeg += static_cast<float>(delta.x()) * 0.7f;
-    m_pitchDeg = std::clamp(m_pitchDeg + static_cast<float>(delta.y()) * 0.5f, -80.0f, 80.0f);
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-    if (m_engineBackend)
+    m_pitchDeg =
+      std::clamp(m_pitchDeg + static_cast<float>(delta.y()) * 0.5f, -80.0f, 80.0f);
+#ifdef TB_ENABLE_LIT_PREVIEW
+    if (m_bridgeBackend)
     {
-      pushSceneAndCameraToEngineBackend(false);
+      pushCameraToBridge();
     }
-    else
+#endif
+    if (!isUsingSinkBridge())
     {
       renderSoftwarePreview();
     }
-#else
-    renderSoftwarePreview();
-#endif
     update();
     event->accept();
     return;
   }
+
+  if (m_lightViewportDragging)
+  {
+    const QPoint delta = pos - m_lastMousePos;
+    m_lastMousePos = pos;
+    m_lightAngleDeg = wrapDegrees180(m_lightAngleDeg + static_cast<float>(delta.x()) * 0.8f);
+    m_lightElevationDeg =
+      std::clamp(m_lightElevationDeg - static_cast<float>(delta.y()) * 0.5f, -60.0f, 80.0f);
+
+    if (m_lightAngleControl)
+    {
+      const auto block = QSignalBlocker{m_lightAngleControl};
+      m_lightAngleControl->setValue(static_cast<double>(m_lightAngleDeg));
+    }
+    if (m_lightElevationControl)
+    {
+      const auto block = QSignalBlocker{m_lightElevationControl};
+      m_lightElevationControl->setValue(static_cast<double>(m_lightElevationDeg));
+    }
+
+#ifdef TB_ENABLE_LIT_PREVIEW
+    if (m_bridgeBackend && m_bridgeInitialSynced)
+    {
+      pushStudioSnapshotToBridge(false);
+    }
+#endif
+    if (!isUsingSinkBridge())
+    {
+      renderSoftwarePreview();
+    }
+    update();
+    event->accept();
+    return;
+  }
+
   QWidget::mouseMoveEvent(event);
 }
 
 void MaterialAssemblerPreviewWidget::mouseReleaseEvent(QMouseEvent* event)
 {
+  bool releasedDrag = false;
   if (event->button() == Qt::LeftButton && m_dragging)
   {
     m_dragging = false;
-    if (!isEngineLitActive() && m_lastSoftwareSize < desiredSoftwarePreviewSize())
+    releasedDrag = true;
+  }
+  else if (event->button() == Qt::RightButton && m_lightViewportDragging)
+  {
+    m_lightViewportDragging = false;
+    releasedDrag = true;
+  }
+
+  if (releasedDrag)
+  {
+    if (!m_dragging && !m_lightViewportDragging)
     {
-      renderSoftwarePreview();
-      update();
+      unsetCursor();
+      if (m_canvasArea)
+      {
+        m_canvasArea->setCursor(Qt::OpenHandCursor);
+      }
     }
+    onInteractionSettled();
     event->accept();
     return;
   }
+
   QWidget::mouseReleaseEvent(event);
+}
+
+void MaterialAssemblerPreviewWidget::mouseDoubleClickEvent(QMouseEvent* event)
+{
+  if (
+    event->button() == Qt::LeftButton
+    && canvasLogicalRect().contains(event->position().toPoint()))
+  {
+    resetCamera();
+    event->accept();
+    return;
+  }
+  QWidget::mouseDoubleClickEvent(event);
 }
 
 void MaterialAssemblerPreviewWidget::wheelEvent(QWheelEvent* event)
 {
-  const float delta = static_cast<float>(event->angleDelta().y()) / 120.0f;
-  m_distance = std::clamp(m_distance - delta * 18.0f, 110.0f, 420.0f);
-#if defined(TB_ENABLE_LIT_PREVIEW) && defined(TB_ENABLE_LIT_BESPOKE)
-  if (m_engineBackend)
+  if (!canvasLogicalRect().contains(event->position().toPoint()))
   {
-    pushSceneAndCameraToEngineBackend(false);
-    update();
-    event->accept();
+    QWidget::wheelEvent(event);
     return;
   }
+
+  const float delta = static_cast<float>(event->angleDelta().y()) / 120.0f;
+  m_distance = std::clamp(m_distance - delta * 18.0f, 110.0f, 420.0f);
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_bridgeBackend)
+  {
+    pushCameraToBridge();
+    if (isUsingSinkBridge())
+    {
+      update();
+      event->accept();
+      return;
+    }
+  }
 #endif
+
   m_wheelZooming = true;
   if (m_wheelRenderDebounce && !m_wheelRenderDebounce->isActive())
   {
@@ -1889,19 +1928,58 @@ void MaterialAssemblerPreviewWidget::wheelEvent(QWheelEvent* event)
 
 void MaterialAssemblerPreviewWidget::hideEvent(QHideEvent* event)
 {
-  if (!m_reparenting)
+#ifdef TB_ENABLE_LIT_PREVIEW
+  // Keep Sink Bridge session warm across short tab switches, and tear down after
+  // idle timeout so hidden tabs do not pin GPU VRAM indefinitely.
+  if (!m_reparenting && m_bridgeBackend)
   {
-    stopEngineLitInternal(false);
+    m_bridgeBackend->setViewportVisible(false);
+    if (m_hiddenTeardownTimer)
+    {
+      m_hiddenTeardownTimer->start();
+    }
   }
+#endif
   QWidget::hideEvent(event);
 }
 
 void MaterialAssemblerPreviewWidget::showEvent(QShowEvent* event)
 {
   QWidget::showEvent(event);
-  if (!m_reparenting && m_wantEngineLit && !isEngineLitActive())
+#ifdef TB_ENABLE_LIT_PREVIEW
+  if (m_hiddenTeardownTimer)
   {
-    startEngineLitPreview(false);
+    m_hiddenTeardownTimer->stop();
+  }
+  if (m_bridgeBackend)
+  {
+    if (m_bridgeInitialSynced)
+    {
+      m_bridgeBackend->setViewportVisible(true);
+    }
+    syncBridgeViewportSize();
+  }
+  else if (
+    !m_reparenting && m_autoStartBridge && !m_userStoppedBridge
+    && !m_bridgeAutoStartSuppressed && !m_bridgeContext.gamePath.empty())
+  {
+    const auto discovery = lit::discoverSinkBridgeInFolder(
+      m_bridgeContext.gamePath, m_bridgeContext.engineCandidates);
+    if (discovery.status == lit::SinkBridgeDiscoveryStatus::Found)
+    {
+      startEngineLitWithExecutable(discovery.exePath);
+    }
+  }
+#endif
+
+  if (!isUsingSinkBridge())
+  {
+    const QSize target = desiredSoftwarePreviewDimensions();
+    if (m_displayImage.isNull() || m_lastSoftwareFrameSize != target || !m_lastSoftwareAntialiased)
+    {
+      renderSoftwarePreview();
+      update();
+    }
   }
 }
 

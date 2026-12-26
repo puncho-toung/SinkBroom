@@ -317,6 +317,100 @@ void applyBlurUnsharpToChannel(
   }
 }
 
+const std::array<float, 256>& srgbToLinearLut()
+{
+  static const auto lut = []() {
+    auto table = std::array<float, 256>{};
+    for (size_t i = 0; i < 256u; ++i)
+    {
+      const double s = static_cast<double>(i) / 255.0;
+      const double lin =
+        (s <= 0.04045) ? (s / 12.92) : std::pow((s + 0.055) / 1.055, 2.4);
+      table[i] = static_cast<float>(lin);
+    }
+    return table;
+  }();
+  return lut;
+}
+
+inline float linearToSrgb(const float linear)
+{
+  const float c = clamp01(linear);
+  if (c <= 0.0031308f)
+  {
+    return c * 12.92f;
+  }
+  return 1.055f * std::pow(c, 1.0f / 2.4f) - 0.055f;
+}
+
+struct AreaSpan
+{
+  size_t first = 0;
+  size_t last = 0; // exclusive, always > first
+  float firstWeight = 1.0f;
+  float lastWeight = 0.0f;
+  float invSum = 1.0f;
+};
+
+std::vector<AreaSpan> buildAreaSpans(const size_t srcLen, const size_t dstLen)
+{
+  auto spans = std::vector<AreaSpan>(dstLen);
+  const double scale = static_cast<double>(srcLen) / static_cast<double>(dstLen);
+  for (size_t d = 0; d < dstLen; ++d)
+  {
+    const double start = static_cast<double>(d) * scale;
+    const double end = (d + 1u == dstLen)
+                         ? static_cast<double>(srcLen)
+                         : std::min(static_cast<double>(d + 1u) * scale, static_cast<double>(srcLen));
+    const size_t first = std::min(static_cast<size_t>(std::floor(start)), srcLen - 1u);
+    const size_t last = std::clamp(static_cast<size_t>(std::ceil(end)), first + 1u, srcLen);
+    if (first + 1u == last)
+    {
+      const double w = std::max(end - start, 1e-9);
+      spans[d] = AreaSpan{first, last, static_cast<float>(w), 0.0f, static_cast<float>(1.0 / w)};
+    }
+    else
+    {
+      const double wFirst = std::max(static_cast<double>(first + 1u) - start, 0.0);
+      const double wLast = std::max(end - static_cast<double>(last - 1u), 0.0);
+      const size_t midCount = (last - 1u) - (first + 1u);
+      const double wSum = wFirst + static_cast<double>(midCount) + wLast;
+      spans[d] = AreaSpan{
+        first,
+        last,
+        static_cast<float>(wFirst),
+        static_cast<float>(wLast),
+        wSum > 0.0 ? static_cast<float>(1.0 / wSum) : 1.0f};
+    }
+  }
+  return spans;
+}
+
+struct BilinearTap
+{
+  size_t i0 = 0;
+  size_t i1 = 0;
+  float w0 = 1.0f;
+  float w1 = 0.0f;
+};
+
+std::vector<BilinearTap> buildBilinearTaps(const size_t srcLen, const size_t dstLen)
+{
+  auto taps = std::vector<BilinearTap>(dstLen);
+  const float scale = static_cast<float>(srcLen) / static_cast<float>(dstLen);
+  const size_t maxIdx = srcLen - 1u;
+  for (size_t d = 0; d < dstLen; ++d)
+  {
+    const float s = std::clamp(
+      (static_cast<float>(d) + 0.5f) * scale - 0.5f, 0.0f, static_cast<float>(maxIdx));
+    const auto i0 = static_cast<size_t>(std::floor(s));
+    const auto i1 = std::min(i0 + 1u, maxIdx);
+    const float w1 = s - static_cast<float>(i0);
+    taps[d] = BilinearTap{i0, i1, 1.0f - w1, w1};
+  }
+  return taps;
+}
+
 } // namespace
 
 bool ImageFilterParams::isIdentity() const
@@ -845,6 +939,293 @@ Image resizeImageBilinear(
   }
 
   dst.alphaDomain = classifyAlphaDomain(dst.pixels);
+  return dst;
+}
+
+Image resizeImageArea(
+  const Image& source,
+  const size_t targetWidth,
+  const size_t targetHeight,
+  const bool isNormalMap,
+  const bool isSrgb)
+{
+  if (!isValidImage(source) || targetWidth == 0 || targetHeight == 0)
+  {
+    return Image{};
+  }
+  if (source.width == targetWidth && source.height == targetHeight)
+  {
+    return source;
+  }
+
+  if (targetWidth >= source.width && targetHeight >= source.height && (!isSrgb || isNormalMap))
+  {
+    auto dst = resizeImageBilinear(source, targetWidth, targetHeight);
+    if (isNormalMap)
+    {
+      const size_t pixelCount = dst.width * dst.height;
+      for (size_t i = 0; i < pixelCount; ++i)
+      {
+        const size_t o = i * 4u;
+        const float nx = byteToFloat(dst.pixels[o + 0]) * 2.0f - 1.0f;
+        const float ny = byteToFloat(dst.pixels[o + 1]) * 2.0f - 1.0f;
+        const float nz = byteToFloat(dst.pixels[o + 2]) * 2.0f - 1.0f;
+        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (len >= 1e-5f)
+        {
+          const float inv = 1.0f / len;
+          dst.pixels[o + 0] = floatToByte(nx * inv * 0.5f + 0.5f);
+          dst.pixels[o + 1] = floatToByte(ny * inv * 0.5f + 0.5f);
+          dst.pixels[o + 2] = floatToByte(nz * inv * 0.5f + 0.5f);
+        }
+        else
+        {
+          dst.pixels[o + 0] = 128u;
+          dst.pixels[o + 1] = 128u;
+          dst.pixels[o + 2] = 255u;
+        }
+      }
+    }
+    dst.alphaDomain = source.alphaDomain;
+    return dst;
+  }
+
+  const size_t srcW = source.width;
+  const size_t srcH = source.height;
+  const bool useSrgb = isSrgb && !isNormalMap;
+  const auto& srgbLut = srgbToLinearLut();
+
+  auto decodeRow = [&](const unsigned char* srcBytes, float* dstFloats, const size_t count) {
+    if (isNormalMap)
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        dstFloats[o + 0] = byteToFloat(srcBytes[o + 0]) * 2.0f - 1.0f;
+        dstFloats[o + 1] = byteToFloat(srcBytes[o + 1]) * 2.0f - 1.0f;
+        dstFloats[o + 2] = byteToFloat(srcBytes[o + 2]) * 2.0f - 1.0f;
+        dstFloats[o + 3] = byteToFloat(srcBytes[o + 3]);
+      }
+    }
+    else if (useSrgb)
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        dstFloats[o + 0] = srgbLut[srcBytes[o + 0]];
+        dstFloats[o + 1] = srgbLut[srcBytes[o + 1]];
+        dstFloats[o + 2] = srgbLut[srcBytes[o + 2]];
+        dstFloats[o + 3] = byteToFloat(srcBytes[o + 3]);
+      }
+    }
+    else
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        dstFloats[o + 0] = byteToFloat(srcBytes[o + 0]);
+        dstFloats[o + 1] = byteToFloat(srcBytes[o + 1]);
+        dstFloats[o + 2] = byteToFloat(srcBytes[o + 2]);
+        dstFloats[o + 3] = byteToFloat(srcBytes[o + 3]);
+      }
+    }
+  };
+
+  auto encodeRow = [&](const float* srcFloats, unsigned char* dstBytes, const size_t count) {
+    if (isNormalMap)
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        float nx = srcFloats[o + 0];
+        float ny = srcFloats[o + 1];
+        float nz = srcFloats[o + 2];
+        const float len = std::sqrt(nx * nx + ny * ny + nz * nz);
+        if (len >= 1e-5f)
+        {
+          const float inv = 1.0f / len;
+          nx *= inv;
+          ny *= inv;
+          nz *= inv;
+        }
+        else
+        {
+          nx = 0.0f;
+          ny = 0.0f;
+          nz = 1.0f;
+        }
+        dstBytes[o + 0] = floatToByte(nx * 0.5f + 0.5f);
+        dstBytes[o + 1] = floatToByte(ny * 0.5f + 0.5f);
+        dstBytes[o + 2] = floatToByte(nz * 0.5f + 0.5f);
+        dstBytes[o + 3] = floatToByte(srcFloats[o + 3]);
+      }
+    }
+    else if (useSrgb)
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        dstBytes[o + 0] = floatToByte(linearToSrgb(srcFloats[o + 0]));
+        dstBytes[o + 1] = floatToByte(linearToSrgb(srcFloats[o + 1]));
+        dstBytes[o + 2] = floatToByte(linearToSrgb(srcFloats[o + 2]));
+        dstBytes[o + 3] = floatToByte(srcFloats[o + 3]);
+      }
+    }
+    else
+    {
+      for (size_t x = 0; x < count; ++x)
+      {
+        const size_t o = x * 4u;
+        dstBytes[o + 0] = floatToByte(srcFloats[o + 0]);
+        dstBytes[o + 1] = floatToByte(srcFloats[o + 1]);
+        dstBytes[o + 2] = floatToByte(srcFloats[o + 2]);
+        dstBytes[o + 3] = floatToByte(srcFloats[o + 3]);
+      }
+    }
+  };
+
+  // Pass 1: Horizontal resample (srcW x srcH -> targetWidth x srcH)
+  auto horiz = std::vector<float>(targetWidth * srcH * 4u);
+  auto srcRow = std::vector<float>(srcW * 4u);
+  const size_t horizRowFloats = targetWidth * 4u;
+
+  if (targetWidth == srcW)
+  {
+    for (size_t sy = 0; sy < srcH; ++sy)
+    {
+      decodeRow(
+        source.pixels.data() + sy * srcW * 4u,
+        horiz.data() + sy * horizRowFloats,
+        srcW);
+    }
+  }
+  else if (targetWidth < srcW)
+  {
+    const auto xSpans = buildAreaSpans(srcW, targetWidth);
+    for (size_t sy = 0; sy < srcH; ++sy)
+    {
+      decodeRow(source.pixels.data() + sy * srcW * 4u, srcRow.data(), srcW);
+      float* hRow = horiz.data() + sy * horizRowFloats;
+      for (size_t dx = 0; dx < targetWidth; ++dx)
+      {
+        const auto& span = xSpans[dx];
+        float r = 0.0f;
+        float g = 0.0f;
+        float b = 0.0f;
+        float a = 0.0f;
+        for (size_t sx = span.first; sx < span.last; ++sx)
+        {
+          float w = 1.0f;
+          if (sx == span.first)
+          {
+            w = span.firstWeight;
+          }
+          else if (sx + 1u == span.last)
+          {
+            w = span.lastWeight;
+          }
+          const size_t so = sx * 4u;
+          r += srcRow[so + 0] * w;
+          g += srcRow[so + 1] * w;
+          b += srcRow[so + 2] * w;
+          a += srcRow[so + 3] * w;
+        }
+        const size_t ho = dx * 4u;
+        hRow[ho + 0] = r * span.invSum;
+        hRow[ho + 1] = g * span.invSum;
+        hRow[ho + 2] = b * span.invSum;
+        hRow[ho + 3] = a * span.invSum;
+      }
+    }
+  }
+  else
+  {
+    const auto xTaps = buildBilinearTaps(srcW, targetWidth);
+    for (size_t sy = 0; sy < srcH; ++sy)
+    {
+      decodeRow(source.pixels.data() + sy * srcW * 4u, srcRow.data(), srcW);
+      float* hRow = horiz.data() + sy * horizRowFloats;
+      for (size_t dx = 0; dx < targetWidth; ++dx)
+      {
+        const auto& tap = xTaps[dx];
+        const size_t s0 = tap.i0 * 4u;
+        const size_t s1 = tap.i1 * 4u;
+        const size_t ho = dx * 4u;
+        hRow[ho + 0] = srcRow[s0 + 0] * tap.w0 + srcRow[s1 + 0] * tap.w1;
+        hRow[ho + 1] = srcRow[s0 + 1] * tap.w0 + srcRow[s1 + 1] * tap.w1;
+        hRow[ho + 2] = srcRow[s0 + 2] * tap.w0 + srcRow[s1 + 2] * tap.w1;
+        hRow[ho + 3] = srcRow[s0 + 3] * tap.w0 + srcRow[s1 + 3] * tap.w1;
+      }
+    }
+  }
+
+  // Pass 2: Vertical resample (targetWidth x srcH -> targetWidth x targetHeight)
+  auto dst = Image{};
+  dst.width = targetWidth;
+  dst.height = targetHeight;
+  dst.alphaDomain = source.alphaDomain;
+  dst.pixels.resize(targetWidth * targetHeight * 4u);
+
+  if (targetHeight == srcH)
+  {
+    for (size_t dy = 0; dy < targetHeight; ++dy)
+    {
+      encodeRow(
+        horiz.data() + dy * horizRowFloats,
+        dst.pixels.data() + dy * horizRowFloats,
+        targetWidth);
+    }
+  }
+  else if (targetHeight < srcH)
+  {
+    const auto ySpans = buildAreaSpans(srcH, targetHeight);
+    auto outRow = std::vector<float>(horizRowFloats);
+    for (size_t dy = 0; dy < targetHeight; ++dy)
+    {
+      const auto& span = ySpans[dy];
+      std::fill(outRow.begin(), outRow.end(), 0.0f);
+      for (size_t sy = span.first; sy < span.last; ++sy)
+      {
+        float w = 1.0f;
+        if (sy == span.first)
+        {
+          w = span.firstWeight;
+        }
+        else if (sy + 1u == span.last)
+        {
+          w = span.lastWeight;
+        }
+        const float* hRow = horiz.data() + sy * horizRowFloats;
+        for (size_t k = 0; k < horizRowFloats; ++k)
+        {
+          outRow[k] += hRow[k] * w;
+        }
+      }
+      const float inv = span.invSum;
+      for (size_t k = 0; k < horizRowFloats; ++k)
+      {
+        outRow[k] *= inv;
+      }
+      encodeRow(outRow.data(), dst.pixels.data() + dy * horizRowFloats, targetWidth);
+    }
+  }
+  else
+  {
+    const auto yTaps = buildBilinearTaps(srcH, targetHeight);
+    auto outRow = std::vector<float>(horizRowFloats);
+    for (size_t dy = 0; dy < targetHeight; ++dy)
+    {
+      const auto& tap = yTaps[dy];
+      const float* h0 = horiz.data() + tap.i0 * horizRowFloats;
+      const float* h1 = horiz.data() + tap.i1 * horizRowFloats;
+      for (size_t k = 0; k < horizRowFloats; ++k)
+      {
+        outRow[k] = h0[k] * tap.w0 + h1[k] * tap.w1;
+      }
+      encodeRow(outRow.data(), dst.pixels.data() + dy * horizRowFloats, targetWidth);
+    }
+  }
+
   return dst;
 }
 

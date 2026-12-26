@@ -17,9 +17,12 @@
  along with TrenchBroom. If not, see <http://www.gnu.org/licenses/>.
  */
 
+#include "lit/MaterialPreviewScene.h"
 #include "lit/SinkBridgeBackend.h"
 #include "sink_render_bridge.h"
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -29,6 +32,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 #include <catch2/catch_approx.hpp>
@@ -232,6 +236,212 @@ TEST_CASE("hasSinkBridgeHooks and discoverSinkBridgeInFolder probe binaries with
   }
 
   std::filesystem::remove_all(tempRoot, ec);
+}
+
+TEST_CASE("buildMaterialPreviewMesh produces valid CW Doom 3 geometry for all 4 shapes")
+{
+  const std::array<MaterialPreviewGeometryKind, 4> kinds = {
+    MaterialPreviewGeometryKind::Sphere,
+    MaterialPreviewGeometryKind::RoundedCube,
+    MaterialPreviewGeometryKind::Cylinder,
+    MaterialPreviewGeometryKind::FlatQuad,
+  };
+
+  auto dot3 = [](const vm::vec3f& a, const vm::vec3f& b) {
+    return a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
+  };
+  auto cross3 = [](const vm::vec3f& a, const vm::vec3f& b) {
+    return vm::vec3f{
+      a.y() * b.z() - a.z() * b.y(),
+      a.z() * b.x() - a.x() * b.z(),
+      a.x() * b.y() - a.y() * b.x()};
+  };
+
+  for (const auto kind : kinds)
+  {
+    const auto surfs1 = buildMaterialPreviewMesh(kind, "textures/test_mat", 1.0f);
+    REQUIRE(surfs1.size() == 1u);
+    const auto& s1 = surfs1[0];
+    REQUIRE(s1.materialName == "textures/test_mat");
+    REQUIRE_FALSE(s1.vertices.empty());
+    REQUIRE_FALSE(s1.indices.empty());
+    REQUIRE((s1.indices.size() % 3u) == 0u);
+    REQUIRE(s1.hasNormal);
+    REQUIRE(s1.hasTangent);
+    REQUIRE_FALSE(s1.texelUv);
+
+    float maxU1 = 0.0f;
+    float maxV1 = 0.0f;
+    for (const auto& v : s1.vertices)
+    {
+      CHECK(std::isfinite(v.pos.x()));
+      CHECK(std::isfinite(v.pos.y()));
+      CHECK(std::isfinite(v.pos.z()));
+      CHECK(std::isfinite(v.uv.x()));
+      CHECK(std::isfinite(v.uv.y()));
+      maxU1 = std::max(maxU1, v.uv.x());
+      maxV1 = std::max(maxV1, v.uv.y());
+
+      const float nLen = std::sqrt(dot3(v.normal, v.normal));
+      CHECK(std::isfinite(nLen));
+      CHECK(nLen == Catch::Approx(1.0f).margin(1e-3f));
+
+      const vm::vec3f t3{v.tangent.x(), v.tangent.y(), v.tangent.z()};
+      const float tLen = std::sqrt(dot3(t3, t3));
+      CHECK(std::isfinite(tLen));
+      CHECK(tLen == Catch::Approx(1.0f).margin(1e-3f));
+      CHECK(std::abs(v.tangent.w()) == Catch::Approx(1.0f).margin(1e-4f));
+    }
+
+    std::size_t nonDegenTris = 0;
+    for (std::size_t i = 0; i < s1.indices.size(); i += 3u)
+    {
+      const std::uint32_t i0 = s1.indices[i + 0u];
+      const std::uint32_t i1 = s1.indices[i + 1u];
+      const std::uint32_t i2 = s1.indices[i + 2u];
+      REQUIRE(i0 < s1.vertices.size());
+      REQUIRE(i1 < s1.vertices.size());
+      REQUIRE(i2 < s1.vertices.size());
+
+      const auto& v0 = s1.vertices[i0];
+      const auto& v1 = s1.vertices[i1];
+      const auto& v2 = s1.vertices[i2];
+      const vm::vec3f c = cross3(v1.pos - v0.pos, v2.pos - v0.pos);
+      if (dot3(c, c) > 1e-10f)
+      {
+        ++nonDegenTris;
+        const vm::vec3f avgN = v0.normal + v1.normal + v2.normal;
+        // Doom 3 CW front-face winding: cross(v1 - v0, v2 - v0) points opposite to outward normal
+        CHECK(dot3(c, avgN) < 0.0f);
+      }
+    }
+    CHECK(nonDegenTris > 0u);
+
+    // UV scale 2.0f must double max U and max V range
+    const auto surfs2 = buildMaterialPreviewMesh(kind, "textures/test_mat", 2.0f);
+    REQUIRE(surfs2.size() == 1u);
+    float maxU2 = 0.0f;
+    float maxV2 = 0.0f;
+    for (const auto& v : surfs2[0].vertices)
+    {
+      maxU2 = std::max(maxU2, v.uv.x());
+      maxV2 = std::max(maxV2, v.uv.y());
+    }
+    CHECK(maxU2 == Catch::Approx(maxU1 * 2.0f).margin(1e-3f));
+    CHECK(maxV2 == Catch::Approx(maxV1 * 2.0f).margin(1e-3f));
+  }
+}
+
+TEST_CASE("buildMaterialStudioSnapshot builds valid light rigs across all 4 presets")
+{
+  const std::array<StudioLightPreset, 4> presets = {
+    StudioLightPreset::ThreePoint,
+    StudioLightPreset::Sunlight,
+    StudioLightPreset::Softbox,
+    StudioLightPreset::DarkEmissive,
+  };
+
+  for (const auto preset : presets)
+  {
+    StudioLightRigParams params{};
+    params.preset = preset;
+    params.azimuthDeg = 35.0f;
+    params.elevationDeg = 10.0f;
+    params.intensity = 1.25f;
+
+    const auto specs = buildStudioLightSpecs(params);
+    REQUIRE(specs.size() == 3u);
+
+    // Verify azimuth/elevation rotation preserves distance from origin
+    StudioLightRigParams baseParams{};
+    baseParams.preset = preset;
+    const auto baseSpecs = buildStudioLightSpecs(baseParams);
+    REQUIRE(baseSpecs.size() == 3u);
+    for (std::size_t i = 0; i < 3u; ++i)
+    {
+      const float d0 = std::sqrt(
+        baseSpecs[i].position.x() * baseSpecs[i].position.x()
+        + baseSpecs[i].position.y() * baseSpecs[i].position.y()
+        + baseSpecs[i].position.z() * baseSpecs[i].position.z());
+      const float d1 = std::sqrt(
+        specs[i].position.x() * specs[i].position.x()
+        + specs[i].position.y() * specs[i].position.y()
+        + specs[i].position.z() * specs[i].position.z());
+      CHECK(d1 == Catch::Approx(d0).margin(1e-2f));
+      CHECK(specs[i].color.x() == Catch::Approx(baseSpecs[i].color.x() * 1.25f).margin(1e-4f));
+    }
+
+    const auto initSnap = buildMaterialStudioSnapshot(1u, 1u, true, params);
+    REQUIRE(initSnap != nullptr);
+    CHECK(initSnap->generation == 1u);
+    CHECK(initSnap->sequence == 1u);
+    REQUIRE(initSnap->entities.size() == 4u);
+    CHECK(initSnap->entities[0].id == 1u);
+    CHECK(initSnap->string(initSnap->entities[0].classname) == "worldspawn");
+    REQUIRE(initSnap->nodes.size() == 3u);
+
+    for (std::size_t i = 0; i < 3u; ++i)
+    {
+      const auto& ent = initSnap->entities[i + 1u];
+      const auto& node = initSnap->nodes[i];
+      CHECK(ent.id == 10u + i);
+      CHECK(initSnap->string(ent.classname) == "light");
+      CHECK(node.id == 10u + i);
+      CHECK(node.kind == SnapshotNodeKind::Light);
+
+      std::string noShadowsVal;
+      for (std::uint32_t ki = 0; ki < ent.keys.count; ++ki)
+      {
+        const auto& kv = initSnap->keyValues[ent.keys.first + ki];
+        if (initSnap->string(kv.key) == "noshadows")
+        {
+          noShadowsVal = std::string{initSnap->string(kv.value)};
+        }
+      }
+      CHECK(noShadowsVal == (i == 0u ? "0" : "1"));
+    }
+
+    const auto deltaSnap = buildMaterialStudioSnapshot(1u, 2u, false, params);
+    REQUIRE(deltaSnap != nullptr);
+    CHECK(deltaSnap->entities.size() == 3u);
+    CHECK(deltaSnap->nodes.size() == 3u);
+  }
+}
+
+TEST_CASE("buildOrbitCamera produces an orthonormal camera basis pointing at the origin")
+{
+  auto dot3 = [](const vm::vec3f& a, const vm::vec3f& b) {
+    return a.x() * b.x() + a.y() * b.y() + a.z() * b.z();
+  };
+
+  const std::array<std::pair<float, float>, 4> angles = {{
+    {0.0f, 0.0f},
+    {45.0f, 25.0f},
+    {-130.0f, -35.0f},
+    {180.0f, 75.0f},
+  }};
+
+  for (const auto& [yaw, pitch] : angles)
+  {
+    const LitCamera cam = buildOrbitCamera(yaw, pitch, 180.0f, 50.0f, 640u, 480u);
+    const float dist = std::sqrt(dot3(cam.position, cam.position));
+    CHECK(dist == Catch::Approx(180.0f).margin(1e-3f));
+    CHECK(std::sqrt(dot3(cam.direction, cam.direction)) == Catch::Approx(1.0f).margin(1e-4f));
+    CHECK(std::sqrt(dot3(cam.right, cam.right)) == Catch::Approx(1.0f).margin(1e-4f));
+    CHECK(std::sqrt(dot3(cam.up, cam.up)) == Catch::Approx(1.0f).margin(1e-4f));
+    CHECK(dot3(cam.direction, cam.right) == Catch::Approx(0.0f).margin(1e-4f));
+    CHECK(dot3(cam.direction, cam.up) == Catch::Approx(0.0f).margin(1e-4f));
+    CHECK(dot3(cam.right, cam.up) == Catch::Approx(0.0f).margin(1e-4f));
+
+    // Camera direction must point directly from position toward origin
+    const vm::vec3f toOrigin = -cam.position * (1.0f / dist);
+    CHECK(dot3(cam.direction, toOrigin) == Catch::Approx(1.0f).margin(1e-4f));
+    CHECK(cam.zoomedFovDeg == Catch::Approx(50.0f));
+    CHECK(cam.nearPlane == Catch::Approx(1.0f));
+    CHECK(cam.farPlane == Catch::Approx(4096.0f));
+    CHECK(cam.viewportWidthPx == 640u);
+    CHECK(cam.viewportHeightPx == 480u);
+  }
 }
 
 TEST_CASE("SinkBridgeBackend live E2E renders lit Snapshot, material override, and fx_volume")
@@ -904,6 +1114,82 @@ TEST_CASE("SinkBridgeBackend live E2E renders lit Snapshot, material override, a
     CHECK(postReloadLit);
     CHECK(backend.status().connected);
     CHECK(backend.status().lastError.empty());
+  }
+
+  // Material preview studio scene: custom Sphere mesh + 64x64 live image override + wantDepth=false
+  {
+    backend.setFxPlaying(false);
+    backend.setWantDepth(false);
+    backend.setExposureStops(0.0f);
+    backend.setCamera(buildOrbitCamera(0.0f, 15.0f, 180.0f, 55.0f, 320u, 180u));
+
+    std::vector<std::uint8_t> albedo64(64u * 64u * 4u);
+    for (std::size_t i = 0; i < 64u * 64u; ++i)
+    {
+      albedo64[i * 4u + 0u] = 240u;
+      albedo64[i * 4u + 1u] = 160u;
+      albedo64[i * 4u + 2u] = 60u;
+      albedo64[i * 4u + 3u] = 255u;
+    }
+
+    backend.overrideDeclText(
+      SRB_DECL_MATERIAL,
+      "textures/srb_studio_preview_mat",
+      std::string{"{\n  diffusemap textures/srb_studio_preview_d\n}\n"});
+    backend.overrideImageRgba8("textures/srb_studio_preview_d", 64u, 64u, std::move(albedo64));
+
+    const auto studioSnap =
+      buildMaterialStudioSnapshot(2u, 1u, true, StudioLightRigParams{});
+    const int beforeStudio = frameCount.load();
+    REQUIRE(backend.offerSnapshot(studioSnap));
+    backend.upsertCustomMesh(
+      1u,
+      buildMaterialPreviewMesh(
+        MaterialPreviewGeometryKind::Sphere, "textures/srb_studio_preview_mat", 1.0f));
+
+    bool sawStudioSphere = false;
+    const auto studioDeadline = std::chrono::steady_clock::now() + std::chrono::seconds{15};
+    while (std::chrono::steady_clock::now() < studioDeadline)
+    {
+      if (frameCount.load() > beforeStudio)
+      {
+        backend.withLatestFrame([&](const LitFrameView& f) {
+          if (f.width == 320 && f.height == 180 && f.colorRgba && f.depthR32F == nullptr)
+          {
+            std::uint32_t nonBlack = 0;
+            for (std::uint32_t y = 0; y < f.height; ++y)
+            {
+              const auto* row = f.colorRgba + static_cast<std::size_t>(y) * f.colorPitch;
+              for (std::uint32_t x = 0; x < f.width; ++x)
+              {
+                if (row[x * 4u + 0u] > 5u || row[x * 4u + 1u] > 5u || row[x * 4u + 2u] > 5u)
+                {
+                  ++nonBlack;
+                }
+              }
+            }
+            if (nonBlack > 1000u && f.numDraws > 0u)
+            {
+              sawStudioSphere = true;
+            }
+          }
+        });
+        if (sawStudioSphere)
+        {
+          break;
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds{30});
+    }
+
+    CHECK(sawStudioSphere);
+    CHECK(backend.status().connected);
+    CHECK(backend.status().lastError.empty());
+
+    backend.destroyCustomMesh(1u);
+    backend.overrideImageRgba8("textures/srb_studio_preview_d", 0u, 0u, {});
+    backend.overrideDeclText(
+      SRB_DECL_MATERIAL, "textures/srb_studio_preview_mat", std::nullopt);
   }
 
   backend.stop();
