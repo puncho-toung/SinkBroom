@@ -44,6 +44,7 @@ target_sources(TbUiLibTest
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_MtrFileEditor.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PatchCollision.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_PrefabPanel.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_ProblemCategories.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QPathUtils.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QPreferenceStore.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/src/tst_QPreferenceStoreUtils.cpp

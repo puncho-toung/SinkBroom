@@ -112,6 +112,7 @@ void IssueBrowserView::createGui()
 
   m_validatingLabel = new QLabel{tr("Validating, please wait...")};
   m_validatingLabel->setAlignment(Qt::AlignCenter);
+  m_validatingLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
   auto font = m_validatingLabel->font();
   font.setPointSize(font.pointSize() + 8);
@@ -166,6 +167,44 @@ void IssueBrowserView::setShowHiddenIssues(const bool show)
   }
 }
 
+void IssueBrowserView::setCategoryMasks(const IssueCategoryMasks& masks)
+{
+  if (masks != m_categoryMasks)
+  {
+    m_categoryMasks = masks;
+    if (m_valid)
+    {
+      refreshDisplayedRows();
+    }
+  }
+}
+
+IssueFilter IssueBrowserView::selectedCategory() const
+{
+  return m_selectedCategory;
+}
+
+void IssueBrowserView::setSelectedCategory(const IssueFilter filter)
+{
+  if (filter != m_selectedCategory)
+  {
+    m_selectedCategory = filter;
+    if (m_valid)
+    {
+      refreshDisplayedRows();
+    }
+    else if (!m_validating)
+    {
+      invalidate();
+    }
+  }
+}
+
+const IssueCategoryCounts& IssueBrowserView::categoryCounts() const
+{
+  return m_categoryCounts;
+}
+
 void IssueBrowserView::reload()
 {
   m_valid = false;
@@ -176,6 +215,11 @@ void IssueBrowserView::reload()
   m_nodeIssues.clear();
   m_stagingNodeIssues.clear();
   m_tableModel->setRows({});
+  if (m_categoryCounts != IssueCategoryCounts{})
+  {
+    m_categoryCounts = {};
+    emit categoryCountsChanged();
+  }
   invalidate();
 }
 
@@ -400,23 +444,35 @@ void IssueBrowserView::updateSelection()
 
 void IssueBrowserView::refreshDisplayedRows()
 {
+  auto counts = IssueCategoryCounts{};
   auto rows = std::vector<IssueBrowserRow>{};
+  rows.reserve(m_tableModel->rows().size());
   for (const auto& [node, nodeIssueList] : m_nodeIssues)
   {
     for (const auto* issue : nodeIssueList)
     {
-      if (
+      const bool visibleByBaseFilter =
         m_showHiddenIssues
-        || (!issue->hidden() && (issue->type() & m_hiddenIssueTypes) == 0))
+        || (!issue->hidden() && (issue->type() & m_hiddenIssueTypes) == 0);
+      if (visibleByBaseFilter)
       {
-        rows.push_back(IssueBrowserRow{
-          issue,
-          node,
-          issue->seqId(),
-          issue->lineNumber(),
-          QString::fromStdString(issue->description()),
-          issue->type(),
-          issue->hidden()});
+        const auto category = issueCategoryForType(issue->type(), m_categoryMasks);
+        ++counts.total;
+        ++counts.byCategory[static_cast<size_t>(category)];
+
+        if (
+          m_selectedCategory == IssueFilter::AllIssues
+          || issueFilterForCategory(category) == m_selectedCategory)
+        {
+          rows.push_back(IssueBrowserRow{
+            issue,
+            node,
+            issue->seqId(),
+            issue->lineNumber(),
+            QString::fromStdString(issue->description()),
+            issue->type(),
+            issue->hidden()});
+        }
       }
     }
   }
@@ -425,6 +481,12 @@ void IssueBrowserView::refreshDisplayedRows()
     return lhs.seqId > rhs.seqId;
   });
   m_tableModel->setRows(std::move(rows));
+
+  if (counts != m_categoryCounts)
+  {
+    m_categoryCounts = counts;
+    emit categoryCountsChanged();
+  }
 }
 
 void IssueBrowserView::processValidationChunk()

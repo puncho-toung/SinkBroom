@@ -24,6 +24,7 @@
 #include <QWidget>
 
 #include "mdl/IssueType.h"
+#include "ui/ProblemCategories.h"
 
 #include <unordered_map>
 #include <unordered_set>
@@ -68,6 +69,9 @@ private:
 
   int m_hiddenIssueTypes = 0;
   bool m_showHiddenIssues = false;
+  IssueCategoryMasks m_categoryMasks{};
+  IssueFilter m_selectedCategory = IssueFilter::AllIssues;
+  IssueCategoryCounts m_categoryCounts{};
 
   bool m_valid = false;
   bool m_hasValidatedOnce = false;
@@ -98,6 +102,10 @@ public:
   int hiddenIssueTypes() const;
   void setHiddenIssueTypes(int hiddenIssueTypes);
   void setShowHiddenIssues(bool show);
+  void setCategoryMasks(const IssueCategoryMasks& masks);
+  IssueFilter selectedCategory() const;
+  void setSelectedCategory(IssueFilter filter);
+  const IssueCategoryCounts& categoryCounts() const;
   void reload();
   void deselectAll();
 
@@ -136,6 +144,9 @@ private:
   void invalidate();
 public slots:
   void validate();
+
+signals:
+  void categoryCountsChanged();
 };
 
 /**

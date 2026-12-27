@@ -22,11 +22,14 @@
 #include <QString>
 
 #include "base/NotifierConnection.h"
+#include "ui/ProblemCategories.h"
 #include "ui/SidebarPanel.h"
 
+#include <array>
 #include <filesystem>
 
 class QCheckBox;
+class QComboBox;
 class QStackedLayout;
 class QWidget;
 
@@ -57,8 +60,12 @@ private:
 
   MapDocument& m_document;
   IssueBrowserView* m_view = nullptr;
+  QComboBox* m_categoryCombo = nullptr;
   QCheckBox* m_showHiddenIssuesCheckBox = nullptr;
   FlagsPopupEditor* m_filterEditor = nullptr;
+  std::array<int, IssueFilterCount> m_filterComboIndices{};
+  IssueCategoryCounts m_displayedCounts{};
+  bool m_displayedCountsInitialized = false;
 
   NotifierConnection m_notifierConnection;
 
@@ -71,12 +78,18 @@ public:
   bool shownByDefault() const override;
   Qt::DockWidgetArea defaultArea() const override;
 
+  IssueFilter selectedCategory() const;
+  void setSelectedCategory(IssueFilter filter);
+
 private:
   QWidget* createControlBar();
   void connectObservers();
 
   void updateFilterFlags();
+  void resetCategoryFilter();
+  void updateCategoryCounts();
 
+  void categoryFilterChanged(int index);
   void showHiddenIssuesChanged();
   void filterChanged(size_t index, int value, int setFlag, int mixedFlag);
 };
